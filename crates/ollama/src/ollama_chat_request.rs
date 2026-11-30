@@ -1,0 +1,157 @@
+use crate::OllamaModelListRequest;
+use cloud_terrastodon_cache::ArtifactRetention;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_ollama_types::OllamaChatBody;
+use cloud_terrastodon_ollama_types::OllamaChatFrame;
+use cloud_terrastodon_ollama_types::OllamaChatResponse;
+use cloud_terrastodon_ollama_types::OllamaMessage;
+use cloud_terrastodon_ollama_types::OllamaMessageRole;
+use cloud_terrastodon_ollama_types::OllamaModelListResponse;
+use cloud_terrastodon_ollama_types::OllamaModelName;
+use cloud_terrastodon_ollama_types::OllamaServerUrl;
+use cloud_terrastodon_ollama_types::OllamaToolDefinition;
+use cloud_terrastodon_rest::RestRequest;
+use cloud_terrastodon_rest::RestService;
+use eyre::Report;
+use eyre::Result;
+use eyre::bail;
+use eyre::ensure;
+use facet::Facet;
+use http::Method;
+use std::future::Future;
+use std::panic::Location;
+
+/// Generate one assistant turn using [POST /api/chat](https://docs.ollama.com/api/chat).
+///
+/// The daemon must advertise an installed model without a remote backend. The
+/// chat stream is invocation-local and can be cancelled without leaving artifacts.
+#[derive(Debug, Clone, Facet)]
+#[facet(traits(Clone))]
+pub struct OllamaChatRequest {
+    pub server: OllamaServerUrl,
+    pub model: OllamaModelName,
+    pub messages: Vec<OllamaMessage>,
+    #[facet(default)]
+    pub tools: Vec<OllamaToolDefinition>,
+}
+
+impl OllamaChatRequest {
+    /// Stream decoded increments and return a complete assistant turn.
+    /// Callbacks receive increments before they are combined. The caller decides
+    /// whether any returned tool calls are admitted.
+    #[track_caller]
+    pub fn receive<'a>(
+        self,
+        executor: &'a CloudTerrastodonExecutor,
+        mut on_chunk: impl FnMut(&OllamaChatResponse) -> Result<()> + Send + 'a,
+    ) -> impl Future<Output = Result<OllamaChatResponse>> + Send + 'a {
+        let caller = Location::caller();
+        async move {
+            ensure!(!self.messages.is_empty(), "Ollama chat requires a message");
+            let listed = OllamaModelListRequest {
+                server: self.server.clone(),
+            }
+            .rest_request()?
+            .artifact_retention(ArtifactRetention::Disabled)
+            .receive::<OllamaModelListResponse>(executor)
+            .await?;
+            let model = self.model.as_str();
+            let latest = if model
+                .rsplit('/')
+                .next()
+                .is_some_and(|name| !name.contains(':'))
+            {
+                Some(format!("{model}:latest"))
+            } else {
+                None
+            };
+            let installed = listed.models.into_iter().find(|entry| {
+                entry.name.as_str() == model || latest.as_deref() == Some(entry.name.as_str())
+            });
+            let Some(installed) = installed else {
+                bail!(
+                    "Ollama model {model} is not installed on {}",
+                    self.server.as_url()
+                );
+            };
+            ensure!(
+                installed.remote_host.is_none() && installed.remote_model.is_none(),
+                "Ollama model {model} uses a remote backend"
+            );
+
+            let request = RestRequest::from_method_and_url_for_service(
+                Method::POST,
+                self.server.as_url().join("api/chat")?,
+                RestService::Ollama,
+            )?
+            .cancellation_safe()
+            .body(facet_json::to_string(&OllamaChatBody {
+                model: installed.name,
+                messages: self.messages,
+                stream: true,
+                tools: self.tools,
+            })?);
+            let mut complete = None;
+            let mut message = OllamaMessage::new(OllamaMessageRole::Assistant, "");
+            request
+                .receive_ndjson::<OllamaChatFrame>(executor, 8 * 1024 * 1024, |frame| {
+                    let mut frame = match frame {
+                        OllamaChatFrame::Error(error) => {
+                            bail!("Ollama chat failed: {}", error.error);
+                        }
+                        OllamaChatFrame::Response(frame) => frame,
+                    };
+                    ensure!(
+                        complete.is_none(),
+                        "Ollama sent data after completing its turn"
+                    );
+                    ensure!(
+                        frame.message.role == OllamaMessageRole::Assistant,
+                        "Ollama returned a message with a non-assistant role"
+                    );
+                    on_chunk(&frame)?;
+                    message.content.push_str(&frame.message.content);
+                    if let Some(thinking) = frame.message.thinking.take() {
+                        message
+                            .thinking
+                            .get_or_insert_with(String::new)
+                            .push_str(&thinking);
+                    }
+                    message.tool_calls.append(&mut frame.message.tool_calls);
+                    message.images.append(&mut frame.message.images);
+                    if frame.done {
+                        complete = Some(frame);
+                    }
+                    Ok(())
+                })
+                .await?;
+            executor.cancellation().bail_if_cancelled()?;
+            let Some(mut complete) = complete else {
+                bail!("Ollama stream ended before completing the turn (called from {caller})");
+            };
+            complete.message = message;
+            Ok(complete)
+        }
+    }
+}
+
+impl ExecutableRequest for OllamaChatRequest {
+    type Error = Report;
+    type Output = OllamaChatResponse;
+
+    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    where
+        Self: 'exec,
+        Self::Output: 'exec,
+    {
+        Box::pin(async move { self.receive(&executor, |_| Ok(())).await })
+    }
+}
+
+cloud_terrastodon_registry::register_thing!(OllamaChatRequest);
+cloud_terrastodon_registry_execution::register_executable_request!(
+    OllamaChatRequest => OllamaChatResponse,
+    effects = [Read]
+);

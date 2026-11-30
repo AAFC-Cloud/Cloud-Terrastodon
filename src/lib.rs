@@ -13,6 +13,7 @@
 //!   `command`, `software`, `zombies`, `relative-location`, `ui-ratatui`, `ui-egui`,
 //!   `azure-locations`, `auth`, `auth-types`, `execution`, `rest`, `source`, `source-types`.
 //! - `bmc-helix`, `bmc-helix-types`, `bmc-helix-cli`: BMC Helix SDK, models, and commands.
+//! - `ollama`, `ollama-types`, `ollama-cli`: Local Ollama SDK, models, and commands.
 //! - `azure-cli`, `azure-devops-cli`, `source-cli`, `auth-cli`, `cli-types`: Reusable command
 //!   groups and shared command-line input contracts.
 
@@ -57,6 +58,12 @@ pub use cloud_terrastodon_execution as execution;
 pub use cloud_terrastodon_hcl as hcl;
 #[cfg(feature = "hcl-types")]
 pub use cloud_terrastodon_hcl_types as hcl_types;
+#[cfg(feature = "ollama")]
+pub use cloud_terrastodon_ollama as ollama;
+#[cfg(feature = "ollama-cli")]
+pub use cloud_terrastodon_ollama_cli as ollama_cli;
+#[cfg(feature = "ollama-types")]
+pub use cloud_terrastodon_ollama_types as ollama_types;
 #[cfg(feature = "pathing")]
 pub use cloud_terrastodon_pathing as pathing;
 #[cfg(feature = "relative-location")]

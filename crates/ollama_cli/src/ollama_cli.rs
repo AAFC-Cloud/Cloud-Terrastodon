@@ -1,0 +1,31 @@
+use crate::OllamaModelArgs;
+use crate::OllamaRunArgs;
+use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use eyre::Result;
+use facet::Facet;
+
+/// Interact with a local Ollama server.
+#[derive(Debug, Facet)]
+pub struct OllamaArgs {
+    #[facet(figue::subcommand)]
+    pub command: OllamaCommand,
+}
+
+#[derive(Debug, Facet)]
+#[repr(u8)]
+pub enum OllamaCommand {
+    /// Browse locally installed models.
+    Model(OllamaModelArgs),
+    /// Chat with an installed model.
+    Run(OllamaRunArgs),
+}
+
+impl OllamaArgs {
+    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+        match self.command {
+            OllamaCommand::Model(args) => Box::pin(args.invoke(executor)).await,
+            OllamaCommand::Run(args) => Box::pin(args.invoke(executor)).await,
+        }
+    }
+}

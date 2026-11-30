@@ -210,6 +210,18 @@ path = "./crates/bmc_helix_cli"
 version = "0.38.0" # CT_VERSION
 path = "./crates/bmc_helix_types"
 
+[workspace.dependencies.cloud_terrastodon_ollama]
+version = "0.38.0" # CT_VERSION
+path = "./crates/ollama"
+
+[workspace.dependencies.cloud_terrastodon_ollama_types]
+version = "0.38.0" # CT_VERSION
+path = "./crates/ollama_types"
+
+[workspace.dependencies.cloud_terrastodon_ollama_cli]
+version = "0.38.0" # CT_VERSION
+path = "./crates/ollama_cli"
+
 [workspace.dependencies.cloud_terrastodon_gitea]
 version = "0.38.0"             # CT_VERSION
 path = "./crates/gitea"
@@ -333,6 +345,9 @@ cloud_terrastodon_azure_devops_types = { workspace = true, optional = true }
 cloud_terrastodon_bmc_helix = { workspace = true, optional = true }
 cloud_terrastodon_bmc_helix_cli = { workspace = true, optional = true }
 cloud_terrastodon_bmc_helix_types = { workspace = true, optional = true }
+cloud_terrastodon_ollama = { workspace = true, optional = true }
+cloud_terrastodon_ollama_cli = { workspace = true, optional = true }
+cloud_terrastodon_ollama_types = { workspace = true, optional = true }
 cloud_terrastodon_gitea = { workspace = true, optional = true }
 cloud_terrastodon_hcl = { workspace = true, optional = true }
 cloud_terrastodon_hcl_types = { workspace = true, optional = true }
@@ -397,6 +412,9 @@ azure-devops-types = ["dep:cloud_terrastodon_azure_devops_types"]
 bmc-helix = ["dep:cloud_terrastodon_bmc_helix"]
 bmc-helix-cli = ["dep:cloud_terrastodon_bmc_helix_cli"]
 bmc-helix-types = ["dep:cloud_terrastodon_bmc_helix_types"]
+ollama = ["dep:cloud_terrastodon_ollama"]
+ollama-cli = ["dep:cloud_terrastodon_ollama_cli"]
+ollama-types = ["dep:cloud_terrastodon_ollama_types"]
 gitea = ["dep:cloud_terrastodon_gitea"]
 hcl = ["dep:cloud_terrastodon_hcl"]
 hcl-types = ["dep:cloud_terrastodon_hcl_types"]
@@ -431,6 +449,9 @@ full = [
     "bmc-helix",
     "bmc-helix-cli",
     "bmc-helix-types",
+    "ollama",
+    "ollama-cli",
+    "ollama-types",
     "gitea",
     "entrypoint",
     "hcl",

@@ -1,6 +1,7 @@
 mod decoded_rest_response;
 mod http_status_code_proxy;
 mod microsoft_continuation_token;
+mod ndjson_body;
 mod request_execution;
 mod request_headers;
 mod rest_http_error;

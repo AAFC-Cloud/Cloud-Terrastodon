@@ -13,6 +13,8 @@ pub enum RestService {
     BmcHelix,
     /// BMC Helix Innovation Suite, authorized by the selected server's AR-JWT.
     BmcHelixInnovationSuite,
+    /// An explicitly addressed Ollama daemon on the loopback interface.
+    Ollama,
 }
 
 impl RestService {

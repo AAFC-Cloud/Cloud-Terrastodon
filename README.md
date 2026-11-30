@@ -111,6 +111,28 @@ repository, inspect remotes, and sort the JSON report in PowerShell:
 ct source hunt 'C:\source\repos' --extension php --extension js --extension ts
 ```
 
+### Local Ollama chat
+
+Start an Ollama daemon with an installed local model, then run:
+
+```pwsh
+ct ollama model list
+ct ollama run qwen3 --tools
+ct ollama run gemma4 --image photo.png --prompt "Describe this image"
+```
+
+Omit `--prompt` for inline chat. Use `/image <path>` to attach an image to
+the next message, `/clear` to clear the conversation, and `/bye` to exit.
+Press Ctrl+C during generation to cancel that reply and return to the prompt.
+Use a tool-capable model with `--tools` to enable the registered `echo` and
+`get_current_time` tools. Image inputs require a vision-capable model.
+
+Use `--host` to select another loopback Ollama address. Chat uses models listed
+as installed locally by the daemon. Ollama's
+[local-only mode](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features)
+disables cloud features at the daemon. Cloud Terrastodon keeps chat history in
+memory and excludes prompts, replies, and attachments from REST artifacts.
+
 ## Caching
 
 Note that Cloud Terrastodon uses a caching strategy to avoid refetching information, reducing the time it takes for consecutive actions. However, this cache can sometimes get out of date before the automatic expiry window.

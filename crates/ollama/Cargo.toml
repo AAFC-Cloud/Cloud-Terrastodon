@@ -1,0 +1,34 @@
+[package]
+name = "cloud_terrastodon_ollama"
+description = "Local Ollama requests and conversations for Cloud Terrastodon"
+version = "0.38.0" # CT_VERSION
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+arbitrary.workspace = true
+cloud_terrastodon_cache.workspace = true
+cloud_terrastodon_execution.workspace = true
+cloud_terrastodon_ollama_types.workspace = true
+cloud_terrastodon_pathing.workspace = true
+cloud_terrastodon_registry.workspace = true
+cloud_terrastodon_registry_execution.workspace = true
+cloud_terrastodon_rest.workspace = true
+eyre.workspace = true
+facet.workspace = true
+facet-json.workspace = true
+http.workspace = true
+jiff.workspace = true
+linkme.workspace = true
+
+[dev-dependencies]
+teamy-cancellation.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

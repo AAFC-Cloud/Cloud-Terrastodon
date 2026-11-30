@@ -16,6 +16,8 @@ use reqwest::header::CONTENT_TYPE;
 use reqwest::header::COOKIE;
 use reqwest::header::SET_COOKIE;
 use reqwest::tls::Version;
+use std::net::IpAddr;
+use std::net::SocketAddr;
 use std::time::Duration;
 use tracing::debug;
 
@@ -47,7 +49,10 @@ pub async fn execute_rest_request(
     executor: &CloudTerrastodonExecutor,
 ) -> Result<Response> {
     match (service, selection) {
-        (RestService::AzureRetailPrices, AuthenticationSelection::Anonymous)
+        (
+            RestService::AzureRetailPrices | RestService::Ollama,
+            AuthenticationSelection::Anonymous,
+        )
         | (
             RestService::AzureDevOps,
             AuthenticationSelection::AzureDevOpsPersonalAccessToken { .. },
@@ -59,6 +64,9 @@ pub async fn execute_rest_request(
         ) => {}
         (RestService::AzureRetailPrices, _) => {
             eyre::bail!("the public retail-price service requires anonymous authentication");
+        }
+        (RestService::Ollama, _) => {
+            eyre::bail!("Ollama requests require anonymous authentication");
         }
         (RestService::BmcHelix | RestService::BmcHelixInnovationSuite, _) => {
             eyre::bail!("Helix requests require an explicitly selected Helix account");
@@ -78,6 +86,17 @@ pub async fn execute_rest_request(
     ensure!(
         service != RestService::BmcHelixInnovationSuite || url.path().starts_with("/api/rx/"),
         "Innovation Suite authorization requires an Innovation Suite API route"
+    );
+    ensure!(
+        service != RestService::Ollama
+            || url.host_str().is_some_and(|host| {
+                host == "localhost"
+                    || host
+                        .trim_matches(['[', ']'])
+                        .parse::<IpAddr>()
+                        .is_ok_and(|address| address.is_loopback())
+            }),
+        "Ollama requests require a loopback host"
     );
     // Public lower-level callers retain admission before HTTP contact, including
     // the unauthenticated request which obtains an ACR challenge.
@@ -106,7 +125,7 @@ pub async fn execute_rest_request(
     );
     executor.cancellable_scope(|child| async move {
         let authorization = match service {
-            RestService::AzureRetailPrices => Authorization::Anonymous,
+            RestService::AzureRetailPrices | RestService::Ollama => Authorization::Anonymous,
             RestService::AzureDevOps => child.authorization(selection, AzureCredentialResource::AzureDevOps).await?,
             RestService::MicrosoftGraph => child.authorization(selection, AzureCredentialResource::MicrosoftGraph).await?,
             RestService::AzureResourceManager => child.authorization(selection, AzureCredentialResource::AzureResourceManager).await?,
@@ -129,8 +148,15 @@ pub async fn execute_rest_request(
         let has_content_type = headers.contains_key(CONTENT_TYPE);
         // A redirect can move to another organization on the same host. Keep
         // credential delivery within the destination validated above.
-        let mut request = ClientBuilder::new().min_tls_version(Version::TLS_1_2).redirect(reqwest::redirect::Policy::none()).build()?
-            .request(method, url).headers(headers);
+        let mut client = ClientBuilder::new()
+            .min_tls_version(Version::TLS_1_2)
+            .redirect(reqwest::redirect::Policy::none());
+        if service == RestService::Ollama {
+            client = client
+                .no_proxy()
+                .resolve("localhost", SocketAddr::from(([127, 0, 0, 1], 0)));
+        }
+        let mut request = client.build()?.request(method, url).headers(headers);
         if let Some(timeout) = transport_timeout {
             request = request.timeout(timeout);
         }

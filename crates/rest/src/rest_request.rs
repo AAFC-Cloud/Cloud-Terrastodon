@@ -7,6 +7,7 @@ use crate::RestService;
 use crate::SerializableRestResponse;
 use crate::decoded_rest_response::DecodedRestResponse;
 use crate::execute_rest_request;
+use crate::ndjson_body::read_ndjson;
 use crate::rest_request_fingerprint::RestRequestFingerprint;
 use cloud_terrastodon_auth_types::AuthenticationSelection;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
@@ -199,7 +200,7 @@ impl RestRequest {
         let compatible = matches!(
             (self.service, self.authentication),
             (
-                RestService::AzureRetailPrices,
+                RestService::AzureRetailPrices | RestService::Ollama,
                 AuthenticationSelection::Anonymous
             ) | (
                 RestService::AzureDevOps,
@@ -642,6 +643,53 @@ impl RestRequest {
             Location::caller(),
         )
     }
+
+    /// Decode independent newline-delimited JSON frames within one cancellable
+    /// HTTP exchange. Request and response bodies stay outside artifact storage.
+    #[track_caller]
+    pub fn receive_ndjson<'a, T>(
+        self,
+        executor: &'a CloudTerrastodonExecutor,
+        max_frame_bytes: usize,
+        on_frame: impl FnMut(T) -> Result<()> + Send + 'a,
+    ) -> impl Future<Output = Result<()>> + Send + 'a
+    where
+        T: Facet<'static> + Send + 'static,
+    {
+        let location = RelativeLocation::from(Location::caller());
+        async move {
+            ensure!(
+                !self.complete_on_cancellation && self.cache_key.is_none(),
+                "NDJSON reads require uncached, cancellable REST requests"
+            );
+            self.artifact_retention(ArtifactRetention::Disabled)
+                .with_policy(
+                    executor,
+                    WorkReuse::ExecuteEveryTime,
+                    move |request, child| async move {
+                        let selection = request.authentication;
+                        child
+                            .uncached_work(&selection, |attempt| async move {
+                                let response = request.execute_http(&attempt).await?;
+                                let status = response.status();
+                                if !status.is_success() {
+                                    return Err(RestHttpError {
+                                        status,
+                                        reason_phrase: status.canonical_reason().map(str::to_owned),
+                                        headers: Default::default(),
+                                    }
+                                    .into());
+                                }
+                                read_ndjson(response, max_frame_bytes, on_frame).await
+                            })?
+                            .await
+                    },
+                )
+                .await
+        }
+        .instrument(info_span!("rest_receive_ndjson", %location))
+    }
+
     /// Read a bounded binary body from a GET. This path keeps the response,
     /// including unsuccessful bodies and headers, outside of work artifacts.
     #[track_caller]

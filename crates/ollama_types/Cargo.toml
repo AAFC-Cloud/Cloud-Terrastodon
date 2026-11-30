@@ -1,0 +1,29 @@
+[package]
+name = "cloud_terrastodon_ollama_types"
+description = "Ollama domain and API types for Cloud Terrastodon"
+version = "0.38.0" # CT_VERSION
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+arbitrary.workspace = true
+base64.workspace = true
+cloud_terrastodon_azure_types.workspace = true
+cloud_terrastodon_registry.workspace = true
+eyre.workspace = true
+facet.workspace = true
+indexmap.workspace = true
+jiff.workspace = true
+linkme.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+facet-json.workspace = true
+
+[lints]
+workspace = true

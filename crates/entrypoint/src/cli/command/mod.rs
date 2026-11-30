@@ -62,6 +62,7 @@ use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_bmc_helix_cli::BmcHelixArgs;
 use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_ollama_cli::OllamaArgs;
 use eyre::Result;
 
 /// All top-level commands for the cloud-terrastodon CLI.
@@ -116,6 +117,8 @@ pub enum CloudTerrastodonCommand {
     Tea(GiteaArgs),
     /// Manage BMC Helix servers and browse tickets and work orders.
     Helix(BmcHelixArgs),
+    /// List installed Ollama models and run local conversations.
+    Ollama(OllamaArgs),
     /// Decode or inspect JWTs.
     Jwt(JwtArgs),
     /// Extract UUIDs from text input (use '-' to read from stdin)
@@ -198,6 +201,9 @@ impl CloudTerrastodonCommand {
                 return Box::pin(args.invoke(executor)).await;
             }
             CloudTerrastodonCommand::Helix(args) => {
+                return Box::pin(args.invoke(executor)).await;
+            }
+            CloudTerrastodonCommand::Ollama(args) => {
                 return Box::pin(args.invoke(executor)).await;
             }
             CloudTerrastodonCommand::Jwt(args) => Box::pin(args.invoke(cancellation)).await,

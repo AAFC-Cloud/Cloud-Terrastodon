@@ -1,0 +1,28 @@
+[package]
+name = "cloud_terrastodon_ollama_cli"
+description = "Ollama command-line interface for Cloud Terrastodon"
+version = "0.38.0" # CT_VERSION
+readme.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+cloud_terrastodon_app.workspace = true
+cloud_terrastodon_execution.workspace = true
+cloud_terrastodon_ollama.workspace = true
+cloud_terrastodon_ollama_types.workspace = true
+cloud_terrastodon_user_input.workspace = true
+crossterm.workspace = true
+eyre.workspace = true
+facet.workspace = true
+figue.workspace = true
+ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
+ratatui-textarea.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

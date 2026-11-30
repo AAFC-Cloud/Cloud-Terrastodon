@@ -884,6 +884,9 @@ dependencies = [
  "cloud_terrastodon_gitea",
  "cloud_terrastodon_hcl",
  "cloud_terrastodon_hcl_types",
+ "cloud_terrastodon_ollama",
+ "cloud_terrastodon_ollama_cli",
+ "cloud_terrastodon_ollama_types",
  "cloud_terrastodon_pathing",
  "cloud_terrastodon_relative_location",
  "cloud_terrastodon_rest",
@@ -1382,6 +1385,7 @@ dependencies = [
  "cloud_terrastodon_execution",
  "cloud_terrastodon_gitea",
  "cloud_terrastodon_hcl",
+ "cloud_terrastodon_ollama_cli",
  "cloud_terrastodon_pathing",
  "cloud_terrastodon_registry",
  "cloud_terrastodon_registry_execution",
@@ -1603,6 +1607,63 @@ dependencies = [
  "teamy-facet-json",
  "tempfile",
  "tokio",
+ "url",
+]
+
+[[package]]
+name = "cloud_terrastodon_ollama"
+version = "0.38.0"
+dependencies = [
+ "arbitrary",
+ "cloud_terrastodon_cache",
+ "cloud_terrastodon_execution",
+ "cloud_terrastodon_ollama_types",
+ "cloud_terrastodon_pathing",
+ "cloud_terrastodon_registry",
+ "cloud_terrastodon_registry_execution",
+ "cloud_terrastodon_rest",
+ "eyre",
+ "http",
+ "jiff",
+ "linkme",
+ "teamy-cancellation",
+ "teamy-facet",
+ "teamy-facet-json",
+ "tokio",
+]
+
+[[package]]
+name = "cloud_terrastodon_ollama_cli"
+version = "0.38.0"
+dependencies = [
+ "cloud_terrastodon_app",
+ "cloud_terrastodon_execution",
+ "cloud_terrastodon_ollama",
+ "cloud_terrastodon_ollama_types",
+ "cloud_terrastodon_user_input",
+ "crossterm",
+ "eyre",
+ "ratatui",
+ "ratatui-textarea",
+ "teamy-facet",
+ "teamy-figue",
+ "tokio",
+]
+
+[[package]]
+name = "cloud_terrastodon_ollama_types"
+version = "0.38.0"
+dependencies = [
+ "arbitrary",
+ "base64 0.22.1",
+ "cloud_terrastodon_azure_types",
+ "cloud_terrastodon_registry",
+ "eyre",
+ "indexmap",
+ "jiff",
+ "linkme",
+ "teamy-facet",
+ "teamy-facet-json",
  "url",
 ]
 
