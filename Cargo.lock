@@ -890,6 +890,7 @@ dependencies = [
  "cloud_terrastodon_pathing",
  "cloud_terrastodon_relative_location",
  "cloud_terrastodon_rest",
+ "cloud_terrastodon_shell",
  "cloud_terrastodon_source",
  "cloud_terrastodon_source_cli",
  "cloud_terrastodon_source_types",
@@ -925,6 +926,7 @@ dependencies = [
  "teamy-facet",
  "teamy-facet-json",
  "teamy-facet-pretty",
+ "teamy-facet-reflect",
  "teamy-figue",
  "teamy-tracing",
  "tokio",
@@ -1624,7 +1626,6 @@ dependencies = [
  "cloud_terrastodon_rest",
  "eyre",
  "http",
- "jiff",
  "linkme",
  "teamy-cancellation",
  "teamy-facet",
@@ -1637,16 +1638,24 @@ name = "cloud_terrastodon_ollama_cli"
 version = "0.38.0"
 dependencies = [
  "cloud_terrastodon_app",
+ "cloud_terrastodon_cache",
  "cloud_terrastodon_execution",
  "cloud_terrastodon_ollama",
  "cloud_terrastodon_ollama_types",
+ "cloud_terrastodon_registry",
+ "cloud_terrastodon_registry_execution",
+ "cloud_terrastodon_shell",
  "cloud_terrastodon_user_input",
  "color-eyre",
  "crossterm",
  "eyre",
+ "jiff",
+ "linkme",
  "ratatui",
  "ratatui-textarea",
+ "teamy-cancellation",
  "teamy-facet",
+ "teamy-facet-json",
  "teamy-figue",
  "tokio",
 ]
@@ -1772,6 +1781,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "cloud_terrastodon_shell"
+version = "0.38.0"
+dependencies = [
+ "cloud_terrastodon_app",
+ "cloud_terrastodon_azure_cli",
+ "cloud_terrastodon_execution",
+ "cloud_terrastodon_registry",
+ "eyre",
+ "jiff",
+ "linkme",
+ "teamy-cancellation",
+ "teamy-facet",
+ "teamy-facet-value",
+ "teamy-figue",
+]
+
+[[package]]
 name = "cloud_terrastodon_source"
 version = "0.38.0"
 dependencies = [
@@ -1840,6 +1866,7 @@ dependencies = [
 name = "cloud_terrastodon_ui_egui"
 version = "0.38.0"
 dependencies = [
+ "arboard",
  "async-trait",
  "cloud_terrastodon_app",
  "cloud_terrastodon_auth",
@@ -1860,7 +1887,10 @@ dependencies = [
  "cloud_terrastodon_hcl",
  "cloud_terrastodon_iconography",
  "cloud_terrastodon_iconography_azure",
+ "cloud_terrastodon_ollama",
+ "cloud_terrastodon_ollama_types",
  "cloud_terrastodon_pathing",
+ "cloud_terrastodon_shell",
  "cloud_terrastodon_user_input",
  "cloud_terrastodon_zombies",
  "crossterm",

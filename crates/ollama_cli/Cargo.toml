@@ -15,15 +15,25 @@ cloud_terrastodon_app.workspace = true
 cloud_terrastodon_execution.workspace = true
 cloud_terrastodon_ollama.workspace = true
 cloud_terrastodon_ollama_types.workspace = true
+cloud_terrastodon_registry.workspace = true
+cloud_terrastodon_registry_execution.workspace = true
+cloud_terrastodon_shell.workspace = true
 cloud_terrastodon_user_input.workspace = true
 color-eyre.workspace = true
 crossterm.workspace = true
 eyre.workspace = true
 facet.workspace = true
+facet-json.workspace = true
 figue.workspace = true
+jiff.workspace = true
+linkme.workspace = true
 ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
 ratatui-textarea.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+cloud_terrastodon_cache.workspace = true
+teamy-cancellation.workspace = true
 
 [lints]
 workspace = true

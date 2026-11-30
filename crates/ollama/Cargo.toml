@@ -23,7 +23,6 @@ eyre.workspace = true
 facet.workspace = true
 facet-json.workspace = true
 http.workspace = true
-jiff.workspace = true
 linkme.workspace = true
 
 [dev-dependencies]

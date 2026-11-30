@@ -1,3 +1,4 @@
+use crate::ollama_demo_tools::OllamaDemoTools;
 use crate::ollama_interactive_chat::OllamaInteractiveChat;
 use crate::read_ollama_image::read_ollama_images;
 use crate::terminal_text::terminal_text;
@@ -5,6 +6,7 @@ use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_ollama::OllamaConversation;
 use cloud_terrastodon_ollama::OllamaModelListRequest;
+use cloud_terrastodon_ollama::OllamaToolHandler;
 use cloud_terrastodon_ollama_types::OllamaMessage;
 use cloud_terrastodon_ollama_types::OllamaMessageRole;
 use cloud_terrastodon_ollama_types::OllamaModelName;
@@ -51,9 +53,12 @@ impl OllamaRunArgs {
             .await?;
         }
         let images = read_ollama_images(&self.image, executor).await?;
-        let mut conversation = OllamaConversation::new(server, self.model, self.tools);
+        let mut conversation = OllamaConversation::new(server, self.model);
+        let tools = self
+            .tools
+            .then_some(&OllamaDemoTools as &dyn OllamaToolHandler);
         let Some(prompt) = self.prompt else {
-            OllamaInteractiveChat::new(conversation, images)
+            OllamaInteractiveChat::new(conversation, images, tools)
                 .run(executor)
                 .await?;
             return Ok(CliOutput::none());
@@ -64,7 +69,7 @@ impl OllamaRunArgs {
         );
         let mut user = OllamaMessage::new(OllamaMessageRole::User, prompt);
         user.images = images;
-        let response = conversation.send(user, executor, |_| Ok(())).await?;
+        let response = conversation.send(user, executor, tools, |_| Ok(())).await?;
         Ok(CliOutput::facet_with_text(
             response,
             |response, writer, _| {

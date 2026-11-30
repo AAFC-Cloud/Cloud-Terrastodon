@@ -14,6 +14,7 @@
 //!   `azure-locations`, `auth`, `auth-types`, `execution`, `rest`, `source`, `source-types`.
 //! - `bmc-helix`, `bmc-helix-types`, `bmc-helix-cli`: BMC Helix SDK, models, and commands.
 //! - `ollama`, `ollama-types`, `ollama-cli`: Local Ollama SDK, models, and commands.
+//! - `shell`: Typed command pipelines for Cloud Terrastodon.
 //! - `azure-cli`, `azure-devops-cli`, `source-cli`, `auth-cli`, `cli-types`: Reusable command
 //!   groups and shared command-line input contracts.
 
@@ -70,6 +71,8 @@ pub use cloud_terrastodon_pathing as pathing;
 pub use cloud_terrastodon_relative_location as relative_location;
 #[cfg(feature = "rest")]
 pub use cloud_terrastodon_rest as rest;
+#[cfg(feature = "shell")]
+pub use cloud_terrastodon_shell as shell;
 #[cfg(feature = "source")]
 pub use cloud_terrastodon_source as source;
 #[cfg(feature = "source-cli")]

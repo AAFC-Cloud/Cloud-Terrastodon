@@ -41,6 +41,8 @@ specific account, tenant, organization, project, or Helix server.
 | Tracked Helix servers, defaults, and Innovation Suite URL | `ct helix server list`, `show`, `add`, `remove`, `default`, and `set-innovation-suite-url` |
 | Helix work orders and exact-ID lookup | `ct helix work-order list` and `ct helix work-order show <work-order-id>` |
 | Helix Shared Ticket Console and ticket details | `ct helix ticket list` and `ct helix ticket show <record-id>` |
+| Agent Chat model inventory and local conversation | `ct ollama model list` and `ct ollama run <model>` |
+| Typed agent shell expression | `ct ollama shell '<expression>'` |
 
 Use `--no-cache` on the cached Entra and Azure DevOps inventory reads for fresh
 data. Entra group and application registration searches use display-name tokens.

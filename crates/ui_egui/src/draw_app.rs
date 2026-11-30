@@ -1,3 +1,4 @@
+use crate::agent_chat::show_agent_chat;
 use crate::app::MyApp;
 use crate::azure_tags_inventory_ui::azure_tags_inventory_ui;
 use crate::entra_directory_ui::show_entra_directory;
@@ -37,6 +38,7 @@ use eframe::egui::Ui;
 
 impl MyApp {
     pub fn draw_app(&mut self, ui: &mut Ui) {
+        self.agent_chat.poll(ui.ctx());
         self.handle_history_input(ui);
         self.handle_portal_tab_shortcuts(ui);
         ui_file_drag_and_drop(self, ui.ctx());
@@ -72,6 +74,7 @@ impl MyApp {
             && !target.page().is_about_section()
             && !target.page().is_audit_section()
             && !target.page().is_pim_section()
+            && !target.page().is_agent_chat_section()
             && !matches!(
                 target,
                 PortalTabTarget::Page(PortalPage::Home)
@@ -154,6 +157,11 @@ impl MyApp {
             PortalTabTarget::LocalPath(path) => local_path_ui(self, ui, &path),
             PortalTabTarget::Page(PortalPage::Home) => portal_home(self, ui),
             PortalTabTarget::Page(PortalPage::History) => self.show_portal_history(ui),
+            PortalTabTarget::Page(
+                page @ (PortalPage::AgentChat
+                | PortalPage::AgentChatModels
+                | PortalPage::AgentChatTools),
+            ) => show_agent_chat(self, ui, page),
             PortalTabTarget::Page(
                 page
                 @ (PortalPage::Pim | PortalPage::PimEntraRoles | PortalPage::PimAzureResources),

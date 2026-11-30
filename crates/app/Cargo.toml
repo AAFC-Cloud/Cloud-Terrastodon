@@ -20,6 +20,7 @@ cloud_terrastodon_user_input = { workspace = true, optional = true }
 facet.workspace = true
 facet-json.workspace = true
 facet-pretty.workspace = true
+facet-reflect.workspace = true
 figue.workspace = true
 eyre.workspace = true
 color-eyre.workspace = true

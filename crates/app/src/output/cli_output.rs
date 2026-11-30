@@ -5,6 +5,7 @@ use super::facet_with_text_cli_output::FacetWithTextCliOutput;
 use super::output_writer::OutputWriter;
 use eyre::Context;
 use facet::Facet;
+use facet_reflect::Peek;
 use std::io;
 use std::io::IsTerminal;
 use std::io::Write;
@@ -60,7 +61,7 @@ impl CliOutput {
     #[must_use]
     pub fn facet<T>(value: T) -> Self
     where
-        T: Facet<'static> + 'static,
+        T: Facet<'static> + Send + 'static,
     {
         Self::new(FacetCliOutput { value })
     }
@@ -77,10 +78,40 @@ impl CliOutput {
     #[must_use]
     pub fn facet_with_text<T, F>(value: T, write_text: F) -> Self
     where
-        T: Facet<'static> + 'static,
-        F: Fn(&T, &mut dyn Write, &CancellationScope) -> eyre::Result<()> + 'static,
+        T: Facet<'static> + Send + 'static,
+        F: Fn(&T, &mut dyn Write, &CancellationScope) -> eyre::Result<()> + Send + 'static,
     {
         Self::new(FacetWithTextCliOutput { value, write_text })
+    }
+
+    /// Inspect the structured output without rendering or consuming it.
+    pub fn peek_facet(&self) -> Option<Peek<'_, 'static>> {
+        self.value.as_deref()?.peek_facet()
+    }
+
+    /// Replace the renderer with a Facet projection of its structured value.
+    /// Preserve the deferred command result and required emission policy.
+    ///
+    /// # Errors
+    /// Returns an error when there is no Facet value or the projection fails.
+    pub fn project_facet<T>(
+        mut self,
+        project: impl FnOnce(Peek<'_, 'static>) -> eyre::Result<T>,
+    ) -> eyre::Result<Self>
+    where
+        T: Facet<'static> + Send + 'static,
+    {
+        let Some(value) = self.peek_facet() else {
+            eyre::bail!("command output has no Facet value to project");
+        };
+        let value = project(value)?;
+        self.value = Some(Box::new(FacetCliOutput { value }));
+        Ok(self)
+    }
+
+    /// Report whether emission is followed by a command error.
+    pub fn is_failure(&self) -> bool {
+        self.result.is_err()
     }
 
     /// Return a command result after its output has been written and flushed.

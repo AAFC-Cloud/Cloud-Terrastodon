@@ -214,6 +214,10 @@ path = "./crates/bmc_helix_types"
 version = "0.38.0" # CT_VERSION
 path = "./crates/ollama"
 
+[workspace.dependencies.cloud_terrastodon_shell]
+version = "0.38.0" # CT_VERSION
+path = "./crates/shell"
+
 [workspace.dependencies.cloud_terrastodon_ollama_types]
 version = "0.38.0" # CT_VERSION
 path = "./crates/ollama_types"
@@ -317,6 +321,7 @@ categories.workspace = true
 embed-resource = { package = "teamy-embed-resource", version = "=0.1.0", default-features = false }
 
 [dependencies]
+cloud_terrastodon_shell = { workspace = true, optional = true }
 # Make the entrypoint optional behind a feature so library users don't pull it in by default
 cloud_terrastodon_entrypoint = { workspace = true, optional = true }
 cloud_terrastodon_app = { workspace = true, optional = true }
@@ -370,6 +375,7 @@ arbitrary = { workspace = true }
 cloud_terrastodon_app = { workspace = true, features = ["arbitrary"] }
 
 [features]
+shell = ["dep:cloud_terrastodon_shell"]
 default = ["full"]
 # Feature to enable the binary entrypoint wiring
 entrypoint = ["dep:cloud_terrastodon_entrypoint", "dep:mimalloc"]
@@ -432,6 +438,7 @@ rest = ["dep:cloud_terrastodon_rest"]
 
 # Convenience feature that enables all re-exports, similar to tokio's `full`.
 full = [
+    "shell",
     "app",
     "pathing",
     "source",

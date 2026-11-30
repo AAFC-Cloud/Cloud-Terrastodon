@@ -1,4 +1,5 @@
 use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
+mod agent_chat;
 pub mod app;
 pub mod autosave_info;
 mod azure_account_action;
@@ -46,10 +47,10 @@ mod entra_application_credential_row;
 mod entra_application_credential_status;
 mod entra_application_registration_row;
 mod entra_application_registrations_ui;
+mod entra_devops_permissions;
 mod entra_directory;
 mod entra_directory_inventory;
 mod entra_directory_ui;
-mod entra_devops_permissions;
 mod entra_group_data;
 mod entra_group_directory_object_row;
 pub mod entra_group_section;

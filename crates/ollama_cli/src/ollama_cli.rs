@@ -1,5 +1,6 @@
 use crate::OllamaModelArgs;
 use crate::OllamaRunArgs;
+use crate::OllamaShellArgs;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
@@ -19,6 +20,8 @@ pub enum OllamaCommand {
     Model(OllamaModelArgs),
     /// Chat with an installed model.
     Run(OllamaRunArgs),
+    /// Run a typed Agent Chat command pipeline directly.
+    Shell(OllamaShellArgs),
 }
 
 impl OllamaArgs {
@@ -26,6 +29,7 @@ impl OllamaArgs {
         match self.command {
             OllamaCommand::Model(args) => Box::pin(args.invoke(executor)).await,
             OllamaCommand::Run(args) => Box::pin(args.invoke(executor)).await,
+            OllamaCommand::Shell(args) => Box::pin(args.invoke(executor)).await,
         }
     }
 }

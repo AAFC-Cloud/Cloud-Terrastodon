@@ -204,6 +204,8 @@ fn hierarchy_from_ancestors(
         Some(PortalPage::Auditing)
     } else if page.is_pim_section() {
         Some(PortalPage::Pim)
+    } else if page.is_agent_chat_section() {
+        Some(PortalPage::AgentChat)
     } else {
         None
     };

@@ -3,6 +3,7 @@ use crate::CollectionProgress;
 use crate::ExecutableRequest;
 use crate::ExecutionEvent;
 use crate::ExecutionFuture;
+use crate::ExecutionOrigin;
 use crate::RequestExecution;
 use crate::execution_mode::ExecutionMode;
 use crate::scoped_join;
@@ -65,6 +66,7 @@ pub struct CloudTerrastodonExecutor {
     authentication: Arc<dyn AuthenticationProvider>,
     cancellation: CancellationScope,
     mode: ExecutionMode,
+    origin: ExecutionOrigin,
     observer: Option<UnboundedSender<ExecutionEvent>>,
 }
 
@@ -184,8 +186,22 @@ impl CloudTerrastodonExecutor {
             authentication,
             cancellation,
             mode: ExecutionMode::Normal(None),
+            origin: ExecutionOrigin::User,
             observer: None,
         }
+    }
+
+    /// Bind the command's origin at its dispatch boundary.
+    pub fn with_origin(&self, origin: ExecutionOrigin) -> Self {
+        Self {
+            origin,
+            ..self.clone()
+        }
+    }
+
+    /// Identify who initiated the command, including from nested work.
+    pub fn origin(&self) -> ExecutionOrigin {
+        self.origin
     }
 
     /// Replace the injected provider for embedding or a retained execution lease.

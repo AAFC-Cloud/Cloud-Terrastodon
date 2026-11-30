@@ -12,6 +12,8 @@ categories.workspace = true
 
 [dependencies]
 teamy-tracing = { workspace = true, features = ["egui"] }
+arboard = { version = "3.6.1", default-features = false, features = ["image-data"] }
+cloud_terrastodon_shell.workspace = true
 cloud_terrastodon_app.workspace = true
 cloud_terrastodon_auth.workspace = true
 cloud_terrastodon_auth_cli.workspace = true
@@ -31,6 +33,8 @@ cloud_terrastodon_auth_types.workspace = true
 cloud_terrastodon_hcl.workspace = true
 cloud_terrastodon_iconography.workspace = true
 cloud_terrastodon_iconography_azure = { workspace = true, features = ["all", "resource-types"] }
+cloud_terrastodon_ollama.workspace = true
+cloud_terrastodon_ollama_types.workspace = true
 cloud_terrastodon_pathing.workspace = true
 cloud_terrastodon_user_input.workspace = true
 cloud_terrastodon_zombies.workspace = true

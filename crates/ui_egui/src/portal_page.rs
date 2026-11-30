@@ -40,6 +40,9 @@ pub enum PortalPage {
     PimAzureResources,
     HelixServers,
     EntraMyUser,
+    AgentChat,
+    AgentChatModels,
+    AgentChatTools,
 }
 
 impl PortalPage {
@@ -77,6 +80,9 @@ impl PortalPage {
             Self::PimEntraRoles => "Microsoft Entra roles",
             Self::PimAzureResources => "Azure resources",
             Self::HelixServers => "Helix servers",
+            Self::AgentChat => "Agent Chat",
+            Self::AgentChatModels => "Models",
+            Self::AgentChatTools => "Tools",
         }
     }
 
@@ -109,6 +115,13 @@ impl PortalPage {
         matches!(
             self,
             Self::Pim | Self::PimEntraRoles | Self::PimAzureResources
+        )
+    }
+
+    pub(crate) fn is_agent_chat_section(self) -> bool {
+        matches!(
+            self,
+            Self::AgentChat | Self::AgentChatModels | Self::AgentChatTools
         )
     }
 

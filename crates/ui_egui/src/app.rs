@@ -1,3 +1,4 @@
+use crate::agent_chat::AgentChat;
 use crate::autosave_info::AutoSaveBehaviour;
 use crate::azure_account_manager::AzureAccountManager;
 use crate::azure_account_operation::AzureAccountOperation;
@@ -57,6 +58,7 @@ pub struct MyApp {
     pub(crate) azure_devops_license_updates: HashSet<AzureDevOpsOrganizationUrl>,
     pub(crate) azure: PortalAzureContent,
     pub(crate) helix: PortalHelixContent,
+    pub(crate) agent_chat: AgentChat,
     // The displayed content is attached while invoking its existing page widgets.
     azure_tab: PortalTabId,
     azure_tabs: HashMap<PortalTabId, PortalAzureContent>,
@@ -150,6 +152,7 @@ impl MyApp {
                 ..PortalAzureContent::new(authentication, 0)
             },
             helix: PortalHelixContent::default(),
+            agent_chat: AgentChat::default(),
             azure_tab: tabs.active_id(),
             azure_tabs: HashMap::new(),
             next_account_generation: 1,

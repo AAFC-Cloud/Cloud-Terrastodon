@@ -133,6 +133,26 @@ as installed locally by the daemon. Ollama's
 disables cloud features at the daemon. Cloud Terrastodon keeps chat history in
 memory and excludes prompts, replies, and attachments from REST artifacts.
 
+In egui, open **Agent Chat** to start a thread, browse installed models, or
+review tool permissions. Threads and attachments live for the window session.
+The agent can request a typed shell expression. Tool approval and approval of
+the parsed command are separate. Azure resource-group reads always ask at the
+command step and require both `--account` and `--tenant`.
+
+Run the same expression directly from the CLI by passing it as one argument.
+Start Azure commands in the expression with `az` or `azure`. Direct runs use
+the usual Azure CLI identity defaults.
+
+```pwsh
+ct ollama shell 'time'
+ct ollama shell 'az resource-group list --tenant ssc --account admin | limit 3'
+```
+
+Separate commands with `|` to pass each result to the next command. `limit N`
+and its alias `top N` take the first rows from a list. `echo` with no text passes
+its input through. Use `limit` to keep list results within Agent Chat's 16 KiB
+tool output budget.
+
 ## Caching
 
 Note that Cloud Terrastodon uses a caching strategy to avoid refetching information, reducing the time it takes for consecutive actions. However, this cache can sometimes get out of date before the automatic expiry window.

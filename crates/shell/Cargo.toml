@@ -1,0 +1,27 @@
+[package]
+name = "cloud_terrastodon_shell"
+description = "Typed command pipelines for Cloud Terrastodon"
+version = "0.38.0" # CT_VERSION
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+cloud_terrastodon_app.workspace = true
+cloud_terrastodon_azure_cli.workspace = true
+cloud_terrastodon_execution.workspace = true
+cloud_terrastodon_registry.workspace = true
+eyre.workspace = true
+facet.workspace = true
+facet-value.workspace = true
+figue.workspace = true
+jiff.workspace = true
+linkme.workspace = true
+teamy-cancellation.workspace = true
+
+[lints]
+workspace = true

@@ -1,10 +1,11 @@
 use super::*;
 use facet::Facet;
-use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io;
 use std::io::Write;
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering::Relaxed;
 use teamy_cancellation::CancellationError;
 use teamy_cancellation::CancellationErrorExt;
 use teamy_cancellation::CancellationScope;
@@ -81,11 +82,11 @@ fn custom_text_retains_generic_json_and_facet_pretty_without_calling_the_callbac
             name: "sample".into(),
             count: 3,
         };
-        let calls = Rc::new(Cell::new(0));
-        let callback_calls = Rc::clone(&calls);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let callback_calls = Arc::clone(&calls);
         let output =
             CliOutput::facet_with_text(report.clone(), move |report, writer, _cancellation| {
-                callback_calls.set(callback_calls.get() + 1);
+                callback_calls.fetch_add(1, Relaxed);
                 write!(writer, "{}: {} items", report.name, report.count)?;
                 Ok(())
             });
@@ -101,7 +102,7 @@ fn custom_text_retains_generic_json_and_facet_pretty_without_calling_the_callbac
         }
         let pipeline_json = output.render(None, false, &cancellation)?.unwrap();
         assert_eq!(facet_json::from_str::<Report>(&pipeline_json)?, report);
-        assert_eq!(calls.get(), 0);
+        assert_eq!(calls.load(Relaxed), 0);
 
         for terminal in [true, false] {
             assert_eq!(
@@ -109,12 +110,12 @@ fn custom_text_retains_generic_json_and_facet_pretty_without_calling_the_callbac
                 Some("sample: 3 items".into())
             );
         }
-        assert_eq!(calls.get(), 2);
+        assert_eq!(calls.load(Relaxed), 2);
         assert_eq!(
             output.render(Some(OutputFormat::Auto), true, &cancellation)?,
             Some("sample: 3 items".into())
         );
-        assert_eq!(calls.get(), 3);
+        assert_eq!(calls.load(Relaxed), 3);
         Ok(())
     })
 }
@@ -191,6 +192,36 @@ fn deferred_command_errors_are_returned_when_there_is_no_output() -> eyre::Resul
             .unwrap_err();
         assert_eq!(error.to_string(), "command failed without output");
         assert!(bytes.is_empty());
+        Ok(())
+    })
+}
+
+#[test]
+fn facet_projection_retains_deferred_failure_and_required_emission() -> eyre::Result<()> {
+    let token = CancellationToken::new();
+    token.with_scope(|cancellation| {
+        let output = CliOutput::facet_with_text(vec![1_u32, 2, 3], |_, _, _| {
+            eyre::bail!("the projection should supply its own renderer");
+        })
+        .with_result(Err(eyre::eyre!("inventory was incomplete")))
+        .with_required_emission("report the available inventory")
+        .project_facet(|value| {
+            Ok(value
+                .get::<Vec<u32>>()?
+                .iter()
+                .copied()
+                .take(2)
+                .collect::<Vec<_>>())
+        })?;
+
+        token.request_cancel("inventory work stopped");
+        let mut writer = RecordingWriter::default();
+        let error = output
+            .write_to(Some(OutputFormat::Json), false, &mut writer, &cancellation)
+            .unwrap_err();
+        assert_eq!(error.to_string(), "inventory was incomplete");
+        assert!(writer.flushed);
+        assert_eq!(facet_json::from_slice::<Vec<u32>>(&writer.bytes)?, [1, 2]);
         Ok(())
     })
 }
@@ -288,7 +319,7 @@ impl Write for CancelAfterPrefixWriter {
 }
 
 struct IncrementalOutput {
-    attempts: Rc<Cell<usize>>,
+    attempts: Arc<AtomicUsize>,
 }
 
 impl CliOutputValue for IncrementalOutput {
@@ -301,7 +332,7 @@ impl CliOutputValue for IncrementalOutput {
         // Model an unbounded producer, with a fuse to fail rather than hang if
         // the output boundary ever stops observing cancellation on writes.
         for _ in 0..10_000 {
-            self.attempts.set(self.attempts.get() + 1);
+            self.attempts.fetch_add(1, Relaxed);
             writer.write_all(b"entry\n")?;
         }
         eyre::bail!("incremental output failed to observe cancellation");
@@ -324,7 +355,7 @@ impl CliOutputValue for LargeBuffer {
 
 struct EmptyWriteOutput {
     token: CancellationToken,
-    attempts: Rc<Cell<usize>>,
+    attempts: Arc<AtomicUsize>,
 }
 
 impl CliOutputValue for EmptyWriteOutput {
@@ -335,8 +366,7 @@ impl CliOutputValue for EmptyWriteOutput {
         _cancellation: &CancellationScope,
     ) -> eyre::Result<()> {
         for _ in 0..10_000 {
-            self.attempts.set(self.attempts.get() + 1);
-            if self.attempts.get() == 1 {
+            if self.attempts.fetch_add(1, Relaxed) == 0 {
                 self.token.request_cancel("empty output cancelled");
             }
             writer.write_all(b"")?;
@@ -378,15 +408,15 @@ impl CliOutputValue for WrappedWriteOutput {
 fn empty_stream_writes_observe_cancellation_without_emitting_bytes() -> eyre::Result<()> {
     let token = CancellationToken::new();
     token.with_scope(|cancellation| {
-        let attempts = Rc::new(Cell::new(0));
+        let attempts = Arc::new(AtomicUsize::new(0));
         let mut bytes = Vec::new();
         let error = CliOutput::new(EmptyWriteOutput {
             token: token.clone(),
-            attempts: Rc::clone(&attempts),
+            attempts: Arc::clone(&attempts),
         })
         .write_to(None, false, &mut bytes, &cancellation)
         .unwrap_err();
-        assert_eq!(attempts.get(), 1);
+        assert_eq!(attempts.load(Relaxed), 1);
         assert!(bytes.is_empty());
         assert_eq!(
             error.as_cancellation().unwrap().reason,
@@ -426,9 +456,9 @@ fn cancellation_is_recovered_through_a_renderers_custom_error_source() -> eyre::
 fn incremental_output_stops_mid_record_and_retains_the_typed_cancellation() -> eyre::Result<()> {
     let token = CancellationToken::new();
     token.with_scope(|cancellation| {
-        let attempts = Rc::new(Cell::new(0));
+        let attempts = Arc::new(AtomicUsize::new(0));
         let output = CliOutput::new(IncrementalOutput {
-            attempts: Rc::clone(&attempts),
+            attempts: Arc::clone(&attempts),
         })
         .with_result(Err(eyre::eyre!("deferred command failure")));
         let mut writer = CancelAfterPrefixWriter {
@@ -443,7 +473,7 @@ fn incremental_output_stops_mid_record_and_retains_the_typed_cancellation() -> e
             .write_to(None, false, &mut writer, &cancellation)
             .unwrap_err();
         assert_eq!(writer.bytes, b"entry\nent");
-        assert_eq!(attempts.get(), 2);
+        assert_eq!(attempts.load(Relaxed), 2);
         assert_eq!(writer.write_calls, 3);
         assert_eq!(
             error.as_cancellation().unwrap().reason,
@@ -515,15 +545,14 @@ fn custom_text_callbacks_stream_until_the_supplied_scope_accepts_cancellation() 
     let token = CancellationToken::new();
     token.with_scope(|cancellation| {
         let signal = token.clone();
-        let iterations = Rc::new(Cell::new(0));
-        let callback_iterations = Rc::clone(&iterations);
+        let iterations = Arc::new(AtomicUsize::new(0));
+        let callback_iterations = Arc::clone(&iterations);
         let output =
             CliOutput::facet_with_text(vec![1, 2, 3, 4, 5], move |items, writer, scope| {
                 for item in items {
                     scope.bail_if_cancelled()?;
                     write!(writer, "{item}")?;
-                    callback_iterations.set(callback_iterations.get() + 1);
-                    if callback_iterations.get() == 2 {
+                    if callback_iterations.fetch_add(1, Relaxed) == 1 {
                         signal.request_cancel("text production cancelled");
                     }
                 }
@@ -533,7 +562,7 @@ fn custom_text_callbacks_stream_until_the_supplied_scope_accepts_cancellation() 
         let error = output
             .write_to(Some(OutputFormat::Text), false, &mut bytes, &cancellation)
             .unwrap_err();
-        assert_eq!(iterations.get(), 2);
+        assert_eq!(iterations.load(Relaxed), 2);
         assert_eq!(bytes, b"12");
         assert_eq!(
             error.as_cancellation().unwrap().reason,
@@ -548,12 +577,12 @@ fn custom_text_callbacks_stop_producing_when_the_destination_requests_cancellati
 -> eyre::Result<()> {
     let token = CancellationToken::new();
     token.with_scope(|cancellation| {
-        let attempts = Rc::new(Cell::new(0));
-        let callback_attempts = Rc::clone(&attempts);
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let callback_attempts = Arc::clone(&attempts);
         let output = CliOutput::facet_with_text((), move |_, writer, _scope| {
             // A finite fuse prevents a hanging test if writer checkpoints regress.
             for _ in 0..10_000 {
-                callback_attempts.set(callback_attempts.get() + 1);
+                callback_attempts.fetch_add(1, Relaxed);
                 writer.write_all(b"entry\n")?;
             }
             eyre::bail!("custom text output failed to observe cancellation");
@@ -571,7 +600,7 @@ fn custom_text_callbacks_stop_producing_when_the_destination_requests_cancellati
             .unwrap_err();
 
         assert!(
-            attempts.get() <= 2,
+            attempts.load(Relaxed) <= 2,
             "the producer continued after cancellation"
         );
         assert_eq!(writer.write_calls, 1);

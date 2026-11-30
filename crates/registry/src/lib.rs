@@ -1,6 +1,7 @@
 //! Reflection, pure constructors and conversions, and context-free operation planning.
 //! This crate has no executable-request or credential dependency.
 
+mod agent_command_registration;
 mod arbitrary_bytes;
 mod arbitrary_registration;
 mod borrowed_pointer_kind;
@@ -34,6 +35,8 @@ mod shape_reflection;
 mod shape_variant_info;
 mod thing;
 
+pub use agent_command_registration::AGENT_COMMAND_REGISTRATIONS;
+pub use agent_command_registration::AgentCommandRegistration;
 pub use arbitrary_bytes::ArbitraryBytes;
 pub use arbitrary_bytes::arbitrary_from_bytes;
 pub use arbitrary_bytes::invoke_arbitrary_mut;

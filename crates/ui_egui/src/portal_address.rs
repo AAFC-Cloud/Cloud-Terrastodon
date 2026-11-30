@@ -159,6 +159,9 @@ impl PortalAddress {
         account_alias: Option<&CloudTerrastodonAccountAlias>,
     ) -> Result<Option<String>> {
         match target {
+            PortalTabTarget::Page(PortalPage::AgentChatModels) => {
+                return Ok(Some("ct ollama model list".into()));
+            }
             PortalTabTarget::Page(PortalPage::AzureTenants) => {
                 return Ok(Some("ct az tenant list".into()));
             }

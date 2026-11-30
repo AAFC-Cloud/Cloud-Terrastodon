@@ -45,6 +45,9 @@ impl MyApp {
             .ready_azure_authentication_for(content.authentication)
             .is_some();
         match target {
+            PortalTabTarget::Page(PortalPage::AgentChatModels) => {
+                self.agent_chat.can_refresh_models()
+            }
             PortalTabTarget::Page(PortalPage::HelixServers)
             | PortalTabTarget::HelixServer {
                 view: PortalHelixServerView::Overview,
@@ -280,6 +283,8 @@ impl MyApp {
                 | PortalPage::Auditing
                 | PortalPage::AzureDevOpsAudit
                 | PortalPage::StorageAccountAudit
+                | PortalPage::AgentChat
+                | PortalPage::AgentChatTools
                 | PortalPage::History,
             ) => false,
         }
@@ -290,6 +295,9 @@ impl MyApp {
             return;
         }
         match target {
+            PortalTabTarget::Page(PortalPage::AgentChatModels) => {
+                self.refresh_agent_chat_models(ui.ctx())
+            }
             PortalTabTarget::Page(PortalPage::HelixServers)
             | PortalTabTarget::HelixServer {
                 view: PortalHelixServerView::Overview,
@@ -480,6 +488,8 @@ impl MyApp {
                 | PortalPage::Auditing
                 | PortalPage::AzureDevOpsAudit
                 | PortalPage::StorageAccountAudit
+                | PortalPage::AgentChat
+                | PortalPage::AgentChatTools
                 | PortalPage::History,
             ) => {}
         }

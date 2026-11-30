@@ -4,6 +4,7 @@ use crate::read_ollama_image::read_ollama_image;
 use crate::terminal_text::terminal_text;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_ollama::OllamaConversation;
+use cloud_terrastodon_ollama::OllamaToolHandler;
 use cloud_terrastodon_ollama_types::OllamaImage;
 use cloud_terrastodon_ollama_types::OllamaMessage;
 use cloud_terrastodon_ollama_types::OllamaMessageRole;
@@ -39,17 +40,23 @@ const REDRAW_PERIOD: Duration = Duration::from_millis(33);
 const REPLY_PREVIEW_BYTES: usize = 8192;
 
 /// Owns the conversation and draft of an inline Ollama chat.
-pub(crate) struct OllamaInteractiveChat {
+pub(crate) struct OllamaInteractiveChat<'tools> {
     conversation: OllamaConversation,
+    tools: Option<&'tools dyn OllamaToolHandler>,
     draft: TextArea<'static>,
     history: OllamaPromptHistory,
     images: Vec<OllamaImage>,
 }
 
-impl OllamaInteractiveChat {
-    pub(crate) fn new(conversation: OllamaConversation, images: Vec<OllamaImage>) -> Self {
+impl<'tools> OllamaInteractiveChat<'tools> {
+    pub(crate) fn new(
+        conversation: OllamaConversation,
+        images: Vec<OllamaImage>,
+        tools: Option<&'tools dyn OllamaToolHandler>,
+    ) -> Self {
         Self {
             conversation,
+            tools,
             draft: TextArea::default(),
             history: OllamaPromptHistory::default(),
             images,
@@ -259,7 +266,7 @@ impl OllamaInteractiveChat {
         let (tool_requests, mut requested_tools) = mpsc::unbounded_channel();
         let (cancel, reply) = executor.cancellable_child_scope(async |child| {
             self.conversation
-                .send(user, &child, move |chunk| {
+                .send(user, &child, self.tools, move |chunk| {
                     for call in &chunk.message.tool_calls {
                         tool_requests.send(call.function.name.clone())?;
                     }

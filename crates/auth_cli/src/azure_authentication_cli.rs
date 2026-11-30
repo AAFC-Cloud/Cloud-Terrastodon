@@ -6,6 +6,7 @@ use cloud_terrastodon_azure::AzureTenantArgumentExt;
 use cloud_terrastodon_azure::AzureTenantId;
 use cloud_terrastodon_cli_types::CloudTerrastodonAccountArgument;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutionOrigin;
 use eyre::Result;
 use eyre::ensure;
 use facet::Facet;
@@ -50,6 +51,16 @@ impl AzureAuthenticationArgs {
         &self,
         executor: &CloudTerrastodonExecutor,
     ) -> Result<AzureBearerAuthenticationSelection> {
+        if executor.origin() == ExecutionOrigin::Agent {
+            ensure!(
+                self.tenant.is_some(),
+                "agent Azure commands require an explicit --tenant"
+            );
+            ensure!(
+                self.account.is_some(),
+                "agent Azure commands require an explicit --account"
+            );
+        }
         ensure!(
             self.auth_source != AuthSource::None,
             "authentication is disabled by auth source none"
@@ -66,5 +77,15 @@ impl AzureAuthenticationArgs {
         let tenant_id = self.tenant.resolve(executor.cancellation()).await?;
         let account = self.account.as_ref().map(ToString::to_string);
         executor.resolve_azure_authentication(tenant_id, account.as_deref(), self.auth_source)
+    }
+}
+
+impl From<AzureBearerAuthenticationSelection> for AzureAuthenticationArgs {
+    fn from(selection: AzureBearerAuthenticationSelection) -> Self {
+        Self {
+            tenant: Some(selection.tenant_id.into()),
+            account: Some(CloudTerrastodonAccountArgument::Id(selection.account_id)),
+            auth_source: selection.auth_source.into(),
+        }
     }
 }

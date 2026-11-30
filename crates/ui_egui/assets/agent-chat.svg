@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <defs>
+    <linearGradient id="chat" x1="0" x2="0" y1="4" y2="22" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#28b7e8"/>
+      <stop offset="1" stop-color="#0069ba"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#chat)" d="M4 5h11.5A2.5 2.5 0 0 1 18 7.5v9a2.5 2.5 0 0 1-2.5 2.5H9.2L4 22v-3H4a2.5 2.5 0 0 1-2.5-2.5v-9A2.5 2.5 0 0 1 4 5Z"/>
+  <path fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" d="m5.5 10 2.5 2.5L5.5 15m5 0h3.5"/>
+  <path fill="#0078d4" d="M19.1 1.5c.5 2.5 1.4 3.5 4 4-2.6.5-3.5 1.5-4 4-.5-2.5-1.5-3.5-4-4 2.5-.5 3.5-1.5 4-4Z"/>
+</svg>

@@ -142,7 +142,8 @@ impl MyApp {
                     && !page.is_entra()
                     && !page.is_about_section()
                     && !page.is_audit_section()
-                    && !page.is_pim_section() =>
+                    && !page.is_pim_section()
+                    && !page.is_agent_chat_section() =>
             {
                 Margin::symmetric(16, 12)
             }

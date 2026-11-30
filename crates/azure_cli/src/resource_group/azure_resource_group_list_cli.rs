@@ -26,3 +26,5 @@ impl AzureResourceGroupListArgs {
         Ok(CliOutput::facet(groups))
     }
 }
+
+cloud_terrastodon_registry::register_agent_command!(AzureResourceGroupListArgs, configurable: false);
