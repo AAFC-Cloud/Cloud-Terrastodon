@@ -1,4 +1,5 @@
 use arbitrary::Arbitrary;
+use cloud_terrastodon_cache::ArtifactRetention;
 use cloud_terrastodon_cache::CacheKey;
 use cloud_terrastodon_cache::CacheOperationOwner;
 use cloud_terrastodon_cache::CacheScope;
@@ -9,12 +10,15 @@ use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_ollama_types::OllamaModel;
 use cloud_terrastodon_ollama_types::OllamaModelListResponse;
+use cloud_terrastodon_ollama_types::OllamaModelName;
 use cloud_terrastodon_ollama_types::OllamaServerUrl;
 use cloud_terrastodon_pathing::sanitize_windows_path_component;
 use cloud_terrastodon_rest::RestRequest;
 use cloud_terrastodon_rest::RestService;
 use eyre::Report;
 use eyre::Result;
+use eyre::bail;
+use eyre::ensure;
 use facet::Facet;
 use http::Method;
 use std::sync::Arc;
@@ -28,7 +32,44 @@ pub struct OllamaModelListRequest {
 }
 
 impl OllamaModelListRequest {
-    pub(crate) fn rest_request(&self) -> Result<RestRequest> {
+    /// Resolve an installed model against the daemon's current inventory.
+    pub async fn resolve_local_model(
+        &self,
+        model: &OllamaModelName,
+        executor: &CloudTerrastodonExecutor,
+    ) -> Result<OllamaModelName> {
+        let listed = self
+            .rest_request()?
+            .artifact_retention(ArtifactRetention::Disabled)
+            .receive::<OllamaModelListResponse>(executor)
+            .await?;
+        let model = model.as_str();
+        let latest = if model
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| !name.contains(':'))
+        {
+            Some(format!("{model}:latest"))
+        } else {
+            None
+        };
+        let installed = listed.models.into_iter().find(|entry| {
+            entry.name.as_str() == model || latest.as_deref() == Some(entry.name.as_str())
+        });
+        let Some(installed) = installed else {
+            bail!(
+                "Ollama model {model} is not installed on {}",
+                self.server.as_url()
+            );
+        };
+        ensure!(
+            installed.remote_host.is_none() && installed.remote_model.is_none(),
+            "Ollama model {model} uses a remote backend"
+        );
+        Ok(installed.name)
+    }
+
+    fn rest_request(&self) -> Result<RestRequest> {
         RestRequest::from_method_and_url_for_service(
             Method::GET,
             self.server.as_url().join("api/tags")?,

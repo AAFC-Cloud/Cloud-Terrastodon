@@ -1,5 +1,4 @@
 use crate::OllamaModelListRequest;
-use cloud_terrastodon_cache::ArtifactRetention;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
@@ -8,7 +7,6 @@ use cloud_terrastodon_ollama_types::OllamaChatFrame;
 use cloud_terrastodon_ollama_types::OllamaChatResponse;
 use cloud_terrastodon_ollama_types::OllamaMessage;
 use cloud_terrastodon_ollama_types::OllamaMessageRole;
-use cloud_terrastodon_ollama_types::OllamaModelListResponse;
 use cloud_terrastodon_ollama_types::OllamaModelName;
 use cloud_terrastodon_ollama_types::OllamaServerUrl;
 use cloud_terrastodon_ollama_types::OllamaToolDefinition;
@@ -50,36 +48,11 @@ impl OllamaChatRequest {
         let caller = Location::caller();
         async move {
             ensure!(!self.messages.is_empty(), "Ollama chat requires a message");
-            let listed = OllamaModelListRequest {
+            let model = OllamaModelListRequest {
                 server: self.server.clone(),
             }
-            .rest_request()?
-            .artifact_retention(ArtifactRetention::Disabled)
-            .receive::<OllamaModelListResponse>(executor)
+            .resolve_local_model(&self.model, executor)
             .await?;
-            let model = self.model.as_str();
-            let latest = if model
-                .rsplit('/')
-                .next()
-                .is_some_and(|name| !name.contains(':'))
-            {
-                Some(format!("{model}:latest"))
-            } else {
-                None
-            };
-            let installed = listed.models.into_iter().find(|entry| {
-                entry.name.as_str() == model || latest.as_deref() == Some(entry.name.as_str())
-            });
-            let Some(installed) = installed else {
-                bail!(
-                    "Ollama model {model} is not installed on {}",
-                    self.server.as_url()
-                );
-            };
-            ensure!(
-                installed.remote_host.is_none() && installed.remote_model.is_none(),
-                "Ollama model {model} uses a remote backend"
-            );
 
             let request = RestRequest::from_method_and_url_for_service(
                 Method::POST,
@@ -88,7 +61,7 @@ impl OllamaChatRequest {
             )?
             .cancellation_safe()
             .body(facet_json::to_string(&OllamaChatBody {
-                model: installed.name,
+                model,
                 messages: self.messages,
                 stream: true,
                 tools: self.tools,

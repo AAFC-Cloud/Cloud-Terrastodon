@@ -4,6 +4,7 @@ use crate::terminal_text::terminal_text;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_ollama::OllamaConversation;
+use cloud_terrastodon_ollama::OllamaModelListRequest;
 use cloud_terrastodon_ollama_types::OllamaMessage;
 use cloud_terrastodon_ollama_types::OllamaMessageRole;
 use cloud_terrastodon_ollama_types::OllamaModelName;
@@ -42,6 +43,13 @@ impl OllamaRunArgs {
             "interactive Ollama chat requires terminal input and stderr. Use --prompt for a one-shot response."
         );
         let server = self.host.map_or_else(OllamaServerUrl::local, Ok)?;
+        if self.prompt.is_none() {
+            OllamaModelListRequest {
+                server: server.clone(),
+            }
+            .resolve_local_model(&self.model, executor)
+            .await?;
+        }
         let images = read_ollama_images(&self.image, executor).await?;
         let mut conversation = OllamaConversation::new(server, self.model, self.tools);
         let Some(prompt) = self.prompt else {
