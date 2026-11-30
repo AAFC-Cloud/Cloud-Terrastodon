@@ -16,6 +16,7 @@ cloud_terrastodon_execution.workspace = true
 cloud_terrastodon_ollama.workspace = true
 cloud_terrastodon_ollama_types.workspace = true
 cloud_terrastodon_user_input.workspace = true
+color-eyre.workspace = true
 crossterm.workspace = true
 eyre.workspace = true
 facet.workspace = true

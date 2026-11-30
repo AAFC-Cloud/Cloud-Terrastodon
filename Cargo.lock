@@ -1641,6 +1641,7 @@ dependencies = [
  "cloud_terrastodon_ollama",
  "cloud_terrastodon_ollama_types",
  "cloud_terrastodon_user_input",
+ "color-eyre",
  "crossterm",
  "eyre",
  "ratatui",

@@ -1,3 +1,4 @@
+use crate::ollama_prompt_history::OllamaPromptHistory;
 use crate::read_ollama_image::MAX_IMAGES_PER_MESSAGE;
 use crate::read_ollama_image::read_ollama_image;
 use crate::terminal_text::terminal_text;
@@ -6,10 +7,13 @@ use cloud_terrastodon_ollama::OllamaConversation;
 use cloud_terrastodon_ollama_types::OllamaImage;
 use cloud_terrastodon_ollama_types::OllamaMessage;
 use cloud_terrastodon_ollama_types::OllamaMessageRole;
+use cloud_terrastodon_ollama_types::OllamaToolName;
 use cloud_terrastodon_user_input::InlineTerminal;
 use cloud_terrastodon_user_input::TerminalCoordinator;
 use cloud_terrastodon_user_input::TerminalGuard;
 use cloud_terrastodon_user_input::apply_terminal_control;
+use color_eyre::owo_colors::OwoColorize;
+use color_eyre::owo_colors::Stream;
 use crossterm::event;
 use crossterm::event::Event;
 use crossterm::event::KeyCode;
@@ -26,6 +30,7 @@ use ratatui::widgets::Wrap;
 use ratatui_textarea::TextArea;
 use std::path::Path;
 use std::time::Duration;
+use tokio::sync::mpsc;
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 
@@ -37,6 +42,7 @@ const REPLY_PREVIEW_BYTES: usize = 8192;
 pub(crate) struct OllamaInteractiveChat {
     conversation: OllamaConversation,
     draft: TextArea<'static>,
+    history: OllamaPromptHistory,
     images: Vec<OllamaImage>,
 }
 
@@ -45,6 +51,7 @@ impl OllamaInteractiveChat {
         Self {
             conversation,
             draft: TextArea::default(),
+            history: OllamaPromptHistory::default(),
             images,
         }
     }
@@ -122,7 +129,21 @@ impl OllamaInteractiveChat {
                             }
                             if is_control(*key, 'c') || key.code == KeyCode::Esc {
                                 self.draft = TextArea::default();
+                                self.history.stop_recalling();
                                 continue;
+                            }
+                            if key.modifiers == KeyModifiers::NONE {
+                                match key.code {
+                                    KeyCode::Up if self.draft.cursor().0 == 0 => {
+                                        self.history.previous(&mut self.draft);
+                                        continue;
+                                    }
+                                    KeyCode::Down if self.draft.cursor().0 + 1 == self.draft.lines().len() => {
+                                        self.history.next(&mut self.draft);
+                                        continue;
+                                    }
+                                    _ => {}
+                                }
                             }
                             if key.code == KeyCode::Enter {
                                 if key.modifiers.contains(KeyModifiers::SHIFT) {
@@ -131,6 +152,7 @@ impl OllamaInteractiveChat {
                                 }
                                 let line = self.draft.lines().join("\n");
                                 self.draft = TextArea::default();
+                                self.history.stop_recalling();
                                 if self.submit(line, terminal, guard, executor).await? {
                                     return Ok(());
                                 }
@@ -178,13 +200,14 @@ impl OllamaInteractiveChat {
             }
             "/help" | "/?" => write_transcript(
                 terminal,
-                "Enter sends a message. Shift+Enter adds a line. Ctrl+C stops the reply.\n/image <path> attaches an image to the next message. /clear resets the conversation. /bye exits.",
+                "Enter sends a message. Shift+Enter adds a line. Ctrl+C stops the reply.\nUp and Down recall prompts at the first and last lines of the editor.\n/image <path> attaches an image to the next message. /clear resets the conversation. /bye exits.",
             )?,
             "/image" => write_transcript(terminal, "Use /image <path> to attach an image.")?,
             _ => {
                 if let Some(path) = prompt.strip_prefix("/image ") {
                     self.attach_image(path, terminal, executor).await?;
                 } else if !prompt.is_empty() || !self.images.is_empty() {
+                    self.history.remember(&line);
                     let mut user = OllamaMessage::new(OllamaMessageRole::User, line);
                     user.images = std::mem::take(&mut self.images);
                     self.generate(user, terminal, guard, executor).await?;
@@ -224,23 +247,24 @@ impl OllamaInteractiveChat {
         guard: &mut TerminalGuard,
         executor: &CloudTerrastodonExecutor,
     ) -> Result<()> {
+        let marker = ">>>".if_supports_color(Stream::Stderr, |text| text.cyan());
+        let content = terminal_text(&user.content);
         let sent = if user.images.is_empty() {
-            format!(">>> {}", user.content)
+            format!("{marker} {content}")
         } else {
-            format!(">>> {} [images: {}]", user.content, user.images.len())
+            format!("{marker} {content} [images: {}]", user.images.len())
         };
-        write_transcript(terminal, &sent)?;
+        terminal.print_logs(&[sent])?;
         let (deltas, preview) = watch::channel(String::new());
+        let (tool_requests, mut requested_tools) = mpsc::unbounded_channel();
         let (cancel, reply) = executor.cancellable_child_scope(async |child| {
             self.conversation
                 .send(user, &child, move |chunk| {
+                    for call in &chunk.message.tool_calls {
+                        tool_requests.send(call.function.name.clone())?;
+                    }
                     deltas.send_modify(|preview| {
                         preview.push_str(&chunk.message.content);
-                        for call in &chunk.message.tool_calls {
-                            preview.push_str("\nTool requested: ");
-                            preview.push_str(call.function.name.as_str());
-                            preview.push('\n');
-                        }
                         if preview.len() > 2 * REPLY_PREVIEW_BYTES {
                             let start =
                                 preview.floor_char_boundary(preview.len() - REPLY_PREVIEW_BYTES);
@@ -264,6 +288,7 @@ impl OllamaInteractiveChat {
                         terminal,
                     )?,
                     _ = ticks.tick(), if terminal.is_active() => {
+                        write_tool_requests(terminal, &mut requested_tools)?;
                         draw_reply(terminal, &preview.borrow())?;
                         for _ in 0..32 {
                             match read_event()? {
@@ -301,6 +326,7 @@ impl OllamaInteractiveChat {
                 )?,
             }
         }
+        write_tool_requests(terminal, &mut requested_tools)?;
         match response {
             Ok(response) => write_transcript(terminal, &response.message.content),
             Err(_) if cancel.is_cancelled() => write_transcript(terminal, "Reply interrupted."),
@@ -326,6 +352,18 @@ fn write_transcript(terminal: &mut InlineTerminal, text: &str) -> Result<()> {
         terminal.print_logs(&[terminal_text(text).into_owned()])?;
     }
     Ok(())
+}
+
+fn write_tool_requests(
+    terminal: &mut InlineTerminal,
+    requested_tools: &mut mpsc::UnboundedReceiver<OllamaToolName>,
+) -> Result<()> {
+    let mut records = Vec::new();
+    while let Ok(tool) = requested_tools.try_recv() {
+        let label = "Tool requested:".if_supports_color(Stream::Stderr, |text| text.yellow());
+        records.push(format!("{label} {}", terminal_text(tool.as_str())));
+    }
+    terminal.print_logs(&records)
 }
 
 fn draw_reply(terminal: &mut InlineTerminal, preview: &str) -> Result<()> {
