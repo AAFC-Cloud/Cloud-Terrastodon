@@ -5,6 +5,7 @@ use cloud_terrastodon_bmc_helix::BmcHelixWorkOrderGetRequest;
 use cloud_terrastodon_bmc_helix::BmcHelixWorkOrderListRequest;
 use cloud_terrastodon_bmc_helix_types::BmcHelixServer;
 use cloud_terrastodon_bmc_helix_types::BmcHelixTicket;
+use cloud_terrastodon_bmc_helix_types::BmcHelixTicketAssigneeFilter;
 use cloud_terrastodon_bmc_helix_types::BmcHelixWorkOrder;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
@@ -23,9 +24,11 @@ impl PortalHelixWork {
         server: BmcHelixServer,
         account_id: CloudTerrastodonAccountId,
         view: PortalHelixServerView,
+        console_assignee: BmcHelixTicketAssigneeFilter,
         refresh: bool,
         executor: &CloudTerrastodonExecutor,
     ) -> Result<Self> {
+        let ticket_assignee = view.ticket_assignee(console_assignee);
         match view {
             PortalHelixServerView::WorkOrders => executor
                 .execute(BmcHelixWorkOrderListRequest {
@@ -46,11 +49,14 @@ impl PortalHelixWork {
                 .with_invalidation(refresh)
                 .await
                 .map(Self::Detail),
-            PortalHelixServerView::Tickets | PortalHelixServerView::Ticket(_) => executor
+            PortalHelixServerView::Tickets
+            | PortalHelixServerView::Ticket(_)
+            | PortalHelixServerView::FilteredTicket { .. } => executor
                 .execute(BmcHelixTicketListRequest {
                     innovation_suite_url: server.innovation_suite_origin().clone(),
                     server: server.url,
                     account_id,
+                    assignee: ticket_assignee.unwrap_or_default(),
                     limit: BmcHelixTicketListRequest::DEFAULT_LIMIT,
                 })
                 .with_invalidation(refresh)

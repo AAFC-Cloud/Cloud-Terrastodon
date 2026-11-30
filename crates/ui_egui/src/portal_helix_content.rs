@@ -17,6 +17,7 @@ use cloud_terrastodon_bmc_helix::BmcHelixWorkOrderListRequest;
 use cloud_terrastodon_bmc_helix_types::BmcHelixServer;
 use cloud_terrastodon_bmc_helix_types::BmcHelixServerName;
 use cloud_terrastodon_bmc_helix_types::BmcHelixServerUrl;
+use cloud_terrastodon_bmc_helix_types::BmcHelixTicketAssigneeFilter;
 use cloud_terrastodon_command::app_work::Loadable;
 use cloud_terrastodon_command::app_work::LoadableWorkBuilder;
 use cloud_terrastodon_execution::ExecutableRequest;
@@ -39,6 +40,7 @@ pub(crate) struct PortalHelixContent {
     catalogue_error: Option<DiagnosticReport>,
     account_revision: u64,
     selections: HashMap<(PortalTabId, BmcHelixServerUrl), CloudTerrastodonAccountId>,
+    ticket_assignees: HashMap<(PortalTabId, BmcHelixServerUrl), BmcHelixTicketAssigneeFilter>,
     work: HashMap<PortalHelixWorkKey, Loadable<PortalHelixWork>>,
     work_order_lookups: HashMap<PortalHelixWorkKey, PortalHelixWorkOrderLookup>,
 }
@@ -82,6 +84,27 @@ impl PortalHelixContent {
         self.selections.insert((tab, server.clone()), account_id);
     }
 
+    pub fn ticket_console_assignee(
+        &self,
+        tab: PortalTabId,
+        server: &BmcHelixServerUrl,
+    ) -> BmcHelixTicketAssigneeFilter {
+        self.ticket_assignees
+            .get(&(tab, server.clone()))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn select_ticket_console_assignee(
+        &mut self,
+        tab: PortalTabId,
+        server: &BmcHelixServerUrl,
+        assignee: BmcHelixTicketAssigneeFilter,
+    ) {
+        self.ticket_assignees
+            .insert((tab, server.clone()), assignee);
+    }
+
     pub fn seed_tab(&mut self, tab: PortalTabId, source: PortalTabId) {
         let copied: Vec<_> = self
             .selections
@@ -92,6 +115,17 @@ impl PortalHelixContent {
         for (server, account) in copied {
             self.selections.entry((tab, server)).or_insert(account);
         }
+        let copied: Vec<_> = self
+            .ticket_assignees
+            .iter()
+            .filter(|((owner, _), _)| *owner == source)
+            .map(|((_, server), &assignee)| (server.clone(), assignee))
+            .collect();
+        for (server, assignee) in copied {
+            self.ticket_assignees
+                .entry((tab, server))
+                .or_insert(assignee);
+        }
     }
 
     fn seed_ticket_inventory(
@@ -100,13 +134,13 @@ impl PortalHelixContent {
         source: PortalTabId,
         server: &BmcHelixServer,
         account: CloudTerrastodonAccountId,
+        view: &PortalHelixServerView,
     ) {
-        let view = PortalHelixServerView::Tickets;
         let Loadable::Loaded {
             value: PortalHelixWork::Tickets(tickets),
             started_at,
             finished_at,
-        } = self.work(source, server, account, &view)
+        } = self.work(source, server, account, view)
         else {
             return;
         };
@@ -115,13 +149,14 @@ impl PortalHelixContent {
             started_at: *started_at,
             finished_at: *finished_at,
         };
-        self.work
-            .entry(PortalHelixWorkKey::new(tab, server, account, &view))
-            .or_insert(snapshot);
+        let key = self.work_key(tab, server, account, view);
+        self.work.entry(key).or_insert(snapshot);
     }
 
     pub fn retain_tabs(&mut self, is_retained: impl Fn(PortalTabId) -> bool) {
         self.selections.retain(|(tab, _), _| is_retained(*tab));
+        self.ticket_assignees
+            .retain(|(tab, _), _| is_retained(*tab));
         self.work.retain(|key, _| is_retained(key.tab));
         self.work_order_lookups
             .retain(|key, _| is_retained(key.tab));
@@ -160,8 +195,24 @@ impl PortalHelixContent {
         view: &PortalHelixServerView,
     ) -> &Loadable<PortalHelixWork> {
         self.work
-            .get(&PortalHelixWorkKey::new(tab, server, account, view))
+            .get(&self.work_key(tab, server, account, view))
             .unwrap_or(&Loadable::NotLoaded)
+    }
+
+    pub fn work_key(
+        &self,
+        tab: PortalTabId,
+        server: &BmcHelixServer,
+        account: CloudTerrastodonAccountId,
+        view: &PortalHelixServerView,
+    ) -> PortalHelixWorkKey {
+        PortalHelixWorkKey::new(
+            tab,
+            server,
+            account,
+            view,
+            self.ticket_console_assignee(tab, &server.url),
+        )
     }
 }
 
@@ -172,13 +223,15 @@ impl MyApp {
             self.tabs.tab(tab).map(|tab| tab.target())
             && matches!(
                 view,
-                PortalHelixServerView::Tickets | PortalHelixServerView::Ticket(_)
+                PortalHelixServerView::Tickets
+                    | PortalHelixServerView::Ticket(_)
+                    | PortalHelixServerView::FilteredTicket { .. }
             )
             && let Some(server) = self.helix.server(server)
             && let Some(account) = self.ready_helix_account(source, &server.url)
         {
             self.helix
-                .seed_ticket_inventory(tab, source, &server, account);
+                .seed_ticket_inventory(tab, source, &server, account, view);
         }
     }
 
@@ -189,7 +242,9 @@ impl MyApp {
     ) -> Option<&str> {
         let PortalTabTarget::HelixServer {
             server,
-            view: view @ PortalHelixServerView::Ticket(id),
+            view:
+                view @ (PortalHelixServerView::Ticket(id)
+                | PortalHelixServerView::FilteredTicket { id, .. }),
         } = target
         else {
             return None;
@@ -313,7 +368,8 @@ impl MyApp {
         ) {
             return;
         }
-        let key = PortalHelixWorkKey::new(tab, server, account, view);
+        let key = self.helix.work_key(tab, server, account, view);
+        let console_assignee = self.helix.ticket_console_assignee(tab, &server.url);
         let revision = self.helix.account_revision;
         let result_key = key.clone();
         let refresh_lookup = refresh && *view == PortalHelixServerView::WorkOrders;
@@ -326,9 +382,9 @@ impl MyApp {
         let queued = LoadableWorkBuilder::<Self, _>::new()
             .description(match view {
                 PortalHelixServerView::WorkOrder(id) => format!("Load Helix work order {id}"),
-                PortalHelixServerView::Tickets | PortalHelixServerView::Ticket(_) => {
-                    "Load Helix tickets".to_owned()
-                }
+                PortalHelixServerView::Tickets
+                | PortalHelixServerView::Ticket(_)
+                | PortalHelixServerView::FilteredTicket { .. } => "Load Helix tickets".to_owned(),
                 _ => "Load Helix work orders".to_owned(),
             })
             .setter(move |app, outcome| {
@@ -344,7 +400,15 @@ impl MyApp {
             })
             .work(async move |scope| {
                 let executor = work_cache.job_executor(&executor.with_cancellation_scope(scope))?;
-                PortalHelixWork::load(work_server, account, work_view, refresh, &executor).await
+                PortalHelixWork::load(
+                    work_server,
+                    account,
+                    work_view,
+                    console_assignee,
+                    refresh,
+                    &executor,
+                )
+                .await
             })
             .build()
             .enqueue(
@@ -373,7 +437,9 @@ impl MyApp {
         ctx: &Context,
     ) {
         let tab = self.tabs.active_id();
-        let key = PortalHelixWorkKey::new(tab, server, account, &PortalHelixServerView::WorkOrders);
+        let key = self
+            .helix
+            .work_key(tab, server, account, &PortalHelixServerView::WorkOrders);
         let started_at = Instant::now();
         let Some((generation, id)) = self
             .helix

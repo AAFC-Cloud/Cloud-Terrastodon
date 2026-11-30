@@ -14,7 +14,7 @@ pub struct BmcHelixTicketArgs {
 #[derive(Debug, Facet)]
 #[repr(u8)]
 pub enum BmcHelixTicketCommand {
-    /// List open, assigned tickets for your support groups.
+    /// List open tickets for your support groups.
     List(BmcHelixTicketListArgs),
     /// Show a ticket by record ID among the Shared Ticket Console results.
     Show(BmcHelixTicketShowArgs),

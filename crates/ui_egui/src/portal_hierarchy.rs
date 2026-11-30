@@ -191,7 +191,7 @@ fn hierarchy_from_ancestors(
                 PortalHelixServerView::WorkOrder(_) => {
                     hierarchy.push(PortalHelixServerView::WorkOrders.target(server));
                 }
-                PortalHelixServerView::Ticket(_) => {
+                PortalHelixServerView::Ticket(_) | PortalHelixServerView::FilteredTicket { .. } => {
                     hierarchy.push(PortalHelixServerView::Tickets.target(server));
                 }
                 _ => {}

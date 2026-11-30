@@ -3,6 +3,7 @@ use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountArgument;
 use cloud_terrastodon_bmc_helix::BmcHelixTicketListRequest;
 use cloud_terrastodon_bmc_helix_types::BmcHelixServerName;
+use cloud_terrastodon_bmc_helix_types::BmcHelixTicketAssigneeFilter;
 use cloud_terrastodon_bmc_helix_types::BmcHelixTicketRecordId;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
@@ -23,6 +24,9 @@ pub struct BmcHelixTicketShowArgs {
     /// Account ID or alias. Omit to use the server's configured default account.
     #[facet(figue::named)]
     pub account: Option<CloudTerrastodonAccountArgument>,
+    /// Filter the search by assignee presence. Both assigned and unassigned tickets are included by default.
+    #[facet(figue::named, default)]
+    pub assignee: BmcHelixTicketAssigneeFilter,
     /// Maximum number of Shared Ticket Console entries to search.
     #[facet(figue::named, default = BmcHelixTicketListRequest::DEFAULT_LIMIT)]
     pub limit: NonZeroUsize,
@@ -39,6 +43,7 @@ impl BmcHelixTicketShowArgs {
             innovation_suite_url: server.innovation_suite_origin().clone(),
             server: server.url,
             account_id,
+            assignee: self.assignee,
             limit: self.limit,
         }
         .execute(executor)

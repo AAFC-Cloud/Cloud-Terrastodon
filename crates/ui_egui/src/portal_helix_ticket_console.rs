@@ -6,7 +6,9 @@ use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use cloud_terrastodon_bmc_helix_types::BmcHelixServerName;
 use cloud_terrastodon_bmc_helix_types::BmcHelixTicket;
+use cloud_terrastodon_bmc_helix_types::BmcHelixTicketAssigneeFilter;
 use eframe::egui::Color32;
+use eframe::egui::ComboBox;
 use eframe::egui::Frame;
 use eframe::egui::Grid;
 use eframe::egui::Id;
@@ -17,10 +19,17 @@ use eframe::egui::Ui;
 use std::collections::HashMap;
 
 /// Show the query criteria attached to the Shared Ticket Console request.
-pub(crate) fn show_ticket_console_criteria(ui: &mut Ui) {
+pub(crate) fn show_ticket_console_criteria(
+    ui: &mut Ui,
+    assignee: &mut BmcHelixTicketAssigneeFilter,
+) {
+    use BmcHelixTicketAssigneeFilter::All;
+    use BmcHelixTicketAssigneeFilter::Assigned;
+    use BmcHelixTicketAssigneeFilter::Unassigned;
+
     ui.heading("Shared Ticket Console");
     ui.horizontal_wrapped(|ui| {
-        for criterion in ["All open", "My support groups", "Assigned"] {
+        for criterion in ["All open", "My support groups"] {
             Frame::new()
                 .fill(Color32::from_rgb(225, 239, 248))
                 .corner_radius(10)
@@ -29,6 +38,20 @@ pub(crate) fn show_ticket_console_criteria(ui: &mut Ui) {
                     ui.label(criterion);
                 });
         }
+        let label = ui.label("Assignee");
+        ComboBox::from_id_salt("helix-ticket-assignee")
+            .selected_text(match assignee {
+                All => "All",
+                Assigned => "Assigned",
+                Unassigned => "Unassigned",
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(assignee, All, "All");
+                ui.selectable_value(assignee, Assigned, "Assigned");
+                ui.selectable_value(assignee, Unassigned, "Unassigned");
+            })
+            .response
+            .labelled_by(label.id);
     });
 }
 
@@ -36,6 +59,7 @@ pub(crate) fn show_ticket_console_table(
     ui: &mut Ui,
     server: &BmcHelixServerName,
     tickets: &[BmcHelixTicket],
+    assignee: BmcHelixTicketAssigneeFilter,
 ) -> Option<PortalTabOpen> {
     let columns = [
         ReflectedTableColumn::new("Ticket", "display_id")
@@ -56,7 +80,7 @@ pub(crate) fn show_ticket_console_table(
     ];
     let rows: Vec<_> = tickets
         .iter()
-        .map(|ticket| PortalHelixTicketRow::new(server, ticket))
+        .map(|ticket| PortalHelixTicketRow::new(server, ticket, assignee))
         .collect();
     ReflectedTable::new("helix-tickets", &columns)
         .without_selection()

@@ -8,6 +8,7 @@ use cloud_terrastodon_auth_types::AuthenticationSelection;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_bmc_helix_types::BmcHelixServerUrl;
 use cloud_terrastodon_bmc_helix_types::BmcHelixTicket;
+use cloud_terrastodon_bmc_helix_types::BmcHelixTicketAssigneeFilter;
 use cloud_terrastodon_bmc_helix_types::BmcHelixTicketDataPage;
 use cloud_terrastodon_bmc_helix_types::BmcHelixTicketFieldId;
 use cloud_terrastodon_cache::CacheKey;
@@ -28,6 +29,7 @@ use eyre::WrapErr;
 use facet::Facet;
 use facet_value::Value;
 use http::Method;
+use std::fmt::Write;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
@@ -72,7 +74,7 @@ const OPEN_STATUSES: [&str; 27] = [
     "Test Approval",
 ];
 
-/// Lists open, assigned tickets across the signed-in user's support groups.
+/// Lists open tickets across the signed-in user's support groups.
 ///
 /// Runs the [Shared Ticket Console](https://docs.helixops.ai/bin/Service-Management/IT-Service-Management/BMC-Helix-ITSM/itsm262/Administering/Enabling-and-customizing-Shared-Ticket-Console/Customizing-Shared-Ticket-Console/)
 /// preset against the `ITSM Tickets CRD` using Innovation Suite's
@@ -86,6 +88,9 @@ pub struct BmcHelixTicketListRequest {
     /// Configured Innovation Suite origin that receives the ticket query.
     pub innovation_suite_url: BmcHelixServerUrl,
     pub account_id: CloudTerrastodonAccountId,
+    /// Filter by whether the ticket has an individual assignee.
+    #[facet(default)]
+    pub assignee: BmcHelixTicketAssigneeFilter,
     /// Maximum number of tickets to return across all pages.
     pub limit: NonZeroUsize,
 }
@@ -138,6 +143,7 @@ impl<'a> Arbitrary<'a> for BmcHelixTicketListRequest {
             server: BmcHelixServerUrl::arbitrary(input)?,
             innovation_suite_url: BmcHelixServerUrl::arbitrary(input)?,
             account_id: CloudTerrastodonAccountId::arbitrary(input)?,
+            assignee: BmcHelixTicketAssigneeFilter::arbitrary(input)?,
             limit: NonZeroUsize::MIN.saturating_add(input.int_in_range(0..=49)?),
         })
     }
@@ -153,7 +159,7 @@ impl HasCacheKey for BmcHelixTicketListRequest {
                 "account".to_owned(),
                 self.account_id.to_string(),
                 "tickets".to_owned(),
-                "my-support-groups-assigned".to_owned(),
+                "my-support-groups".to_owned(),
             ])?,
             valid_for: Duration::from_mins(5),
         })
@@ -208,7 +214,7 @@ impl ExecutableRequest for BmcHelixTicketListRequest {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(",");
-            let query_expression = open_support_group_ticket_expression();
+            let query_expression = open_support_group_ticket_expression(self.assignee);
             let mut tickets = Vec::new();
             while tickets.len() < limit {
                 executor.cancellation().bail_if_cancelled()?;
@@ -226,7 +232,8 @@ impl ExecutableRequest for BmcHelixTicketListRequest {
                         query_expression: &query_expression,
                     },
                 };
-                // The REST fingerprint retains the full page body and RX destination.
+                // The REST fingerprint distinguishes the assignee and pagination
+                // variants while keeping them under one invalidation scope.
                 let page = RestRequest::from_method_and_url_for_service(
                     Method::POST,
                     url.clone(),
@@ -262,16 +269,22 @@ impl ExecutableRequest for BmcHelixTicketListRequest {
     }
 }
 
-fn open_support_group_ticket_expression() -> String {
+fn open_support_group_ticket_expression(filter: BmcHelixTicketAssigneeFilter) -> String {
     let status = BmcHelixTicketFieldId::STATUS;
     let support_group = BmcHelixTicketFieldId::SUPPORT_GROUP;
     let assignee = BmcHelixTicketFieldId::ASSIGNEE;
     let open_statuses = OPEN_STATUSES
         .map(|value| format!("'{status}' = \"{value}\""))
         .join(" OR ");
-    format!(
-        "({open_statuses}) AND ('{support_group}' IN (\"$MYSUPPORTGROUP$\")) AND ('{assignee}' != Null)"
-    )
+    let mut expression =
+        format!("({open_statuses}) AND ('{support_group}' IN (\"$MYSUPPORTGROUP$\"))");
+    let comparison = match filter {
+        BmcHelixTicketAssigneeFilter::All => return expression,
+        BmcHelixTicketAssigneeFilter::Assigned => "!=",
+        BmcHelixTicketAssigneeFilter::Unassigned => "=",
+    };
+    let _ = write!(expression, " AND ('{assignee}' {comparison} Null)");
+    expression
 }
 
 cloud_terrastodon_registry::register_thing!(BmcHelixTicketListRequest);
@@ -280,3 +293,26 @@ cloud_terrastodon_registry_execution::register_executable_request!(
     BmcHelixTicketListRequest => Arc<Vec<BmcHelixTicket>>,
     effects = [Read]
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filters_assignees_without_changing_the_open_support_group_scope() {
+        let expression =
+            open_support_group_ticket_expression(BmcHelixTicketAssigneeFilter::default());
+        let assignee = BmcHelixTicketFieldId::ASSIGNEE;
+        let support_group = BmcHelixTicketFieldId::SUPPORT_GROUP;
+        assert!(expression.contains(&format!("('{support_group}' IN (\"$MYSUPPORTGROUP$\"))")));
+        assert!(!expression.contains(&format!("'{assignee}'")));
+        assert_eq!(
+            open_support_group_ticket_expression(BmcHelixTicketAssigneeFilter::Assigned),
+            format!("{expression} AND ('{assignee}' != Null)"),
+        );
+        assert_eq!(
+            open_support_group_ticket_expression(BmcHelixTicketAssigneeFilter::Unassigned),
+            format!("{expression} AND ('{assignee}' = Null)"),
+        );
+    }
+}

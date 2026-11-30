@@ -140,7 +140,8 @@ impl PortalTabTarget {
                 PortalHelixServerView::WorkOrders => Cow::Owned(format!("{server} · Work orders")),
                 PortalHelixServerView::Tickets => Cow::Owned(format!("{server} · Tickets")),
                 PortalHelixServerView::WorkOrder(id) => Cow::Owned(id.to_string()),
-                PortalHelixServerView::Ticket(id) => Cow::Borrowed(id.as_str()),
+                PortalHelixServerView::Ticket(id)
+                | PortalHelixServerView::FilteredTicket { id, .. } => Cow::Borrowed(id.as_str()),
             },
             Self::EntraUser(id) => Cow::Owned(format!("User {id}")),
             Self::EntraUserSection { user, section } => {

@@ -45,8 +45,10 @@ specific account, tenant, organization, project, or Helix server.
 Use `--no-cache` on the cached Entra and Azure DevOps inventory reads for fresh
 data. Entra group and application registration searches use display-name tokens.
 Entra user search supports the desktop's exact lookup through
-`--exact-display-name`. Helix ticket details use the same bounded inventory of
-open, assigned tickets as the desktop. Increase `--limit` to search more records.
+`--exact-display-name`. Helix ticket listing and details include assigned and
+unassigned open tickets in your support groups by default. Use
+`--assignee unassigned` or `--assignee assigned` to narrow the results and
+`--limit` to search more records.
 
 For Azure DevOps organization and project data, copy the desktop command to
 reproduce its selected credential. Pass `--tenant <tenant>` to use the tenant's

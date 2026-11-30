@@ -3,6 +3,7 @@ use crate::portal_tab_id::PortalTabId;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_bmc_helix_types::BmcHelixServer;
 use cloud_terrastodon_bmc_helix_types::BmcHelixServerUrl;
+use cloud_terrastodon_bmc_helix_types::BmcHelixTicketAssigneeFilter;
 
 /// Identifies a response within the requesting tab, server, and account.
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -12,6 +13,7 @@ pub(crate) struct PortalHelixWorkKey {
     innovation_suite_url: Option<BmcHelixServerUrl>,
     account: CloudTerrastodonAccountId,
     view: PortalHelixServerView,
+    ticket_assignee: Option<BmcHelixTicketAssigneeFilter>,
 }
 
 impl PortalHelixWorkKey {
@@ -20,19 +22,21 @@ impl PortalHelixWorkKey {
         server: &BmcHelixServer,
         account: CloudTerrastodonAccountId,
         view: &PortalHelixServerView,
+        console_assignee: BmcHelixTicketAssigneeFilter,
     ) -> Self {
-        let view = match view {
-            PortalHelixServerView::Ticket(_) => PortalHelixServerView::Tickets,
-            view => view.clone(),
-        };
+        let ticket_assignee = view.ticket_assignee(console_assignee);
         Self {
             tab,
             server: server.url.clone(),
             // Ticket data belongs to the configured API origin as well as the login origin.
-            innovation_suite_url: (view == PortalHelixServerView::Tickets)
-                .then(|| server.innovation_suite_origin().clone()),
+            innovation_suite_url: ticket_assignee.map(|_| server.innovation_suite_origin().clone()),
             account,
-            view,
+            view: if ticket_assignee.is_some() {
+                PortalHelixServerView::Tickets
+            } else {
+                view.clone()
+            },
+            ticket_assignee,
         }
     }
 }
@@ -40,6 +44,8 @@ impl PortalHelixWorkKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use BmcHelixTicketAssigneeFilter::All;
+    use BmcHelixTicketAssigneeFilter::Unassigned;
 
     #[test]
     fn switching_the_innovation_suite_origin_only_changes_the_ticket_inventory_key()
@@ -52,15 +58,26 @@ mod tests {
             innovation_suite_url: None,
         };
         let tickets =
-            PortalHelixWorkKey::new(tab, &server, account, &PortalHelixServerView::Tickets);
-        let work_orders =
-            PortalHelixWorkKey::new(tab, &server, account, &PortalHelixServerView::WorkOrders);
+            PortalHelixWorkKey::new(tab, &server, account, &PortalHelixServerView::Tickets, All);
+        let work_orders = PortalHelixWorkKey::new(
+            tab,
+            &server,
+            account,
+            &PortalHelixServerView::WorkOrders,
+            All,
+        );
 
         server.innovation_suite_url = Some("https://innovation.example.invalid".parse()?);
 
         assert!(
             tickets
-                != PortalHelixWorkKey::new(tab, &server, account, &PortalHelixServerView::Tickets)
+                != PortalHelixWorkKey::new(
+                    tab,
+                    &server,
+                    account,
+                    &PortalHelixServerView::Tickets,
+                    All
+                )
         );
         assert!(
             work_orders
@@ -68,7 +85,8 @@ mod tests {
                     tab,
                     &server,
                     account,
-                    &PortalHelixServerView::WorkOrders
+                    &PortalHelixServerView::WorkOrders,
+                    All,
                 )
         );
         Ok(())
@@ -86,10 +104,25 @@ mod tests {
         let other_account = "00000000-0000-0000-0000-000000000002".parse()?;
         let detail = PortalHelixServerView::Ticket("example-ticket".to_owned().try_into()?);
         let list_key =
-            PortalHelixWorkKey::new(tab, &server, account, &PortalHelixServerView::Tickets);
+            PortalHelixWorkKey::new(tab, &server, account, &PortalHelixServerView::Tickets, All);
 
-        assert!(PortalHelixWorkKey::new(tab, &server, account, &detail) == list_key);
-        assert!(PortalHelixWorkKey::new(tab, &server, other_account, &detail) != list_key);
+        assert!(PortalHelixWorkKey::new(tab, &server, account, &detail, All) == list_key);
+        assert!(PortalHelixWorkKey::new(tab, &server, other_account, &detail, All) != list_key);
+
+        let unassigned_detail =
+            PortalHelixServerView::ticket("unassigned-ticket".to_owned().try_into()?, Unassigned);
+        let unassigned_list = PortalHelixWorkKey::new(
+            tab,
+            &server,
+            account,
+            &PortalHelixServerView::Tickets,
+            Unassigned,
+        );
+        assert!(
+            PortalHelixWorkKey::new(tab, &server, account, &unassigned_detail, All)
+                == unassigned_list
+        );
+        assert!(unassigned_list != list_key);
         Ok(())
     }
 }

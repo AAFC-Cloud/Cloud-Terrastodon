@@ -39,6 +39,7 @@ pub(crate) fn show_helix_server(
     name: &BmcHelixServerName,
     view: &PortalHelixServerView,
 ) {
+    use PortalHelixServerView::FilteredTicket;
     use PortalHelixServerView::Overview;
     use PortalHelixServerView::Ticket;
     use PortalHelixServerView::Tickets;
@@ -47,7 +48,7 @@ pub(crate) fn show_helix_server(
 
     let (title, kind, inventory) = match view {
         WorkOrder(id) => (id.to_string(), "Helix work order", WorkOrders.target(name)),
-        Ticket(id) => {
+        Ticket(id) | FilteredTicket { id, .. } => {
             let target = view.clone().target(name);
             let title = app
                 .helix_ticket_display_id(app.tabs.active_id(), &target)
@@ -113,7 +114,9 @@ pub(crate) fn show_helix_server(
         .inner;
     if let Some(open) = open {
         match open {
-            PortalTabOpen::Current(target) if !matches!(view, WorkOrder(_) | Ticket(_)) => {
+            PortalTabOpen::Current(target)
+                if !matches!(view, WorkOrder(_) | Ticket(_) | FilteredTicket { .. }) =>
+            {
                 app.tabs.replace_current(target);
                 app.record_portal_visit();
                 app.after_history_navigation();
@@ -244,10 +247,16 @@ fn show_helix_requests(
     server: &BmcHelixServer,
     view: &PortalHelixServerView,
 ) {
-    if *view == PortalHelixServerView::Tickets {
-        show_ticket_console_criteria(ui);
-    }
     let tab = app.tabs.active_id();
+    let console_assignee = app.helix.ticket_console_assignee(tab, &server.url);
+    let mut assignee = console_assignee;
+    if *view == PortalHelixServerView::Tickets {
+        show_ticket_console_criteria(ui, &mut assignee);
+        if assignee != console_assignee {
+            app.helix
+                .select_ticket_console_assignee(tab, &server.url, assignee);
+        }
+    }
     if app.account_operation.is_some() {
         ui.spinner();
         return;
@@ -338,9 +347,9 @@ fn show_helix_requests(
         ui,
         app.helix.work(tab, server, account, view),
         match view {
-            PortalHelixServerView::Tickets | PortalHelixServerView::Ticket(_) => {
-                "Could not load tickets."
-            }
+            PortalHelixServerView::Tickets
+            | PortalHelixServerView::Ticket(_)
+            | PortalHelixServerView::FilteredTicket { .. } => "Could not load tickets.",
             _ => "Could not load work orders.",
         },
     ) else {
@@ -352,7 +361,9 @@ fn show_helix_requests(
             ScrollArea::vertical().show(ui, |ui| ReflectedValue::new(order.as_ref()).show(ui));
         }
         PortalHelixWork::Tickets(tickets) => {
-            if let PortalHelixServerView::Ticket(id) = view {
+            if let PortalHelixServerView::Ticket(id)
+            | PortalHelixServerView::FilteredTicket { id, .. } = view
+            {
                 if let Some(ticket) = tickets.iter().find(|ticket| ticket.id == *id) {
                     show_ticket_details(ui, ticket);
                 } else {
@@ -362,7 +373,7 @@ fn show_helix_requests(
                 }
             } else if let Some(open) = ui
                 .push_id((&server.name, account), |ui| {
-                    show_ticket_console_table(ui, &server.name, tickets)
+                    show_ticket_console_table(ui, &server.name, tickets, assignee)
                 })
                 .inner
             {

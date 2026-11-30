@@ -2,7 +2,6 @@ use crate::app::MyApp;
 use crate::icons::HELIX_WORK_ORDER_ICON;
 use crate::portal_helix_server_view::PortalHelixServerView;
 use crate::portal_helix_work::PortalHelixWork;
-use crate::portal_helix_work_key::PortalHelixWorkKey;
 use crate::portal_helix_work_order_row::PortalHelixWorkOrderRow;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
@@ -25,7 +24,7 @@ pub(crate) fn show_work_orders(
     let tab = app.tabs.active_id();
     let view = PortalHelixServerView::WorkOrders;
     let work = app.helix.work(tab, server, account, &view);
-    let key = PortalHelixWorkKey::new(tab, server, account, &view);
+    let key = app.helix.work_key(tab, server, account, &view);
     let lookup = app.helix.work_order_lookup(&key);
     let matching_order = lookup.and_then(|lookup| lookup.matching_order());
     let orders = match work.as_loaded() {

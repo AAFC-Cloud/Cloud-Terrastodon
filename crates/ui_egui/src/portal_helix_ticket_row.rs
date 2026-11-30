@@ -2,6 +2,7 @@ use crate::portal_helix_server_view::PortalHelixServerView;
 use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_bmc_helix_types::BmcHelixServerName;
 use cloud_terrastodon_bmc_helix_types::BmcHelixTicket;
+use cloud_terrastodon_bmc_helix_types::BmcHelixTicketAssigneeFilter;
 use cloud_terrastodon_bmc_helix_types::BmcHelixTicketRecordId;
 use facet::Facet;
 use jiff::Timestamp;
@@ -20,7 +21,11 @@ pub(crate) struct PortalHelixTicketRow {
 }
 
 impl PortalHelixTicketRow {
-    pub fn new(server: &BmcHelixServerName, ticket: &BmcHelixTicket) -> Self {
+    pub fn new(
+        server: &BmcHelixServerName,
+        ticket: &BmcHelixTicket,
+        assignee: BmcHelixTicketAssigneeFilter,
+    ) -> Self {
         Self {
             id: ticket.id.clone(),
             display_id: ticket
@@ -33,7 +38,7 @@ impl PortalHelixTicketRow {
             assignee: ticket.assignee.clone(),
             created_at: ticket.created_at,
             last_activity_at: ticket.last_activity_at,
-            target: PortalHelixServerView::Ticket(ticket.id.clone()).target(server),
+            target: PortalHelixServerView::ticket(ticket.id.clone(), assignee).target(server),
         }
     }
 }

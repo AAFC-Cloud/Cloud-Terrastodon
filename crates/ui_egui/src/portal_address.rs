@@ -435,7 +435,8 @@ impl PortalAddress {
             PortalTabTarget::AzureDevOpsProject { project, .. } => project.to_string(),
             PortalTabTarget::HelixServer { server, view } => match view {
                 PortalHelixServerView::WorkOrder(id) => id.to_string(),
-                PortalHelixServerView::Ticket(id) => id.to_string(),
+                PortalHelixServerView::Ticket(id)
+                | PortalHelixServerView::FilteredTicket { id, .. } => id.to_string(),
                 _ => server.to_string(),
             },
             PortalTabTarget::Page(_) => return None,
@@ -838,11 +839,16 @@ impl MyApp {
         let PortalTabTarget::HelixServer { server, view } = target else {
             return Ok(Some("ct helix server list".to_owned()));
         };
+        let tab = self.tabs.active_id();
+        let console_assignee = self
+            .helix
+            .server_url(server)
+            .map_or_else(Default::default, |url| {
+                self.helix.ticket_console_assignee(tab, url)
+            });
         let account = self.helix.server_url(server).and_then(|url| {
             let catalogue = self.account_picker.catalogue.as_ref().ok()?;
-            let selected = self
-                .helix
-                .selected_account(self.tabs.active_id(), url, catalogue)?;
+            let selected = self.helix.selected_account(tab, url, catalogue)?;
             let alias = CloudTerrastodonAccountArgument::Alias(selected.alias.clone());
             Some(
                 if catalogue
@@ -876,6 +882,7 @@ impl MyApp {
                 &BmcHelixTicketListArgs {
                     server,
                     account,
+                    assignee: console_assignee,
                     limit: BmcHelixTicketListRequest::DEFAULT_LIMIT,
                     no_cache: false,
                 },
@@ -889,12 +896,14 @@ impl MyApp {
                     no_cache: false,
                 },
             ),
-            PortalHelixServerView::Ticket(id) => format_shell_command(
+            PortalHelixServerView::Ticket(id)
+            | PortalHelixServerView::FilteredTicket { id, .. } => format_shell_command(
                 "ct helix ticket show".to_owned(),
                 &BmcHelixTicketShowArgs {
                     server,
                     account,
                     record_id: id.clone(),
+                    assignee: view.ticket_assignee(console_assignee).unwrap_or_default(),
                     limit: BmcHelixTicketListRequest::DEFAULT_LIMIT,
                     no_cache: false,
                 },

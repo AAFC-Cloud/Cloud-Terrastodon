@@ -14,3 +14,4 @@ pub use bmc_helix_server_store::BmcHelixServerStore;
 pub use bmc_helix_ticket_list_request::BmcHelixTicketListRequest;
 pub use bmc_helix_work_order_get_request::BmcHelixWorkOrderGetRequest;
 pub use bmc_helix_work_order_list_request::BmcHelixWorkOrderListRequest;
+pub use cloud_terrastodon_bmc_helix_types::BmcHelixTicketAssigneeFilter;
