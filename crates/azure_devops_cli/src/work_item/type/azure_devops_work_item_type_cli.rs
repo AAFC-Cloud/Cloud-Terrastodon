@@ -1,3 +1,4 @@
+use crate::work_item::r#type::azure_devops_work_item_type_form_cli::AzureDevOpsWorkItemTypeFormArgs;
 use crate::work_item::r#type::field::AzureDevOpsWorkItemTypeFieldArgs;
 use crate::work_item::r#type::list::AzureDevOpsWorkItemTypeListArgs;
 use crate::work_item::r#type::show::AzureDevOpsWorkItemTypeShowArgs;
@@ -20,6 +21,8 @@ pub enum AzureDevOpsWorkItemTypeCommand {
     List(AzureDevOpsWorkItemTypeListArgs),
     /// Show a definition by name.
     Show(AzureDevOpsWorkItemTypeShowArgs),
+    /// Show the inherited form and its field metadata.
+    Form(AzureDevOpsWorkItemTypeFormArgs),
     /// Inspect fields and constraints for a work item type.
     Field(AzureDevOpsWorkItemTypeFieldArgs),
 }
@@ -29,6 +32,7 @@ impl AzureDevOpsWorkItemTypeArgs {
         match self.command {
             AzureDevOpsWorkItemTypeCommand::List(args) => Box::pin(args.invoke(executor)).await,
             AzureDevOpsWorkItemTypeCommand::Show(args) => Box::pin(args.invoke(executor)).await,
+            AzureDevOpsWorkItemTypeCommand::Form(args) => Box::pin(args.invoke(executor)).await,
             AzureDevOpsWorkItemTypeCommand::Field(args) => Box::pin(args.invoke(executor)).await,
         }
     }

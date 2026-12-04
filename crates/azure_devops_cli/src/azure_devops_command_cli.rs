@@ -38,7 +38,7 @@ pub enum AzureDevOpsCommand {
     Build(AzureDevOpsBuildArgs),
     /// Audit Azure DevOps resources for configuration issues.
     Audit(AzureDevOpsAuditArgs),
-    /// Inspect Azure DevOps permissions for an Entra user or group.
+    /// Inspect Azure DevOps permissions for an Entra user, group, or app registration.
     EntraPermissions(AzureDevOpsEntraPermissionsArgs),
     /// Issue raw Azure DevOps REST requests.
     Rest(AzureDevOpsRestArgs),
@@ -74,9 +74,7 @@ impl AzureDevOpsCommand {
             AzureDevOpsCommand::Audit(args) => Box::pin(args.invoke(executor)).await,
             AzureDevOpsCommand::EntraPermissions(args) => Box::pin(args.invoke(executor)).await,
             AzureDevOpsCommand::Rest(args) => Box::pin(args.invoke(executor)).await,
-            AzureDevOpsCommand::Organization(args) => {
-                Box::pin(args.invoke(executor.cancellation())).await
-            }
+            AzureDevOpsCommand::Organization(args) => Box::pin(args.invoke(executor)).await,
             AzureDevOpsCommand::Group(args) => Box::pin(args.invoke(executor)).await,
             AzureDevOpsCommand::Team(args) => Box::pin(args.invoke(executor)).await,
             AzureDevOpsCommand::Repo(args) => Box::pin(args.invoke(executor)).await,

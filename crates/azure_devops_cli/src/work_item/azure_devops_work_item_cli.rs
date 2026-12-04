@@ -1,3 +1,5 @@
+use crate::work_item::ancestors::AzureDevOpsWorkItemAncestorsArgs;
+use crate::work_item::backlog::AzureDevOpsWorkItemBacklogArgs;
 use crate::work_item::copy::AzureDevOpsWorkItemCopyArgs;
 use crate::work_item::create::AzureDevOpsWorkItemCreateArgs;
 use crate::work_item::field::AzureDevOpsWorkItemFieldArgs;
@@ -27,6 +29,10 @@ pub enum AzureDevOpsWorkItemCommand {
     List(AzureDevOpsWorkItemListArgs),
     /// List the most recently changed work items in a project.
     Recent(AzureDevOpsWorkItemRecentArgs),
+    /// Browse backlog levels and their work items by team.
+    Backlog(AzureDevOpsWorkItemBacklogArgs),
+    /// Read work items along one or more parent chains.
+    Ancestors(AzureDevOpsWorkItemAncestorsArgs),
     /// Show one work item's fields and relations.
     Show(AzureDevOpsWorkItemShowArgs),
     /// Create a work item with typed fields and optional relations.
@@ -50,6 +56,8 @@ impl AzureDevOpsWorkItemArgs {
         match self.command {
             AzureDevOpsWorkItemCommand::List(args) => Box::pin(args.invoke(executor)).await,
             AzureDevOpsWorkItemCommand::Recent(args) => Box::pin(args.invoke(executor)).await,
+            AzureDevOpsWorkItemCommand::Backlog(args) => Box::pin(args.invoke(executor)).await,
+            AzureDevOpsWorkItemCommand::Ancestors(args) => Box::pin(args.invoke(executor)).await,
             AzureDevOpsWorkItemCommand::Show(args) => Box::pin(args.invoke(executor)).await,
             AzureDevOpsWorkItemCommand::Create(args) => Box::pin(args.invoke(executor)).await,
             AzureDevOpsWorkItemCommand::Update(args) => Box::pin(args.invoke(executor)).await,

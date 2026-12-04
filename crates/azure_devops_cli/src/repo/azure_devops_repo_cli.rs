@@ -1,3 +1,4 @@
+use crate::repo::branch::AzureDevOpsRepoBranchArgs;
 use crate::repo::list::AzureDevOpsRepoListArgs;
 use crate::repo::show::AzureDevOpsRepoShowArgs;
 use cloud_terrastodon_app::CliOutput;
@@ -19,6 +20,8 @@ pub enum AzureDevOpsRepoCommand {
     List(AzureDevOpsRepoListArgs),
     /// Show details for a single Azure DevOps repo.
     Show(AzureDevOpsRepoShowArgs),
+    /// Inspect Git branches.
+    Branch(AzureDevOpsRepoBranchArgs),
 }
 
 impl AzureDevOpsRepoArgs {
@@ -26,6 +29,7 @@ impl AzureDevOpsRepoArgs {
         match self.command {
             AzureDevOpsRepoCommand::List(args) => Box::pin(args.invoke(executor)).await,
             AzureDevOpsRepoCommand::Show(args) => Box::pin(args.invoke(executor)).await,
+            AzureDevOpsRepoCommand::Branch(args) => Box::pin(args.invoke(executor)).await,
         }
     }
 }

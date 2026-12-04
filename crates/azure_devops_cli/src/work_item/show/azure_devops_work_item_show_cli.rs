@@ -9,6 +9,7 @@ use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use eyre::Result;
 use facet::Facet;
+use facet::Shape;
 use jiff::Timestamp;
 use std::borrow::Cow;
 
@@ -33,9 +34,18 @@ pub struct AzureDevOpsWorkItemShowArgs {
     /// Read a historical snapshot at this UTC timestamp.
     #[facet(figue::named)]
     pub as_of: Option<Timestamp>,
+    /// Refresh cached reads for this work item.
+    #[facet(figue::named, default)]
+    pub no_cache: bool,
 }
 
 impl AzureDevOpsWorkItemShowArgs {
+    pub fn output_shape(&self) -> &'static Shape {
+        AzureDevOpsWorkItemGetRequest::REGISTERED_EXECUTABLE_REQUEST
+            .descriptor()
+            .output_shape
+    }
+
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         let auth_selection = self.authentication.resolve(&self.org, executor).await?;
         let item = AzureDevOpsWorkItemGetRequest {
@@ -56,7 +66,14 @@ impl AzureDevOpsWorkItemShowArgs {
             as_of: self.as_of,
         }
         .execute(executor)
+        .with_invalidation(self.no_cache)
         .await?;
         Ok(CliOutput::facet(item))
     }
 }
+
+cloud_terrastodon_registry::register_agent_command!(
+    AzureDevOpsWorkItemShowArgs,
+    ask_by_default: true,
+    requests = [AzureDevOpsWorkItemGetRequest<'static>],
+);
