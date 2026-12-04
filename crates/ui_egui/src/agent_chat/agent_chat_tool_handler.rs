@@ -37,6 +37,7 @@ use eframe::egui::Context;
 use eyre::Result;
 use eyre::WrapErr;
 use eyre::ensure;
+use std::fmt::Write;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::sync::oneshot;
@@ -233,9 +234,36 @@ impl AgentChatToolHandler {
 
     async fn review_output(
         &self,
-        output: CliOutput,
+        output: Result<CliOutput>,
         executor: &CloudTerrastodonExecutor,
     ) -> Result<String> {
+        let failed = output.is_err();
+        let completion = if failed {
+            "The command failed."
+        } else {
+            "The command succeeded."
+        };
+        let output = match output {
+            Ok(output) => output,
+            Err(error) => {
+                executor.cancellation().bail_if_cancelled()?;
+                let report = capture_gui_failure(error, "Agent shell pipeline failed");
+                let mut message = String::from("Command failed");
+                for cause in report.report.chain() {
+                    write!(message, "\n{cause}")?;
+                }
+                let diagnostic = plain_message_text(&message);
+                self.publish(AgentChatTurnEvent::Tool {
+                    message,
+                    estimated_response_tokens: None,
+                })?;
+                CliOutput::facet_with_text(diagnostic, |diagnostic, writer, _| {
+                    writer.write_all(diagnostic.as_bytes())?;
+                    Ok(())
+                })
+                .with_default_format(OutputFormat::Text)
+            }
+        };
         let index = self.tool_results.insert(output.clone_value())?;
         let rule = self.rules.rule(&AgentApprovalTarget::ToolResult);
         let budget = self.result_budget.available_bytes();
@@ -244,9 +272,13 @@ impl AgentChatToolHandler {
         } else {
             render_shell_tool_output(&output, budget, executor)
         };
-        let withheld_reply =
-            || format!("The command succeeded. The user kept tool result #{index} private.");
+        let withheld_reply = || format!("{completion} The user kept tool result #{index} private.");
         let inspection = || {
+            if failed {
+                return format!(
+                    "Use `tool-result show {index} | lines | last` for the last error line, or `tool-result show {index} | select 'word'` for matching lines."
+                );
+            }
             format!(
                 "To inspect its shape, call {} with {{\"command\":\"tool-result show {index} | shape --depth 3\"}}. Use `select FIELD` or a small `limit` in the command to request a smaller result.",
                 Self::NAME
@@ -269,7 +301,7 @@ impl AgentChatToolHandler {
                     allowance_bytes: budget,
                 },
                 format!(
-                    "The command succeeded. Tool result #{index} was withheld because its JSON exceeds the current {budget}-byte allowance. {}",
+                    "{completion} Tool result #{index} was withheld because its JSON exceeds the current {budget}-byte allowance. {}",
                     inspection()
                 ),
             ),
@@ -278,7 +310,7 @@ impl AgentChatToolHandler {
                 (
                     AgentChatToolResultStatus::Unavailable,
                     format!(
-                        "The command succeeded. Tool result #{index} could not be shared as JSON. {}",
+                        "{completion} Tool result #{index} could not be shared as JSON. {}",
                         inspection()
                     ),
                 )
@@ -457,7 +489,7 @@ impl OllamaToolHandler for AgentChatToolHandler {
                 return self.reject("Parsed pipeline denied".to_owned());
             }
             executor.cancellation().bail_if_cancelled()?;
-            let output = {
+            let output = async {
                 let job_executor = prepared
                     .needs_work_cache()
                     .then(|| self.work_cache.job_executor(&executor))
@@ -469,7 +501,8 @@ impl OllamaToolHandler for AgentChatToolHandler {
                         self.thread_id,
                     )
                     .await
-            };
+            }
+            .await;
             if changes_rules {
                 self.publish(AgentChatTurnEvent::PipelineRulesSaved)?;
             }
@@ -478,19 +511,7 @@ impl OllamaToolHandler for AgentChatToolHandler {
                 output.into_result()?;
                 Ok(value)
             });
-            match output {
-                Ok(output) => self.review_output(output, &executor).await,
-                Err(error) => {
-                    executor.cancellation().bail_if_cancelled()?;
-                    let report = capture_gui_failure(error, "Agent shell pipeline failed");
-                    let response = "The approved pipeline failed. See the thread for details.";
-                    self.publish(AgentChatTurnEvent::Tool {
-                        message: format!("Command failed: {:#}", report.report),
-                        estimated_response_tokens: Some(estimate_text_tokens(response)),
-                    })?;
-                    Ok(response.to_owned())
-                }
-            }
+            self.review_output(output, &executor).await
         })
     }
 }

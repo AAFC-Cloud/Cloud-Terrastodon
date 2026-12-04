@@ -368,6 +368,152 @@ async fn large_tool_result_stays_local_without_a_share_review() -> Result<()> {
 }
 
 #[tokio::test]
+async fn failed_pipeline_diagnostics_follow_the_result_sharing_rules() -> Result<()> {
+    let call = shell_call("echo not-json | from json")?;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            for (rule, allowance, expected_status) in [
+                (
+                    AgentApprovalRule::Allow,
+                    4096,
+                    AgentChatToolResultStatus::Shared,
+                ),
+                (
+                    AgentApprovalRule::Ask,
+                    4096,
+                    AgentChatToolResultStatus::AwaitingApproval,
+                ),
+                (
+                    AgentApprovalRule::Deny,
+                    4096,
+                    AgentChatToolResultStatus::Withheld,
+                ),
+                (
+                    AgentApprovalRule::Allow,
+                    32,
+                    AgentChatToolResultStatus::TooLarge {
+                        allowance_bytes: 32,
+                    },
+                ),
+            ] {
+                let (events, mut received) = mpsc::unbounded_channel();
+                let mut rules = AgentApprovalPolicy::default();
+                rules.set(&AgentApprovalTarget::ToolResult, rule);
+                rules.settings.max_result_bytes = allowance;
+                rules.settings.unknown_context_bytes = allowance;
+                let handler = AgentChatToolHandler {
+                    rule_refinement: None,
+                    thread_id: None,
+                    rule_store: AgentApprovalStore::new(
+                        executor.cache()?.root().join("agent-chat"),
+                    ),
+                    read_grants: Default::default(),
+                    result_budget: AgentToolResultBudget::new(None, rules.settings),
+                    rules,
+                    supports_tools: true,
+                    work_cache: GuiWorkCache::CallerOwned,
+                    tool_results: Default::default(),
+                    events,
+                    ctx: Context::default(),
+                };
+                let inspect_events = async {
+                    assert!(matches!(
+                        received.recv().await,
+                        Some(AgentChatTurnEvent::ToolCommand(_))
+                    ));
+                    assert!(matches!(
+                        received.recv().await,
+                        Some(AgentChatTurnEvent::PipelineReview(review)) if !review.is_pending()
+                    ));
+                    let Some(AgentChatTurnEvent::Tool {
+                        message,
+                        estimated_response_tokens,
+                    }) = received.recv().await
+                    else {
+                        panic!("expected the local command failure");
+                    };
+                    assert!(message.contains("decoding JSON"));
+                    assert_eq!(estimated_response_tokens, None);
+                    let Some(AgentChatTurnEvent::ToolResult(entry)) = received.recv().await else {
+                        panic!("expected a retained command failure");
+                    };
+                    assert_eq!(entry.index, 0);
+                    assert_eq!(entry.status, expected_status);
+                    if rule == AgentApprovalRule::Ask {
+                        assert_eq!(entry.estimated_response_tokens, None);
+                        let Some(AgentChatTurnEvent::Review(review)) = received.recv().await else {
+                            panic!("expected review before sharing failure details");
+                        };
+                        assert_eq!(review.tool_result_index, Some(0));
+                        assert!(
+                            review
+                                .answer
+                                .send(AgentChatReviewDecision::Approve(()))
+                                .is_ok()
+                        );
+                        assert!(matches!(
+                            received.recv().await,
+                            Some(AgentChatTurnEvent::ToolResultStatus {
+                                index: 0,
+                                status: AgentChatToolResultStatus::Shared,
+                                ..
+                            })
+                        ));
+                    }
+                    entry
+                };
+                let (reply, entry) = timeout(Duration::from_secs(5), async {
+                    tokio::join!(handler.invoke(&call, &executor), inspect_events)
+                })
+                .await?;
+                let reply = reply?;
+                let diagnostic = entry.output.peek_facet().unwrap().get::<String>()?;
+                assert!(diagnostic.contains("Command failed"));
+                assert!(
+                    diagnostic
+                        .lines()
+                        .any(|cause| cause.trim() == "decoding JSON")
+                );
+                assert_eq!(
+                    handler
+                        .tool_results
+                        .get(0)?
+                        .peek_facet()
+                        .unwrap()
+                        .get::<String>()?,
+                    diagnostic,
+                );
+                if matches!(
+                    expected_status,
+                    AgentChatToolResultStatus::Shared | AgentChatToolResultStatus::AwaitingApproval
+                ) {
+                    assert_eq!(&facet_json::from_str::<String>(&reply)?, diagnostic);
+                    assert_eq!(
+                        handler.result_budget.available_bytes(),
+                        allowance - reply.len()
+                    );
+                } else {
+                    assert!(reply.starts_with("The command failed."));
+                    assert!(!reply.contains("decoding JSON"));
+                    assert!(reply.contains("tool result #0") || reply.contains("Tool result #0"));
+                    assert_eq!(handler.result_budget.available_bytes(), allowance);
+                    if rule == AgentApprovalRule::Allow {
+                        assert!(reply.contains("tool-result show 0 | select"));
+                    }
+                }
+                assert!(matches!(received.try_recv(), Err(TryRecvError::Empty)));
+            }
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn shared_azure_schema_requires_both_selectors_for_agents() -> Result<()> {
     CancellationToken::new()
         .with_async_scope(async |scope| {

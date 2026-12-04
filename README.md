@@ -228,7 +228,9 @@ ct agent rule test -- 'account list | select alias, namespace'
 
 Expand a retained result to view it as JSON, Facet Pretty, or CLI text.
 With result sharing set to Ask, a result that fits the context allowance gets
-its own **Share once** decision.
+its own **Share once** decision. Diagnostics from an executed shell command
+follow the same sharing rules and size limits. If a diagnostic is too large,
+`tool-result show <index> | select '<text>'` can retrieve matching error lines.
 
 Oversized results stay in the thread. The agent receives their index and can
 inspect them through a new pipeline without rerunning the original command.

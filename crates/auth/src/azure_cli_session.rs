@@ -1,5 +1,6 @@
 use crate::AccountSignInPrompt;
 use crate::AzureBearerToken;
+use crate::AzureCliCredentialError;
 use crate::azure_access_token::is_token_fresh;
 use crate::azure_cli_account_identity::AzureCliAccountIdentity;
 use crate::azure_cli_sign_in_mode::AzureCliSignInMode;
@@ -136,7 +137,7 @@ impl AzureCliSession {
     }
 
     /// Credential subprocess output bypasses general command artifacts entirely.
-    /// Errors discard stdout/stderr and decoder context, which can contain secrets.
+    /// Failures extract the numeric Entra error code and discard subprocess output.
     pub(crate) async fn credential_command(
         directory: &Path,
         args: &[&str],
@@ -158,11 +159,9 @@ impl AzureCliSession {
                 },
             )
             .await?;
-        ensure!(
-            output.status.success(),
-            "Azure CLI credential operation failed ({}); credential output was suppressed. Explicitly log in to a new session if interaction is required",
-            output.status
-        );
+        if !output.status.success() {
+            return Err(AzureCliCredentialError::from_output(&output).into());
+        }
         Ok(output.stdout)
     }
 
