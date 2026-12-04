@@ -1,3 +1,5 @@
+use crate::Effect;
+use crate::FunctionDescriptor;
 use facet::Facet;
 use facet::Shape;
 use linkme::distributed_slice;
@@ -8,17 +10,40 @@ use linkme::distributed_slice;
 /// support preparing and invoking the registered CLI leaf.
 pub struct AgentCommandRegistration {
     pub shape: &'static Shape,
+    /// CLI output schema when it can be determined before binding arguments.
+    pub output_shape: Option<&'static Shape>,
     /// Whether this command asks for approval in the absence of a user override.
     pub ask_by_default: bool,
+    /// Effects of local work done by the command itself.
+    pub local_effects: &'static [Effect],
+    /// Exact registry entries for the service operations this leaf can invoke.
+    pub requests: &'static [&'static FunctionDescriptor],
 }
 
 impl AgentCommandRegistration {
     #[doc(hidden)]
-    pub const fn of<T: Facet<'static>>(ask_by_default: bool) -> Self {
+    pub const fn of<T: Facet<'static>>(
+        ask_by_default: bool,
+        local_effects: &'static [Effect],
+        requests: &'static [&'static FunctionDescriptor],
+        output_shape: Option<&'static Shape>,
+    ) -> Self {
         Self {
             shape: T::SHAPE,
+            output_shape,
             ask_by_default,
+            local_effects,
+            requests,
         }
+    }
+
+    /// Include effects of both the registered requests and the command's local work.
+    pub fn effects(&self) -> impl Iterator<Item = Effect> + '_ {
+        self.local_effects.iter().copied().chain(
+            self.requests
+                .iter()
+                .flat_map(|request| request.effects.iter().copied()),
+        )
     }
 
     /// Find the unique approval registration for an argument shape.
@@ -34,14 +59,34 @@ impl AgentCommandRegistration {
 #[distributed_slice]
 pub static AGENT_COMMAND_REGISTRATIONS: [AgentCommandRegistration];
 
-/// Register a supported CLI leaf for agent command review.
+/// Register a supported CLI leaf for agent command review. Declare local
+/// effects explicitly. Link each service request to its own registration.
 #[macro_export]
 macro_rules! register_agent_command {
-    ($command:ty, ask_by_default: $ask_by_default:expr $(,)?) => {
+    ($command:ty, ask_by_default: $ask_by_default:expr, requests = [$($request:ty),+ $(,)?] $(, output_shape = $output_shape:expr)? $(,)?) => {
+        $crate::register_agent_command!(
+            $command, ask_by_default: $ask_by_default,
+            effects = [], requests = [$($request),+] $(, output_shape = $output_shape)?
+        );
+    };
+    ($command:ty, ask_by_default: $ask_by_default:expr, effects = [$($effect:ident),* $(,)?] $(,)?) => {
+        $crate::register_agent_command!(
+            $command, ask_by_default: $ask_by_default,
+            effects = [$($effect),*], requests = []
+        );
+    };
+    ($command:ty, ask_by_default: $ask_by_default:expr, effects = [$($effect:ident),* $(,)?], requests = [$($request:ty),* $(,)?] $(, output_shape = $output_shape:expr)? $(,)?) => {
         const _: () = {
             #[$crate::distributed_slice($crate::AGENT_COMMAND_REGISTRATIONS)]
             static REGISTERED_AGENT_COMMAND: $crate::AgentCommandRegistration =
-                $crate::AgentCommandRegistration::of::<$command>($ask_by_default);
+                $crate::AgentCommandRegistration::of::<$command>(
+                    $ask_by_default,
+                    &[$($crate::Effect::$effect),*],
+                    &[$(<$request>::REGISTERED_EXECUTABLE_REQUEST.descriptor()),*],
+                    $crate::register_agent_command!(@output_shape $($output_shape)?),
+                );
         };
     };
+    (@output_shape) => { None };
+    (@output_shape $shape:expr) => { Some($shape) };
 }

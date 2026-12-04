@@ -4,10 +4,12 @@ use crate::RegistrationSite;
 use crate::RuntimeFromBoxedFn;
 use crate::RuntimeToBoxedFn;
 use crate::RuntimeValue;
+use crate::SharedFacetValue;
 use crate::describe_shape;
 use crate::input_dependencies;
 use facet::Facet;
 use facet::Shape;
+use facet_reflect::Partial;
 use linkme::distributed_slice;
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -20,6 +22,7 @@ pub struct Thing {
     pub from_runtime: RuntimeFromBoxedFn,
     pub to_runtime: RuntimeToBoxedFn,
     pub registration_site: RegistrationSite,
+    into_shared: Option<fn(RuntimeValue) -> eyre::Result<Box<dyn SharedFacetValue>>>,
     // Only the explicitly registered value owns these finite companion entries.
     collections: &'static [Thing],
 }
@@ -36,8 +39,33 @@ impl Thing {
             from_runtime,
             to_runtime,
             registration_site,
+            into_shared: None,
             collections: &[],
         }
+    }
+
+    #[doc(hidden)]
+    pub const fn of_shared<T: Facet<'static> + Send + Sync + 'static>(
+        registration_site: RegistrationSite,
+    ) -> Self {
+        let mut thing = Self::of::<T>(registration_site);
+        thing.into_shared = Some(|value| Ok(value.into_typed_box::<T>()?));
+        thing
+    }
+
+    pub fn can_build_shared(&self) -> bool {
+        self.into_shared.is_some()
+    }
+
+    /// Build an owned value through Facet and retain its concrete type's thread-safety.
+    pub fn build_shared_with(
+        &self,
+        build: impl FnOnce(Partial<'static, false>) -> eyre::Result<Partial<'static, false>>,
+    ) -> eyre::Result<Box<dyn SharedFacetValue>> {
+        let Some(into_shared) = self.into_shared else {
+            eyre::bail!("{self} is registered for owned use only");
+        };
+        into_shared(RuntimeValue::build_with(self.shape, build)?)
     }
 
     #[doc(hidden)]
@@ -55,6 +83,12 @@ impl Thing {
     #[doc(hidden)]
     pub const fn with_collections(mut self, collections: &'static [Thing]) -> Self {
         self.collections = collections;
+        self
+    }
+
+    #[doc(hidden)]
+    pub const fn with_registration_site(mut self, registration_site: RegistrationSite) -> Self {
+        self.registration_site = registration_site;
         self
     }
 
@@ -156,7 +190,8 @@ macro_rules! register_thing {
 
             #[$crate::distributed_slice($crate::THING_REGISTRATION_POINTS)]
             static REGISTERED_THING: $crate::Thing =
-                $crate::Thing::of::<$thing_ty>($crate::RegistrationSite::new(file!(), line!()))
+                $crate::RelatedValueRegistrations::<$thing_ty>::THING
+                    .with_registration_site($crate::RegistrationSite::new(file!(), line!()))
                     .with_collections(&$crate::Thing::collection_registration_sites(
                         $crate::RelatedValueRegistrations::<$thing_ty>::THINGS,
                         $crate::RegistrationSite::new(file!(), line!()),

@@ -433,6 +433,13 @@ impl RuntimeValue {
     where
         T: Facet<'static> + Any + Send + 'static,
     {
+        Ok(self.into_typed_box::<T>()?)
+    }
+
+    pub(crate) fn into_typed_box<T>(self) -> eyre::Result<Box<T>>
+    where
+        T: Facet<'static> + Send + 'static,
+    {
         if !self.shape.is_shape(T::SHAPE) {
             eyre::bail!(
                 "runtime value has shape {}, expected {}",
@@ -442,7 +449,7 @@ impl RuntimeValue {
         }
         let this = std::mem::ManuallyDrop::new(self);
         let ptr = this.ptr.as_ptr() as *mut T;
-        Ok(unsafe { Box::from_raw(ptr) as Box<dyn Any + Send> })
+        Ok(unsafe { Box::from_raw(ptr) })
     }
 
     pub fn display_string(&self) -> String {

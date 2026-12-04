@@ -33,6 +33,7 @@ mod runtime_value;
 mod shape_field_info;
 mod shape_reflection;
 mod shape_variant_info;
+mod shared_facet_value;
 mod thing;
 
 pub use agent_command_registration::AGENT_COMMAND_REGISTRATIONS;
@@ -103,6 +104,7 @@ pub use shape_reflection::shape_field_shape;
 pub use shape_reflection::shape_fields_for_thing;
 pub use shape_reflection::shape_variants_for_thing;
 pub use shape_variant_info::ShapeVariantInfo;
+pub use shared_facet_value::SharedFacetValue;
 pub use thing::THING_REGISTRATION_POINTS;
 pub use thing::Thing;
 pub use thing::known_shapes;

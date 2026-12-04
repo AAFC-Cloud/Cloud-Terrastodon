@@ -15,12 +15,13 @@ use std::sync::Arc;
 pub struct RelatedValueRegistrations<T>(PhantomData<fn() -> T>);
 
 impl<T: Facet<'static> + Send + Sync + 'static> RelatedValueRegistrations<T> {
+    pub const THING: Thing = Thing::of_shared::<T>(RegistrationSite::new(file!(), line!()));
     pub const THINGS: [Thing; 5] = [
-        Thing::of::<Vec<T>>(RegistrationSite::new(file!(), line!())),
-        Thing::of::<Arc<T>>(RegistrationSite::new(file!(), line!())),
-        Thing::of::<Vec<Arc<T>>>(RegistrationSite::new(file!(), line!())),
-        Thing::of::<Arc<Vec<T>>>(RegistrationSite::new(file!(), line!())),
-        Thing::of::<Arc<Vec<Arc<T>>>>(RegistrationSite::new(file!(), line!())),
+        Thing::of_shared::<Vec<T>>(RegistrationSite::new(file!(), line!())),
+        Thing::of_shared::<Arc<T>>(RegistrationSite::new(file!(), line!())),
+        Thing::of_shared::<Vec<Arc<T>>>(RegistrationSite::new(file!(), line!())),
+        Thing::of_shared::<Arc<Vec<T>>>(RegistrationSite::new(file!(), line!())),
+        Thing::of_shared::<Arc<Vec<Arc<T>>>>(RegistrationSite::new(file!(), line!())),
     ];
 }
 
