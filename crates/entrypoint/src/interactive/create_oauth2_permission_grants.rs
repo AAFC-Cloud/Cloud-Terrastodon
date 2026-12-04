@@ -65,9 +65,17 @@ pub async fn create_oauth2_permission_grants(
     let scopes_to_add = PickerTui::<_>::new()
         .set_header("Select the scopes you want to grant")
         .pick_many(
-            scopes.iter().map(|scope| Choice {
-                key: format!("{} - {}", scope.value, scope.user_consent_display_name),
-                value: scope,
+            scopes.iter().filter_map(|scope| {
+                let value = scope.value.as_deref()?;
+                let label = scope
+                    .user_consent_display_name
+                    .as_deref()
+                    .or(scope.admin_consent_display_name.as_deref())
+                    .unwrap_or(value);
+                Some(Choice {
+                    key: format!("{value} - {label}"),
+                    value,
+                })
             }),
             executor.cancellation(),
         )
@@ -97,8 +105,7 @@ pub async fn create_oauth2_permission_grants(
     }
     .execute(executor)
     .await?;
-    let requested_scope =
-        join_oauth2_permission_grant_scopes(scopes_to_add.iter().map(|scope| scope.value.as_str()));
+    let requested_scope = join_oauth2_permission_grant_scopes(scopes_to_add.iter().copied());
 
     for user in users_to_add {
         if let Some(existing) = find_matching_oauth2_permission_grant(

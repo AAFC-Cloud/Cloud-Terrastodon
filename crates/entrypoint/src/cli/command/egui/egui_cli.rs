@@ -1,3 +1,4 @@
+use super::egui_demo_mode_cli::EguiDemoModeArgs;
 use crate::version::full_version;
 use cloud_terrastodon_auth::CloudTerrastodonAccountStore;
 use cloud_terrastodon_auth_cli::AzureAuthenticationArgs;
@@ -9,6 +10,8 @@ use cloud_terrastodon_config::EguiConfig;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_ui_egui::egui_main;
 use cloud_terrastodon_ui_egui::egui_main_with_shared_cache;
+use eyre::Result;
+use eyre::eyre;
 use facet::Facet;
 use teamy_tracing::capture::LogBuffer;
 
@@ -20,14 +23,31 @@ pub struct EguiArgs {
     /// Azure DevOps organization to browse alongside the selected Azure tenant.
     #[facet(figue::named, default)]
     pub org: Option<AzureDevOpsOrganizationUrl>,
+    #[facet(figue::subcommand, default)]
+    pub command: Option<EguiCommand>,
+}
+
+#[derive(Facet, Debug, Clone)]
+#[repr(u8)]
+pub enum EguiCommand {
+    DemoMode(EguiDemoModeArgs),
 }
 
 impl EguiArgs {
+    pub(crate) fn launches_window(&self) -> bool {
+        self.command.is_none()
+    }
+
     pub async fn invoke(
         self,
         executor: &CloudTerrastodonExecutor,
-        log_capture: LogBuffer,
-    ) -> eyre::Result<()> {
+        log_capture: Option<LogBuffer>,
+    ) -> Result<()> {
+        if let Some(EguiCommand::DemoMode(args)) = self.command {
+            return Box::pin(args.invoke(executor.cancellation())).await;
+        }
+        let log_capture =
+            log_capture.ok_or_else(|| eyre!("egui requires application-owned log capture"))?;
         self.invoke_with_cache_activity(executor, log_capture, None)
             .await
     }
@@ -37,15 +57,24 @@ impl EguiArgs {
         executor: &CloudTerrastodonExecutor,
         log_capture: LogBuffer,
         cache_activity: Option<WorkCacheActivity>,
-    ) -> eyre::Result<()> {
+    ) -> Result<()> {
         let account_store = CloudTerrastodonAccountStore::configured();
+        let config = EguiConfig::load().await?;
+        // A demo window selects its persisted account during initialization.
+        let org = if config.demo_account.is_some() {
+            None
+        } else {
+            self.org
+        };
         // Revalidate the remembered registration when the CLI leaves account selection to the window.
-        let authentication = if self.authentication.auth_source == AuthSource::None {
+        let authentication = if config.demo_account.is_some()
+            || self.authentication.auth_source == AuthSource::None
+        {
             Ok(None)
         } else if self.authentication.account.is_none()
             && self.authentication.tenant.is_none()
             && self.authentication.auth_source == AuthSource::Auto
-            && let Some(saved) = EguiConfig::load().await?.azure_authentication
+            && let Some(saved) = config.azure_authentication
             && let Ok(selection) = account_store.resolve_azure_selection(
                 saved.tenant_id,
                 Some(&saved.account_id.to_string()),
@@ -61,7 +90,7 @@ impl EguiArgs {
             Some(activity) => {
                 egui_main_with_shared_cache(
                     app_info,
-                    self.org,
+                    org,
                     authentication,
                     account_store,
                     log_capture,
@@ -73,7 +102,7 @@ impl EguiArgs {
             None => {
                 egui_main(
                     app_info,
-                    self.org,
+                    org,
                     authentication,
                     account_store,
                     log_capture,

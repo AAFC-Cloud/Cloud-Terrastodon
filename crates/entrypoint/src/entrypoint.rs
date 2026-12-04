@@ -59,7 +59,10 @@ pub fn entrypoint(
             std::process::exit(if status == ExitCode::SUCCESS { 0 } else { 1 });
         }
     };
-    let enable_egui = matches!(cli.command.as_ref(), Some(CloudTerrastodonCommand::Egui(_)));
+    let enable_egui = matches!(
+        cli.command.as_ref(),
+        Some(CloudTerrastodonCommand::Egui(args)) if args.launches_window()
+    );
     let capture_canvas_logs = matches!(
         cli.command.as_ref(),
         Some(CloudTerrastodonCommand::Excalidraw(_))
@@ -72,7 +75,7 @@ pub fn entrypoint(
                 Cli {
                     command: Some(CloudTerrastodonCommand::Egui(args)),
                     ..
-                } => {
+                } if args.launches_window() => {
                     // The standalone invocation's cache is still unacquired.
                     // Cache-backed GUI jobs own their own shared activity here.
                     let activity = WorkCacheActivity::new(executor.cache()?.root())?;
@@ -136,6 +139,26 @@ mod tests {
             Err(figue::DriverError::Help { text, .. }) => text,
             other => panic!("expected parse-only help, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn egui_demo_mode_configuration_dispatches_without_window_launch() -> Result<()> {
+        let app = App::new("cloud_terrastodon", "test");
+        for (arguments, launch) in [
+            (vec!["egui"], true),
+            (vec!["egui", "demo-mode", "set", "demo-account"], false),
+            (vec!["egui", "demo-mode", "clear"], false),
+        ] {
+            let cli = app.parse_from::<Cli>(arguments).into_result()?.get();
+            let Some(CloudTerrastodonCommand::Egui(args)) = cli.command else {
+                eyre::bail!("expected an egui command");
+            };
+            assert_eq!(args.launches_window(), launch);
+        }
+        let help = rendered_cli_help(&["egui", "demo-mode", "--help"]);
+        assert!(help.contains("set"));
+        assert!(help.contains("clear"));
+        Ok(())
     }
 
     #[test]

@@ -4,6 +4,7 @@ use teamy_tracing::capture::LogBuffer;
 pub mod account;
 pub mod add_work_dir;
 pub mod agent;
+mod shell_cli;
 pub mod test;
 pub use cloud_terrastodon_azure_cli as azure;
 pub use cloud_terrastodon_azure_devops_cli as azure_devops;
@@ -32,6 +33,7 @@ pub mod terraform;
 pub mod write_all_imports;
 
 use self::account::AccountArgs;
+use self::shell_cli::ShellArgs;
 use self::test::TestArgs;
 use crate::cli::add_work_dir::AddWorkDirArgs;
 use crate::cli::agent::AgentArgs;
@@ -123,6 +125,8 @@ pub enum CloudTerrastodonCommand {
     Ollama(OllamaArgs),
     /// Manage and test Agent Chat command approval rules.
     Agent(AgentArgs),
+    /// Run a read-only typed shell expression.
+    Shell(ShellArgs),
     /// Decode or inspect JWTs.
     Jwt(JwtArgs),
     /// Extract UUIDs from text input (use '-' to read from stdin)
@@ -163,13 +167,7 @@ impl CloudTerrastodonCommand {
             }
             CloudTerrastodonCommand::Ratatui(args) => Box::pin(args.invoke(executor)).await,
             CloudTerrastodonCommand::Egui(args) => {
-                Box::pin(args.invoke(
-                    executor,
-                    log_capture.ok_or_else(|| {
-                        eyre::eyre!("egui requires application-owned log capture")
-                    })?,
-                ))
-                .await
+                Box::pin(args.invoke(executor, log_capture)).await
             }
             CloudTerrastodonCommand::Excalidraw(args) => {
                 return Box::pin(args.invoke(cancellation)).await;
@@ -212,6 +210,9 @@ impl CloudTerrastodonCommand {
             }
             CloudTerrastodonCommand::Agent(args) => {
                 return args.invoke(cancellation);
+            }
+            CloudTerrastodonCommand::Shell(args) => {
+                return Box::pin(args.invoke(executor)).await;
             }
             CloudTerrastodonCommand::Jwt(args) => Box::pin(args.invoke(cancellation)).await,
             CloudTerrastodonCommand::ExtractUuid(args) => Box::pin(args.invoke(cancellation)).await,
