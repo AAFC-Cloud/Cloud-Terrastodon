@@ -1,7 +1,7 @@
 use crate::EntraPrincipalAzureRoleAssignmentListRequest;
 use arbitrary::Arbitrary;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
-use cloud_terrastodon_azure_types::EntraUserAzureRoleAssignmentReport;
+use cloud_terrastodon_azure_types::EntraPrincipalAzureRoleAssignmentReport;
 use cloud_terrastodon_azure_types::EntraUserId;
 use cloud_terrastodon_cache::CacheInvalidationKeys;
 use cloud_terrastodon_cache::CacheKey;
@@ -40,7 +40,7 @@ impl CacheInvalidationKeys for EntraUserAzureRoleAssignmentListRequest {
 
 impl ExecutableRequest for EntraUserAzureRoleAssignmentListRequest {
     type Error = eyre::Report;
-    type Output = EntraUserAzureRoleAssignmentReport;
+    type Output = EntraPrincipalAzureRoleAssignmentReport;
 
     fn bind_authentication(
         &self,
@@ -64,6 +64,6 @@ impl ExecutableRequest for EntraUserAzureRoleAssignmentListRequest {
 cloud_terrastodon_registry::register_thing!(EntraUserAzureRoleAssignmentListRequest);
 cloud_terrastodon_registry::register_arbitrary!(EntraUserAzureRoleAssignmentListRequest);
 cloud_terrastodon_registry_execution::register_executable_request!(
-    EntraUserAzureRoleAssignmentListRequest => EntraUserAzureRoleAssignmentReport,
+    EntraUserAzureRoleAssignmentListRequest => EntraPrincipalAzureRoleAssignmentReport,
     effects = [Read]
 );

@@ -1,5 +1,5 @@
 use crate::AzureDevOpsAccountLicenseType;
-use crate::AzureDevOpsLicenseEntitlementUserReference;
+use crate::AzureDevOpsGraphUser;
 use crate::AzureDevOpsLicenseRule;
 use crate::AzureDevOpsLicenseRuleSource;
 use crate::AzureDevOpsLicenseType;
@@ -20,7 +20,7 @@ pub struct AzureDevOpsUserLicenseEntitlement {
     /// The documented single-user response can omit the creation date.
     pub date_created: Option<Timestamp>,
     pub last_accessed_date: LastAccessedDate,
-    pub user: AzureDevOpsLicenseEntitlementUserReference,
+    pub user: AzureDevOpsGraphUser,
     // License-only searches do not request these sections. Preserve them as
     // opaque data when present, including the empty arrays Azure can return.
     pub extensions: Option<Vec<ArbitraryJson>>,

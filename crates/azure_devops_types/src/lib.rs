@@ -458,7 +458,6 @@ pub use azure_devops_graph_service_principal::AzureDevOpsGraphServicePrincipal;
 pub use azure_devops_graph_subject_lookup_body::AzureDevOpsGraphSubjectLookupBody;
 pub use azure_devops_graph_subject_lookup_key::AzureDevOpsGraphSubjectLookupKey;
 pub use azure_devops_graph_user::AzureDevOpsGraphUser;
-pub use azure_devops_graph_user::AzureDevOpsGraphUser as AzureDevOpsLicenseEntitlementUserReference;
 pub use azure_devops_license_access_level_update::AzureDevOpsLicenseAccessLevelUpdate;
 pub use azure_devops_license_entitlement_update_response::AzureDevOpsLicenseEntitlementUpdateResponse;
 pub use azure_devops_msdn_license_type::AzureDevOpsMsdnLicenseType;
