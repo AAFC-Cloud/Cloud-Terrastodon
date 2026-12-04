@@ -919,6 +919,21 @@ impl RestRequest {
             Location::caller(),
         )
     }
+    /// Share the unchanged content of a successful declared plain-text response.
+    #[track_caller]
+    pub fn receive_plain_text_cached<'a>(
+        self,
+        executor: &'a CloudTerrastodonExecutor,
+        owner: CacheOperationOwner,
+    ) -> impl Future<Output = Result<Arc<String>>> + Send + 'a {
+        self.receive_shared_from(
+            executor,
+            owner,
+            |response| Ok(response.plain_text()?.to_owned()),
+            Location::caller(),
+        )
+    }
+
     async fn policy_failure<T: 'static>(
         &self,
         executor: &CloudTerrastodonExecutor,

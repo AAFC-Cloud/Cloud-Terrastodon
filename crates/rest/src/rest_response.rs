@@ -18,6 +18,7 @@ use facet::Facet;
 use facet_json::RawJson;
 use http::StatusCode;
 use reqwest::Response;
+use reqwest::header::CONTENT_TYPE;
 use reqwest::header::HeaderMap;
 use std::io::Write;
 
@@ -36,12 +37,20 @@ pub struct SerializableRestResponse {
 
 impl SerializableRestResponse {
     pub fn new(status: StatusCode, headers: &HeaderMap, content: String) -> Self {
+        let is_plain_text = headers
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(is_plain_text_media_type);
         Self {
             status,
             ok: status.is_success(),
             reason_phrase: status.canonical_reason().map(str::to_owned),
             headers: RestResponseHeaders::from(headers),
-            body: parse_response_body(content),
+            body: if is_plain_text {
+                RestResponseBody::Text(content)
+            } else {
+                parse_response_body(content)
+            },
         }
     }
 
@@ -60,6 +69,23 @@ impl SerializableRestResponse {
                 None
             }
         })
+    }
+
+    /// Read a declared plain-text response without normalizing its content.
+    pub fn plain_text(&self) -> Result<&str> {
+        self.error_for_status()?;
+        if let RestResponseBody::Text(text) = &self.body
+            && self
+                .header("content-type")
+                .is_some_and(is_plain_text_media_type)
+        {
+            return Ok(text);
+        }
+        bail!(
+            "Expected a plain-text REST response (HTTP {}, Content-Type: {})",
+            self.status,
+            self.header("content-type").unwrap_or("not provided"),
+        );
     }
 
     #[allow(
@@ -152,6 +178,13 @@ impl SerializableRestResponse {
     }
 }
 
+fn is_plain_text_media_type(content_type: &str) -> bool {
+    content_type
+        .split(';')
+        .next()
+        .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case("text/plain"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::SerializableRestResponse;
@@ -194,6 +227,21 @@ mod tests {
     fn pretty_json(input: &str) -> String {
         facet_json::to_string_pretty(&facet_json::from_str::<facet_value::Value>(input).unwrap())
             .unwrap()
+    }
+
+    #[test]
+    fn preserves_declared_plain_text_even_when_it_is_valid_json() -> eyre::Result<()> {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "content-type",
+            HeaderValue::from_static("text/plain; charset=utf-8"),
+        );
+        let text = "  { \"first\": 1, \"second\": 2 }\r\n";
+        let response = SerializableRestResponse::new(StatusCode::OK, &headers, text.to_owned());
+        let artifact = facet_json::to_string(&response)?;
+        let decoded: SerializableRestResponse = facet_json::from_str(&artifact)?;
+        assert_eq!(decoded.plain_text()?, text);
+        Ok(())
     }
 
     #[test]
