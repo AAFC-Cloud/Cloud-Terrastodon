@@ -91,9 +91,21 @@ registered in multiple scopes, use the UUID shown by `ct account list`.
 ```text
 ct account list
 ct account show admin
+ct account session list --account admin
+ct az tenant list
+ct account default list
 ct account default set <account-id>
 ct account default clear <account-id>
 ```
+
+`ct account list` returns an array of account identities with their aliases,
+namespaces, principals, and preferred sign-in sources. Use `ct account show` for
+credential registrations and `ct account session list` for sign-in states,
+including saved sessions for individual Helix servers.
+
+`ct az tenant list` returns tracked tenant IDs, their aliases, and optional
+default account IDs. `ct account default list` shows explicitly configured
+account defaults across all tenant and service namespaces.
 
 Defaults are deliberate, namespace-specific choices. An explicit `--account`
 overrides the default; a missing, incompatible, retired, or removed account

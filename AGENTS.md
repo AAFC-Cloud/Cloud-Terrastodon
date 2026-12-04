@@ -6,6 +6,15 @@ Keep changes within the requested scope rather than cleaning up unrelated code.
 Standalone examples may remain self-contained, as described in
 [REUSABLE_APPLICATIONS.md](docs/REUSABLE_APPLICATIONS.md).
 
+## Review workflow
+
+- When preparing changes for review, stage one coherent batch and propose a
+  commit message. Keep the implementation, its callers, and any required schema
+  or documentation updates together so the batch can be reviewed on its own.
+- When asked to commit and stage the next batch, commit the currently staged
+  changes, then stage the next coherent batch for review. Adjust the batch size
+  when the reviewer asks and follow the verification scope they specify.
+
 ## Types need a semantic purpose
 
 - Introduce a type for a concept, contract, or responsibility that people
@@ -49,6 +58,8 @@ Standalone examples may remain self-contained, as described in
 - Keep the type's implementations, constructors, conversions, registry
   registrations, closely related helper functions, and focused tests with it.
   Test-only fixture types can remain in the owning test module.
+- Prefer instance methods for behavior that uses a type's state, such as
+  resolving an account against the catalogue.
 - Give a CLI argument type with a distinct selection or parsing contract its
   own file, separate from the domain value it produces. Keep a CLI group's
   argument struct and corresponding command enum together in its CLI file;
@@ -143,6 +154,10 @@ Standalone examples may remain self-contained, as described in
 - Reuse existing domain types before adding new ones. Use established semantic
   types such as `jiff::Timestamp` for instants. Free-form descriptions
   and genuinely opaque values can remain strings.
+- Use Facet for workspace-owned serialization and reflection, and Jiff 1 for
+  timestamps and calendar operations. Use `std::time::Duration` for
+  nonnegative elapsed durations. Prefer dependencies that keep the workspace
+  moving away from Serde and Chrono.
 - Represent domain URL properties with domain URL types, such as
   `AzureDevOpsWorkItemUrl`, rather than interchangeable `url::Url` fields.
   For URLs with a known resource route, store the typed organization, project,
@@ -291,6 +306,9 @@ Standalone examples may remain self-contained, as described in
   and CLI `--no-cache` flags can refresh results. Workflows that require fresh
   inventories must explicitly invalidate before reading, including repeated
   preflight checks before a mutation.
+- When a change makes regenerable cache entries incompatible, change the cache
+  identity or invalidate the affected entries. Keep migration logic for durable
+  user data and contracts that actually require compatibility.
 - Scope invalidation to the request's selected project or resource. Clear its
   filtered and paginated variants without invalidating unrelated projects or
   resources. Do not widen to an entire organization merely because unresolved
@@ -379,6 +397,12 @@ Standalone examples may remain self-contained, as described in
 - Window layout, tab history, focus, and other presentation interactions belong
   to egui. Review domain operations alongside the
   [CLI and egui parity audit](docs/cli-egui-parity.md).
+- Reuse the reflected table and its selection, sorting, filtering, and grouping
+  behavior across inventories. Virtualize long lists and keep progress feedback
+  from moving active controls. Scope widget IDs to their pane, tab, or row as
+  appropriate. Keep account selection with the page state that uses it. Apply
+  [account scoping](docs/auth-execution-migration.md#account-scoped-execution)
+  at the executor boundary for demo mode.
 
 ## CLI naming and output
 
@@ -420,6 +444,14 @@ Standalone examples may remain self-contained, as described in
   adding new command types or implementation bodies to `mod.rs`. Descriptively
   named function-only helpers such as `output.rs` or `error_summary.rs` remain
   appropriate; the `_cli.rs` convention applies to CLI schema/command files.
+- Let command groups delegate one level at a time to their child commands.
+  Put command-specific validation, output shape, and invocation on the
+  corresponding leaf. Use the same CLI schemas in
+  [shell pipelines](docs/cli-egui-parity.md#shell-and-notebook-integration).
+- Complete in-workspace renames across imports, callers, registrations, and
+  examples. Remove obsolete compatibility re-exports and command arguments
+  that have no effect. Preserve compatibility where a supported external
+  contract requires it. Intentional CLI shorthand aliases remain useful.
 
 - Output-producing leaves return `Result<CliOutput>`; parent dispatchers forward
   that output and the top-level handler selects the format and emits it once.

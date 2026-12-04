@@ -87,6 +87,20 @@ ownership, reusable work checks the selected credential's retirement marker and
 the active generation in the account catalogue, when available. A request
 waiting for another process therefore detects a retirement during the wait.
 
+## Account-scoped execution
+
+Demo mode applies a `CloudTerrastodonAccountScope` to the executor and its child
+work. The scope limits which identities are eligible. Normal resolution still
+produces the concrete selection on each request and the provider still admits
+that selection before cache reuse.
+
+Validate account and service selectors within the scope before global discovery,
+provider calls, or cache lookup. Resolve aliases against the scoped account or
+tenant and filter account, tenant, and service inventories to the same boundary.
+Use scoped errors that avoid revealing the existence of other registrations, and
+preserve typed cancellation errors. Inventory commands exposed to Agent Chat
+follow the same scope as the GUI.
+
 ## Leases and cancellation
 
 Authenticated requests retain a provider lease for their complete execution,

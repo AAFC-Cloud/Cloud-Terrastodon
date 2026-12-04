@@ -11,6 +11,32 @@ The address bar should offer the equivalent typed command for a reproducible
 page. The GUI retains its own tabs, splits, focus, local table state, and
 notifications. Logs and background work are scoped to the running application.
 
+## Shell and notebook integration
+
+Reuse the existing typed CLI leaf and its `invoke` implementation when exposing
+an operation in the shell. Accept the identity of the resource the leaf operates
+on. Compose related lookups in the shell, such as parsing a work item URL with
+`from string as AzureDevOpsWorkItemUrl`, selecting `org_id`, and passing that
+organization to `org show`.
+
+The DevOps shell adapter lives in `azure_cli`, which owns the shell leaf trait
+and depends on `azure_devops_cli` for the argument types. Revisit that dependency
+boundary during the broader CLI revamp.
+
+Pass typed `CliOutput` through the pipeline. Use Facet shapes for structured help,
+field projections, preflight validation, and rich presentation. Use borrowed
+projections for fields and rows when their source already owns the value. Apply
+format hints at presentation and keep schema-only inspection offline when the
+output shape is known.
+
+Register the effects of each admitted shell leaf. Agent approval reviews the
+parsed operation and its resolved identity before execution. Agent service
+commands require explicit account and tenant selectors for Azure bearer auth,
+or explicit account and PAT selection for Azure DevOps PAT auth. Thread read
+grants use that resolved scope. Deny and forced review take precedence, and
+tool invocation and result sharing retain their own checks. See the
+[Agent Chat usage guide](../README.md#local-ollama-chat).
+
 ## Recent additions
 
 Commands below use the same account and service scope as the matching desktop
@@ -21,11 +47,12 @@ specific account, tenant, organization, project, or Helix server.
 | --- | --- |
 | Account list, details, registration, rename, or removal | `ct account list`, `show`, `add`, `rename`, or `remove` |
 | Account sign-in, replacement, device code, and sign-out | `ct account login` with `--reauthenticate` or `--device-code` when applicable, and `ct account logout` |
-| Account credentials and scoped defaults | `ct account credential` and `ct account default` |
+| Account credentials, sessions, and scoped defaults | `ct account credential`, `ct account session list`, and `ct account default` |
 | Tracked Azure tenants, aliases, discovery, and directory details | `ct az tenant list`, `add`, `forget`, `alias`, `discover`, and `show` |
 | Default Azure tenant | `ct az tenant show-default` to read and `ct az tenant default <tenant>` to set |
 | Resource groups and resources in a subscription's Overview | `ct az resource-group list` and `ct az resource list`. The desktop filters the tenant-wide results by subscription ID. |
 | Entra users, My User, and user search | `ct az entra user list`, `show`, `me`, and `search` |
+| Entra user directory attributes | `ct az entra user show <object-id-or-UPN> --deep` reads an expanded Microsoft Graph property set, including sign-in identities and mail aliases. |
 | Entra user profile photo | `ct az entra user photo --file <path> [--user-id <user-id>]`. Omit the ID for the signed-in user. |
 | User group memberships and ownerships | `ct az entra group list --for-member <user-id>` and `ct az entra user owned-groups --user-id <user-id>` |
 | User application ownership and assignments | `ct az entra user owned-applications --user-id <user-id>` and `application-assignments --user-id <user-id>` |
@@ -33,20 +60,29 @@ specific account, tenant, organization, project, or Helix server.
 | User Azure role assignments | `ct az entra user azure-role-assignments --user-id <user-id>` |
 | Entra groups, properties, search, members, owners, and directory audit | `ct az entra group list`, `show`, `search`, `member list`, `owners`, and `audit-log` |
 | Entra group directory and Azure role assignments | `ct az entra group role-assignments --group-id <group-id>` for directory roles and `ct az entra group azure-role-assignments --group-id <group-id>` for Azure RBAC |
-| Entra application registration list, search, details, and credential expiry data | `ct az entra application-registration list`, `search`, and `show` |
-| Azure DevOps permissions for an Entra user or group | `ct az devops entra-permissions --user <user-id>` or `--group <group-id>`. The scan uses the selected tenant's tracked organizations. Repeat `--org` to narrow it. |
+| Direct Entra group access and exact user address lookup | `ct az ad group list`, `group member list --group-id <id>`, `group owner list --group-id <id>`, and `user lookup-address --address <address>` also run inside the shell. Add `--report` to keep unresolved and ambiguous results as data. |
+| Entra application registration list, search, details, authentication settings, and credential expiry data | `ct az entra application-registration list`, `search`, and `show` |
+| App registration API permissions, owners, and Azure role assignments | `ct az entra application-registration api-permissions`, `owners`, and `azure-role-assignments`, each with `--application-object-id <object-id>` |
+| Permission catalogue for an API's enterprise application | `ct az entra service-principal api-permission-catalogue --service-principal-id <object-id>`. Configured permission display names are matched to the API's declared delegated scopes and app roles. |
+| Azure DevOps permissions for an Entra user, group, or app registration | `ct az devops entra-permissions --user <user-id>`, `--group <group-id>`, or `--application <object-id>`. The scan uses the selected tenant's tracked organizations. Repeat `--org` to narrow it. |
 | Tracked Azure DevOps organizations and tenant associations | `ct az devops org list`, `show`, `add`, and `remove` |
 | Azure DevOps organization users and license changes | `ct az devops license-entitlement user list`, `show`, and `update` |
 | Azure DevOps project list, overview, and work items | `ct az devops project list`, `project show`, and `work-item recent` |
+| Azure DevOps team backlog levels, backlog items, and ancestor context | `ct az devops work-item backlog list`, `work-item backlog items`, and `work-item ancestors` |
+| Azure DevOps work item details, form, and editing | `ct az devops work-item show <id> --org <org> --project <project> --expand all`, `ct az devops work-item type form <type> --org <org> --project <project>`, and `ct az devops work-item update <id> --org <org> --project <project> --patch <file> --if-rev <revision>`. Set and clear individual custom fields through `work-item field set` and `work-item field remove`. |
 | Azure DevOps project repos, groups, teams, service connections, agent pools, pipelines, and test plans | `ct az devops repo list`, `group list`, `team list`, `service-endpoint list`, `agent pool entitlement list`, `build definition list`, and `test plan list` |
+| Pipeline last run, run history, and settings | `ct az devops build definition list --include-latest-builds`, `ct az devops build list --definition <id>`, and `ct az devops build definition show <id>` with the matching `--org` and `--project` |
+| Pipeline run details, stages, jobs, tasks, and logs | `ct az devops build show <run-id>`, `ct az devops build timeline <run-id> [--timeline-id <id>]`, and `ct az devops build log <run-id> --log-id <id>` with the matching `--org` and `--project`. Use a log ID from the timeline. |
+| Pipeline security, YAML, and variables | `ct az devops build definition security <id>`, `yaml <id> [--branch <name>]`, and `variables <id>` with the matching `--org` and `--project`. Branches use `ct az devops repo branch list --org <org> --repo-id <repository-id>`. |
 | Tracked Helix servers, defaults, and Innovation Suite URL | `ct helix server list`, `show`, `add`, `remove`, `default`, and `set-innovation-suite-url` |
 | Helix work orders and exact-ID lookup | `ct helix work-order list` and `ct helix work-order show <work-order-id>` |
 | Helix Shared Ticket Console and ticket details | `ct helix ticket list` and `ct helix ticket show <record-id>` |
-| Agent Chat model inventory and local conversation | `ct ollama model list` and `ct ollama run <model>` |
+| Agent Chat model inventory and metadata, local conversation, and server startup | `ct ollama model list`, `ct ollama model show <model>`, `ct ollama run <model>`, and `ct ollama server start` |
+| Agent Chat thread titles and system prompt template | `ct agent thread rename <thread-id> <title>` for an open thread, `ct agent prompt show`, `ct agent prompt set <prompt>` for future threads, and `ct agent prompt template` for the built-in version |
 | Agent Chat approval preferences | `ct ollama approvals list` and `ct ollama approvals set <target> <ask\|allow\|deny>` |
 | Agent Chat command rules and inline pipeline evaluations | `ct agent rule list`, `ct agent rule add`, and `ct agent rule test -- <command>` |
-| Agent Chat tool result limits and require-approval override | `ct ollama approvals settings` |
-| Typed agent shell expression | `ct ollama shell '<expression>'` |
+| Agent Chat tool result limits, approvals, and read-only mode | `ct ollama approvals settings` with `--read-only` or `--allow-writes` to set the shell mode |
+| Read-only shell notebook code cell | `ct shell '<expression>'`. Supply explicit group IDs on the CLI in place of a GUI session variable. |
 
 Use `--no-cache` on the cached Entra and Azure DevOps inventory reads for fresh
 data. Entra group and application registration searches use display-name tokens.
@@ -64,3 +100,166 @@ Use `--has-license` to require a fresh entitlement check before a license change
 
 Photo export writes to a new file at the requested path. Structured output
 contains the saved path or `null` when the user has no photo.
+
+## Compare work item expectations with Entra groups
+
+In Entra Groups, check the groups and choose **Store selection as variable**.
+The variable holds the selected rows and their account for the current window.
+**Open Shell** shows the saved rows in a table with their account card. Rename
+the variable to `checked-groups` to use the examples below. Use the same Entra
+tenant for the address lookups and group reads. A work item field should contain
+one email address or UPN per line.
+
+Use `var show checked-groups | map group_ids` to see the selected IDs. Append
+`| as json` or `| as facet` to a cell to preview and copy that representation.
+For details on a known ID, use `az ad group show --group-id <id> | as facet`.
+
+`$checked-groups | map groups | top 2` shows the first two saved rows in the
+group table. Use `$first = $checked-groups.groups[0]` to save the first group
+and display its overview. `map groups[0]` also selects that group from the
+preceding record. An assignment stores the result of the entire
+expression on its right. `$a = 4` and `var set a 4` both store the number 4.
+
+Each notebook code cell has **Auto-evaluate** enabled by default. It runs
+read-only expressions after a short pause in typing. Assignments use **Run**
+and pasted or imported code uses **Run (Review)**. **Run once** approves that
+run. **Trust this cell and run** skips further review for direct edits in the
+current window. A new paste requires review again. When `shape` can determine
+the result type from the commands and the saved variable's schema, the notebook
+can show that type immediately without requesting review or fetching data.
+Expand a nested type in the notebook preview to inspect its members.
+For example, `$checked-groups | shape` lets you expand the type of `account`.
+Use `shape --depth <levels>` to include more levels in the result.
+
+`flatten` (or `flat`) unwraps a singleton or joins one level of nested lists.
+`get *` joins one level and always returns a list. `get **` joins all levels.
+`is` compares pipeline output with a JSON value.
+
+`get` and `project` are aliases for `select`. Use `select { ... }` to return
+the calculated values, or `map { ... }` (also spelled `% { ... }`) to keep
+each source item with its result. A list mapped this way yields ordered
+`{ "key": ..., "value": ... }` entries, including duplicate keys. For a
+single record, either block returns the result of evaluating it once.
+`map FIELD` and `% FIELD` remain shorthands for `select FIELD`.
+
+Row pipelines in `map`, `map --values`, and `select` run concurrently by
+default with no per-map limit. Results keep their input order. Use
+`map --throttle-limit 4 { ... }` to let at most four rows run at once, or
+`map --no-parallel { ... }` to process one row at a time. Each nested map
+can set its own limit.
+
+Each nested block adds a pair of bindings.
+`$0` holds the outer block's input and `$1` holds its current item.
+`$2` and `$3` hold the next map's input and current item. Deeper maps continue
+with `$4` and `$5`, and so on. `$_` refers to the innermost current item.
+When the outer input is a single record, `$0` and `$1` both refer to that record.
+
+Dot paths select fields and zero-based list indices, as in `$3.id` and `$0.0`.
+This example adds the first number of each inner list to each item in that
+list. It returns `[[20, 30], [60, 70]]`.
+
+```text
+[[10, 20], [30, 40]]
+| select { $1 | select { $2.0 + $3 } }
+| as json
+```
+
+This cell keeps the selected groups as keys and their direct members as values.
+Expand a group row in the notebook to see its member table. Append `| as json`
+to see the same key-value entries as JSON.
+
+```text
+var show checked-groups
+| % { $0.groups | % { az ad group member list --group-id $3.id @$0.account } }
+```
+
+Inside a row block, `@` before a row reference supplies named flags from a
+typed record. For example, `@$0.account` supplies the tenant, account, and
+authentication source captured with the group selection. Each present field
+needs a unique compatible flag type. An ambiguous match or a flag supplied
+twice produces an error.
+
+The following projection gets group reports using the tenant recorded with
+the group selection.
+
+```text
+var show checked-groups
+| select { $0.group_ids | select { az ad group show --group-id $_ --tenant $0.tenant_id } }
+| as json
+```
+
+Each row above contains the array of reports returned by `group show`. Append
+`| select { $_.0 } | project group, members, owners` to turn each single-ID result
+into a record with those three fields. You can also build records explicitly
+from IDs and separate requests.
+
+```text
+var show checked-groups
+| project group_ids
+| select { group_id = $_,
+      members = az ad group member list $_ --tenant example --account entra,
+      owners = az ad group owner list $_ --tenant example --account entra }
+```
+
+`where` (or `?`) keeps rows with a true predicate. `extend` adds or replaces
+fields on record rows. A field expression can use `as json` to store JSON text.
+Nested commands in row expressions use the read-only human shell.
+
+```text
+[1, 2, 3]
+| ? { $_ >= 2 }
+| select { item = $_, plus_one = $_ + 1 }
+| extend { json = $_.plus_one as json, b = 4 }
+| as json
+```
+
+### Review group access against a work item
+
+Open the work item and choose **Store as variable**. The variable captures the
+saved revision with its custom fields. Choose **Open shell** to inspect it.
+The equivalent source for CLI use is the typed result from:
+
+```text
+ct az devops work-item show 123 --org example --project Example --account devops --tenant example --no-cache
+```
+
+Select the groups in Entra and store that selection as a second variable. In
+the shell's **Variables** page, rename the two variables to `work-item` and
+`checked-groups`. Choose **Group access review** in the notebook toolbar to
+append the workflow. Replace `Custom.MemberEmails` and `Custom.OwnerEmails`
+with the work item's field reference names. Use one email address or UPN per
+line. `from html` extracts text and line breaks from rich-text fields and
+preserves line breaks in plain-text fields.
+
+Run the cells in order. The notebook looks up addresses with the account and
+tenant captured by the group selection. It reports unresolved addresses and
+ambiguous matches separately. Comparisons use only uniquely matched object IDs
+from the groups' tenant. Until every address is resolved, an unmatched group
+user may still correspond to an address on the work item.
+
+The notebook fetches direct user members and owners once so both comparison
+directions use the same saved lists. Expand a group in a result to inspect its
+unmatched users. Rerun the capture cells for a fresh snapshot.
+
+The invitation follow-up parses the work-item URL in the notebook and passes its
+organization to `ct az devops org show <organization> --require-tenant`. If that
+is a different tenant, it checks unresolved addresses there using that tenant's
+default Entra account. A unique match there
+is a reason to check whether the person needs a B2B invitation to the groups'
+tenant. An existing guest might use a different address. Review ambiguous or
+unresolved addresses before changing access.
+
+```text
+var show actual-members
+| map --values { $_ | set-diff --against expected-members --key id | select missing }
+```
+
+`map --values` changes the value on each source key, so the results stay under
+the original group rows. `set-diff --key id` retains the full unmatched
+records under `missing` and `unexpected`. The template is also available as
+[notebook JSON](../crates/ui_egui/assets/group-access-review.notebook.json)
+for import.
+
+**Copy notebook** exports the cell sources for reuse. Each code cell shows its
+trust state. Use the cell menu or **Trust all cells** to trust reviewed code in
+the current notebook. Trust, results, and variables live in the window session.

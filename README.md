@@ -111,6 +111,21 @@ repository, inspect remotes, and sort the JSON report in PowerShell:
 ct source hunt 'C:\source\repos' --extension php --extension js --extension ts
 ```
 
+### Demo mode
+
+Open **About → Demo mode** in egui and choose an account. The demo workspace
+shows that account and its associated tenant. Agent Chat can discover and use
+only that identity, including when a command names an account or tenant explicitly.
+The regular tabs, chat threads, and approval rules are kept separate. Stop demo
+mode to return to the regular workspace.
+
+To configure demo mode before opening egui, use the account alias or ID.
+
+```pwsh
+ct egui demo-mode set demo-account
+ct egui demo-mode clear
+```
+
 ### Local Ollama chat
 
 Start an Ollama daemon with an installed local model, then run:
@@ -141,13 +156,24 @@ newline. Paste an image or drop a PNG or JPEG onto the chat to attach it. Use
 results** includes the full JSON of retained results, including private results.
 **Copy with result shapes** includes field names and types for retained results.
 
+Use **Rename chat** in the thread menu, or copy its thread ID and run
+`ct agent thread rename <thread-id> "New title"` while the thread is open.
+The first turn asks models with tool support to name their own thread when
+title changes are allowed. A title chosen by the user takes priority.
+Open **System prompt** in the Agent Chat navigation to edit the template for
+new threads or preview a thread's rendered prompt. Use `ct agent prompt show`
+to read the saved template, `ct agent prompt set "<prompt>"` to update it,
+and `ct agent prompt template` to see the built-in instructions.
+
 The **Tools** page manages separate approvals for the Ollama tool call, shell
 commands, and result sharing. Account, tenant, and resource-group list commands
-ask by default. The other gates allow by default. The GUI and CLI share saved
+ask by default, as does `agent prompt set`. The GUI and CLI share saved
 preferences. Command rule edits apply to the next tool call. Tool and result
-sharing settings apply when the next turn starts.
-`Require approval` temporarily treats Allow rules as Ask while keeping saved
-rules and Deny decisions in effect.
+sharing settings apply when the next turn starts. Use the approval selector next
+to **Send** to apply additional restrictions for the thread's next turn.
+**Default** uses saved settings, **Always ask** asks at otherwise automatic
+approval gates, and **Read-only** blocks writes while keeping the rules for reads
+and transformations. `agent prompt show` allows by default.
 
 ```pwsh
 ct ollama approvals list
@@ -159,15 +185,29 @@ ct ollama approvals settings --use-configured-rules
 ```
 
 Agent Chat shows each pipeline stage and its approval decision inline.
-**Permit always with these arguments** matches the complete ordered argument
-list, including positional arguments. **Permit always with any arguments**
-matches the command regardless of its arguments.
+**Permit always with these arguments** matches parsed values. Named flags can
+appear in any order. Positional and repeated values retain their order. For an
+authenticated command, the approval records the resolved identity, so the
+same account and tenant match whether supplied by ID or alias.
+**Permit always with any arguments** matches the command regardless of its
+arguments.
+
+**Permit reads for this scope in this thread** approves registered read
+commands for the resolved account, tenant, and authentication source. Azure
+DevOps grants also bind to the organization. The **Read grants** menu next to
+**Approvals** lists active grants and lets you revoke them. Deny rules and
+**Always ask** still apply, and tool and result-sharing approvals stay separate.
 
 **Refine permissions in new chat** opens a separate thread with the same model
 and the selected command. It starts with a runnable test command and generated
 help for `agent rule`. The refinement chat can test rules speculatively.
 It can propose changes for that command, and each write requires approval.
-The original pipeline stays pending in its thread.
+Back in the original thread, use **Retry** to recheck the pending pipeline
+against the saved rules.
+
+List results with a known Facet row shape open as searchable, sortable tables.
+Right-click supported identity cells to switch their representation. JSON,
+Facet Pretty, and Text remain available from the format picker.
 
 Conditional rules compare all their supplied flag values. For example,
 `--account personal` and `--account <guid>` are distinct conditions. `rule test`
@@ -183,7 +223,7 @@ ct agent rule list
 ct agent rule add --command 'az resource-group list' --arg account --arg-value personal --arg tenant --arg-value personal --action permit
 ct agent rule add --command 'az resource-group list' --exact-arguments '--account personal --tenant personal' --action permit
 ct agent rule test -- az resource-group list --account personal --tenant personal
-ct agent rule test -- 'account list | select accounts | select alias, namespace'
+ct agent rule test -- 'account list | select alias, namespace'
 ```
 
 Expand a retained result to view it as JSON, Facet Pretty, or CLI text.
@@ -197,20 +237,21 @@ Command and sharing preferences also apply to that pipeline.
 ```text
 help
 help list --short
+help | select subcommands | select path
 agent rule help list
-agent rule add --help | select -- --exact-arguments
-help az resource-group list
+help agent rule add --text | select -- --exact-arguments
+help az resource-group list | select arguments
 tool-result list
 tool-result show 0 | shape --depth 2
 tool-result show 0 | limit 5 | select name
 az resource-group list | select name | shape
 ```
 
-Shell help lists the operations available in Agent Chat. Pass a command path to
-`help` to see its arguments. `help list --short` returns one command path per row
-and can feed a pipeline.
-For text output, `select` keeps lines containing the supplied text. Use `--`
-before a search string that starts with a dash.
+Shell help returns a structured command tree with arguments and subcommands.
+Pass a command path to `help` to inspect that command. `help list --short`
+returns one command path per row. Use `--text` to pipe the rendered help through
+`select`, which keeps lines containing the supplied text. Use `--` before a
+search string that starts with a dash.
 
 A pipeline ending in `shape` uses the known command output types when it can
 work out the shape statically. Only `shape` runs in that case. Inspecting a
@@ -221,6 +262,8 @@ keys during preflight and list the fields you can use.
 Agent Chat can run `account list` and
 `az tenant list` with command approval to look up configured identities. Azure
 resource-group reads also require both `--account` and `--tenant`.
+`az dev-ops org show <organization>` reads a locally tracked organization's URL
+and tenant association and asks for approval by default.
 
 Run the same expression directly from the CLI by passing it as one argument.
 Start Azure commands in the expression with `az` or `azure`. Direct runs use
@@ -229,15 +272,28 @@ the usual Azure CLI identity defaults.
 ```pwsh
 ct ollama shell 'time'
 ct ollama shell 'az resource-group list --tenant ssc --account admin | limit 3'
-ct ollama shell 'account list | select defaults | select namespace, account_id'
+ct ollama shell 'az tenant list | select tenant_id, aliases, default_account'
 ```
 
-Separate commands with `|` to pass each result to the next command. `limit N`
-and its alias `top N` take the first rows from a list. `account list | limit 5`
-selects the first five account profiles. `select FIELD` and its alias `map FIELD`
-extract a value from each record. `select FIELD1, FIELD2` keeps those named fields
-on each record.
+Separate commands with `|` to pass each result to the next command. `limit N`,
+`top N`, and `head N` take the first rows from a list. `last N` and `tail N`
+take the last rows in their original order. `account list | limit 5`
+selects the first five account profiles. `select FIELD` extracts a value from
+each record, and `select FIELD1, FIELD2` keeps those named fields on each record.
+`map FIELD` is shorthand for a field projection. In the shell notebook,
+`map { ... }` keeps each list item with the result of its row expression.
 `echo` with no text passes its input through.
+`from json` parses JSON input. Add `as <registered-type>` to decode it as that
+Facet type, for example `echo 00000000-0000-0000-0000-000000000000 | from json as AzureTenantId`.
+`from string as <registered-type>` uses the type's string parser and keeps
+the result available for field selection. The shell and notebook can extract
+the organization from a work-item REST URL.
+
+```text
+echo 'https://dev.azure.com/example/_apis/wit/workitems/123'
+| from string as AzureDevOpsWorkItemUrl
+| select org_id
+```
 
 The **Tool result limits** controls cap serialized JSON per result at 16 KiB by
 default. When Ollama reports the runner's context size, Agent Chat also subtracts

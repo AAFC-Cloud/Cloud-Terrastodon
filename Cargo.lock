@@ -1135,6 +1135,7 @@ dependencies = [
  "cloud_terrastodon_cli_types",
  "cloud_terrastodon_command",
  "cloud_terrastodon_execution",
+ "cloud_terrastodon_registry",
  "cloud_terrastodon_rest",
  "cloud_terrastodon_user_input",
  "color-eyre",
@@ -1143,6 +1144,8 @@ dependencies = [
  "humantime",
  "itertools 0.14.0",
  "jiff",
+ "linkme",
+ "strip-ansi-escapes",
  "teamy-facet",
  "teamy-facet-json",
  "teamy-figue",
@@ -1789,7 +1792,11 @@ version = "0.38.0"
 dependencies = [
  "cloud_terrastodon_app",
  "cloud_terrastodon_auth_cli",
+ "cloud_terrastodon_auth_types",
+ "cloud_terrastodon_azure",
  "cloud_terrastodon_azure_cli",
+ "cloud_terrastodon_azure_devops_cli",
+ "cloud_terrastodon_azure_devops_types",
  "cloud_terrastodon_execution",
  "cloud_terrastodon_pathing",
  "cloud_terrastodon_registry",
@@ -1804,6 +1811,8 @@ dependencies = [
  "teamy-facet-value",
  "teamy-figue",
  "tempfile",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
