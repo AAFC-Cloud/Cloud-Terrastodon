@@ -1,10 +1,11 @@
 use super::account_default_clear_cli::AccountDefaultClearArgs;
+use super::account_default_list_cli::AccountDefaultListArgs;
 use super::account_default_set_cli::AccountDefaultSetArgs;
 use cloud_terrastodon_app::CliOutput;
-use cloud_terrastodon_command::CancellationScope;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
 use facet::Facet;
-/// Configure an explicit account default within its tenant or service namespace.
+/// Inspect or configure explicit account defaults within tenant or service namespaces.
 #[derive(Debug, Facet)]
 pub struct AccountDefaultArgs {
     #[facet(figue::subcommand)]
@@ -13,14 +14,20 @@ pub struct AccountDefaultArgs {
 #[derive(Debug, Facet)]
 #[repr(u8)]
 pub enum AccountDefaultCommand {
+    List(AccountDefaultListArgs),
     Set(AccountDefaultSetArgs),
     Clear(AccountDefaultClearArgs),
 }
 impl AccountDefaultArgs {
-    pub async fn invoke(self, cancellation: &CancellationScope) -> Result<CliOutput> {
+    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         match self.command {
-            AccountDefaultCommand::Set(args) => Box::pin(args.invoke(cancellation)).await,
-            AccountDefaultCommand::Clear(args) => Box::pin(args.invoke(cancellation)).await,
+            AccountDefaultCommand::List(args) => args.invoke(executor),
+            AccountDefaultCommand::Set(args) => {
+                Box::pin(args.invoke(executor.cancellation())).await
+            }
+            AccountDefaultCommand::Clear(args) => {
+                Box::pin(args.invoke(executor.cancellation())).await
+            }
         }
     }
 }

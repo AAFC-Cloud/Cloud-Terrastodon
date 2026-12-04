@@ -6,6 +6,7 @@ use super::account_login_cli::AccountLoginArgs;
 use super::account_logout_cli::AccountLogoutArgs;
 use super::account_remove_cli::AccountRemoveArgs;
 use super::account_rename_cli::AccountRenameArgs;
+use super::account_session_cli::AccountSessionArgs;
 use super::account_show_cli::AccountShowArgs;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_cli::AccountListArgs;
@@ -31,6 +32,7 @@ pub enum AccountCommand {
     Logout(AccountLogoutArgs),
     Remove(AccountRemoveArgs),
     Rename(AccountRenameArgs),
+    Session(AccountSessionArgs),
     Default(AccountDefaultArgs),
 }
 impl AccountArgs {
@@ -43,13 +45,14 @@ impl AccountArgs {
             AccountCommand::ImportLegacy(args) => {
                 Box::pin(args.invoke(executor.cancellation())).await
             }
-            AccountCommand::List(args) => Box::pin(args.invoke(executor.cancellation())).await,
+            AccountCommand::List(args) => Box::pin(args.invoke(executor)).await,
             AccountCommand::Show(args) => Box::pin(args.invoke(executor.cancellation())).await,
             AccountCommand::Login(args) => Box::pin(args.invoke(executor)).await,
             AccountCommand::Logout(args) => Box::pin(args.invoke(executor)).await,
             AccountCommand::Remove(args) => Box::pin(args.invoke(executor)).await,
             AccountCommand::Rename(args) => Box::pin(args.invoke(executor.cancellation())).await,
-            AccountCommand::Default(args) => Box::pin(args.invoke(executor.cancellation())).await,
+            AccountCommand::Session(args) => Box::pin(args.invoke(executor)).await,
+            AccountCommand::Default(args) => Box::pin(args.invoke(executor)).await,
         }
     }
 }

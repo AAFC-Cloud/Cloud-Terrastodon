@@ -154,6 +154,7 @@ mod tests {
                 auth_source: AzureBearerAuthSource::AzureCli,
             }),
             demo_mode: true,
+            demo_account: Some("00000000-0000-0000-0000-000000000001".parse()?),
             ..Default::default()
         };
         let defaults = facet_value::to_value(&EguiConfig::default())?;
@@ -166,11 +167,18 @@ mod tests {
             eyre::bail!("GUI settings must serialize as an object");
         };
         legacy.remove("azure_authentication");
+        legacy.remove("demo_account");
+        let redaction_only: EguiConfig =
+            deserialize_merged_config(merge_json(defaults.clone(), legacy.clone().into()))?;
+        assert!(redaction_only.demo_mode);
+        assert!(redaction_only.demo_account.is_none());
+
         legacy.remove("demo_mode");
         let upgraded: EguiConfig = deserialize_merged_config(merge_json(defaults, legacy.into()))?;
         assert_eq!(upgraded.open_dirs, settings.open_dirs);
         assert!(upgraded.azure_authentication.is_none());
         assert!(!upgraded.demo_mode);
+        assert!(upgraded.demo_account.is_none());
         Ok(())
     }
 }

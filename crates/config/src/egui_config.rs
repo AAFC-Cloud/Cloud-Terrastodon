@@ -1,6 +1,7 @@
 use crate::config::Config;
 use arbitrary::Arbitrary;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
+use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use emath::Pos2;
 use emath::Rect;
 use emath::Vec2;
@@ -15,8 +16,18 @@ pub struct EguiConfig {
     pub open_dirs: HashMap<PathBuf, Rect>,
     /// Last Azure account and source selected in the window.
     pub azure_authentication: Option<AzureBearerAuthenticationSelection>,
-    /// Mask email addresses in the account picker.
+    /// Mask sensitive presentation details across the GUI.
     pub demo_mode: bool,
+    /// Restrict this GUI session to this registered account and its tenant.
+    pub demo_account: Option<CloudTerrastodonAccountId>,
+}
+
+impl EguiConfig {
+    /// Set the account restriction and its corresponding presentation redaction.
+    pub fn set_demo_account(&mut self, account: Option<CloudTerrastodonAccountId>) {
+        self.demo_account = account;
+        self.demo_mode = account.is_some();
+    }
 }
 
 #[derive(Debug, Arbitrary, Facet, Clone, PartialEq)]
@@ -27,6 +38,8 @@ struct EguiConfigProxy {
     pub azure_authentication: Option<AzureBearerAuthenticationSelection>,
     #[facet(default)]
     pub demo_mode: bool,
+    #[facet(default)]
+    pub demo_account: Option<CloudTerrastodonAccountId>,
 }
 
 #[derive(Debug, Arbitrary, Facet, Clone, Copy, PartialEq)]
@@ -88,6 +101,7 @@ impl From<EguiConfigProxy> for EguiConfig {
                 .collect(),
             azure_authentication: value.azure_authentication,
             demo_mode: value.demo_mode,
+            demo_account: value.demo_account,
         }
     }
 }
@@ -103,6 +117,7 @@ impl From<&EguiConfig> for EguiConfigProxy {
                 .collect(),
             azure_authentication: value.azure_authentication,
             demo_mode: value.demo_mode,
+            demo_account: value.demo_account,
         }
     }
 }
@@ -114,6 +129,7 @@ impl Default for EguiConfig {
             open_dirs: HashMap::new(),
             azure_authentication: None,
             demo_mode: false,
+            demo_account: None,
         }
     }
 }
