@@ -20,7 +20,7 @@ const WORK_ITEM_ROUTE: [&str; 3] = ["_apis", "wit", "workitems"];
 /// [`AzureDevOpsWorkItemUrl::with_project`] when constructing a project-scoped
 /// endpoint.
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Facet)]
-#[facet(proxy = String)]
+#[facet(proxy = String, traits(FromStr))]
 pub struct AzureDevOpsWorkItemUrl<'a> {
     pub org_id: Cow<'a, AzureDevOpsOrganizationUrl>,
     pub work_item_id: AzureDevOpsWorkItemId,

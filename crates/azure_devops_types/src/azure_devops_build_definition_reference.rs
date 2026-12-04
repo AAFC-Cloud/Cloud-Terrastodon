@@ -1,4 +1,5 @@
 use crate::AzureDevOpsAgentPoolQueue;
+use crate::AzureDevOpsBuild;
 use crate::AzureDevOpsBuildDefinitionId;
 use crate::AzureDevOpsBuildDefinitionName;
 use crate::AzureDevOpsBuildDefinitionQuality;
@@ -8,6 +9,7 @@ use crate::AzureDevOpsBuildDefinitionType;
 use crate::AzureDevOpsBuildDefinitionUri;
 use crate::AzureDevOpsBuildDefinitionUrl;
 use crate::AzureDevOpsBuildFolderPath;
+use crate::AzureDevOpsBuildMetric;
 use crate::AzureDevOpsIdentityReference;
 use crate::AzureDevOpsProjectReference;
 use arbitrary::Arbitrary;
@@ -41,6 +43,10 @@ pub struct AzureDevOpsBuildDefinitionReference {
     pub r#type: Option<AzureDevOpsBuildDefinitionType>,
     pub url: Option<AzureDevOpsBuildDefinitionUrl>,
     pub project: Option<AzureDevOpsProjectReference>,
+    /// Supplied by the service when the request includes `includeLatestBuilds`.
+    pub latest_build: Option<AzureDevOpsBuild>,
+    pub latest_completed_build: Option<AzureDevOpsBuild>,
+    pub metrics: Option<Vec<AzureDevOpsBuildMetric>>,
     #[facet(rename = "_links")]
     pub links: Option<ArbitraryJson>,
 }

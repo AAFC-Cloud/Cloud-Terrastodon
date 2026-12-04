@@ -2,7 +2,7 @@ use arbitrary::Arbitrary;
 use facet::Facet;
 use uuid::Uuid;
 
-#[derive(Debug, Eq, PartialEq, Clone, Copy, Facet, Arbitrary)]
+#[derive(Debug, Eq, PartialEq, Clone, Copy, Hash, Facet, Arbitrary)]
 #[facet(json::proxy = String)]
 pub struct AzureDevOpsRepoId(Uuid);
 

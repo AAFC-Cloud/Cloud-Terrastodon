@@ -128,6 +128,13 @@ pub struct AzureDevOpsWorkItemFields {
         skip_serializing_if = Option::is_none
     )]
     pub node_name: Option<String>,
+    /// [Parent work item ID](https://learn.microsoft.com/en-us/azure/devops/boards/queries/linking-attachments?view=azure-devops#parent).
+    #[facet(
+        rename = "System.Parent",
+        default,
+        skip_serializing_if = Option::is_none
+    )]
+    pub parent: Option<AzureDevOpsWorkItemId>,
     #[facet(
         rename = "System.PersonId",
         default,
