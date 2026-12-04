@@ -1,31 +1,34 @@
 use cloud_terrastodon_app::CliOutput;
-use cloud_terrastodon_auth::CloudTerrastodonAccountCatalogue;
 use cloud_terrastodon_auth::CloudTerrastodonAccountStore;
-use cloud_terrastodon_auth_types::CloudTerrastodonAccountProfile;
+use cloud_terrastodon_auth_types::CloudTerrastodonAccountListEntry;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
 use facet::Facet;
 use facet::Shape;
-use teamy_cancellation::CancellationScope;
 
-/// List account profiles, configured defaults, and per-server Helix sign-in status.
+/// List registered account identities and their preferred sign-in sources.
 #[derive(Debug, Facet)]
 pub struct AccountListArgs {}
 
 impl AccountListArgs {
-    /// Describe the full catalogue and the account profiles used by collection operations.
-    pub fn static_source_shape(&self) -> (&'static Shape, &'static Shape) {
-        (
-            CloudTerrastodonAccountCatalogue::SHAPE,
-            <Vec<CloudTerrastodonAccountProfile>>::SHAPE,
-        )
+    pub fn static_source_shape(&self) -> &'static Shape {
+        <Vec<CloudTerrastodonAccountListEntry>>::SHAPE
     }
 
-    pub async fn invoke(self, _cancellation: &CancellationScope) -> Result<CliOutput> {
-        Ok(CliOutput::facet_with_pipeline_rows(
-            CloudTerrastodonAccountStore::configured().load()?,
-            |catalogue| &catalogue.accounts,
+    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+        let store = CloudTerrastodonAccountStore::configured();
+        let catalogue = match executor.account_scope() {
+            Some(scope) => store.load_for_account(scope.account_id())?,
+            None => store.load()?,
+        };
+        Ok(CliOutput::facet(
+            catalogue
+                .accounts
+                .into_iter()
+                .map(CloudTerrastodonAccountListEntry::from)
+                .collect::<Vec<_>>(),
         ))
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(AccountListArgs, ask_by_default: true);
+cloud_terrastodon_registry::register_agent_command!(AccountListArgs, ask_by_default: true, effects = [Read]);

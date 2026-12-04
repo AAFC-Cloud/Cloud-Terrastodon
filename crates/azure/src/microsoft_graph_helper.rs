@@ -6,8 +6,11 @@ use cloud_terrastodon_command::FromCommandOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::CollectionProgress;
 use cloud_terrastodon_rest::RequestHeaders;
+use cloud_terrastodon_rest::RestHttpError;
 use cloud_terrastodon_rest::RestRequest;
+use eyre::Report;
 use eyre::Result;
+use http::StatusCode;
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
@@ -20,6 +23,8 @@ pub struct MicrosoftGraphHelper {
     pub headers: Option<RequestHeaders>,
 }
 impl MicrosoftGraphHelper {
+    const MAX_THROTTLE_RETRIES: u32 = 3;
+
     pub fn new(
         url: impl ToString,
         cache_key: Option<CacheKey>,
@@ -88,13 +93,15 @@ impl MicrosoftGraphHelper {
 
     /// Share decoded items across callers while assembling each paginated inventory.
     /// This doesn't handle 'singleton' responses like https://graph.microsoft.com/v1.0/me
+    /// Throttled pages retry up to three times following Microsoft's
+    /// [Graph throttling guidance](https://learn.microsoft.com/en-us/graph/throttling#best-practices-to-handle-throttling).
     pub async fn fetch_all<T: FromCommandOutput + Sync>(
         &self,
         executor: &CloudTerrastodonExecutor,
     ) -> Result<Vec<Arc<T>>> {
         match self.fetch_all_once(executor).await {
             Ok(results) => Ok(results),
-            Err((error, true)) => {
+            Err((error, true)) if Self::throttled_response(&error).is_none() => {
                 let Some(cache_key) = self.cache_key.as_ref() else {
                     return Err(error);
                 };
@@ -153,20 +160,9 @@ impl MicrosoftGraphHelper {
                 );
             }
 
-            let response = if request.cache_key.is_some() {
-                request
-                    .receive_cached::<MicrosoftGraphResponse<Arc<T>>>(
-                        executor,
-                        CacheOperationOwner::of::<MicrosoftGraphHelper>(),
-                    )
-                    .await
-            } else {
-                request
-                    .receive::<MicrosoftGraphResponse<Arc<T>>>(executor)
-                    .await
-                    .map(Arc::new)
-            }
-            .map_err(|error| (error, request_index > 0))?;
+            let response = Self::receive_collection_page::<T>(request, executor)
+                .await
+                .map_err(|error| (error, request_index > 0))?;
             executor.report_collection_page(request_index, &response);
             request_index += 1;
 
@@ -197,6 +193,63 @@ impl MicrosoftGraphHelper {
         }
         Ok(results)
     }
+
+    async fn receive_collection_page<T: FromCommandOutput + Sync>(
+        request: RestRequest,
+        executor: &CloudTerrastodonExecutor,
+    ) -> Result<Arc<MicrosoftGraphResponse<Arc<T>>>> {
+        let mut retries = 0;
+        loop {
+            executor.cancellation().bail_if_cancelled()?;
+            let response = if request.cache_key.is_some() {
+                request
+                    .clone()
+                    .receive_cached(executor, CacheOperationOwner::of::<MicrosoftGraphHelper>())
+                    .await
+            } else {
+                request.clone().receive(executor).await.map(Arc::new)
+            };
+            let Err(error) = &response else {
+                return response;
+            };
+            let Some(delay) = Self::throttle_retry_delay(error, retries) else {
+                return response;
+            };
+            retries += 1;
+            tracing::warn!(
+                attempt = retries,
+                max_attempts = Self::MAX_THROTTLE_RETRIES,
+                delay = %humantime::format_duration(delay),
+                "Waiting to retry a throttled Microsoft Graph page"
+            );
+            executor
+                .cancellation()
+                .cancellable_scope(|_| async {
+                    tokio::time::sleep(delay).await;
+                    eyre::Ok(())
+                })
+                .await?;
+        }
+    }
+
+    fn throttled_response(error: &Report) -> Option<&RestHttpError> {
+        error
+            .downcast_ref::<RestHttpError>()
+            .filter(|response| response.status == StatusCode::TOO_MANY_REQUESTS)
+    }
+
+    fn throttle_retry_delay(error: &Report, retries: u32) -> Option<Duration> {
+        if retries >= Self::MAX_THROTTLE_RETRIES {
+            return None;
+        }
+        let response = Self::throttled_response(error)?;
+        Some(
+            response
+                .headers
+                .retry_after()
+                .unwrap_or_else(|| Duration::from_secs(2u64.pow(retries))),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -204,6 +257,41 @@ mod tests {
     use super::*;
     use crate::test_authentication::test_authentication;
     use cloud_terrastodon_command::CancellationToken;
+
+    #[test]
+    fn retries_throttled_pages_after_the_service_delay_or_exponential_backoff() {
+        let throttled = RestHttpError {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            reason_phrase: None,
+            headers: [("Retry-After", ["9"])].into(),
+        };
+        let reported = Report::new(throttled.clone()).wrap_err("decoding collection page");
+        assert_eq!(
+            MicrosoftGraphHelper::throttle_retry_delay(&reported, 1),
+            Some(Duration::from_secs(9)),
+        );
+        let missing_delay = Report::new(RestHttpError {
+            headers: Default::default(),
+            ..throttled.clone()
+        });
+        let delays = (0..=MicrosoftGraphHelper::MAX_THROTTLE_RETRIES)
+            .map(|retries| MicrosoftGraphHelper::throttle_retry_delay(&missing_delay, retries))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            delays,
+            [
+                Some(Duration::from_secs(1)),
+                Some(Duration::from_secs(2)),
+                Some(Duration::from_secs(4)),
+                None,
+            ]
+        );
+        let other_status = Report::new(RestHttpError {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            ..throttled
+        });
+        assert!(MicrosoftGraphHelper::throttle_retry_delay(&other_status, 0).is_none());
+    }
 
     #[test]
     fn consistency_level_eventual_adds_the_expected_header() -> Result<()> {

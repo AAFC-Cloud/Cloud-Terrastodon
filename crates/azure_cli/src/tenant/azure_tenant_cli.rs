@@ -22,7 +22,7 @@ pub struct AzureTenantArgs {
 #[derive(Facet, Debug, Clone)]
 #[repr(u8)]
 pub enum AzureTenantCommand {
-    /// List tracked Azure tenants.
+    /// List tracked Azure tenants with their aliases and default account IDs.
     List(AzureTenantListArgs),
     /// Configure the Cloud Terrastodon tenant default.
     Default(AzureTenantDefaultArgs),
@@ -52,7 +52,7 @@ impl AzureTenantArgs {
         let cancellation = executor.cancellation();
         match self.command {
             AzureTenantCommand::Default(args) => Box::pin(args.invoke(cancellation)).await,
-            AzureTenantCommand::List(args) => Box::pin(args.invoke(cancellation)).await,
+            AzureTenantCommand::List(args) => Box::pin(args.invoke(executor)).await,
             AzureTenantCommand::Discover(args) => Box::pin(args.invoke(cancellation)).await,
             AzureTenantCommand::Alias(args) => Box::pin(args.invoke(cancellation)).await,
             AzureTenantCommand::Add(args) => Box::pin(args.invoke(cancellation)).await,

@@ -1,13 +1,13 @@
 use crate::AzureShellCommand;
+use crate::AzureShellIdentity;
+use crate::azure_shell_command::prepare_azure_shell_identity;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_cli::AzureAuthenticationArgs;
-use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_azure::AzureResourceGroupListRequest;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
 use eyre::Result;
-use eyre::WrapErr;
 use facet::Facet;
 use facet::Shape;
 use tracing::info;
@@ -44,17 +44,11 @@ impl AzureShellCommand for AzureResourceGroupListArgs {
     fn prepare<'a>(
         &'a mut self,
         executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, Option<AzureBearerAuthenticationSelection>> {
-        Box::pin(async move {
-            let authentication = self
-                .authentication
-                .resolve(executor)
-                .await
-                .wrap_err("resolving the standalone shell's Azure identity")?;
-            // Execution uses the same canonical identity shown for approval.
-            self.authentication = authentication.into();
-            Ok(Some(authentication))
-        })
+    ) -> ExecutionFuture<'a, Option<AzureShellIdentity>> {
+        Box::pin(prepare_azure_shell_identity(
+            &mut self.authentication,
+            executor,
+        ))
     }
 
     fn invoke<'a>(
@@ -65,4 +59,4 @@ impl AzureShellCommand for AzureResourceGroupListArgs {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(AzureResourceGroupListArgs, ask_by_default: true);
+cloud_terrastodon_registry::register_agent_command!(AzureResourceGroupListArgs, ask_by_default: true, requests = [AzureResourceGroupListRequest]);

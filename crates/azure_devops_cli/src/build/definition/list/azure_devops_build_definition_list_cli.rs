@@ -43,6 +43,9 @@ pub struct AzureDevOpsBuildDefinitionListArgs {
     /// Filter by definition folder path.
     #[facet(figue::named)]
     pub path: Option<AzureDevOpsBuildFolderPathArgument>,
+    /// Include each definition's latest build and latest completed build.
+    #[facet(figue::named, default)]
+    pub include_latest_builds: bool,
 }
 
 impl AzureDevOpsBuildDefinitionListArgs {
@@ -55,6 +58,7 @@ impl AzureDevOpsBuildDefinitionListArgs {
             auth_selection,
             name: (self.name),
             path: (path),
+            include_latest_builds: self.include_latest_builds,
         }
         .execute(executor)
         .with_invalidation(self.no_cache)
@@ -86,7 +90,7 @@ fn write_definitions(
     )?;
     for definition in definitions {
         cancellation.bail_if_cancelled()?;
-        writeln!(
+        write!(
             writer,
             "  {}  {}  {}",
             definition
@@ -97,6 +101,10 @@ fn write_definitions(
             output::terminal_text(definition.path.as_str())
                 .if_supports_color(Stream::Stdout, |text| text.dimmed())
         )?;
+        if let Some(build) = &definition.latest_build {
+            write!(writer, "  Last run {}", build.queue_time)?;
+        }
+        writeln!(writer)?;
     }
     Ok(())
 }

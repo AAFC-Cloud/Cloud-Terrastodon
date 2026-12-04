@@ -1,0 +1,6 @@
+mod azure_entra_group_owner_cli;
+mod azure_entra_group_owner_list_cli;
+
+pub use azure_entra_group_owner_cli::AzureEntraGroupOwnerArgs;
+pub use azure_entra_group_owner_cli::AzureEntraGroupOwnerCommand;
+pub use azure_entra_group_owner_list_cli::AzureEntraGroupOwnerListArgs;

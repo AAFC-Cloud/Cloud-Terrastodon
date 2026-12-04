@@ -1,3 +1,4 @@
+use super::AzureEntraServicePrincipalApiPermissionCatalogueArgs;
 use super::AzureEntraServicePrincipalAppRoleAssignmentsArgs;
 use super::AzureEntraServicePrincipalAppRoleCatalogueArgs;
 use super::AzureEntraServicePrincipalDelegatedGrantsArgs;
@@ -25,6 +26,8 @@ pub enum AzureEntraSpCommand {
     AppRoleCatalogue(AzureEntraServicePrincipalAppRoleCatalogueArgs),
     /// List OAuth2 delegated permissions granted to a service principal.
     DelegatedGrants(AzureEntraServicePrincipalDelegatedGrantsArgs),
+    /// Show the roles and delegated scopes exposed by a service principal.
+    ApiPermissionCatalogue(AzureEntraServicePrincipalApiPermissionCatalogueArgs),
 }
 
 impl AzureEntraSpCommand {
@@ -36,6 +39,9 @@ impl AzureEntraSpCommand {
             AzureEntraSpCommand::AppRoleAssignments(args) => Box::pin(args.invoke(executor)).await,
             AzureEntraSpCommand::AppRoleCatalogue(args) => Box::pin(args.invoke(executor)).await,
             AzureEntraSpCommand::DelegatedGrants(args) => Box::pin(args.invoke(executor)).await,
+            AzureEntraSpCommand::ApiPermissionCatalogue(args) => {
+                Box::pin(args.invoke(executor)).await
+            }
         }
     }
 }

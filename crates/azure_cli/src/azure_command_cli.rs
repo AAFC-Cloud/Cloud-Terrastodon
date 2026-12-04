@@ -19,6 +19,7 @@ use super::tenant::AzureTenantArgs;
 use super::virtual_network::AzureVirtualNetworkArgs;
 use super::vm::AzureVmArgs;
 use crate::AzureShellCommand;
+use crate::azure_devops_shell_command::azure_devops_shell_command;
 use crate::entra::AzureEntraArgs;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_azure_devops_cli::AzureDevOpsArgs;
@@ -44,12 +45,12 @@ impl AzureArgs {
         let command = match &mut self.command {
             AzureCommand::ResourceGroup(args) => args.shell_command(),
             AzureCommand::Tenant(args) => args.shell_command(),
+            AzureCommand::Entra(args) => args.shell_command(),
+            AzureCommand::DevOps(args) => azure_devops_shell_command(args),
             _ => None,
         };
         let Some(command) = command else {
-            bail!(
-                "the standalone shell supports 'az resource-group list' and 'az tenant list' for Azure"
-            );
+            bail!("this Azure command is not registered for the standalone shell");
         };
         Ok(command)
     }

@@ -30,9 +30,10 @@ use std::sync::Arc;
 /// A cached request for build runs, newest queue time first.
 ///
 /// Use `with_invalidation(true)` to refresh the matching inventory. Invalidation
-/// clears every filter variant and page for the selected project, including
-/// modern and legacy cloud URL aliases. Project ID and name selectors remain
-/// distinct cache scopes; no project identity resolution is performed here.
+/// clears every filter variant and page for the selected definition when one is
+/// supplied, or for the project-wide inventory otherwise. Modern and legacy
+/// cloud URL aliases share these scopes. Project ID and name selectors remain
+/// distinct cache scopes.
 ///
 /// See Microsoft's [Builds List API](https://learn.microsoft.com/en-us/rest/api/azure/devops/build/builds/list?view=azure-devops-rest-7.1).
 #[must_use = "This is a future request, you must .execute it"]
@@ -102,12 +103,12 @@ impl HasCacheKey for AzureDevOpsBuildListRequest<'_> {
                 }
             }
         };
-        CacheKey::from_relative_path(
-            path.join("project")
-                .join(project)
-                .join("build")
-                .join("list"),
-        )
+        let mut path = path.join("project").join(project).join("build/list");
+        if let [definition_id] = self.definitions.as_slice() {
+            path.push("definition");
+            path.push(definition_id.to_string());
+        }
+        CacheKey::from_relative_path(path)
     }
 }
 

@@ -43,6 +43,9 @@ pub struct AzureDevOpsBuildDefinitionListRequest<'a> {
     /// Definition name or wildcard name filter.
     pub name: Option<String>,
     pub path: Option<AzureDevOpsBuildFolderPath>,
+    /// Include Azure DevOps' most recent build and most recent completed build.
+    #[facet(default)]
+    pub include_latest_builds: bool,
 }
 
 impl<'a> Arbitrary<'a> for AzureDevOpsBuildDefinitionListRequest<'static> {
@@ -53,6 +56,7 @@ impl<'a> Arbitrary<'a> for AzureDevOpsBuildDefinitionListRequest<'static> {
             auth_selection: AzureDevOpsAuthSelection::arbitrary(u)?,
             name: u.arbitrary()?,
             path: u.arbitrary()?,
+            include_latest_builds: u.arbitrary()?,
         })
     }
 }
@@ -135,6 +139,10 @@ impl<'a> ExecutableRequest for AzureDevOpsBuildDefinitionListRequest<'a> {
                 .push(&self.project.to_string())
                 .extend(["_apis", "build", "definitions"]);
             url.query_pairs_mut().append_pair("api-version", "7.1");
+            if self.include_latest_builds {
+                url.query_pairs_mut()
+                    .append_pair("includeLatestBuilds", "true");
+            }
             if let Some(name) = &self.name {
                 url.query_pairs_mut().append_pair("name", name);
             }
@@ -194,3 +202,48 @@ cloud_terrastodon_registry_execution::register_runtime_test!(
     name = "azure-devops-build-definition-list",
     cached
 );
+
+#[cfg(test)]
+#[test]
+fn definition_list_decodes_a_latest_build_with_drafts_and_shallow_repository() -> eyre::Result<()> {
+    let page: AzureDevOpsBuildPage<Arc<AzureDevOpsBuildDefinitionReference>> =
+        facet_json::from_str(
+            r#"{
+                "count": 1,
+                "value": [{
+                    "id": 17,
+                    "name": "Build and test",
+                    "path": "\\",
+                    "uri": "vstfs:///Build/Definition/17",
+                    "createdDate": "2026-01-01T00:00:00Z",
+                    "latestBuild": {
+                        "id": 42,
+                        "buildNumber": "20260102.1",
+                        "status": "completed",
+                        "result": "succeeded",
+                        "definition": {"id": 17, "drafts": [{"id": 18}]},
+                        "project": {},
+                        "sourceBranch": "refs/heads/main",
+                        "sourceVersion": "0123456789abcdef",
+                        "queueTime": "2026-01-02T12:00:00Z",
+                        "url": "https://dev.azure.com/synthetic/example/_apis/build/builds/42",
+                        "_links": {},
+                        "retainedByRelease": false,
+                        "repository": {
+                            "id": "42bdad36-20c1-4e66-8ca6-33e8a076847c",
+                            "type": "TfsGit",
+                            "checkoutSubmodules": false
+                        }
+                    }
+                }]
+            }"#,
+        )?;
+    let build = page.value[0].latest_build.as_ref().unwrap();
+    assert_eq!(build.definition.drafts.as_ref().unwrap()[0].id.get(), 18);
+    assert_eq!(build.deleted, None);
+    let repository = build.repository.as_ref().unwrap();
+    assert!(repository.azure_repos_id().is_ok());
+    assert_eq!(repository.name, None);
+    assert_eq!(repository.url, None);
+    Ok(())
+}

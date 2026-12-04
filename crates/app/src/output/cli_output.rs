@@ -1,6 +1,8 @@
 use super::CliOutputValue;
 use super::OutputFormat;
+use super::OutputPresentation;
 use super::facet_cli_output::FacetCliOutput;
+use super::facet_output_view::FacetOutputView;
 use super::facet_with_text_cli_output::FacetWithTextCliOutput;
 use super::output_writer::OutputWriter;
 use eyre::Context;
@@ -17,6 +19,7 @@ use teamy_cancellation::CancellationScope;
 pub struct CliOutput {
     value: Option<Arc<dyn CliOutputValue>>,
     result: eyre::Result<()>,
+    presentation: Option<OutputPresentation>,
     // Completed work can owe a final report even after cancellation. Keep that
     // responsibility with the output, rather than teaching App about commands.
     required_emission: Option<&'static str>,
@@ -39,6 +42,7 @@ impl CliOutput {
         Self {
             value: Some(Arc::new(value)),
             result: Ok(()),
+            presentation: None,
             required_emission: None,
         }
     }
@@ -49,6 +53,7 @@ impl CliOutput {
         Self {
             value: None,
             result: Ok(()),
+            presentation: None,
             required_emission: None,
         }
     }
@@ -60,8 +65,49 @@ impl CliOutput {
     pub fn clone_value(&self) -> Self {
         Self {
             value: self.value.clone(),
+            presentation: self.presentation,
             ..Self::none()
         }
+    }
+
+    /// Prefer a representation when the caller leaves the format on automatic.
+    #[must_use]
+    pub fn with_default_format(self, format: OutputFormat) -> Self {
+        self.with_presentation(OutputPresentation::Terminal(format))
+    }
+
+    /// Set a preferred view while retaining the output's typed value and renderer.
+    #[must_use]
+    pub fn with_presentation(mut self, presentation: OutputPresentation) -> Self {
+        self.presentation = Some(presentation);
+        self
+    }
+
+    pub fn presentation(&self) -> Option<OutputPresentation> {
+        self.presentation
+    }
+
+    /// The format preferred for automatic terminal emission.
+    pub fn default_format(&self) -> Option<OutputFormat> {
+        self.presentation
+            .and_then(OutputPresentation::terminal_format)
+    }
+
+    /// Whether this command produced a value that can be rendered.
+    pub fn has_value(&self) -> bool {
+        self.value.is_some()
+    }
+
+    fn resolve_format(
+        &self,
+        requested: Option<OutputFormat>,
+        stdout_is_terminal: bool,
+    ) -> OutputFormat {
+        let format = match requested {
+            None | Some(OutputFormat::Auto) => self.default_format(),
+            explicit => explicit,
+        };
+        OutputFormat::resolve(format, stdout_is_terminal)
     }
 
     /// Use Facet's pretty printer for text/`facet-pretty` and serializer for JSON.
@@ -114,6 +160,51 @@ impl CliOutput {
         self.value.as_deref()?.peek_facet()
     }
 
+    /// Inspect the collection declared for pipeline operations.
+    pub fn peek_facet_rows(&self) -> Option<Peek<'_, 'static>> {
+        self.value.as_deref()?.peek_facet_rows()
+    }
+
+    /// Borrow a typed subvalue while keeping the original output alive.
+    /// The projection must consistently select the same part of the immutable value.
+    ///
+    /// # Errors
+    /// Returns an error when the source or the projected value is unavailable.
+    pub fn view_facet<F>(self, project: F) -> eyre::Result<Self>
+    where
+        F: for<'a> Fn(Peek<'a, 'static>) -> Option<Peek<'a, 'static>> + Send + Sync + 'static,
+    {
+        self.view_facet_from(project, false)
+    }
+
+    /// Borrow a typed view of the declared pipeline rows, keeping the source alive.
+    pub fn view_facet_rows<F>(self, project: F) -> eyre::Result<Self>
+    where
+        F: for<'a> Fn(Peek<'a, 'static>) -> Option<Peek<'a, 'static>> + Send + Sync + 'static,
+    {
+        self.view_facet_from(project, true)
+    }
+
+    fn view_facet_from<F>(mut self, project: F, pipeline_rows: bool) -> eyre::Result<Self>
+    where
+        F: for<'a> Fn(Peek<'a, 'static>) -> Option<Peek<'a, 'static>> + Send + Sync + 'static,
+    {
+        let Some(source) = self.value.take() else {
+            eyre::bail!("command output has no Facet value to project");
+        };
+        let view = FacetOutputView {
+            source,
+            project,
+            pipeline_rows,
+        };
+        eyre::ensure!(
+            view.peek_facet().is_some(),
+            "command output projection is unavailable"
+        );
+        self.value = Some(Arc::new(view));
+        Ok(self)
+    }
+
     /// Replace the renderer with a Facet projection of its structured value.
     /// Preserve the deferred command result and required emission policy.
     ///
@@ -127,6 +218,22 @@ impl CliOutput {
         T: Facet<'static> + Send + Sync + 'static,
     {
         self.project_facet_value(Self::peek_facet, project, Self::facet)
+    }
+
+    /// Use an already evaluated Facet projection without materializing it again.
+    /// The input retains its format, deferred result, and required emission policy.
+    pub fn project_facet_output(mut self, projection: Self) -> eyre::Result<Self> {
+        let Self { value, result, .. } = projection;
+        result?;
+        eyre::ensure!(
+            value
+                .as_deref()
+                .and_then(CliOutputValue::peek_facet)
+                .is_some(),
+            "command output projection has no Facet value"
+        );
+        self.value = value;
+        Ok(self)
     }
 
     /// Project the structured value and customize the new value's text rendering.
@@ -160,11 +267,7 @@ impl CliOutput {
     where
         T: Facet<'static> + Send + Sync + 'static,
     {
-        self.project_facet_value(
-            |output| output.value.as_deref()?.peek_facet_rows(),
-            project,
-            Self::facet,
-        )
+        self.project_facet_value(Self::peek_facet_rows, project, Self::facet)
     }
 
     fn project_facet_value<T>(
@@ -218,7 +321,8 @@ impl CliOutput {
 
     /// Collect a finite output preview without adding a newline or flushing.
     ///
-    /// An omitted format or `auto` selects text for terminals and JSON for pipes.
+    /// An omitted format or `auto` uses the command's default, then falls back to
+    /// text for terminals and JSON for pipes.
     /// Terminal status controls format selection; renderers detect color support
     /// from stdout and the environment. This method buffers the whole output and
     /// ignores the result from [`Self::with_result`]. Use [`Self::write_to`] for
@@ -235,7 +339,7 @@ impl CliOutput {
         let Some(output) = &self.value else {
             return Ok(None);
         };
-        let format = OutputFormat::resolve(requested_format, stdout_is_terminal);
+        let format = self.resolve_format(requested_format, stdout_is_terminal);
         let mut bytes = Vec::new();
         cancellation.bail_if_cancelled()?;
         output.write_to(
@@ -266,9 +370,9 @@ impl CliOutput {
         mut writer: impl Write,
         cancellation: &CancellationScope,
     ) -> eyre::Result<()> {
+        let format = self.resolve_format(requested_format, stdout_is_terminal);
         let write_output = |cancellation: &CancellationScope| {
             if let Some(output) = self.value {
-                let format = OutputFormat::resolve(requested_format, stdout_is_terminal);
                 let mut writer = OutputWriter::new(&mut writer, cancellation);
                 cancellation.bail_if_cancelled()?;
                 output.write_to(format, &mut writer, cancellation)?;

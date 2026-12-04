@@ -67,6 +67,7 @@ impl AzureDevOpsBuildDefinitionFolderListArgs {
             auth_selection,
             name: (None),
             path: (None),
+            include_latest_builds: false,
         }
         .execute(executor)
         .with_invalidation(self.no_cache)
@@ -189,6 +190,9 @@ mod tests {
             url: None,
             project: None,
             links: None,
+            latest_build: None,
+            latest_completed_build: None,
+            metrics: None,
         })
     }
 

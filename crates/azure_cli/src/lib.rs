@@ -45,6 +45,8 @@ pub use browse_application_registrations::browse_application_registrations;
 pub use browse_policy_assignments::browse_policy_assignments;
 pub use browse_service_principals::browse_service_principals;
 pub use browse_users::browse_users;
+pub use entra::application_registration::AzureEntraApplicationRegistrationApiPermissionsArgs;
+pub use entra::application_registration::AzureEntraApplicationRegistrationOwnersArgs;
 pub use pim_activate::build_duration_choices;
 pub use pim_activate::pim_activate;
 pub use pim_activate::pim_activate_azurerm;
@@ -83,5 +85,7 @@ pub use azure_storage_account_audit_report::AzureStorageAccountAuditReport;
 mod azure_storage_account_audit_request;
 pub use azure_storage_account_audit_request::AzureStorageAccountAuditRequest;
 
+mod azure_devops_shell_command;
 mod azure_shell_command;
 pub use azure_shell_command::AzureShellCommand;
+pub use cloud_terrastodon_auth_types::AzureShellIdentity;

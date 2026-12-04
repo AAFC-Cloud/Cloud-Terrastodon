@@ -1,4 +1,3 @@
-use super::azure_pim_required_resource_access::AzurePimRequiredResourceAccess;
 use super::azure_pim_setup_client_id_output::AzurePimSetupClientIdOutput;
 use super::azure_pim_setup_output::AzurePimSetupOutput;
 use cloud_terrastodon_app::CliOutput;
@@ -9,10 +8,10 @@ use cloud_terrastodon_azure::EntraApplicationClientId;
 use cloud_terrastodon_azure::EntraApplicationRegistration;
 use cloud_terrastodon_azure::EntraApplicationRegistrationSearchRequest;
 use cloud_terrastodon_azure::EntraOAuth2PermissionScopeListRequest;
+use cloud_terrastodon_azure::EntraResourceAccessKind;
 use cloud_terrastodon_azure::EntraServicePrincipalListRequest;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
-use eyre::Context;
 use eyre::Result;
 use eyre::bail;
 use facet::Facet;
@@ -89,12 +88,12 @@ impl AzurePimSetupArgs {
         }
         .execute(executor)
         .await?;
-        let required_resource_access = parse_required_resource_access(&application)?;
-        let configured_scope_ids = required_resource_access
+        let configured_scope_ids = application
+            .required_resource_access
             .iter()
             .filter(|resource| resource.resource_app_id == graph_app_id)
             .flat_map(|resource| resource.resource_access.iter())
-            .filter(|permission| permission.permission_type.eq_ignore_ascii_case("Scope"))
+            .filter(|permission| permission.kind == EntraResourceAccessKind::Scope)
             .map(|permission| permission.id)
             .collect::<HashSet<_>>();
 
@@ -104,13 +103,19 @@ impl AzurePimSetupArgs {
             .collect::<Vec<_>>();
         let missing_claim_definitions = required_graph_claims
             .iter()
-            .filter(|claim| !graph_scopes.iter().any(|scope| scope.value == **claim))
+            .filter(|claim| {
+                !graph_scopes
+                    .iter()
+                    .any(|scope| scope.value.as_deref() == Some(**claim))
+            })
             .map(|claim| (*claim).to_string())
             .collect::<Vec<_>>();
         let missing_configured_claims = required_graph_claims
             .iter()
             .filter_map(|claim| {
-                let scope = graph_scopes.iter().find(|scope| scope.value == **claim)?;
+                let scope = graph_scopes
+                    .iter()
+                    .find(|scope| scope.value.as_deref() == Some(*claim))?;
                 (!configured_scope_ids.contains(&scope.id)).then_some((*claim).to_string())
             })
             .collect::<Vec<_>>();
@@ -200,18 +205,6 @@ async fn find_pim_application(
             );
         }
     }
-}
-
-fn parse_required_resource_access(
-    application: &EntraApplicationRegistration,
-) -> Result<Vec<AzurePimRequiredResourceAccess>> {
-    application
-        .required_resource_access
-        .iter()
-        .map(|raw| {
-            facet_json::from_str(raw.as_str()).wrap_err("parsing application API permissions")
-        })
-        .collect()
 }
 
 fn graph_permission_claim(scope: &str) -> Option<&str> {

@@ -122,7 +122,8 @@ fn write_builds(
             | "skipped" => Style::new().yellow(),
             _ => Style::new().dimmed(),
         };
-        let result = output::terminal_text(build.result.as_str());
+        let result =
+            output::terminal_text(build.result.as_ref().map_or("—", |result| result.as_str()));
         let result_style = match result.to_ascii_lowercase().as_str() {
             "succeeded" | "deleted" => Style::new().green(),
             "failed" => Style::new().red(),

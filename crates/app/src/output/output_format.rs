@@ -3,7 +3,7 @@ use arbitrary::Arbitrary;
 use facet::Facet;
 
 /// The representation requested through `--output-format`.
-#[derive(Facet, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Facet, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "arbitrary", derive(Arbitrary))]
 #[facet(rename_all = "kebab-case")]
 #[repr(u8)]

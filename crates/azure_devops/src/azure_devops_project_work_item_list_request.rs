@@ -110,7 +110,7 @@ impl ExecutableRequest for AzureDevOpsProjectWorkItemListRequest<'_> {
                     key.clone(),
                     CacheOperationOwner::of::<AzureDevOpsProjectWorkItemListRequest<'static>>(),
                     &selection,
-                    NonEmptyString::new(format!("latest-{}", self.limit))?,
+                    NonEmptyString::new(format!("latest-with-parent-{}", self.limit))?,
                     WorkReuse::ReusableRead,
                     move |executor| async move {
                         let observation = ArtifactObservation::now();
@@ -140,14 +140,7 @@ impl ExecutableRequest for AzureDevOpsProjectWorkItemListRequest<'_> {
                             auth_selection: self.auth_selection,
                             ids: query.work_items.iter().map(|item| item.id).collect(),
                             expand: AzureDevOpsWorkItemExpand::None,
-                            fields: [
-                                "System.Title",
-                                "System.WorkItemType",
-                                "System.State",
-                                "System.ChangedDate",
-                            ]
-                            .map(str::to_owned)
-                            .into(),
+                            fields: AzureDevOpsWorkItemsGetRequest::inventory_fields(),
                             as_of: Some(query.as_of),
                         }
                         .load_cached(&executor, key.join("batches")?)

@@ -1,9 +1,8 @@
+use super::owner::AzureEntraGroupOwnerListArgs;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_cli::AzureAuthenticationArgs;
 use cloud_terrastodon_azure::EntraGroupId;
-use cloud_terrastodon_azure::EntraGroupOwnerListRequest;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use eyre::Result;
 use facet::Facet;
 
@@ -24,15 +23,12 @@ pub struct AzureEntraGroupOwnersArgs {
 
 impl AzureEntraGroupOwnersArgs {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
-        let authentication = self.authentication.resolve(executor).await?;
-        let owners = EntraGroupOwnerListRequest {
-            authentication,
+        AzureEntraGroupOwnerListArgs {
+            authentication: self.authentication,
             group_id: self.group_id,
+            no_cache: self.no_cache,
         }
-        .execute(executor)
-        .with_invalidation(self.no_cache)
-        .await?;
-
-        Ok(CliOutput::facet(owners))
+        .invoke(executor)
+        .await
     }
 }

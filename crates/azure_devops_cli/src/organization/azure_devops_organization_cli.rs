@@ -3,7 +3,7 @@ use super::AzureDevOpsOrganizationListArgs;
 use super::AzureDevOpsOrganizationRemoveArgs;
 use super::AzureDevOpsOrganizationShowArgs;
 use cloud_terrastodon_app::CliOutput;
-use cloud_terrastodon_command::CancellationScope;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
 use facet::Facet;
 
@@ -28,13 +28,15 @@ pub enum AzureDevOpsOrganizationCommand {
 }
 
 impl AzureDevOpsOrganizationArgs {
-    pub async fn invoke(self, cancellation: &CancellationScope) -> Result<CliOutput> {
+    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         match self.command {
             AzureDevOpsOrganizationCommand::List(args) => Box::pin(args.invoke()).await,
-            AzureDevOpsOrganizationCommand::Add(args) => Box::pin(args.invoke(cancellation)).await,
-            AzureDevOpsOrganizationCommand::Show(args) => Box::pin(args.invoke()).await,
+            AzureDevOpsOrganizationCommand::Add(args) => {
+                Box::pin(args.invoke(executor.cancellation())).await
+            }
+            AzureDevOpsOrganizationCommand::Show(args) => Box::pin(args.invoke(executor)).await,
             AzureDevOpsOrganizationCommand::Remove(args) => {
-                Box::pin(args.invoke(cancellation)).await
+                Box::pin(args.invoke(executor.cancellation())).await
             }
         }
     }

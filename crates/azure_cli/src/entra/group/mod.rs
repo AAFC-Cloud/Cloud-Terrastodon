@@ -1,3 +1,4 @@
+use crate::AzureShellCommand;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use facet::Facet;
 mod azure_entra_group_audit_log_cli;
@@ -11,6 +12,7 @@ pub mod azure_entra_group_show_cli;
 mod azure_entra_group_show_lookup;
 mod azure_entra_group_show_lookup_result;
 pub mod member;
+pub mod owner;
 
 pub use azure_entra_group_audit_log_cli::AzureEntraGroupAuditLogArgs;
 pub use azure_entra_group_azure_role_assignments_cli::AzureEntraGroupAzureRoleAssignmentsArgs;
@@ -32,6 +34,10 @@ pub struct AzureEntraGroupArgs {
 }
 
 impl AzureEntraGroupArgs {
+    pub(crate) fn shell_command(&mut self) -> Option<&mut dyn AzureShellCommand> {
+        self.command.shell_command()
+    }
+
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         self.command.invoke(executor).await
     }

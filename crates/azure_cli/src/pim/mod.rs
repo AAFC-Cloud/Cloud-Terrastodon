@@ -1,6 +1,4 @@
 use cloud_terrastodon_app::CliOutput;
-mod azure_pim_required_resource_access;
-mod azure_pim_required_resource_access_entry;
 mod azure_pim_setup_client_id_output;
 mod azure_pim_setup_output;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;

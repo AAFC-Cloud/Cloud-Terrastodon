@@ -4,13 +4,16 @@ use crate::AzureDevOpsEntraPermissionSubject;
 use crate::AzureDevOpsIdentityPermissionsRequest;
 use crate::AzureDevOpsOrganizationEntraUsersListRequest;
 use crate::AzureDevOpsOrganizationGroupsListRequest;
+use crate::AzureDevOpsOrganizationServicePrincipalsListRequest;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_azure_devops_types::AzureDevOpsDescriptor;
+use cloud_terrastodon_azure_devops_types::AzureDevOpsGraphServicePrincipal;
 use cloud_terrastodon_azure_devops_types::AzureDevOpsGraphUser;
 use cloud_terrastodon_azure_devops_types::AzureDevOpsGroup;
 use cloud_terrastodon_azure_devops_types::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_azure_devops_types::TrackedAzureDevOpsOrganization;
 use cloud_terrastodon_azure_types::AzureTenantId;
+use cloud_terrastodon_azure_types::EntraApplicationClientId;
 use cloud_terrastodon_azure_types::EntraGroupId;
 use cloud_terrastodon_azure_types::EntraUserId;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
@@ -28,8 +31,9 @@ use std::num::NonZeroUsize;
 ///
 /// Correlates [Graph users](https://learn.microsoft.com/en-us/rest/api/azure/devops/graph/users/list?view=azure-devops-rest-7.1)
 /// and [Graph groups](https://learn.microsoft.com/en-us/rest/api/azure/devops/graph/groups/list?view=azure-devops-rest-7.1)
-/// by their Entra object IDs. Individual lookup failures are returned alongside
-/// successful reports so callers can inspect partial results.
+/// by their Entra object IDs and [Graph service principals](https://learn.microsoft.com/en-us/rest/api/azure/devops/graph/service-principals/list?view=azure-devops-rest-7.1)
+/// by their application (client) IDs. Individual lookup failures are returned
+/// alongside successful reports so callers can inspect partial results.
 pub async fn scan_azure_devops_entra_permissions(
     organizations: Vec<TrackedAzureDevOpsOrganization>,
     authentication: AzureBearerAuthenticationSelection,
@@ -100,6 +104,30 @@ async fn scan_organization(
             .into_iter()
             .filter(|user| matches_directory_user(user, authentication.tenant_id, user_id))
             .map(|user| (user.display_name.to_string(), user.descriptor.clone()))
+            .collect()
+        }
+        AzureDevOpsEntraPermissionSubject::Application(application_client_id) => {
+            AzureDevOpsOrganizationServicePrincipalsListRequest {
+                organization: organization.clone(),
+                authentication: authentication.into(),
+            }
+            .execute(executor)
+            .with_invalidation(refresh)
+            .await?
+            .into_iter()
+            .filter(|principal| {
+                matches_directory_application(
+                    principal,
+                    authentication.tenant_id,
+                    application_client_id,
+                )
+            })
+            .map(|principal| {
+                (
+                    principal.display_name.to_string(),
+                    principal.descriptor.clone(),
+                )
+            })
             .collect()
         }
     };
@@ -175,9 +203,69 @@ fn matches_directory_user(
         && user.origin_id.as_deref().and_then(|id| id.parse().ok()) == Some(user_id)
 }
 
+fn matches_directory_application(
+    principal: &AzureDevOpsGraphServicePrincipal,
+    tenant_id: AzureTenantId,
+    application_client_id: EntraApplicationClientId,
+) -> bool {
+    if let Some(domain) = principal
+        .domain
+        .as_deref()
+        .and_then(|domain| domain.parse::<AzureTenantId>().ok())
+        && domain != tenant_id
+    {
+        return false;
+    }
+    principal.origin.eq_ignore_ascii_case("aad")
+        && matches!(
+            principal.descriptor,
+            AzureDevOpsDescriptor::EntraServicePrincipal(_)
+        )
+        && principal.is_deleted_in_origin != Some(true)
+        && principal.application_id == application_client_id
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_registration_matches_by_client_id_and_rejects_conflicting_tenant() -> eyre::Result<()> {
+        let tenant_id = "00000000-0000-0000-0000-000000000001".parse()?;
+        let client_id: EntraApplicationClientId = "00000000-0000-0000-0000-000000000002".parse()?;
+        let principal_object_id = "00000000-0000-0000-0000-000000000003";
+        let mut principal = AzureDevOpsGraphServicePrincipal {
+            links: None,
+            application_id: client_id,
+            descriptor: "aadsp.synthetic-service-principal".parse()?,
+            directory_alias: None,
+            display_name: "Example application".into(),
+            domain: Some("00000000-0000-0000-0000-000000000004".to_owned()),
+            is_deleted_in_origin: None,
+            legacy_descriptor: None,
+            mail_address: None,
+            meta_type: None,
+            origin: "aad".to_owned(),
+            origin_id: principal_object_id.to_owned(),
+            principal_name: principal_object_id.to_owned(),
+            subject_kind: "servicePrincipal".to_owned(),
+            url: None,
+        };
+        assert!(!matches_directory_application(
+            &principal, tenant_id, client_id
+        ));
+
+        principal.domain = Some(tenant_id.to_string());
+        assert!(matches_directory_application(
+            &principal, tenant_id, client_id
+        ));
+        assert!(!matches_directory_application(
+            &principal,
+            tenant_id,
+            principal_object_id.parse()?
+        ));
+        Ok(())
+    }
 
     #[test]
     fn correlate_user_by_origin_and_reject_conflicting_tenant() -> eyre::Result<()> {

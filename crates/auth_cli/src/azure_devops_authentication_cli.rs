@@ -1,10 +1,11 @@
+use crate::AzureAuthenticationArgs;
 use cloud_terrastodon_auth_types::AuthSource;
 use cloud_terrastodon_auth_types::AzureDevOpsAuthSelection;
 use cloud_terrastodon_azure::AzureTenantArgument;
-use cloud_terrastodon_azure::AzureTenantArgumentExt;
 use cloud_terrastodon_azure_devops_types::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_cli_types::CloudTerrastodonAccountArgument;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutionOrigin;
 use eyre::Result;
 use eyre::ensure;
 use facet::Facet;
@@ -38,17 +39,30 @@ impl AzureDevOpsAuthenticationArgs {
         organization: &AzureDevOpsOrganizationUrl,
         executor: &CloudTerrastodonExecutor,
     ) -> Result<AzureDevOpsAuthSelection> {
+        if executor.origin() == ExecutionOrigin::Agent {
+            ensure!(
+                self.account.is_some(),
+                "agent Azure DevOps commands require an explicit --account"
+            );
+            ensure!(
+                self.tenant.is_some() || self.auth_source == AuthSource::PersonalAccessToken,
+                "agent Azure DevOps commands require an explicit --tenant or --auth-source pat"
+            );
+        }
         ensure!(
             self.auth_source != AuthSource::None,
             "authentication is disabled by auth source none"
         );
         let tenant_id = match &self.tenant {
-            Some(tenant) => {
+            Some(_) => {
                 ensure!(
                     self.auth_source != AuthSource::PersonalAccessToken,
                     "PAT authentication cannot be combined with --tenant"
                 );
-                Some(tenant.resolve(executor.cancellation()).await?)
+                Some(
+                    AzureAuthenticationArgs::resolve_tenant_argument(&self.tenant, executor)
+                        .await?,
+                )
             }
             None => {
                 ensure!(
@@ -69,5 +83,22 @@ impl AzureDevOpsAuthenticationArgs {
             account.as_deref(),
             self.auth_source,
         )
+    }
+}
+
+impl From<AzureDevOpsAuthSelection> for AzureDevOpsAuthenticationArgs {
+    fn from(selection: AzureDevOpsAuthSelection) -> Self {
+        match selection {
+            AzureDevOpsAuthSelection::Bearer(selection) => Self {
+                tenant: Some(selection.tenant_id.into()),
+                account: Some(CloudTerrastodonAccountArgument::Id(selection.account_id)),
+                auth_source: selection.auth_source.into(),
+            },
+            AzureDevOpsAuthSelection::PersonalAccessToken { account_id } => Self {
+                tenant: None,
+                account: Some(CloudTerrastodonAccountArgument::Id(account_id)),
+                auth_source: AuthSource::PersonalAccessToken,
+            },
+        }
     }
 }

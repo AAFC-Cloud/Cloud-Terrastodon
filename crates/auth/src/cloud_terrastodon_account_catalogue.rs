@@ -23,6 +23,15 @@ pub struct CloudTerrastodonAccountCatalogue {
     pub bmc_helix_sessions: Vec<BmcHelixAccountSession>,
 }
 impl CloudTerrastodonAccountCatalogue {
+    /// Limit an in-memory view to one account and its related configuration.
+    pub fn retain_account(&mut self, account_id: CloudTerrastodonAccountId) {
+        self.accounts.retain(|account| account.id == account_id);
+        self.defaults
+            .retain(|default| default.account_id == account_id);
+        self.bmc_helix_sessions
+            .retain(|session| session.account_id == account_id);
+    }
+
     pub fn validate(&self) -> Result<()> {
         let mut ids = HashSet::new();
         let mut aliases = HashSet::new();
@@ -285,6 +294,34 @@ mod tests {
     use cloud_terrastodon_auth_types::CloudTerrastodonAccountCredential;
     use cloud_terrastodon_azure_types::AzureTenantId;
     use uuid::Uuid;
+
+    #[test]
+    fn scoped_catalogue_removes_other_accounts_and_their_defaults() -> Result<()> {
+        let mut catalogue = CloudTerrastodonAccountCatalogue::default();
+        for number in [1, 2] {
+            let account = CloudTerrastodonAccountProfile::new(
+                CloudTerrastodonAccountId::new(Uuid::from_u128(number)),
+                "example".parse()?,
+                CloudTerrastodonAccountCredential::AzureCli {
+                    tenant_id: AzureTenantId::new(Uuid::from_u128(number + 100)),
+                },
+            );
+            catalogue.defaults.push(CloudTerrastodonAccountDefault {
+                namespace: account.namespace.clone(),
+                account_id: account.id,
+            });
+            catalogue.accounts.push(account);
+        }
+        let selected = catalogue.accounts[1].clone();
+        catalogue.retain_account(selected.id);
+        assert_eq!(
+            catalogue.resolve(None, Some(&selected.namespace))?,
+            &selected,
+        );
+        assert_eq!(catalogue.accounts, [selected]);
+        assert_eq!(catalogue.defaults.len(), 1);
+        catalogue.validate()
+    }
 
     #[test]
     fn scoped_aliases_and_explicit_defaults_never_choose_the_first_account() -> Result<()> {

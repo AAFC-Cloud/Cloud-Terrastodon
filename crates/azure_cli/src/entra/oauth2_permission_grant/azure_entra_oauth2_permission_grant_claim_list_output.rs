@@ -40,13 +40,14 @@ mod tests {
                 .into_iter()
                 .map(|value| OAuth2PermissionScope {
                     id: Uuid::nil(),
-                    admin_consent_description: String::new(),
-                    admin_consent_display_name: String::new(),
+                    admin_consent_description: None,
+                    admin_consent_display_name: None,
                     is_enabled: true,
-                    kind: OAuth2PermissionScopeKind::User,
-                    user_consent_description: String::new(),
-                    user_consent_display_name: String::new(),
-                    value: value.into(),
+                    kind: Some(OAuth2PermissionScopeKind::User),
+                    origin: None,
+                    user_consent_description: None,
+                    user_consent_display_name: None,
+                    value: Some(value.to_owned()),
                 })
                 .collect(),
         );
@@ -67,7 +68,7 @@ mod tests {
             }
             eyre::Ok(())
         })?;
-        assert_eq!(scopes[0].value, "Synthetic.Write");
+        assert_eq!(scopes[0].value.as_deref(), Some("Synthetic.Write"));
         Ok(())
     }
 }

@@ -1,5 +1,8 @@
 use super::azure_entra_group_show_lookup::AzureEntraGroupShowLookup;
 use super::azure_entra_group_show_lookup_result::AzureEntraGroupShowLookupResult;
+use crate::AzureShellCommand;
+use crate::AzureShellIdentity;
+use crate::azure_shell_command::prepare_azure_shell_identity;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_cli::AzureAuthenticationArgs;
 use cloud_terrastodon_azure::AzureRoleDefinitionsAndAssignmentsListRequest;
@@ -17,13 +20,16 @@ use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ConcurrentIteratorExt;
 use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_execution::ExecutionFuture;
 use color_eyre::owo_colors::OwoColorize;
 use color_eyre::owo_colors::Stream;
 use color_eyre::owo_colors::Style;
 use eyre::OptionExt;
 use eyre::Result;
 use eyre::bail;
+use eyre::ensure;
 use facet::Facet;
+use facet::Shape;
 use std::collections::HashMap;
 use std::io::BufRead;
 use std::io::Write;
@@ -60,29 +66,43 @@ struct GroupData {
 struct GroupShowOutput(Vec<GroupData>);
 
 impl AzureEntraGroupShowArgs {
-    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
-        // Determine requested IDs. Support `-` as stdin source when a single `-` is provided.
-        let id_strings: Vec<String> = if self.group_id.len() == 1 && self.group_id[0] == "-" {
-            let mut v = Vec::new();
+    pub async fn invoke(&self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+        let ids = if let [source] = self.group_id.as_slice()
+            && source == "-"
+        {
+            let mut ids = Vec::new();
             for line in stdin().lock().lines() {
                 let line = line?;
-                let s = line.trim();
-                if s.is_empty() {
-                    continue;
+                let id = line.trim();
+                if !id.is_empty() {
+                    ids.push(id.parse()?);
                 }
-                v.push(s.to_string());
             }
-            v
+            ids
         } else {
-            self.group_id
+            self.explicit_group_ids()?
         };
+        self.show_groups(ids, executor).await
+    }
 
-        // Parse to EntraGroupId
-        let mut ids: Vec<EntraGroupId> = Vec::new();
-        for s in id_strings.iter() {
-            ids.push(s.parse()?);
-        }
+    fn explicit_group_ids(&self) -> Result<Vec<EntraGroupId>> {
+        self.group_id
+            .iter()
+            .map(|id| {
+                ensure!(
+                    id != "-",
+                    "Supply group IDs directly when running this command in the shell"
+                );
+                id.parse()
+            })
+            .collect()
+    }
 
+    async fn show_groups(
+        &self,
+        ids: Vec<EntraGroupId>,
+        executor: &CloudTerrastodonExecutor,
+    ) -> Result<CliOutput> {
         if ids.is_empty() {
             bail!("At least one group ID must be provided.");
         }
@@ -119,8 +139,10 @@ impl AzureEntraGroupShowArgs {
                     AzureEntraGroupShowLookup::Owners(group.id),
                 ]
             })
-            .chain([AzureEntraGroupShowLookup::RoleAssignments]);
+            .chain([AzureEntraGroupShowLookup::RoleAssignments])
+            .collect::<Vec<_>>();
         let work_results = work
+            .into_iter()
             .map_concurrent(executor, 8.try_into()?, async |child, lookup| {
                 // Preserve complete-all behavior: service errors are collected
                 // as data, then propagated after every inventory has finished.
@@ -199,6 +221,45 @@ impl AzureEntraGroupShowArgs {
         ))
     }
 }
+
+impl AzureShellCommand for AzureEntraGroupShowArgs {
+    fn argument_shape(&self) -> &'static Shape {
+        Self::SHAPE
+    }
+
+    fn output_shape(&self) -> &'static Shape {
+        GroupShowOutput::SHAPE
+    }
+
+    fn prepare<'a>(
+        &'a mut self,
+        executor: &'a CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'a, Option<AzureShellIdentity>> {
+        Box::pin(async move {
+            let ids = self.explicit_group_ids()?;
+            ensure!(!ids.is_empty(), "At least one group ID must be provided.");
+            prepare_azure_shell_identity(&mut self.authentication, executor).await
+        })
+    }
+
+    fn invoke<'a>(
+        &'a self,
+        executor: &'a CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'a, CliOutput> {
+        Box::pin(async move { self.show_groups(self.explicit_group_ids()?, executor).await })
+    }
+}
+
+cloud_terrastodon_registry::register_agent_command!(
+    AzureEntraGroupShowArgs,
+    ask_by_default: true,
+    requests = [
+        EntraGroupGetBatchRequest,
+        EntraGroupMembersListRequest,
+        EntraGroupOwnerListRequest,
+        AzureRoleDefinitionsAndAssignmentsListRequest,
+    ],
+);
 
 impl GroupShowOutput {
     fn write_text(&self, writer: &mut dyn Write, cancellation: &CancellationScope) -> Result<()> {

@@ -4,6 +4,8 @@ use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_azure::AzureTenantArgument;
 use cloud_terrastodon_azure::AzureTenantArgumentExt;
 use cloud_terrastodon_azure::AzureTenantId;
+use cloud_terrastodon_azure::get_tracked_tenant;
+use cloud_terrastodon_azure::list_tracked_tenant_aliases_for;
 use cloud_terrastodon_cli_types::CloudTerrastodonAccountArgument;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;
@@ -37,6 +39,11 @@ impl AzureAuthenticationArgs {
         &self,
         executor: &CloudTerrastodonExecutor,
     ) -> Result<AzureTenantId> {
+        if let Some(scope) = executor.account_scope()
+            && let Some(account) = &self.account
+        {
+            scope.validate_argument(account)?;
+        }
         if self.tenant.is_none()
             && let Some(account) = &self.account
         {
@@ -44,7 +51,41 @@ impl AzureAuthenticationArgs {
                 .resolve_azure_account_authentication(account, AuthSource::Auto)?
                 .tenant_id);
         }
-        self.tenant.resolve(executor.cancellation()).await
+        Self::resolve_tenant_argument(&self.tenant, executor).await
+    }
+
+    pub(crate) async fn resolve_tenant_argument(
+        tenant: &Option<AzureTenantArgument<'_>>,
+        executor: &CloudTerrastodonExecutor,
+    ) -> Result<AzureTenantId> {
+        let Some(scope) = executor.account_scope() else {
+            return tenant.resolve(executor.cancellation()).await;
+        };
+        let Some(scoped_tenant) = scope.tenant_id() else {
+            eyre::bail!("tenant is unavailable in demo mode");
+        };
+        let matches = match tenant {
+            None => true,
+            Some(AzureTenantArgument::Id(id)) => *id.as_ref() == scoped_tenant,
+            Some(AzureTenantArgument::Alias(alias)) => {
+                // Global alias lookup can disclose other tenants through
+                // ambiguity errors. Read only the selected tenant's aliases.
+                executor
+                    .cancellation()
+                    .cancellable_scope(|_| async {
+                        eyre::Ok(
+                            scoped_tenant.to_string().contains(alias.as_str())
+                                || (get_tracked_tenant(scoped_tenant).await?.is_some()
+                                    && list_tracked_tenant_aliases_for(scoped_tenant)
+                                        .await?
+                                        .contains(alias.as_ref())),
+                        )
+                    })
+                    .await?
+            }
+        };
+        ensure!(matches, "tenant is unavailable in demo mode");
+        Ok(scoped_tenant)
     }
 
     pub async fn resolve(
@@ -74,7 +115,7 @@ impl AzureAuthenticationArgs {
         {
             return executor.resolve_azure_account_authentication(account, self.auth_source);
         }
-        let tenant_id = self.tenant.resolve(executor.cancellation()).await?;
+        let tenant_id = self.resolve_tenant_id(executor).await?;
         let account = self.account.as_ref().map(ToString::to_string);
         executor.resolve_azure_authentication(tenant_id, account.as_deref(), self.auth_source)
     }

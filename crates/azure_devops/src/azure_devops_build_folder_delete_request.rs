@@ -163,7 +163,7 @@ impl<'a> ExecutableRequest for AzureDevOpsBuildFolderDeleteRequest<'a> {
                     Ok(())
                 });
                 let folders = AzureDevOpsBuildFolderListRequest { org_url: Cow::Borrowed(&self.org_url), project: (self.project.clone()), auth_selection: self.auth_selection, path: (None) }.execute(&executor);
-                let definitions = AzureDevOpsBuildDefinitionListRequest { org_url: Cow::Borrowed(&self.org_url), project: (self.project.clone()), auth_selection: self.auth_selection, name: (None), path: (None) }.execute(&executor);
+                let definitions = AzureDevOpsBuildDefinitionListRequest { org_url: Cow::Borrowed(&self.org_url), project: (self.project.clone()), auth_selection: self.auth_selection, name: (None), path: (None), include_latest_builds: false }.execute(&executor);
                 let builds = AzureDevOpsBuildListRequest { org_url: Cow::Borrowed(&self.org_url), project: (self.project.clone()), auth_selection: self.auth_selection, definitions: (Vec::new()), status: (None), result: (None), branch: (None), limit: (None) }.execute(&executor);
                 // Transport or artifact completion can fail after DELETE took effect.
                 // Attempt each affected invalidation before returning either failure.

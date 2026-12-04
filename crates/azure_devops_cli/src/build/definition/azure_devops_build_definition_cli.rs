@@ -1,6 +1,9 @@
+use super::AzureDevOpsBuildDefinitionVariablesArgs;
 use super::folder::AzureDevOpsBuildDefinitionFolderArgs;
 use super::list::AzureDevOpsBuildDefinitionListArgs;
+use super::security::AzureDevOpsBuildDefinitionSecurityArgs;
 use super::show::AzureDevOpsBuildDefinitionShowArgs;
+use super::yaml::AzureDevOpsBuildDefinitionYamlArgs;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
@@ -27,8 +30,14 @@ pub enum AzureDevOpsBuildDefinitionCommand {
     List(AzureDevOpsBuildDefinitionListArgs),
     /// Show a pipeline's full definition, including its repository and process.
     Show(AzureDevOpsBuildDefinitionShowArgs),
+    /// List pipeline variables and their matching Entra objects.
+    Variables(AzureDevOpsBuildDefinitionVariablesArgs),
     /// List and prune definition folders.
     Folder(AzureDevOpsBuildDefinitionFolderArgs),
+    /// Inspect pipeline and inherited project permissions.
+    Security(AzureDevOpsBuildDefinitionSecurityArgs),
+    /// Read the pipeline's configured YAML source.
+    Yaml(AzureDevOpsBuildDefinitionYamlArgs),
 }
 
 impl AzureDevOpsBuildDefinitionCommand {
@@ -36,7 +45,10 @@ impl AzureDevOpsBuildDefinitionCommand {
         match self {
             Self::List(args) => Box::pin(args.invoke(executor)).await,
             Self::Show(args) => Box::pin(args.invoke(executor)).await,
+            Self::Variables(args) => Box::pin(args.invoke(executor)).await,
             Self::Folder(args) => Box::pin(args.invoke(executor)).await,
+            Self::Security(args) => Box::pin(args.invoke(executor)).await,
+            Self::Yaml(args) => Box::pin(args.invoke(executor)).await,
         }
     }
 }

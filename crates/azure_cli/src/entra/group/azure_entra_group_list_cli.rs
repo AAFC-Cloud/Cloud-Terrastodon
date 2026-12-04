@@ -5,8 +5,10 @@ use cloud_terrastodon_azure::EntraGroupListRequest;
 use cloud_terrastodon_azure::EntraPrincipalId;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_execution::ExecutionFuture;
 use eyre::Result;
 use facet::Facet;
+use facet::Shape;
 use std::sync::Arc;
 use tracing::info;
 
@@ -26,7 +28,7 @@ pub struct AzureEntraGroupListArgs {
 }
 
 impl AzureEntraGroupListArgs {
-    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+    pub async fn invoke(&self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         let authentication = self.authentication.resolve(executor).await?;
         let groups = match self.for_member {
             Some(principal_id) => {
@@ -53,3 +55,39 @@ impl AzureEntraGroupListArgs {
         Ok(CliOutput::facet(groups))
     }
 }
+use crate::AzureShellCommand;
+use crate::AzureShellIdentity;
+use crate::azure_shell_command::prepare_azure_shell_identity;
+
+impl AzureShellCommand for AzureEntraGroupListArgs {
+    fn argument_shape(&self) -> &'static Shape {
+        Self::SHAPE
+    }
+
+    fn output_shape(&self) -> &'static Shape {
+        <EntraGroupListRequest as ExecutableRequest>::Output::SHAPE
+    }
+
+    fn prepare<'a>(
+        &'a mut self,
+        executor: &'a CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'a, Option<AzureShellIdentity>> {
+        Box::pin(prepare_azure_shell_identity(
+            &mut self.authentication,
+            executor,
+        ))
+    }
+
+    fn invoke<'a>(
+        &'a self,
+        executor: &'a CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'a, CliOutput> {
+        Box::pin(AzureEntraGroupListArgs::invoke(self, executor))
+    }
+}
+
+cloud_terrastodon_registry::register_agent_command!(
+    AzureEntraGroupListArgs,
+    ask_by_default: true,
+    requests = [EntraGroupListRequest, EntraGroupListByMemberRequest],
+);

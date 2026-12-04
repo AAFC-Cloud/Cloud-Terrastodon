@@ -6,6 +6,8 @@ use super::azure_entra_group_role_assignments_cli::AzureEntraGroupRoleAssignment
 use super::azure_entra_group_search_cli::AzureEntraGroupSearchArgs;
 use super::azure_entra_group_show_cli::AzureEntraGroupShowArgs;
 use super::member::AzureEntraGroupMemberArgs;
+use super::owner::AzureEntraGroupOwnerArgs;
+use crate::AzureShellCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
@@ -21,9 +23,11 @@ pub enum AzureEntraGroupCommand {
     Show(AzureEntraGroupShowArgs),
     /// Operations on group members.
     Member(AzureEntraGroupMemberArgs),
+    /// Operations on group owners.
+    Owner(AzureEntraGroupOwnerArgs),
     /// Search groups by object ID or display-name tokens.
     Search(AzureEntraGroupSearchArgs),
-    /// List the owners of a group.
+    /// List the owners of a group, like `owner list`.
     Owners(AzureEntraGroupOwnersArgs),
     /// List directory audit events targeting a group.
     AuditLog(AzureEntraGroupAuditLogArgs),
@@ -34,11 +38,22 @@ pub enum AzureEntraGroupCommand {
 }
 
 impl AzureEntraGroupCommand {
+    pub(crate) fn shell_command(&mut self) -> Option<&mut dyn AzureShellCommand> {
+        match self {
+            Self::List(args) => Some(args),
+            Self::Show(args) => Some(args),
+            Self::Member(args) => args.shell_command(),
+            Self::Owner(args) => Some(args.shell_command()),
+            _ => None,
+        }
+    }
+
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         match self {
             AzureEntraGroupCommand::List(args) => Box::pin(args.invoke(executor)).await,
             AzureEntraGroupCommand::Show(args) => Box::pin(args.invoke(executor)).await,
             AzureEntraGroupCommand::Member(args) => Box::pin(args.invoke(executor)).await,
+            AzureEntraGroupCommand::Owner(args) => Box::pin(args.invoke(executor)).await,
             AzureEntraGroupCommand::Search(args) => Box::pin(args.invoke(executor)).await,
             AzureEntraGroupCommand::Owners(args) => Box::pin(args.invoke(executor)).await,
             AzureEntraGroupCommand::AuditLog(args) => Box::pin(args.invoke(executor)).await,

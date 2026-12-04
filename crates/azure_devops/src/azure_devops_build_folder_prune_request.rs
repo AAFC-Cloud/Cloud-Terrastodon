@@ -85,6 +85,7 @@ impl<'a> ExecutableRequest for AzureDevOpsBuildFolderPruneRequest<'a> {
                 auth_selection: self.auth_selection,
                 name: (None),
                 path: (None),
+                include_latest_builds: false,
             }
             .execute(&executor)
             .with_invalidation(true)
@@ -125,6 +126,7 @@ impl<'a> ExecutableRequest for AzureDevOpsBuildFolderPruneRequest<'a> {
                         auth_selection: self.auth_selection,
                         name: (None),
                         path: (None),
+                        include_latest_builds: false,
                     }
                     .execute(&executor)
                     .with_invalidation(true)

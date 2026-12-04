@@ -5,6 +5,7 @@ use super::principal::AzureEntraPrincipalArgs;
 use super::role::AzureEntraRoleArgs;
 use super::service_principal::AzureEntraServicePrincipalArgs;
 use super::user::AzureEntraUserArgs;
+use crate::AzureShellCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
@@ -38,6 +39,14 @@ pub enum AzureEntraCommand {
 }
 
 impl AzureEntraCommand {
+    pub(crate) fn shell_command(&mut self) -> Option<&mut dyn AzureShellCommand> {
+        match self {
+            Self::Group(args) => args.shell_command(),
+            Self::User(args) => args.shell_command(),
+            _ => None,
+        }
+    }
+
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         match self {
             AzureEntraCommand::User(args) => Box::pin(args.invoke(executor)).await,

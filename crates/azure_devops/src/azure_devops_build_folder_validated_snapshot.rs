@@ -168,6 +168,9 @@ mod tests {
             url: None,
             project: None,
             links: None,
+            latest_build: None,
+            latest_completed_build: None,
+            metrics: None,
         }
     }
 
@@ -183,6 +186,8 @@ mod tests {
             r#type: None,
             url: None,
             project: None,
+            drafts: None,
+            draft_of: None,
         }
     }
 

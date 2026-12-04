@@ -1,5 +1,6 @@
 use arbitrary::Arbitrary;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
+use cloud_terrastodon_azure_types::AzureTenantId;
 use cloud_terrastodon_azure_types::EntraUser;
 use cloud_terrastodon_azure_types::EntraUserArgument;
 use cloud_terrastodon_azure_types::PercentEncodeExt;
@@ -45,7 +46,14 @@ impl<'a> Arbitrary<'a> for EntraUserGetRequest<'static> {
 
 impl EntraUserGetRequest<'_> {
     fn url(&self) -> Result<Url> {
-        let path = match &self.lookup {
+        let mut url = Self::url_for_lookup(&self.lookup)?;
+        url.query_pairs_mut()
+            .append_pair("$select", EntraUser::SELECT);
+        Ok(url)
+    }
+
+    pub(crate) fn url_for_lookup(lookup: &EntraUserArgument<'_>) -> Result<Url> {
+        let path = match lookup {
             EntraUserArgument::ObjectId(user_id) => format!("users/{user_id}"),
             EntraUserArgument::UserPrincipalName(user_principal_name)
                 if user_principal_name.as_str().starts_with('$') =>
@@ -65,20 +73,18 @@ impl EntraUserGetRequest<'_> {
                 format!("users/{}", user_principal_name.as_str().percent_encode())
             }
         };
-        let mut url = Url::parse(&format!("https://graph.microsoft.com/v1.0/{path}"))?;
-        url.query_pairs_mut()
-            .append_pair("$select", EntraUser::SELECT);
-        Ok(url)
+        Ok(Url::parse(&format!(
+            "https://graph.microsoft.com/v1.0/{path}"
+        ))?)
     }
-}
 
-impl InvalidatesOwnCacheKey for EntraUserGetRequest<'_> {}
+    pub(crate) fn lookup_cache_key(
+        lookup: &EntraUserArgument<'_>,
+        tenant_id: AzureTenantId,
+    ) -> Result<CacheKey> {
+        let tenant_id = tenant_id.to_string();
 
-impl HasCacheKey for EntraUserGetRequest<'_> {
-    fn cache_key(&self) -> eyre::Result<CacheKey> {
-        let tenant_id = self.authentication.tenant_id.to_string();
-
-        match &self.lookup {
+        match lookup {
             EntraUserArgument::ObjectId(user_id) => {
                 let user_id = user_id.to_string();
                 CacheKey::from_relative_path(PathBuf::from_iter([
@@ -111,6 +117,14 @@ impl HasCacheKey for EntraUserGetRequest<'_> {
                 ]))
             }
         }
+    }
+}
+
+impl InvalidatesOwnCacheKey for EntraUserGetRequest<'_> {}
+
+impl HasCacheKey for EntraUserGetRequest<'_> {
+    fn cache_key(&self) -> Result<CacheKey> {
+        Self::lookup_cache_key(&self.lookup, self.authentication.tenant_id)
     }
 }
 

@@ -1,22 +1,38 @@
+use crate::AzureDevOpsProjectWorkItemListRequest;
+use crate::AzureDevOpsProjectsListRequest;
+use crate::AzureDevOpsWorkItemGetRequest;
 use arbitrary::Arbitrary;
 use cloud_terrastodon_auth_types::AzureDevOpsAuthSelection;
 use cloud_terrastodon_azure_devops_types::AzureDevOpsJsonPatch;
 use cloud_terrastodon_azure_devops_types::AzureDevOpsJsonPatchOperation;
 use cloud_terrastodon_azure_devops_types::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_azure_devops_types::AzureDevOpsProjectArgument;
+use cloud_terrastodon_azure_devops_types::AzureDevOpsWorkItem;
+use cloud_terrastodon_azure_devops_types::AzureDevOpsWorkItemExpand;
 use cloud_terrastodon_azure_devops_types::AzureDevOpsWorkItemId;
+use cloud_terrastodon_azure_devops_types::AzureDevOpsWorkItemUrl;
 use cloud_terrastodon_azure_types::ArbitraryJson;
+use cloud_terrastodon_cache::CacheKey;
+use cloud_terrastodon_cache::HasCacheKey;
+use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_pathing::sanitize_windows_path_component;
 use cloud_terrastodon_rest::RequestHeaders;
 use cloud_terrastodon_rest::RestRequest;
+use eyre::Result;
 use eyre::ensure;
 use facet::Facet;
 use reqwest::Method;
-use reqwest::Url;
 use std::borrow::Cow;
+use std::path::PathBuf;
+use std::time::Duration;
+use tracing::warn;
 
+/// [Update a work item](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/work-items/update?view=azure-devops-rest-7.1) with JSON Patch and return the resulting record.
+/// Supply `if_rev` when updating a previously read snapshot to reject intervening changes.
+#[must_use = "This request does nothing until executed"]
 #[derive(Debug, Clone, Facet)]
 #[facet(traits(Clone))]
 pub struct AzureDevOpsWorkItemUpdateRequest<'a> {
@@ -47,6 +63,35 @@ impl<'a> Arbitrary<'a> for AzureDevOpsWorkItemUpdateRequest<'static> {
     }
 }
 
+impl HasCacheKey for AzureDevOpsWorkItemUpdateRequest<'_> {
+    fn cache_key(&self) -> Result<CacheKey> {
+        let mut path = PathBuf::from("az/devops");
+        if self.org_url.collection_name().is_some() {
+            path.push("server");
+            path.push(self.org_url.instance_scheme());
+            path.extend(
+                self.org_url
+                    .instance_authority_and_path()
+                    .split('/')
+                    .map(sanitize_windows_path_component),
+            );
+            path.push("org");
+            path.push(sanitize_windows_path_component(self.org_url.name()));
+        } else {
+            path.push("org");
+            path.push(sanitize_windows_path_component(
+                &self.org_url.name().to_ascii_lowercase(),
+            ));
+        }
+        let mut key =
+            CacheKey::from_relative_path(path.join("work-item/update").join(self.id.to_string()))?;
+        key.valid_for = Duration::ZERO;
+        Ok(key)
+    }
+}
+
+impl InvalidatesOwnCacheKey for AzureDevOpsWorkItemUpdateRequest<'_> {}
+
 impl<'a> ExecutableRequest for AzureDevOpsWorkItemUpdateRequest<'a> {
     fn bind_authentication(
         &self,
@@ -60,7 +105,7 @@ impl<'a> ExecutableRequest for AzureDevOpsWorkItemUpdateRequest<'a> {
     }
 
     type Error = eyre::Report;
-    type Output = cloud_terrastodon_azure_types::ArbitraryJson;
+    type Output = AzureDevOpsWorkItem;
 
     fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
     where
@@ -68,6 +113,7 @@ impl<'a> ExecutableRequest for AzureDevOpsWorkItemUpdateRequest<'a> {
         Self::Output: 'exec,
     {
         Box::pin(async move {
+            let cache_key = self.cache_key()?;
             let mut patch = self.patch;
             if let Some(revision) = self.if_rev {
                 ensure!(revision > 0, "Revision must be positive");
@@ -79,19 +125,9 @@ impl<'a> ExecutableRequest for AzureDevOpsWorkItemUpdateRequest<'a> {
                     },
                 );
             }
-            let mut url = Url::parse(&self.org_url.to_string())?;
-            {
-                let mut path = url
-                    .path_segments_mut()
-                    .map_err(|_| eyre::eyre!("Invalid organization URL"))?;
-                path.pop_if_empty();
-                if let Some(project) = &self.project {
-                    path.push(&project.to_string());
-                }
-                path.extend(["_apis", "wit", "workitems"])
-                    .push(&self.id.to_string());
-            }
-            url.query_pairs_mut().append_pair("api-version", "7.1");
+            let mut url =
+                AzureDevOpsWorkItemUrl::new(Cow::Borrowed(self.org_url.as_ref()), self.id)
+                    .into_url_with_project(self.project.clone())?;
             url.query_pairs_mut()
                 .append_pair(
                     "validateOnly",
@@ -111,10 +147,90 @@ impl<'a> ExecutableRequest for AzureDevOpsWorkItemUpdateRequest<'a> {
                     "Content-Type",
                     "application/json-patch+json",
                 )?)
-                .body(facet_json::to_string(&patch)?);
-            request
-                .authentication(self.auth_selection.into())
-                .receive(&executor)
+                .body(facet_json::to_string(&patch)?)
+                .cache(cache_key)
+                .authentication(self.auth_selection.into());
+            executor
+                .deferred(
+                    "updating a work item and invalidating its cached reads",
+                    |executor| async move {
+                    let response = request.receive::<AzureDevOpsWorkItem>(&executor).await;
+                    if !self.validate_only {
+                        // A transport or decoding failure can still follow a committed PATCH.
+                        let item_invalidation = AzureDevOpsWorkItemGetRequest {
+                            org_url: Cow::Borrowed(self.org_url.as_ref()),
+                            project: None,
+                            auth_selection: self.auth_selection,
+                            id: self.id,
+                            expand: AzureDevOpsWorkItemExpand::All,
+                            fields: Vec::new(),
+                            as_of: None,
+                        }
+                        .execute(&executor)
+                        .invalidate()
+                        .await;
+                        let project = self.project.or_else(|| {
+                            response
+                                .as_ref()
+                                .ok()?
+                                .fields
+                                .team_project
+                                .as_ref()
+                                .map(AzureDevOpsProjectArgument::from)
+                        });
+                        let project_invalidation = async {
+                            let Some(project) = project else {
+                                return eyre::Ok(());
+                            };
+                            let project_id = match project {
+                                AzureDevOpsProjectArgument::Id(project_id) => *project_id.as_ref(),
+                                AzureDevOpsProjectArgument::Name(_) => {
+                                    let projects = AzureDevOpsProjectsListRequest {
+                                        org_url: Cow::Borrowed(self.org_url.as_ref()),
+                                        auth_selection: self.auth_selection,
+                                    }
+                                    .execute(&executor)
+                                    .await?;
+                                    let Some(entry) = projects.iter().find(|entry| project.matches(entry)) else {
+                                        eyre::bail!("Azure DevOps project {project} was not found during work item cache invalidation");
+                                    };
+                                    entry.id
+                                }
+                            };
+                            AzureDevOpsProjectWorkItemListRequest {
+                                org_url: Cow::Borrowed(self.org_url.as_ref()),
+                                auth_selection: self.auth_selection,
+                                project_id,
+                                limit: AzureDevOpsProjectWorkItemListRequest::DEFAULT_LIMIT,
+                            }
+                            .execute(&executor)
+                            .invalidate()
+                            .await
+                        }
+                        .await;
+                        if let Err(error) = item_invalidation.and(project_invalidation) {
+                            match response {
+                                Ok(_) => warn!(
+                                    work_item = %self.id,
+                                    error = ?error,
+                                    "Saved work item but failed to invalidate cached reads"
+                                ),
+                                Err(response_error) => {
+                                    return Err(response_error.wrap_err(format!(
+                                        "work item cache invalidation also failed: {error:#}"
+                                    )));
+                                }
+                            }
+                        }
+                    }
+                    let item = response?;
+                    ensure!(
+                        item.id == self.id,
+                        "Work item update returned a different item ID"
+                    );
+                    Ok(item)
+                    },
+                )
                 .await
         })
     }
@@ -123,6 +239,6 @@ impl<'a> ExecutableRequest for AzureDevOpsWorkItemUpdateRequest<'a> {
 cloud_terrastodon_registry::register_thing!(AzureDevOpsWorkItemUpdateRequest<'static>);
 cloud_terrastodon_registry::register_arbitrary!(AzureDevOpsWorkItemUpdateRequest<'static>);
 cloud_terrastodon_registry_execution::register_executable_request!(
-    AzureDevOpsWorkItemUpdateRequest<'static> => cloud_terrastodon_azure_types::ArbitraryJson,
+    AzureDevOpsWorkItemUpdateRequest<'static> => AzureDevOpsWorkItem,
     effects = [Write]
 );

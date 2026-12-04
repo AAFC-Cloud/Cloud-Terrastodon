@@ -76,6 +76,25 @@ impl CloudTerrastodonAccountStore {
     }
 
     pub fn load(&self) -> Result<CloudTerrastodonAccountCatalogue> {
+        let catalogue = self.read_catalogue()?;
+        catalogue.validate()?;
+        Ok(catalogue)
+    }
+
+    /// Read the selected account without reporting details of other records.
+    pub fn load_for_account(
+        &self,
+        account_id: CloudTerrastodonAccountId,
+    ) -> Result<CloudTerrastodonAccountCatalogue> {
+        let mut catalogue = self
+            .read_catalogue()
+            .map_err(|_| eyre::eyre!("could not read the demo account catalogue"))?;
+        catalogue.retain_account(account_id);
+        catalogue.validate()?;
+        Ok(catalogue)
+    }
+
+    fn read_catalogue(&self) -> Result<CloudTerrastodonAccountCatalogue> {
         let content = match std::fs::read(self.root.join("accounts.json")) {
             Ok(content) => content,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -88,7 +107,6 @@ impl CloudTerrastodonAccountStore {
                 "decoding the account catalogue; pre-cutover single-credential records require explicit migration or new verified registrations; existing account IDs and credential files have not been changed",
             )?;
         catalogue.migrate_bmc_helix_sessions();
-        catalogue.validate()?;
         Ok(catalogue)
     }
 

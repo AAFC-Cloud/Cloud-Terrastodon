@@ -5,17 +5,26 @@ use cloud_terrastodon_azure_devops_types::AzureDevOpsProjectArgument;
 use cloud_terrastodon_azure_devops_types::AzureDevOpsWorkItem;
 use cloud_terrastodon_azure_devops_types::AzureDevOpsWorkItemExpand;
 use cloud_terrastodon_azure_devops_types::AzureDevOpsWorkItemId;
+use cloud_terrastodon_azure_devops_types::AzureDevOpsWorkItemUrl;
+use cloud_terrastodon_cache::CacheKey;
+use cloud_terrastodon_cache::CacheOperationOwner;
+use cloud_terrastodon_cache::HasCacheKey;
+use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_pathing::sanitize_windows_path_component;
 use cloud_terrastodon_rest::RestRequest;
 use eyre::ensure;
 use facet::Facet;
 use jiff::Timestamp;
 use reqwest::Method;
-use reqwest::Url;
 use std::borrow::Cow;
+use std::path::PathBuf;
+use std::sync::Arc;
 
+/// [Get a work item](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/work-items/get-work-item?view=azure-devops-rest-7.1) by ID, with optional field selection, expansion, and historical snapshot.
+#[must_use = "This request does nothing until executed"]
 #[derive(Debug, Clone, Facet)]
 #[facet(traits(Clone))]
 pub struct AzureDevOpsWorkItemGetRequest<'a> {
@@ -47,6 +56,34 @@ impl<'a> Arbitrary<'a> for AzureDevOpsWorkItemGetRequest<'static> {
     }
 }
 
+impl HasCacheKey for AzureDevOpsWorkItemGetRequest<'_> {
+    fn cache_key(&self) -> eyre::Result<CacheKey> {
+        let mut path = PathBuf::from("az/devops");
+        if self.org_url.collection_name().is_some() {
+            path.push("server");
+            path.push(self.org_url.instance_scheme());
+            path.extend(
+                self.org_url
+                    .instance_authority_and_path()
+                    .split('/')
+                    .map(sanitize_windows_path_component),
+            );
+            path.push("org");
+            path.push(sanitize_windows_path_component(self.org_url.name()));
+        } else {
+            path.push("org");
+            path.push(sanitize_windows_path_component(
+                &self.org_url.name().to_ascii_lowercase(),
+            ));
+        }
+        // A work item ID belongs to the organization (the collection on Server).
+        // The REST identity still separates the project route, fields, and snapshot.
+        CacheKey::from_relative_path(path.join("work-item/get").join(self.id.to_string()))
+    }
+}
+
+impl InvalidatesOwnCacheKey for AzureDevOpsWorkItemGetRequest<'_> {}
+
 impl<'a> ExecutableRequest for AzureDevOpsWorkItemGetRequest<'a> {
     fn bind_authentication(
         &self,
@@ -68,20 +105,10 @@ impl<'a> ExecutableRequest for AzureDevOpsWorkItemGetRequest<'a> {
         Self::Output: 'exec,
     {
         Box::pin(async move {
-            let mut url = Url::parse(&self.org_url.to_string())?;
-            {
-                let mut path = url
-                    .path_segments_mut()
-                    .map_err(|_| eyre::eyre!("Invalid organization URL"))?;
-                path.pop_if_empty();
-                if let Some(project) = &self.project {
-                    path.push(&project.to_string());
-                }
-                path.extend(["_apis", "wit", "workitems"])
-                    .push(&self.id.to_string());
-            }
+            let cache = self.cache_key()?;
+            let mut url = AzureDevOpsWorkItemUrl::new(self.org_url, self.id)
+                .into_url_with_project(self.project)?;
             url.query_pairs_mut()
-                .append_pair("api-version", "7.1")
                 .append_pair("$expand", self.expand.as_str());
             if !self.fields.is_empty() {
                 url.query_pairs_mut()
@@ -93,15 +120,19 @@ impl<'a> ExecutableRequest for AzureDevOpsWorkItemGetRequest<'a> {
             }
             let id = self.id;
             let request = RestRequest::from_method_and_url(Method::GET, url)?;
-            let item: AzureDevOpsWorkItem = request
+            let item = request
+                .cache(cache)
                 .authentication(self.auth_selection.into())
-                .receive(&executor)
+                .receive_cached::<AzureDevOpsWorkItem>(
+                    &executor,
+                    CacheOperationOwner::of::<AzureDevOpsWorkItemGetRequest<'static>>(),
+                )
                 .await?;
             ensure!(
                 item.id == id,
                 "Work item response did not match the requested ID"
             );
-            Ok(item)
+            Ok(Arc::unwrap_or_clone(item))
         })
     }
 }

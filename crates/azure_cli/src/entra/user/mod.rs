@@ -6,6 +6,7 @@ mod azure_entra_user_azure_role_assignments_cli;
 pub mod azure_entra_user_browse_cli;
 pub mod azure_entra_user_cli;
 pub mod azure_entra_user_list_cli;
+mod azure_entra_user_lookup_address_cli;
 mod azure_entra_user_me_cli;
 mod azure_entra_user_owned_applications_cli;
 mod azure_entra_user_owned_groups_cli;
@@ -18,6 +19,7 @@ pub use azure_entra_user_azure_role_assignments_cli::AzureEntraUserAzureRoleAssi
 pub use azure_entra_user_browse_cli::AzureEntraUserBrowseArgs;
 pub use azure_entra_user_cli::AzureEntraUserCommand;
 pub use azure_entra_user_list_cli::AzureEntraUserListArgs;
+pub use azure_entra_user_lookup_address_cli::AzureEntraUserLookupAddressArgs;
 pub use azure_entra_user_me_cli::AzureEntraUserMeArgs;
 pub use azure_entra_user_owned_applications_cli::AzureEntraUserOwnedApplicationsArgs;
 pub use azure_entra_user_owned_groups_cli::AzureEntraUserOwnedGroupsArgs;
@@ -34,7 +36,12 @@ pub struct AzureEntraUserArgs {
 }
 
 impl AzureEntraUserArgs {
+    pub(crate) fn shell_command(&mut self) -> Option<&mut dyn AzureShellCommand> {
+        self.command.shell_command()
+    }
+
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         self.command.invoke(executor).await
     }
 }
+use crate::AzureShellCommand;

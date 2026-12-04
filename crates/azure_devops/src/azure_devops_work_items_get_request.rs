@@ -57,13 +57,44 @@ impl<'a> Arbitrary<'a> for AzureDevOpsWorkItemsGetRequest<'static> {
 }
 
 impl AzureDevOpsWorkItemsGetRequest<'_> {
+    /// List fields shared by recent work items, backlog members, and ancestor context.
+    pub(crate) fn inventory_fields() -> Vec<String> {
+        [
+            "System.Title",
+            "System.WorkItemType",
+            "System.State",
+            "System.ChangedDate",
+            "System.Parent",
+        ]
+        .map(str::to_owned)
+        .into()
+    }
+
     /// Read reusable batches within the scope of a project work item listing.
     pub(crate) async fn load_cached(
         self,
         executor: &CloudTerrastodonExecutor,
         key: CacheKey,
     ) -> Result<Vec<Arc<AzureDevOpsWorkItem>>> {
-        self.load_batches(executor, |request, index| {
+        self.load_batches_cached(executor, key, false).await
+    }
+
+    /// Inventory reads may omit inaccessible or deleted IDs returned by a listing.
+    pub(crate) async fn load_available_cached(
+        self,
+        executor: &CloudTerrastodonExecutor,
+        key: CacheKey,
+    ) -> Result<Vec<Arc<AzureDevOpsWorkItem>>> {
+        self.load_batches_cached(executor, key, true).await
+    }
+
+    async fn load_batches_cached(
+        self,
+        executor: &CloudTerrastodonExecutor,
+        key: CacheKey,
+        omit_unavailable: bool,
+    ) -> Result<Vec<Arc<AzureDevOpsWorkItem>>> {
+        self.load_batches(executor, omit_unavailable, |request, index| {
             let batch_key = key.join(index.to_string());
             async move {
                 let response = request
@@ -82,6 +113,7 @@ impl AzureDevOpsWorkItemsGetRequest<'_> {
     async fn load_batches<T, F>(
         self,
         executor: &CloudTerrastodonExecutor,
+        omit_unavailable: bool,
         mut receive: impl FnMut(RestRequest, usize) -> F,
     ) -> Result<Vec<T>>
     where
@@ -117,7 +149,7 @@ impl AzureDevOpsWorkItemsGetRequest<'_> {
                 expand: self.expand,
                 fields: self.fields.clone(),
                 as_of: self.as_of,
-                error_policy: "fail".to_owned(),
+                error_policy: if omit_unavailable { "omit" } else { "fail" }.to_owned(),
             };
             let mut url = Url::parse(&self.org_url.to_string())?;
             {
@@ -146,6 +178,9 @@ impl AzureDevOpsWorkItemsGetRequest<'_> {
                     "Batch response contained a duplicate work item"
                 );
             }
+        }
+        if omit_unavailable {
+            return Ok(ids.into_iter().filter_map(|id| items.remove(&id)).collect());
         }
         ids.into_iter()
             .map(|id| {
@@ -178,7 +213,7 @@ impl<'a> ExecutableRequest for AzureDevOpsWorkItemsGetRequest<'a> {
         Self::Output: 'exec,
     {
         Box::pin(async move {
-            self.load_batches(&executor, |request, _| {
+            self.load_batches(&executor, false, |request, _| {
                 let response =
                     request.receive::<WorkItemListResponse<AzureDevOpsWorkItem>>(&executor);
                 async move { Ok(response.await?.value) }
