@@ -20,6 +20,7 @@ use crate::shell_variable_reference::ShellVariableReference;
 use crate::standalone_shell_variable_cli::StandaloneShellVariableCommand;
 use crate::standalone_shell_where_cli::StandaloneShellWhereArgs;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_azure_cli::AzureShellIdentity;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use eyre::Report;
@@ -461,6 +462,7 @@ impl CloudTerrastodonShellExpression {
             return Ok(plan);
         }
         // Validate the entire pipeline before any stage resolves an identity.
+        let standalone = self.commands.len() == 1 && self.input.is_none();
         for command in &self.commands {
             let approval = command.approval()?;
             if executor.origin() == ExecutionOrigin::Agent {
@@ -473,6 +475,32 @@ impl CloudTerrastodonShellExpression {
             }
             if let Some(admit) = admit {
                 admit(approval)?;
+            }
+            if executor.origin() == ExecutionOrigin::Agent
+                && let CloudTerrastodonStandaloneShellCommand::Account(account) =
+                    &command.args.command
+                && let Some(login) = account.azure_login()
+            {
+                ensure!(
+                    standalone,
+                    "account login azure must run as a standalone Agent Chat command"
+                );
+                let mut stage = approval.clone();
+                let sign_in = login
+                    .prepare_agent(executor)
+                    .wrap_err("Preparing account sign-in")?;
+                stage.resolved_identity = Some(AzureShellIdentity::Azure(sign_in.authentication()));
+                stage.notes.push(if sign_in.reauthenticate {
+                    "Replaces the selected credential session and asks you to sign in.".to_owned()
+                } else {
+                    "Asks you to sign in with the selected account and credential source."
+                        .to_owned()
+                });
+                return Ok(CloudTerrastodonPreparedShellExpression {
+                    execution: ShellExecutionPlan::AgentAccountSignIn(sign_in),
+                    stages: vec![stage],
+                    needs_work_cache: false,
+                });
             }
         }
         let mut stages = Vec::with_capacity(self.commands.len());

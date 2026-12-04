@@ -123,7 +123,7 @@ impl AgentApprovalPolicy {
         command: &AgentShellCommand,
         configured: AgentApprovalRule,
     ) -> AgentApprovalRule {
-        if command.writes_approval_rules() && configured == AgentApprovalRule::Allow {
+        if command.requires_interactive_approval() && configured == AgentApprovalRule::Allow {
             AgentApprovalRule::Ask
         } else {
             self.settings.effective_rule(configured)
@@ -156,6 +156,25 @@ impl AgentApprovalPolicy {
 mod tests {
     use super::*;
     use crate::CloudTerrastodonShellExpression;
+
+    #[test]
+    fn account_sign_in_requires_confirmation_even_with_a_saved_permit() -> Result<()> {
+        let expression: CloudTerrastodonShellExpression =
+            "account login azure personal --source azure-cli --reauthenticate".parse()?;
+        let stage = expression.single_stage()?;
+        let mut policy = AgentApprovalPolicy::default();
+        policy.add_command_rule(stage.exact_permit_rule()?);
+        let evaluation = stage.evaluate(&policy)?.evaluation;
+        assert_eq!(evaluation.configured_rule, AgentApprovalRule::Allow);
+        assert_eq!(evaluation.effective_rule, AgentApprovalRule::Ask);
+        policy.set(&"account login azure".parse()?, AgentApprovalRule::Deny);
+        assert_eq!(
+            stage.evaluate(&policy)?.evaluation.effective_rule,
+            AgentApprovalRule::Deny
+        );
+        assert!(expression.review_read_only().is_err());
+        Ok(())
+    }
 
     #[test]
     fn exact_permits_include_positionals_and_reject_additional_arguments() -> Result<()> {

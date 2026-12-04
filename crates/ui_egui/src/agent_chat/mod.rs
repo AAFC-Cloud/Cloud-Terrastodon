@@ -1,4 +1,5 @@
 mod agent_chat;
+mod agent_chat_account_sign_in;
 mod agent_chat_approval_mode;
 mod agent_chat_attachment;
 mod agent_chat_composer;

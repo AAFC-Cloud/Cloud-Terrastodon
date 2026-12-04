@@ -1,3 +1,4 @@
+use super::agent_chat_account_sign_in::AgentChatAccountSignIn;
 use super::agent_chat_model_catalogue::AgentChatModelCatalogue;
 use super::agent_chat_model_load::AgentChatModelLoad;
 use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
@@ -67,7 +68,7 @@ impl AgentChat {
         !self.models.is_loading()
     }
 
-    pub(crate) fn poll(&mut self, ctx: &Context) {
+    fn poll(&mut self, ctx: &Context, sign_ins: &mut Vec<AgentChatAccountSignIn>) {
         self.models.poll();
         let now = Instant::now();
         let refresh_titles = self.next_title_refresh.is_none_or(|next| now >= next);
@@ -83,7 +84,7 @@ impl AgentChat {
         }
         let mut rules_changed = false;
         for thread in &mut self.threads {
-            rules_changed |= thread.poll();
+            rules_changed |= thread.poll(sign_ins);
             if refresh_titles && let Err(error) = thread.refresh_title() {
                 debug!(thread = %thread.id(), %error, "Could not refresh chat title");
             }
@@ -104,6 +105,17 @@ impl AgentChat {
 }
 
 impl MyApp {
+    pub(crate) fn poll_agent_chat(&mut self, ctx: &Context) {
+        let mut sign_ins = Vec::new();
+        self.agent_chat.poll(ctx, &mut sign_ins);
+        for request in sign_ins {
+            if !request.started.is_closed() {
+                let result = self.start_agent_account_sign_in(request.sign_in, ctx);
+                let _ = request.started.send(result);
+            }
+        }
+    }
+
     pub(super) fn open_agent_chat_rule_refinement(
         &mut self,
         source_index: usize,

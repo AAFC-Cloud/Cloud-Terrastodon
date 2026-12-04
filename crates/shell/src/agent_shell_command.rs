@@ -14,6 +14,7 @@ use crate::standalone_shell_trace_cli::StandaloneShellTraceArgs;
 use crate::standalone_shell_variable_set_cli::StandaloneShellVariableSetArgs;
 use crate::standalone_shell_variable_show_cli::StandaloneShellVariableShowArgs;
 use crate::standalone_shell_warn_cli::StandaloneShellWarnArgs;
+use cloud_terrastodon_auth_cli::AccountLoginAzureArgs;
 use cloud_terrastodon_registry::AgentCommandRegistration;
 use cloud_terrastodon_registry::Effect;
 use eyre::Result;
@@ -145,6 +146,11 @@ impl AgentShellCommand {
     /// Whether invoking this command changes the saved approval policy.
     pub fn writes_approval_rules(&self) -> bool {
         self.registration.shape == AgentRuleAddArgs::SHAPE
+    }
+
+    /// Commands that require confirmation even when a saved rule allows them.
+    pub fn requires_interactive_approval(&self) -> bool {
+        self.writes_approval_rules() || self.registration.shape == AccountLoginAzureArgs::SHAPE
     }
 
     /// Whether invoking this command changes an open chat thread's title.
@@ -341,6 +347,7 @@ mod tests {
             names,
             [
                 "account list",
+                "account login azure",
                 "agent prompt set",
                 "agent prompt show",
                 "agent rule add",

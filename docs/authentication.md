@@ -45,9 +45,20 @@ account changes made in the CLI.
 Use `ct account rename <account> <new-name>` to change an alias from the CLI.
 The account's ID, credentials, and defaults remain associated with it.
 To force device-code sign-in, use
-`ct account login <account> --source azure-cli --device-code`. Add
+`ct account login azure <account> --source azure-cli --device-code`. Add
 `--reauthenticate` to replace an existing Entra session. Replacing a Helix
-session uses `ct account login <account> --server <server> --reauthenticate`.
+session uses `ct account login helix <account> --server <server> --reauthenticate`.
+
+When Azure CLI reports `AADSTS70043`, Conditional Access sign-in frequency
+requires a fresh sign-in. Cloud Terrastodon reports the code and the exact
+account and tenant. In egui, choose **Sign in again** for that account's Azure
+CLI source. The matching command is
+`ct account login azure <account> --source azure-cli --reauthenticate`.
+
+Agent Chat can request `account login azure` for a specific account with an explicit
+`--source azure-cli` or `--source browser`. Each launch requires confirmation.
+Complete authentication in the account sign-in window, then tell the agent
+when to retry. Sign-in prompts stay in the account UI.
 
 Open **About → Azure tenants** to browse tracked tenant IDs, their aliases, and
 their default accounts. Open a tenant to set it as the **Default tenant** and
@@ -72,7 +83,7 @@ Register an acquisition source, then explicitly provision its credential session
 
 ```text
 ct account add azure-cli --name admin --tenant <tenant-or-alias>
-ct account login admin
+ct account login azure admin --source azure-cli
 ct az devops project list --org <organization> --tenant <tenant-or-alias> --account admin
 ```
 
@@ -100,8 +111,9 @@ ct account default clear <account-id>
 
 `ct account list` returns an array of account identities with their aliases,
 namespaces, principals, and preferred sign-in sources. Use `ct account show` for
-credential registrations and `ct account session list` for sign-in states,
-including saved sessions for individual Helix servers.
+credential registrations and `ct account session list` for sign-in states.
+Use `ct account session show helix <account> --server <name>` to inspect the
+recorded session for one Helix account and server.
 
 `ct az tenant list` returns tracked tenant IDs, their aliases, and optional
 default account IDs. `ct account default list` shows explicitly configured
@@ -184,7 +196,7 @@ authentication without changing its account ID:
 
 ```text
 ct account credential add-browser <account-id> --tenant <tenant-or-alias> --client-id <application-client-id>
-ct account login <account-id> --source browser
+ct account login azure <account-id> --source browser
 ct account credential prefer <account-id> --source browser
 ct az resource-group list --tenant <tenant-or-alias> --account admin --auth-source azure-cli
 ```
@@ -205,7 +217,7 @@ their service namespace remains independent of Entra bearer authentication.
 
 ### Azure CLI
 
-`account add azure-cli` records the tenant. `account login` establishes a login
+`account add azure-cli` records the tenant. `account login azure` establishes a login
 in an account-owned, generation-specific `AZURE_CONFIG_DIR` beneath the CT
 configuration directory. Two accounts in the same tenant have separate stores.
 A separate ambient `az login` does not populate them.
@@ -220,7 +232,7 @@ missing. Workload identity remains available for application-based pipelines.
 
 ```text
 ct account add browser --name admin --tenant <tenant-or-alias> --client-id <application-client-id>
-ct account login <account-id>
+ct account login azure <account-id> --source browser
 ```
 
 The explicit login performs authorization code + PKCE with a dynamic localhost
@@ -249,7 +261,7 @@ account. Setup reports that registration command without writing tenant-wide cli
 
 ```text
 ct account add workload-identity --name automation --tenant <tenant-or-alias> --client-id <application-client-id> --assertion-file <path>
-ct account login <account-id>
+ct account login azure <account-id> --source workload-identity
 ```
 
 The registration records an explicit absolute assertion-file location and
@@ -268,7 +280,7 @@ delegated user rights.
 
 ```text
 ct account add azure-devops --name admin --org <organization-or-server-collection>
-ct account login <account-id> --pat-stdin
+$pat | ct account login azure-devops <account-id>
 ct az devops project list --org <organization-or-server-collection> --account admin --auth-source pat
 ```
 
@@ -285,11 +297,11 @@ that could bypass that target check. A PAT does not require an Entra tenant.
 
 ```text
 ct account add gitea --name user --instance <instance-url> --login <tea-login-name> --configuration <tea-config-file>
-ct account login <account-id>
+ct account login gitea <account-id>
 ```
 
-Supply a tea configuration containing exactly the selected login. Explicit
-account login validates its name and instance using tea's local login metadata
+Supply a tea configuration containing exactly the selected login.
+`account login gitea` validates its name and instance using tea's local login metadata
 and captures the configuration as a credential. It does not query the service.
 Later commands use a private temporary configuration snapshot through
 `XDG_CONFIG_HOME`, select the captured login explicitly, and clear overriding
@@ -299,25 +311,40 @@ switch an admitted request's identity.
 The last retained snapshot owner removes its temporary credential file. Gitea
 result reuse remains disabled under the existing external-provider policy.
 
+### BMC Helix
+
+```text
+ct account add helix --name support --username <username>
+ct account login helix support --server <name>
+ct account default helix set support --server <name>
+ct account default helix clear --server <name>
+```
+
+Use the name of a tracked Helix server. Omitting `--server` during login selects
+the configured default server. The login prompts for the password in the
+terminal and saves a session for that account and server.
+
 ## Identity renewal, logout, and removal
 
 ```text
-ct account logout <account-id>
-ct account logout <account-id> --source browser
-ct account logout --all
+ct account logout profile <account-id>
+ct account logout profile <account-id> --source browser
+ct account logout helix <account-id> --server <name>
+ct account logout all
 ct account remove <account-id>
 ```
 
-Logout without `--source` retires every registered source; supplying it retires
-only that mechanism. `--all` signs out every registered account and preserves
-its registration and configured defaults. Use it on its own, without an account
-selector or `--source`. Removal retires all sources. They do not log out ambient
-Azure CLI accounts, revoke credentials remotely, or clear browser cookies.
+`logout profile` retires every registered source for the selected account.
+Supply `--source` to retire one mechanism. `logout helix` retires the session
+for one tracked server, using the configured default server if omitted.
+`logout all` signs out every registered account while preserving the registrations
+and configured defaults. These actions target credentials in Cloud Terrastodon's
+own store. Removal retires all sources.
 Removal also deletes the registration and any default referring to it; reusing
 its alias produces a new account ID.
 
-Automatic browser/CLI token renewal retains an admitted identity. Explicit login
-refuses to overwrite an active source; log it out first. A later Entra login
+Automatic browser/CLI token renewal retains an admitted identity. Sign out first
+or use `--reauthenticate` to replace an active Entra or Helix session. A later Entra login
 must verify the same tenant-local user or application principal before publishing
 a replacement session. PAT and Gitea replacements still require a new account
 because their flows do not establish principal continuity. An old request ID
@@ -327,8 +354,7 @@ If Entra rejects a saved browser refresh credential (`invalid_grant`), explicitl
 renew that mechanism before retrying the original command:
 
 ```text
-ct account logout <account-id> --source browser
-ct account login <account-id> --source browser
+ct account login azure <account-id> --source browser --reauthenticate
 ```
 
 Browser token errors include numeric `AADSTS` codes and validated trace and
@@ -372,7 +398,8 @@ mechanism; omission uses the preferred source. Import can adopt the previous
 CT-owned Azure CLI tenant store, the matching old CT browser session, or the
 legacy Azure DevOps PAT location. Ordinary startup never imports them. Browser
 imports require the registered tenant and client to match. Gitea and workload
-identity use their explicit acquisition configuration through `account login`.
+identity use the configuration supplied during registration through
+`account login gitea` and `account login azure --source workload-identity`.
 Entra imports verify the authenticated principal before activation. The earlier
 single-credential draft account catalogue is not silently relocated or upgraded;
 an incompatible catalogue fails decoding.

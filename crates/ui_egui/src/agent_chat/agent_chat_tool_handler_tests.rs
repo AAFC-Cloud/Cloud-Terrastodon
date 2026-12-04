@@ -12,6 +12,9 @@ use super::estimate_text_tokens::estimate_text_tokens;
 use crate::gui_work_cache::GuiWorkCache;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::OutputFormat;
+use cloud_terrastodon_auth_cli::AgentAccountSignIn;
+use cloud_terrastodon_auth_types::AzureBearerAuthSource;
+use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_cache::WorkCache;
 use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
@@ -51,6 +54,67 @@ fn shell_call(command: &str) -> Result<OllamaToolCall> {
             .collect(),
         },
     })
+}
+
+#[tokio::test]
+async fn account_sign_in_reports_the_windows_launch_decision() -> Result<()> {
+    let cancellation = CancellationToken::new();
+    timeout(
+        Duration::from_secs(5),
+        cancellation.with_async_scope(async |scope| {
+            let cache = WorkCache::temporary()?;
+            let (events, mut received) = mpsc::unbounded_channel();
+            let rules = AgentApprovalPolicy::default();
+            let handler = AgentChatToolHandler {
+                rule_refinement: None,
+                thread_id: None,
+                rule_store: AgentApprovalStore::new(cache.root().join("agent-chat")),
+                read_grants: Default::default(),
+                result_budget: AgentToolResultBudget::new(None, rules.settings),
+                rules,
+                supports_tools: true,
+                work_cache: GuiWorkCache::CallerOwned,
+                tool_results: Default::default(),
+                events,
+                ctx: Context::default(),
+            };
+            let sign_in = AgentAccountSignIn::new(
+                AzureBearerAuthenticationSelection {
+                    account_id: "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa".parse()?,
+                    tenant_id: "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb".parse()?,
+                    auth_source: AzureBearerAuthSource::AzureCli,
+                },
+                true,
+                true,
+            )?;
+            for decision in [Ok(()), Err("Another account operation is running.")] {
+                let (result, ()) =
+                    tokio::join!(handler.request_account_sign_in(sign_in, &scope), async {
+                        let Some(AgentChatTurnEvent::AccountSignIn(request)) =
+                            received.recv().await
+                        else {
+                            panic!("expected approved sign-in to be handed to the window");
+                        };
+                        assert_eq!(request.sign_in, sign_in);
+                        assert!(request.started.send(decision).is_ok());
+                    });
+                match decision {
+                    Ok(()) => {
+                        let output = result?;
+                        let value = output.peek_facet().unwrap().get::<String>()?;
+                        assert!(value.contains("Cloud Terrastodon started sign-in"));
+                        assert!(value.contains("confirm in a new message before retrying"));
+                    }
+                    Err(message) => {
+                        let error = result.err().expect("a declined launch must fail the tool");
+                        assert_eq!(error.to_string(), message);
+                    }
+                }
+            }
+            Ok(())
+        }),
+    )
+    .await?
 }
 
 #[tokio::test]
@@ -761,7 +825,7 @@ async fn identity_lists_prepare_without_authentication_and_require_command_appro
             assert_eq!(limit.invocation, "limit 5");
             assert_eq!(account.notes.len(), 1);
             assert!(
-                "account logout --all"
+                "account logout all"
                     .parse::<CloudTerrastodonShellExpression>()
                     .is_err()
             );

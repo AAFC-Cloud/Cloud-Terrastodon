@@ -1,5 +1,6 @@
 use crate::AuthContext;
 use crate::AzureBearerToken;
+use crate::AzureCliCredentialError;
 use crate::CancellationScope;
 use crate::browser_access_token::fetch_browser_access_token;
 use crate::workload_identity::exchange_workload_identity_assertion;
@@ -25,18 +26,25 @@ pub async fn fetch_azure_access_token(
     resource: AzureCredentialResource,
     cancellation: &CancellationScope,
 ) -> eyre::Result<AzureAccessToken<AzureBearerToken>> {
-    auth_context.admit(&AuthenticationSelection::AzureBearer(
-        AzureBearerAuthenticationSelection {
-            account_id: auth_context.account_id()?,
-            auth_source: AzureBearerAuthSource::AzureCli,
-            tenant_id: tenant,
-        },
-    ))?;
+    let selection = AzureBearerAuthenticationSelection {
+        account_id: auth_context.account_id()?,
+        auth_source: AzureBearerAuthSource::AzureCli,
+        tenant_id: tenant,
+    };
+    auth_context.admit(&selection.into())?;
     auth_context
         .azure_cli_sessions()
         .ok_or_else(|| eyre::eyre!("Azure CLI session is not configured"))?
         .fetch_bearer_access_token(tenant, resource, cancellation)
         .await
+        .map_err(|mut error| {
+            if let Some(failure) = error.downcast_mut::<AzureCliCredentialError>()
+                && failure.requires_reauthentication()
+            {
+                failure.selection = Some(selection);
+            }
+            error
+        })
 }
 
 /// Acquire a bearer token for an explicit source and tenant, preserving the
@@ -113,7 +121,7 @@ pub async fn fetch_azure_bearer_access_token(
                         .browser_session()
                         .ok_or_else(|| {
                             eyre::eyre!(
-                                "no named-account browser session was supplied; use account login"
+                                "no named-account browser session was supplied; use `ct account login azure <account> --source browser`"
                             )
                         })?
                         .client_id;

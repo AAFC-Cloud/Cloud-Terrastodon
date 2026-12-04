@@ -1,3 +1,4 @@
+use super::agent_chat_account_sign_in::AgentChatAccountSignIn;
 use super::agent_chat_approval_mode::AgentChatApprovalMode;
 use super::agent_chat_attachment::AgentChatAttachment;
 use super::agent_chat_context_usage::AgentChatContextUsage;
@@ -420,7 +421,7 @@ impl AgentChatThread {
     }
 
     /// Drain turn events and report whether the saved command rules changed.
-    pub(super) fn poll(&mut self) -> bool {
+    pub(super) fn poll(&mut self, sign_ins: &mut Vec<AgentChatAccountSignIn>) -> bool {
         if let Some(pending) = &mut self.pending_context {
             match pending.try_recv() {
                 Ok(context) => {
@@ -533,6 +534,11 @@ impl AgentChatThread {
                     turn.review = Some(review);
                 }
                 Ok(AgentChatTurnEvent::Review(_)) => {}
+                Ok(AgentChatTurnEvent::AccountSignIn(request)) => {
+                    if !turn.cancellation.is_cancelled() {
+                        sign_ins.push(request);
+                    }
+                }
                 Ok(AgentChatTurnEvent::StoppedByDenial) => {
                     self.turn = None;
                     self.cancel_pending_reviews();

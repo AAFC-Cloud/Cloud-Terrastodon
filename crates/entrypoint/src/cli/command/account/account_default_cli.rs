@@ -1,4 +1,5 @@
 use super::account_default_clear_cli::AccountDefaultClearArgs;
+use super::account_default_helix_cli::AccountDefaultHelixArgs;
 use super::account_default_list_cli::AccountDefaultListArgs;
 use super::account_default_set_cli::AccountDefaultSetArgs;
 use cloud_terrastodon_app::CliOutput;
@@ -17,6 +18,7 @@ pub enum AccountDefaultCommand {
     List(AccountDefaultListArgs),
     Set(AccountDefaultSetArgs),
     Clear(AccountDefaultClearArgs),
+    Helix(AccountDefaultHelixArgs),
 }
 impl AccountDefaultArgs {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
@@ -26,6 +28,9 @@ impl AccountDefaultArgs {
                 Box::pin(args.invoke(executor.cancellation())).await
             }
             AccountDefaultCommand::Clear(args) => {
+                Box::pin(args.invoke(executor.cancellation())).await
+            }
+            AccountDefaultCommand::Helix(args) => {
                 Box::pin(args.invoke(executor.cancellation())).await
             }
         }

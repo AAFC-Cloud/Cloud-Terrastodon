@@ -913,7 +913,7 @@ impl CloudTerrastodonAccountStore {
             } => {
                 ensure!(
                     !import,
-                    "workload identity uses explicit acquisition configuration; use account login"
+                    "workload identity uses explicit acquisition configuration; use `ct account login azure <account> --source workload-identity`"
                 );
                 let config = WorkloadIdentityConfig {
                     tenant_id: *tenant_id,
@@ -961,7 +961,7 @@ impl CloudTerrastodonAccountStore {
             } => {
                 ensure!(
                     !import,
-                    "tea credentials use explicit configuration; use account login"
+                    "tea credentials use explicit configuration; use `ct account login gitea <account>`"
                 );
                 let content = std::fs::read_to_string(configuration)
                     .wrap_err("reading the explicitly selected tea credential configuration")?;

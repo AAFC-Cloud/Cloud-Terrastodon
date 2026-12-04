@@ -1,3 +1,4 @@
+use super::agent_chat_account_sign_in::AgentChatAccountSignIn;
 use super::agent_chat_message_body::plain_message_text;
 use super::agent_chat_output_buffer::AgentChatOutputBuffer;
 use super::agent_chat_pipeline_permission::AgentChatPipelinePermission;
@@ -15,6 +16,7 @@ use crate::capture_gui_failure::capture_gui_failure;
 use crate::gui_work_cache::GuiWorkCache;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::OutputFormat;
+use cloud_terrastodon_auth_cli::AgentAccountSignIn;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::ExecutionOrigin;
@@ -38,6 +40,7 @@ use eyre::Result;
 use eyre::WrapErr;
 use eyre::ensure;
 use std::fmt::Write;
+use teamy_cancellation::CancellationScope;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::sync::oneshot;
@@ -230,6 +233,26 @@ impl AgentChatToolHandler {
             estimated_response_tokens: Some(estimate_text_tokens(&tool_result)),
         })?;
         Ok(tool_result)
+    }
+
+    pub(super) async fn request_account_sign_in(
+        &self,
+        sign_in: AgentAccountSignIn,
+        cancellation: &CancellationScope,
+    ) -> Result<CliOutput> {
+        let (started, result) = oneshot::channel();
+        self.publish(AgentChatTurnEvent::AccountSignIn(AgentChatAccountSignIn {
+            sign_in,
+            started,
+        }))?;
+        let result = result.await;
+        cancellation.bail_if_cancelled()?;
+        result
+            .wrap_err("The Cloud Terrastodon window did not acknowledge the sign-in request")?
+            .map_err(|message| eyre::eyre!(message))?;
+        Ok(CliOutput::facet(String::from(
+            "Cloud Terrastodon started sign-in. Ask the user to complete it in the app or browser and confirm in a new message before retrying the command.",
+        )))
     }
 
     async fn review_output(
@@ -490,6 +513,11 @@ impl OllamaToolHandler for AgentChatToolHandler {
             }
             executor.cancellation().bail_if_cancelled()?;
             let output = async {
+                if let Some(sign_in) = prepared.agent_account_sign_in() {
+                    return self
+                        .request_account_sign_in(sign_in, executor.cancellation())
+                        .await;
+                }
                 let job_executor = prepared
                     .needs_work_cache()
                     .then(|| self.work_cache.job_executor(&executor))

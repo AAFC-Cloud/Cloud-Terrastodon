@@ -1,15 +1,18 @@
+use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use std::fmt;
 use std::process::ExitStatus;
 use std::process::Output;
 
 /// Safe diagnostics from a failed Azure CLI credential subprocess.
 ///
-/// Retains the process status and numeric error code from the output. See the
+/// Retains the process status, numeric error code, and admitted authentication
+/// selection when available. See the
 /// [Microsoft Entra error reference](https://learn.microsoft.com/en-us/entra/identity-platform/reference-error-codes).
 #[derive(Debug)]
 pub struct AzureCliCredentialError {
     pub status: ExitStatus,
     pub aadsts_code: Option<u64>,
+    pub(crate) selection: Option<AzureBearerAuthenticationSelection>,
 }
 
 impl AzureCliCredentialError {
@@ -20,6 +23,7 @@ impl AzureCliCredentialError {
             status: output.status,
             aadsts_code: Self::find_aadsts_code(&output.stderr)
                 .or_else(|| Self::find_aadsts_code(&output.stdout)),
+            selection: None,
         }
     }
 
@@ -53,8 +57,19 @@ impl fmt::Display for AzureCliCredentialError {
         }
         if self.requires_reauthentication() {
             formatter.write_str(
-                ". The refresh token expired or became invalid due to Conditional Access sign-in frequency. Sign in again for the selected account using Azure CLI authentication.",
-            )
+                ". The refresh token expired or became invalid due to Conditional Access sign-in frequency. ",
+            )?;
+            if let Some(selection) = self.selection {
+                write!(
+                    formatter,
+                    "To sign in again for tenant {}, run `ct account login azure {} --source azure-cli --reauthenticate`.",
+                    selection.tenant_id, selection.account_id,
+                )
+            } else {
+                formatter.write_str(
+                    "Sign in again for the selected account using Azure CLI authentication.",
+                )
+            }
         } else {
             formatter.write_str(". Credential output was suppressed.")
         }
@@ -66,6 +81,7 @@ impl std::error::Error for AzureCliCredentialError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cloud_terrastodon_auth_types::AzureBearerAuthSource;
     #[cfg(unix)]
     use std::os::unix::process::ExitStatusExt;
     #[cfg(windows)]
@@ -85,7 +101,12 @@ mod tests {
             stdout: b"eySyntheticToken".to_vec(),
             stderr: b"SubError: token_expired V2Error: invalid_grant AADSTS70043: Trace ID: synthetic-trace-id".to_vec(),
         };
-        let error = AzureCliCredentialError::from_output(&output);
+        let mut error = AzureCliCredentialError::from_output(&output);
+        error.selection = Some(AzureBearerAuthenticationSelection {
+            account_id: "11111111-1111-1111-1111-111111111111".parse().unwrap(),
+            auth_source: AzureBearerAuthSource::AzureCli,
+            tenant_id: "22222222-2222-2222-2222-222222222222".parse().unwrap(),
+        });
         assert_eq!(error.status.code(), Some(1));
         assert_eq!(error.aadsts_code, Some(70043));
         assert!(error.requires_reauthentication());
@@ -96,6 +117,10 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains("AADSTS70043"));
         assert!(message.contains("Conditional Access sign-in frequency"));
+        assert!(message.contains("tenant 22222222-2222-2222-2222-222222222222"));
+        assert!(message.contains(
+            "ct account login azure 11111111-1111-1111-1111-111111111111 --source azure-cli --reauthenticate"
+        ));
     }
 
     #[test]

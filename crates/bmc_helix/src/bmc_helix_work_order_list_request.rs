@@ -198,7 +198,7 @@ pub(crate) fn with_sign_in_hint(
         .is_some_and(|error| error.status == StatusCode::UNAUTHORIZED)
     {
         error.wrap_err(format!(
-            "Helix rejected the saved session for {server}. Run `ct account logout {account_id} --server <name>`, then `ct account login {account_id} --server <name>`"
+            "Helix rejected the saved session for {server}. Run `ct account login helix {account_id} --server <name> --reauthenticate` with the tracked server name."
         ))
     } else {
         error

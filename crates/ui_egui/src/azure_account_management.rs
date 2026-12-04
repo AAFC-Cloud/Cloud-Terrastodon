@@ -13,6 +13,7 @@ use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_auth::CloudTerrastodonAccountCatalogue;
 use cloud_terrastodon_auth::CredentialAuthenticationProvider;
+use cloud_terrastodon_auth_cli::AgentAccountSignIn;
 use cloud_terrastodon_auth_types::AzureBearerAuthSource;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
@@ -113,7 +114,7 @@ impl MyApp {
                 );
             }
             AzureAccountPickerAction::Reload => {
-                self.start_account_operation(AzureAccountAction::Reload, None, ctx)
+                self.start_account_operation(AzureAccountAction::Reload, None, ctx);
             }
             AzureAccountPickerAction::ManageAccounts => {
                 self.tabs
@@ -204,14 +205,63 @@ impl MyApp {
         }
     }
 
+    pub(crate) fn start_agent_account_sign_in(
+        &mut self,
+        sign_in: AgentAccountSignIn,
+        ctx: &Context,
+    ) -> Result<(), &'static str> {
+        if self.account_operation.is_some() {
+            return Err("Another account operation is running. Wait for it to finish.");
+        }
+        let selection = sign_in.authentication();
+        if !self.demo_allows_account(selection.account_id)
+            || !self.demo_allows_tenant(selection.tenant_id)
+        {
+            return Err("This account sign-in is outside the current demo scope.");
+        }
+        let registration = self
+            .account_picker
+            .catalogue
+            .as_ref()
+            .ok()
+            .and_then(|catalogue| selected_registration(catalogue, selection))
+            .ok_or("The reviewed sign-in is unavailable. Reload the account list and try again.")?;
+        if !sign_in.reauthenticate
+            && matches!(
+                registration.session,
+                CloudTerrastodonAccountSession::Active { .. }
+            )
+        {
+            return Err(
+                "The account already has a session for this source. Use --reauthenticate to replace it.",
+            );
+        }
+        let method = if sign_in.uses_device_code() {
+            AzureAccountSignInMethod::AzureCliDeviceCode
+        } else {
+            AzureAccountSignInMethod::RegisteredSource(AzureAccountPicker::selected_source(
+                selection,
+            ))
+        };
+        let account_id = selection.account_id;
+        let action = if sign_in.reauthenticate {
+            AzureAccountAction::Reauthenticate { account_id, method }
+        } else {
+            AzureAccountAction::Login { account_id, method }
+        };
+        self.start_account_operation(action, None, ctx)
+            .then_some(())
+            .ok_or("Could not start sign-in. Ask the user to check the sign-in dialog.")
+    }
+
     fn start_account_operation(
         &mut self,
         action: AzureAccountAction,
         picker_selection: Option<AzureBearerAuthenticationSelection>,
         ctx: &Context,
-    ) {
+    ) -> bool {
         if self.account_operation.is_some() {
-            return;
+            return false;
         }
         let signing_in = action.login_target().is_some();
         if signing_in {
@@ -236,12 +286,16 @@ impl MyApp {
             Ok(operation) => {
                 self.account_picker.set_selection_error(tab, None);
                 self.account_operation = Some(operation);
+                true
             }
-            Err(error) => self.show_account_error(
-                tab,
-                signing_in,
-                capture_gui_failure(error, "Could not start account operation"),
-            ),
+            Err(error) => {
+                self.show_account_error(
+                    tab,
+                    signing_in,
+                    capture_gui_failure(error, "Could not start account operation"),
+                );
+                false
+            }
         }
     }
 

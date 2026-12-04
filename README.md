@@ -39,7 +39,7 @@ explicit tenant ID or tracked alias. The add command returns the account ID:
 
 ```pwsh
 ct account add azure-cli --name admin --tenant example-tenant
-ct account login <account-id>
+ct account login azure <account-id> --source azure-cli
 ct az subscription list --tenant example-tenant --account admin
 ```
 

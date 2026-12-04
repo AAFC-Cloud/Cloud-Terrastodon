@@ -1,11 +1,14 @@
 mod account_add_helix_cli;
+mod account_login_helix_cli;
 mod bmc_helix_cli;
+mod bmc_helix_password_prompt;
 mod resolve_bmc_helix_account;
 mod server;
 mod ticket;
 mod work_order;
 
 pub use account_add_helix_cli::AccountAddHelixArgs;
+pub use account_login_helix_cli::AccountLoginHelixArgs;
 pub use bmc_helix_cli::BmcHelixArgs;
 pub use bmc_helix_cli::BmcHelixCommand;
 pub use server::BmcHelixServerArgs;

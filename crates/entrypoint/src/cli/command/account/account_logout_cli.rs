@@ -1,61 +1,57 @@
+use super::account_logout_all_cli::AccountLogoutAllArgs;
+use super::account_logout_helix_cli::AccountLogoutHelixArgs;
+use super::account_logout_profile_cli::AccountLogoutProfileArgs;
 use cloud_terrastodon_app::CliOutput;
-use cloud_terrastodon_auth::CloudTerrastodonAccountStore;
-use cloud_terrastodon_auth_types::CloudTerrastodonCredentialSource;
-use cloud_terrastodon_bmc_helix::BmcHelixServerStore;
-use cloud_terrastodon_bmc_helix_types::BmcHelixServerName;
-use cloud_terrastodon_cli_types::CloudTerrastodonAccountArgument;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
-use eyre::ensure;
 use facet::Facet;
+
+/// Retire stored sessions for a profile, a Helix server, or all accounts.
 #[derive(Debug, Facet)]
 pub struct AccountLogoutArgs {
-    /// Account UUID or alias. Omit when using --all.
-    #[facet(figue::positional)]
-    pub account: Option<CloudTerrastodonAccountArgument>,
-    /// Sign out every registered account and all of its credential sources.
-    #[facet(figue::named, default)]
-    pub all: bool,
-    /// Retire this mechanism only; omission retires every mechanism on the account.
-    #[facet(figue::named)]
-    pub source: Option<CloudTerrastodonCredentialSource>,
-    /// Sign out only this BMC Helix server.
-    #[facet(figue::named)]
-    pub server: Option<BmcHelixServerName>,
+    #[facet(figue::subcommand)]
+    pub command: AccountLogoutCommand,
 }
+
+#[derive(Debug, Facet)]
+#[repr(u8)]
+pub enum AccountLogoutCommand {
+    All(AccountLogoutAllArgs),
+    Helix(AccountLogoutHelixArgs),
+    Profile(AccountLogoutProfileArgs),
+}
+
 impl AccountLogoutArgs {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
-        if self.all {
-            ensure!(
-                self.account.is_none() && self.source.is_none() && self.server.is_none(),
-                "--all cannot be combined with an account selector, --source, or --server"
-            );
-            let accounts = CloudTerrastodonAccountStore::configured()
-                .logout_all_with_executor(executor)
-                .await?;
-            return Ok(CliOutput::facet(accounts));
+        match self.command {
+            AccountLogoutCommand::All(args) => Box::pin(args.invoke(executor)).await,
+            AccountLogoutCommand::Helix(args) => Box::pin(args.invoke(executor)).await,
+            AccountLogoutCommand::Profile(args) => Box::pin(args.invoke(executor)).await,
         }
-        let account = self
-            .account
-            .ok_or_else(|| eyre::eyre!("specify an account UUID or alias, or pass --all"))?;
-        let store = CloudTerrastodonAccountStore::configured();
-        if let Some(server) = &self.server {
-            ensure!(
-                self.source
-                    .is_none_or(|source| source == CloudTerrastodonCredentialSource::BmcHelix),
-                "--server can only be combined with --source helix"
-            );
-            let server = BmcHelixServerStore::configured().get(Some(server))?;
-            let account_id = store.resolve_bmc_helix(&server.url, Some(&account))?.id;
-            store
-                .logout_bmc_helix_with_executor(account_id, &server.url, executor)
-                .await?;
-            return Ok(CliOutput::facet(account_id));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn logout_arguments_follow_the_selected_scope() -> Result<()> {
+        let examples: &[(&[&str], bool)] = &[
+            (&["all"], true),
+            (&["all", "--source", "browser"], false),
+            (&["profile", "personal", "--source", "browser"], true),
+            (&["profile", "personal", "--server", "dev"], false),
+            (&["helix", "support", "--server", "dev"], true),
+            (&["helix", "support", "--source", "browser"], false),
+        ];
+        for &(arguments, expected_success) in examples {
+            let config = figue::builder::<AccountLogoutArgs>()?
+                .cli(|cli| cli.args(arguments.iter().copied()).strict())
+                .build();
+            let outcome = figue::Driver::new(config).run().into_result();
+            assert_eq!(outcome.is_ok(), expected_success, "{arguments:?}");
         }
-        let account_id = store.load()?.resolve(Some(&account), None)?.id;
-        store
-            .logout_with_executor(account_id, self.source, executor)
-            .await?;
-        Ok(CliOutput::facet(account_id))
+        Ok(())
     }
 }

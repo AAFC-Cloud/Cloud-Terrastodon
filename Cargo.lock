@@ -1257,9 +1257,12 @@ dependencies = [
  "cloud_terrastodon_bmc_helix_types",
  "cloud_terrastodon_command",
  "cloud_terrastodon_execution",
+ "crossterm",
  "eyre",
+ "futures",
  "teamy-facet",
  "teamy-figue",
+ "tokio",
 ]
 
 [[package]]

@@ -228,7 +228,7 @@ impl CloudTerrastodonAccountCatalogue {
     }
 
     /// Resolve a named account among the namespaces eligible for an operation.
-    pub(crate) fn resolve_in_namespaces(
+    pub fn resolve_in_namespaces(
         &self,
         account: &CloudTerrastodonAccountArgument,
         eligible: impl Fn(&CloudTerrastodonAccountNamespace) -> bool,

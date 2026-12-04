@@ -41,7 +41,7 @@ use eframe::egui::Ui;
 
 impl MyApp {
     pub fn draw_app(&mut self, ui: &mut Ui) {
-        self.agent_chat.poll(ui.ctx());
+        self.poll_agent_chat(ui.ctx());
         if self.work_item_leave.is_none() {
             self.handle_history_input(ui);
             self.handle_portal_tab_shortcuts(ui);

@@ -56,7 +56,7 @@ pub struct CloudTerrastodonStandaloneShellArgs {
 #[derive(Facet)]
 #[repr(u8)]
 pub enum CloudTerrastodonStandaloneShellCommand {
-    /// Inspect Cloud Terrastodon accounts.
+    /// Inspect and sign in to Cloud Terrastodon accounts.
     Account(StandaloneShellAccountArgs),
     /// Manage Agent Chat threads and command approval rules.
     Agent(AgentArgs),

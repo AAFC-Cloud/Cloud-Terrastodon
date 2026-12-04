@@ -8,6 +8,7 @@ use cloud_terrastodon_azure_cli::AzureShellIdentity;
 use cloud_terrastodon_shell::AgentApprovalRule;
 use cloud_terrastodon_shell::AgentCommandRule;
 use cloud_terrastodon_shell::AgentCommandRuleEvaluation;
+use cloud_terrastodon_shell::AgentShellCommand;
 use cloud_terrastodon_shell::AgentShellStage;
 use cloud_terrastodon_shell::AgentShellStageEvaluation;
 use eframe::egui::Align;
@@ -129,6 +130,9 @@ impl AgentChatPipelineStage {
                 AgentApprovalRule::Ask if pipeline_denied => "Blocked",
                 AgentApprovalRule::Ask if self.stage.rule_change.is_some() => {
                     "Rule change · approval required"
+                }
+                AgentApprovalRule::Ask if self.requires_interactive_approval() => {
+                    "Confirmation required for each run"
                 }
                 AgentApprovalRule::Ask
                     if self.evaluation.configured_rule == AgentApprovalRule::Allow =>
@@ -257,7 +261,7 @@ impl AgentChatPipelineStage {
             self.decision = Some(AgentChatReviewDecision::Approve(None));
         }
         let mut refinement = None;
-        if self.stage.rule_change.is_none() {
+        if self.stage.rule_change.is_none() && !self.requires_interactive_approval() {
             if offer_read_scope
                 && let Some(scope) = self.read_scope()
                 && ui
@@ -299,6 +303,11 @@ impl AgentChatPipelineStage {
             self.decision = Some(AgentChatReviewDecision::DenyAndStop);
         }
         refinement
+    }
+
+    fn requires_interactive_approval(&self) -> bool {
+        AgentShellCommand::resolve(&self.stage.command)
+            .is_ok_and(AgentShellCommand::requires_interactive_approval)
     }
 
     fn permit_always(&mut self, rule: Result<AgentCommandRule>) {

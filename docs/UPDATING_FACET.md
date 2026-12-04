@@ -676,7 +676,7 @@ cargo +1.96.0 tree --locked --invert teamy-facet
 cargo +1.96.0 tree --locked --invert teamy-facet-core
 cargo +1.96.0 tree --locked --invert teamy-figue
 cargo +1.96.0 tree --locked --duplicates
-cargo +1.96.0 run --quiet --locked --bin cloud_terrastodon -- account login --help
+cargo +1.96.0 run --quiet --locked --bin cloud_terrastodon -- account login azure --help
 git diff --check
 ```
 

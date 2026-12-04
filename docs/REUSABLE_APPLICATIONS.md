@@ -124,7 +124,8 @@ handler lists resource groups. `--auth-source` selects a registered mechanism;
 `--tenant` accepts a tenant ID or tracked alias. An explicit `--account`
 supplies its registered tenant when `--tenant` is omitted. Omitting both
 selectors uses the configured tenant and its configured account default.
-Run `ct account add` and `ct account login` to provision the account first.
+Register the account with `ct account add azure-cli`, then provision it with
+`ct account login azure <account> --source azure-cli`.
 
 ```powershell
 cargo +1.96.0 run --example resource_group_list -- --account admin --auth-source azure-cli --tenant YOUR_TENANT_ID_OR_ALIAS

@@ -8,6 +8,7 @@ use crate::ShellVariables;
 use crate::shell_execution_plan::ShellExecutionPlan;
 use crate::shell_variable_access::ShellVariableAccess;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_auth_cli::AgentAccountSignIn;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use eyre::Result;
@@ -41,6 +42,14 @@ impl CloudTerrastodonPreparedShellExpression {
         self.needs_work_cache
     }
 
+    /// Return the account sign-in the GUI can launch after confirming the command.
+    pub fn agent_account_sign_in(&self) -> Option<AgentAccountSignIn> {
+        match &self.execution {
+            ShellExecutionPlan::AgentAccountSignIn(sign_in) => Some(*sign_in),
+            _ => None,
+        }
+    }
+
     /// Require each title mutation to target the thread that owns this agent turn.
     pub fn ensure_chat_thread_access(&self, thread_id: Option<AgentChatThreadId>) -> Result<()> {
         if let ShellExecutionPlan::Pipeline { commands, .. } = &self.execution {
@@ -62,7 +71,7 @@ impl CloudTerrastodonPreparedShellExpression {
     pub fn assigned_variable_names(&self) -> impl Iterator<Item = &str> {
         let commands = match &self.execution {
             ShellExecutionPlan::Pipeline { commands, .. } => commands.as_slice(),
-            ShellExecutionPlan::Describe { .. } => &[],
+            ShellExecutionPlan::Describe { .. } | ShellExecutionPlan::AgentAccountSignIn(_) => &[],
         };
         commands
             .iter()
@@ -157,6 +166,9 @@ impl CloudTerrastodonPreparedShellExpression {
             self.ensure_chat_thread_access(thread_id)?;
         }
         let (commands, tool_results, mut input) = match self.execution {
+            ShellExecutionPlan::AgentAccountSignIn(_) => {
+                eyre::bail!("Agent account sign-in requires the Agent Chat window");
+            }
             ShellExecutionPlan::Pipeline {
                 commands,
                 tool_results,

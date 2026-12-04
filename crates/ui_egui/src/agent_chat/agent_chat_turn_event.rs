@@ -1,3 +1,4 @@
+use super::agent_chat_account_sign_in::AgentChatAccountSignIn;
 use super::agent_chat_pipeline_review::AgentChatPipelineReview;
 use super::agent_chat_review::AgentChatReview;
 use super::agent_chat_tool_result::AgentChatToolResult;
@@ -18,6 +19,7 @@ pub(super) enum AgentChatTurnEvent {
     PipelineReviewRefreshed(Vec<AgentShellStageEvaluation>),
     PipelineRulesSaved,
     PipelineReadGrantsAdded,
+    AccountSignIn(AgentChatAccountSignIn),
     ToolResult(AgentChatToolResult),
     ToolResultStatus {
         index: usize,

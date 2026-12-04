@@ -46,8 +46,9 @@ specific account, tenant, organization, project, or Helix server.
 | Desktop operation | CLI equivalent |
 | --- | --- |
 | Account list, details, registration, rename, or removal | `ct account list`, `show`, `add`, `rename`, or `remove` |
-| Account sign-in, replacement, device code, and sign-out | `ct account login` with `--reauthenticate` or `--device-code` when applicable, and `ct account logout` |
-| Account credentials, sessions, and scoped defaults | `ct account credential`, `ct account session list`, and `ct account default` |
+| Account sign-in, replacement, and device code | `ct account login azure` with `--reauthenticate` or `--device-code` where applicable, `ct account login helix` with optional `--server` and `--reauthenticate`, `ct account login azure-devops` with a piped PAT, and `ct account login gitea` |
+| Account sign-out | `ct account logout profile <account>`, `ct account logout helix <account> --server <name>`, and `ct account logout all` |
+| Account credentials, sessions, and scoped defaults | `ct account credential`, `ct account session list`, `ct account session show helix`, and `ct account default`. Set or clear a Helix server's account default through `ct account default helix set` or `clear`. |
 | Tracked Azure tenants, aliases, discovery, and directory details | `ct az tenant list`, `add`, `forget`, `alias`, `discover`, and `show` |
 | Default Azure tenant | `ct az tenant show-default` to read and `ct az tenant default <tenant>` to set |
 | Resource groups and resources in a subscription's Overview | `ct az resource-group list` and `ct az resource list`. The desktop filters the tenant-wide results by subscription ID. |

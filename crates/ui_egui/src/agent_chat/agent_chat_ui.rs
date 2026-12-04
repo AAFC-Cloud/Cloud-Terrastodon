@@ -749,22 +749,33 @@ fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
                 command.display_name(),
                 if command.writes_approval_rules() {
                     "Rule change"
+                } else if command.requires_interactive_approval() {
+                    "Interactive sign-in"
                 } else {
                     "Command fallback"
                 },
                 command.description.as_str(),
-                command.writes_approval_rules(),
+                command.requires_interactive_approval(),
             )
         }))
-        .map(|(target, operation, gate, description, writes_rules)| {
-            let configured = rules.configured_rule(&target);
-            let current = if writes_rules && configured == AgentApprovalRule::Allow {
-                AgentApprovalRule::Ask
-            } else {
-                configured
-            };
-            (target, operation, gate, description, writes_rules, current)
-        })
+        .map(
+            |(target, operation, gate, description, requires_confirmation)| {
+                let configured = rules.configured_rule(&target);
+                let current = if requires_confirmation && configured == AgentApprovalRule::Allow {
+                    AgentApprovalRule::Ask
+                } else {
+                    configured
+                };
+                (
+                    target,
+                    operation,
+                    gate,
+                    description,
+                    requires_confirmation,
+                    current,
+                )
+            },
+        )
         .collect();
     let saved_rules = rules.command_rules();
     let sort_id = ui.make_persistent_id(("agent-approvals", "sort"));
@@ -809,8 +820,14 @@ fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
             })
             .body(|mut body| {
                 for index in order {
-                    if let Some((target, operation, gate, description, writes_rules, current)) =
-                        approvals.get(index)
+                    if let Some((
+                        target,
+                        operation,
+                        gate,
+                        description,
+                        requires_confirmation,
+                        current,
+                    )) = approvals.get(index)
                     {
                         let mut rule = *current;
                         body.row(34.0, |mut row| {
@@ -827,7 +844,7 @@ fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
                                     .show_ui(ui, |ui| {
                                         for choice in
                                             AgentApprovalRule::ALL.into_iter().filter(|choice| {
-                                                !*writes_rules
+                                                !*requires_confirmation
                                                     || *choice != AgentApprovalRule::Allow
                                             })
                                         {
