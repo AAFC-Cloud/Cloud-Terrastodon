@@ -1,5 +1,9 @@
 use crate::ArbitraryJson;
 use crate::EntraApplicationClientId;
+use crate::EntraPublicClientApplication;
+use crate::EntraRequiredResourceAccess;
+use crate::EntraSpaApplication;
+use crate::EntraWebApplication;
 use crate::entra_application_object_id::EntraApplicationObjectId;
 use arbitrary::Arbitrary;
 use facet::Facet;
@@ -31,19 +35,19 @@ pub struct EntraApplicationRegistration {
     pub optional_claims: Option<ArbitraryJson>,
     pub parental_control_settings: Option<ArbitraryJson>,
     pub password_credentials: Vec<ArbitraryJson>,
-    pub public_client: Option<ArbitraryJson>,
+    pub public_client: Option<EntraPublicClientApplication>,
     pub publisher_domain: Option<String>,
     pub request_signature_verification: Option<ArbitraryJson>,
-    pub required_resource_access: Vec<ArbitraryJson>,
+    pub required_resource_access: Vec<EntraRequiredResourceAccess>,
     pub service_management_reference: Option<String>,
     pub service_principal_lock_configuration: Option<ArbitraryJson>,
     pub sign_in_audience: Option<String>,
-    pub spa: Option<ArbitraryJson>,
+    pub spa: Option<EntraSpaApplication>,
     pub tags: Vec<String>,
     pub token_encryption_key_id: Option<Uuid>,
     pub unique_name: Option<String>,
     pub verified_publisher: Option<ArbitraryJson>,
-    pub web: Option<ArbitraryJson>,
+    pub web: Option<EntraWebApplication>,
     #[facet(flatten)]
     pub additional_properties: HashMap<String, ArbitraryJson>,
 }

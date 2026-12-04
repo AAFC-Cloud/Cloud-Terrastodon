@@ -3,6 +3,7 @@
     reason = "The OData discriminator codec and its Facet-generated sibling items require RawJson before selecting a typed directory object"
 )]
 
+use crate::EntraDirectoryObjectApplication;
 use crate::EntraDirectoryObjectDevice;
 use crate::EntraDirectoryObjectGroup;
 use crate::EntraDirectoryObjectOrganizationalContact;
@@ -33,18 +34,20 @@ pub enum EntraDirectoryObject {
     ServicePrincipal(EntraDirectoryObjectServicePrincipal),
     Device(EntraDirectoryObjectDevice),
     OrganizationalContact(EntraDirectoryObjectOrganizationalContact),
+    Application(EntraDirectoryObjectApplication),
 }
 
 impl<'a> Arbitrary<'a> for EntraDirectoryObject {
     fn arbitrary(u: &mut Unstructured<'a>) -> arbitrary::Result<Self> {
-        Ok(match u.int_in_range(0..=4)? {
+        Ok(match u.int_in_range(0..=5)? {
             0 => Self::User(EntraDirectoryObjectUser::arbitrary(u)?),
             1 => Self::Group(EntraDirectoryObjectGroup::arbitrary(u)?),
             2 => Self::ServicePrincipal(EntraDirectoryObjectServicePrincipal::arbitrary(u)?),
             3 => Self::Device(EntraDirectoryObjectDevice::arbitrary(u)?),
-            _ => Self::OrganizationalContact(EntraDirectoryObjectOrganizationalContact::arbitrary(
+            4 => Self::OrganizationalContact(EntraDirectoryObjectOrganizationalContact::arbitrary(
                 u,
             )?),
+            _ => Self::Application(EntraDirectoryObjectApplication::arbitrary(u)?),
         })
     }
 }
@@ -70,6 +73,9 @@ impl TryFrom<RawJson<'static>> for EntraDirectoryObject {
             EntraDirectoryObjectType::OrganizationalContact => {
                 Self::OrganizationalContact(facet_json::from_str(value.as_str())?)
             }
+            EntraDirectoryObjectType::Application => {
+                Self::Application(facet_json::from_str(value.as_str())?)
+            }
         })
     }
 }
@@ -86,6 +92,7 @@ impl TryFrom<&EntraDirectoryObject> for RawJson<'static> {
             }
             EntraDirectoryObject::Device(device) => facet_json::to_string(device)?,
             EntraDirectoryObject::OrganizationalContact(contact) => facet_json::to_string(contact)?,
+            EntraDirectoryObject::Application(application) => facet_json::to_string(application)?,
         };
         let mut object = facet_json::from_str::<HashMap<String, RawJson<'static>>>(&inner_json)?;
         object.insert(
@@ -112,6 +119,7 @@ impl EntraDirectoryObject {
             }
             Self::Device(device) => EntraPrincipalId::Unknown(*device.id.as_ref()),
             Self::OrganizationalContact(contact) => EntraPrincipalId::Unknown(*contact.id.as_ref()),
+            Self::Application(application) => EntraPrincipalId::Unknown(*application.id.as_ref()),
         }
     }
 
@@ -126,6 +134,7 @@ impl EntraDirectoryObject {
             Self::ServicePrincipal(..) => EntraDirectoryObjectType::ServicePrincipal,
             Self::Device(..) => EntraDirectoryObjectType::Device,
             Self::OrganizationalContact(..) => EntraDirectoryObjectType::OrganizationalContact,
+            Self::Application(..) => EntraDirectoryObjectType::Application,
         }
     }
 
@@ -143,6 +152,7 @@ impl EntraDirectoryObject {
             Self::OrganizationalContact(contact) => {
                 contact.display_name.as_deref().or(contact.mail.as_deref())
             }
+            Self::Application(application) => application.display_name.as_deref(),
         }
     }
 }

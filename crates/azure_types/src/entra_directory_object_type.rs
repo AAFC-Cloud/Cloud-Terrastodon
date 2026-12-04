@@ -17,6 +17,7 @@ pub enum EntraDirectoryObjectType {
     ServicePrincipal,
     Device,
     OrganizationalContact,
+    Application,
 }
 
 impl EntraDirectoryObjectType {
@@ -28,6 +29,7 @@ impl EntraDirectoryObjectType {
             Self::ServicePrincipal => "servicePrincipal",
             Self::Device => "device",
             Self::OrganizationalContact => "orgContact",
+            Self::Application => "application",
         }
     }
 
@@ -39,6 +41,7 @@ impl EntraDirectoryObjectType {
             Self::ServicePrincipal => "#microsoft.graph.servicePrincipal",
             Self::Device => "#microsoft.graph.device",
             Self::OrganizationalContact => "#microsoft.graph.orgContact",
+            Self::Application => "#microsoft.graph.application",
         }
     }
 
@@ -49,6 +52,7 @@ impl EntraDirectoryObjectType {
             "#microsoft.graph.servicePrincipal" => Ok(Self::ServicePrincipal),
             "#microsoft.graph.device" => Ok(Self::Device),
             "#microsoft.graph.orgContact" => Ok(Self::OrganizationalContact),
+            "#microsoft.graph.application" => Ok(Self::Application),
             other => {
                 bail!("Unsupported Entra directory object @odata.type: {other}");
             }
@@ -64,7 +68,7 @@ impl EntraDirectoryObjectType {
             Self::User => Some(EntraPrincipalKind::User),
             Self::Group => Some(EntraPrincipalKind::Group),
             Self::ServicePrincipal => Some(EntraPrincipalKind::ServicePrincipal),
-            Self::Device | Self::OrganizationalContact => None,
+            Self::Device | Self::OrganizationalContact | Self::Application => None,
         }
     }
 }

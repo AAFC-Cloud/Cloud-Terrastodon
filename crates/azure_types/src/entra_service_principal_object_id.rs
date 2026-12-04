@@ -9,6 +9,7 @@ crate::impl_uuid_newtype!(EntraServicePrincipalObjectId);
 
 cloud_terrastodon_registry::register_thing!(EntraServicePrincipalObjectId);
 cloud_terrastodon_registry::register_arbitrary!(EntraServicePrincipalObjectId);
+cloud_terrastodon_registry::register_arbitrary!(Option<EntraServicePrincipalObjectId>);
 
 #[cfg(test)]
 mod test {

@@ -7,17 +7,17 @@ use facet::Facet;
 /// Consumers can display the original error report. Serialized output carries its plain error chain.
 #[derive(Debug, Facet)]
 #[facet(opaque, proxy = String)]
-pub struct EntraUserAzureRoleMembershipFailure {
+pub struct EntraPrincipalAzureRoleMembershipFailure {
     pub report: Report,
 }
 
-impl From<&EntraUserAzureRoleMembershipFailure> for String {
-    fn from(failure: &EntraUserAzureRoleMembershipFailure) -> Self {
+impl From<&EntraPrincipalAzureRoleMembershipFailure> for String {
+    fn from(failure: &EntraPrincipalAzureRoleMembershipFailure) -> Self {
         format!("{:#}", failure.report)
     }
 }
 
-impl From<String> for EntraUserAzureRoleMembershipFailure {
+impl From<String> for EntraPrincipalAzureRoleMembershipFailure {
     fn from(message: String) -> Self {
         Self {
             report: eyre!(message),
@@ -25,4 +25,4 @@ impl From<String> for EntraUserAzureRoleMembershipFailure {
     }
 }
 
-cloud_terrastodon_registry::register_thing!(EntraUserAzureRoleMembershipFailure);
+cloud_terrastodon_registry::register_thing!(EntraPrincipalAzureRoleMembershipFailure);
