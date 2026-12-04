@@ -1,0 +1,85 @@
+use crate::shell_tool_result_info::ShellToolResultInfo;
+use cloud_terrastodon_app::CliOutput;
+use eyre::Result;
+use eyre::ensure;
+use eyre::eyre;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+
+/// The command results saved by one conversation. A result's index stays stable
+/// for the life of the conversation, including when sharing with the model is denied.
+#[derive(Clone, Default)]
+pub struct ShellToolResults {
+    outputs: Arc<Mutex<Vec<CliOutput>>>,
+}
+
+impl ShellToolResults {
+    pub fn insert(&self, output: CliOutput) -> Result<usize> {
+        ensure!(
+            !output.is_failure(),
+            "only successful tool output can be stored"
+        );
+        let mut outputs = self.outputs()?;
+        let index = outputs.len();
+        outputs.push(output);
+        Ok(index)
+    }
+
+    pub fn get(&self, index: usize) -> Result<CliOutput> {
+        let outputs = self.outputs()?;
+        let Some(output) = outputs.get(index) else {
+            eyre::bail!("no tool result at index {index} in this conversation");
+        };
+        Ok(output.clone_value())
+    }
+
+    pub(crate) fn list(&self) -> Result<Vec<ShellToolResultInfo>> {
+        Ok(self
+            .outputs()?
+            .iter()
+            .enumerate()
+            .map(|(index, output)| ShellToolResultInfo {
+                index,
+                type_name: output
+                    .peek_facet()
+                    .map(|value| value.shape().type_name().to_string()),
+            })
+            .collect())
+    }
+
+    fn outputs(&self) -> Result<MutexGuard<'_, Vec<CliOutput>>> {
+        self.outputs
+            .lock()
+            .map_err(|_| eyre!("the conversation's saved tool results are unavailable"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saves_typed_values_at_stable_indexes_and_keeps_threads_separate() -> Result<()> {
+        let thread = ShellToolResults::default();
+        assert_eq!(thread.insert(CliOutput::facet(["local result"]))?, 0);
+        let tool = thread.clone();
+        assert_eq!(tool.insert(CliOutput::facet(64_u64))?, 1);
+
+        assert_eq!(
+            thread.get(0)?.peek_facet().unwrap().get::<[&str; 1]>()?,
+            &["local result"]
+        );
+        assert_eq!(tool.get(1)?.peek_facet().unwrap().get::<u64>()?, &64);
+        assert_eq!(
+            thread
+                .list()?
+                .iter()
+                .map(|info| info.index)
+                .collect::<Vec<_>>(),
+            [0, 1]
+        );
+        assert!(ShellToolResults::default().get(0).is_err());
+        Ok(())
+    }
+}

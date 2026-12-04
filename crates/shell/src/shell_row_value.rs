@@ -1,0 +1,51 @@
+use crate::shell_list_view::ShellListView;
+use cloud_terrastodon_app::CliOutput;
+use eyre::Result;
+use facet_reflect::Peek;
+use facet_value::Value;
+
+/// A row's expression value and its original Facet data, when it still has a typed source.
+#[derive(Clone, Copy)]
+pub(crate) enum ShellRowValue<'a> {
+    Dynamic(&'a Value),
+    Reflected {
+        value: &'a Value,
+        source: &'a CliOutput,
+        index: Option<usize>,
+    },
+}
+
+impl<'a> ShellRowValue<'a> {
+    pub(crate) fn value(self) -> &'a Value {
+        match self {
+            Self::Dynamic(value) | Self::Reflected { value, .. } => value,
+        }
+    }
+
+    pub(crate) fn peek(self) -> Option<Peek<'a, 'static>> {
+        let Self::Reflected { source, index, .. } = self else {
+            return None;
+        };
+        Self::project(source.peek_facet_rows()?, index)
+    }
+
+    pub(crate) fn view(
+        self,
+        project: impl for<'v> Fn(Peek<'v, 'static>) -> Option<Peek<'v, 'static>> + Send + Sync + 'static,
+    ) -> Result<Option<CliOutput>> {
+        let Self::Reflected { source, index, .. } = self else {
+            return Ok(None);
+        };
+        source
+            .clone_value()
+            .view_facet_rows(move |value| project(Self::project(value, index)?))
+            .map(Some)
+    }
+
+    fn project<'v>(value: Peek<'v, 'static>, index: Option<usize>) -> Option<Peek<'v, 'static>> {
+        match index {
+            Some(index) => ShellListView::new(value)?.get(index),
+            None => Some(value),
+        }
+    }
+}

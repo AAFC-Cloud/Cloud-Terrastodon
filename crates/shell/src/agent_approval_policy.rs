@@ -2,7 +2,10 @@ use crate::AgentApprovalEntry;
 use crate::AgentApprovalRule;
 use crate::AgentApprovalTarget;
 use crate::AgentChatSettings;
+use crate::AgentCommandRule;
+use crate::AgentCommandRuleEvaluation;
 use crate::AgentShellCommand;
+use crate::AgentShellStage;
 use eyre::Result;
 use eyre::eyre;
 use facet::Facet;
@@ -15,12 +18,21 @@ pub struct AgentApprovalPolicy {
     rules: BTreeMap<String, AgentApprovalRule>,
     #[facet(default)]
     pub settings: AgentChatSettings,
+    // These rules round-trip through the command-rules file's CLI argument schema.
+    #[facet(skip)]
+    command_rules: Vec<AgentCommandRule>,
 }
 
 impl AgentApprovalPolicy {
     /// The rule applied to this gate during the turn.
     pub fn rule(&self, target: &AgentApprovalTarget) -> AgentApprovalRule {
-        self.settings.effective_rule(self.configured_rule(target))
+        let configured = self.configured_rule(target);
+        if let AgentApprovalTarget::Command(name) = target
+            && let Ok(command) = AgentShellCommand::resolve(name)
+        {
+            return self.effective_command_rule(command, configured);
+        }
+        self.settings.effective_rule(configured)
     }
 
     /// The saved rule or its built-in default.
@@ -35,21 +47,87 @@ impl AgentApprovalPolicy {
         self.rules.insert(target.name().to_owned(), rule);
     }
 
-    pub fn pipeline(&self, commands: &[&AgentShellCommand]) -> AgentApprovalRule {
-        let mut rule = AgentApprovalRule::Allow;
-        for command in commands {
-            let command_rule = self
-                .rules
-                .get(command.name.as_str())
-                .copied()
-                .unwrap_or_else(|| AgentApprovalTarget::command_default(command));
-            match command_rule {
-                AgentApprovalRule::Deny => return AgentApprovalRule::Deny,
-                AgentApprovalRule::Ask => rule = AgentApprovalRule::Ask,
-                AgentApprovalRule::Allow => {}
-            }
+    pub fn command_rules(&self) -> &[AgentCommandRule] {
+        &self.command_rules
+    }
+
+    pub(crate) fn add_command_rule(&mut self, rule: AgentCommandRule) {
+        if let Some(previous) = self
+            .command_rules
+            .iter_mut()
+            .find(|previous| previous.matches_pattern(&rule))
+        {
+            *previous = rule;
+        } else {
+            self.command_rules.push(rule);
         }
-        self.settings.effective_rule(rule)
+    }
+
+    /// Explain named conditions when only a command and its named arguments are known.
+    pub fn evaluate_command(
+        &self,
+        command: &AgentShellCommand,
+        arguments: &BTreeMap<String, String>,
+    ) -> AgentCommandRuleEvaluation {
+        self.evaluate_invocation(command, arguments, None)
+    }
+
+    /// A matching deny takes precedence. Otherwise exact invocations rank first,
+    /// followed by the most specific named conditions, with an ask winning ties.
+    pub(crate) fn evaluate_invocation(
+        &self,
+        command: &AgentShellCommand,
+        arguments: &BTreeMap<String, String>,
+        stage: Option<&AgentShellStage>,
+    ) -> AgentCommandRuleEvaluation {
+        let fallback_rule = self
+            .rules
+            .get(command.name.as_str())
+            .copied()
+            .unwrap_or_else(|| AgentApprovalTarget::command_default(command));
+        let (matched_rules, near_matches): (Vec<_>, Vec<_>) = self
+            .command_rules
+            .iter()
+            .filter(|rule| rule.command() == command.name)
+            .cloned()
+            .partition(|rule| rule.matches_arguments(command, arguments, stage));
+        let configured_rule = if fallback_rule == AgentApprovalRule::Deny
+            || matched_rules
+                .iter()
+                .any(|rule| rule.action() == AgentApprovalRule::Deny)
+        {
+            AgentApprovalRule::Deny
+        } else {
+            matched_rules
+                .iter()
+                .max_by_key(|rule| {
+                    (
+                        rule.exact_arguments().is_some(),
+                        rule.arguments().len(),
+                        rule.action() == AgentApprovalRule::Ask,
+                    )
+                })
+                .map_or(fallback_rule, AgentCommandRule::action)
+        };
+        AgentCommandRuleEvaluation {
+            fallback_rule,
+            configured_rule,
+            effective_rule: self.effective_command_rule(command, configured_rule),
+            matched_rules,
+            near_matches,
+        }
+    }
+
+    fn effective_command_rule(
+        &self,
+        command: &AgentShellCommand,
+        configured: AgentApprovalRule,
+    ) -> AgentApprovalRule {
+        if command.writes_approval_rules() && configured == AgentApprovalRule::Allow {
+            AgentApprovalRule::Ask
+        } else {
+            self.settings.effective_rule(configured)
+        }
     }
 
     /// Compute every current decision, including rules with no saved override.
@@ -71,5 +149,121 @@ impl AgentApprovalPolicy {
             target,
         })
         .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CloudTerrastodonShellExpression;
+
+    #[test]
+    fn exact_permits_include_positionals_and_reject_additional_arguments() -> Result<()> {
+        let mut policy = AgentApprovalPolicy::default();
+        policy.set(&"echo".parse()?, AgentApprovalRule::Ask);
+        for (original, equivalent, different) in [
+            (
+                r#"echo "first | second""#,
+                "echo 'first | second'",
+                "echo different",
+            ),
+            (
+                "az rg list --account personal --tenant personal",
+                "azure resource-group list --tenant=personal --account personal",
+                "az rg list --account personal --tenant personal --auth-source browser",
+            ),
+        ] {
+            let expression: CloudTerrastodonShellExpression = original.parse()?;
+            let permit = expression.single_stage()?.exact_permit_rule()?;
+            policy.add_command_rule(permit.clone());
+
+            let expression: CloudTerrastodonShellExpression = equivalent.parse()?;
+            let evaluation = &expression.single_stage()?.evaluate(&policy)?.evaluation;
+            assert_eq!(evaluation.effective_rule, AgentApprovalRule::Allow);
+            assert_eq!(evaluation.matched_rules, [permit.clone()]);
+
+            let expression: CloudTerrastodonShellExpression = different.parse()?;
+            let evaluation = &expression.single_stage()?.evaluate(&policy)?.evaluation;
+            assert_eq!(evaluation.effective_rule, AgentApprovalRule::Ask);
+            assert_eq!(evaluation.near_matches, [permit]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn exact_rules_preserve_positional_order_and_use_typed_values() -> Result<()> {
+        let mut policy = AgentApprovalPolicy::default();
+        policy.set(&"select".parse()?, AgentApprovalRule::Ask);
+        let original: CloudTerrastodonShellExpression =
+            "select --throttle-limit 02 --no-parallel name location".parse()?;
+        policy.add_command_rule(original.single_stage()?.exact_permit_rule()?);
+        for (command, expected) in [
+            (
+                "select --no-parallel --throttle-limit=2 name location",
+                AgentApprovalRule::Allow,
+            ),
+            (
+                "select --no-parallel --throttle-limit=2 location name",
+                AgentApprovalRule::Ask,
+            ),
+            ("select --no-parallel name location", AgentApprovalRule::Ask),
+        ] {
+            let expression: CloudTerrastodonShellExpression = command.parse()?;
+            assert_eq!(
+                expression
+                    .single_stage()?
+                    .evaluate(&policy)?
+                    .evaluation
+                    .effective_rule,
+                expected
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn evaluates_conjunctions_and_explains_rules_for_the_same_command() -> Result<()> {
+        let command = AgentShellCommand::resolve("azure resource-group list")?;
+        let personal = BTreeMap::from([
+            ("account".to_owned(), "personal".to_owned()),
+            ("tenant".to_owned(), "personal".to_owned()),
+        ]);
+        let mut policy = AgentApprovalPolicy::default();
+        let permit =
+            AgentCommandRule::new(&command.name, personal.clone(), AgentApprovalRule::Allow)?;
+        policy.add_command_rule(permit.clone());
+        let other = AgentCommandRule::new("echo", BTreeMap::new(), AgentApprovalRule::Deny)?;
+        policy.add_command_rule(other);
+
+        let mut different_tenant = personal.clone();
+        different_tenant.insert("tenant".to_owned(), "work".to_owned());
+        let evaluation = policy.evaluate_command(command, &different_tenant);
+        assert_eq!(evaluation.effective_rule, AgentApprovalRule::Ask);
+        assert!(evaluation.matched_rules.is_empty());
+        assert_eq!(evaluation.near_matches, [permit.clone()]);
+
+        let ask = AgentCommandRule::new(&command.name, BTreeMap::new(), AgentApprovalRule::Ask)?;
+        policy.add_command_rule(ask.clone());
+        let evaluation = policy.evaluate_command(command, &personal);
+        assert_eq!(evaluation.effective_rule, AgentApprovalRule::Allow);
+        assert_eq!(evaluation.matched_rules, [permit.clone(), ask]);
+        assert!(evaluation.near_matches.is_empty());
+
+        policy.settings.force_approval = true;
+        let evaluation = policy.evaluate_command(command, &personal);
+        assert_eq!(evaluation.configured_rule, AgentApprovalRule::Allow);
+        assert_eq!(evaluation.effective_rule, AgentApprovalRule::Ask);
+
+        let deny = AgentCommandRule::new(
+            &command.name,
+            BTreeMap::from([("tenant".to_owned(), "personal".to_owned())]),
+            AgentApprovalRule::Deny,
+        )?;
+        policy.add_command_rule(deny);
+        assert_eq!(
+            policy.evaluate_command(command, &personal).effective_rule,
+            AgentApprovalRule::Deny
+        );
+        Ok(())
     }
 }

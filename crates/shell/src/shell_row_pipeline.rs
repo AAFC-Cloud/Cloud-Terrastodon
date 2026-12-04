@@ -1,0 +1,794 @@
+use crate::AgentShellCommand;
+use crate::CloudTerrastodonShellExpression;
+use crate::CloudTerrastodonStandaloneShellArgs;
+use crate::CloudTerrastodonStandaloneShellCommand;
+use crate::ShellVariables;
+use crate::StandaloneShellHelpArgs;
+use crate::shell_pipeline_shape::ShellPipelineShape;
+use crate::shell_row_command::ShellRowCommand;
+use crate::shell_row_operation::ShellRowOperation;
+use crate::shell_row_pipeline_stage::ShellRowPipelineStage;
+use crate::shell_row_reference::ShellRowReference;
+use crate::shell_row_scope::ShellRowScope;
+use crate::shell_row_scope::ShellRowShapeScope;
+use crate::shell_row_value_expression::ShellRowValueExpression;
+use crate::shell_token::ShellToken;
+use crate::shell_token_stream::ShellTokenStream;
+use crate::standalone_shell_where_cli::StandaloneShellWhereArgs;
+use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::ExecutionOrigin;
+use eyre::Result;
+use eyre::WrapErr;
+use eyre::bail;
+use eyre::ensure;
+use eyre::eyre;
+use facet::Shape;
+use std::collections::BTreeSet;
+
+/// A read-only shell pipeline with fixed command paths and per-row argument bindings.
+pub(crate) struct ShellRowPipeline {
+    source: Option<ShellRowValueExpression>,
+    stages: Vec<ShellRowPipelineStage>,
+}
+
+impl ShellRowPipeline {
+    pub(crate) fn parse(parts: &[&str]) -> Result<Self> {
+        let mut stages = Vec::new();
+        let mut commands = Vec::new();
+        let mut command_output = None;
+        let (source, parts) = match parts {
+            [first, rest @ ..] if !rest.is_empty() => {
+                match ShellRowValueExpression::parse(first)? {
+                    Some(value) => (Some(value), rest),
+                    None => (None, parts),
+                }
+            }
+            _ => (None, parts),
+        };
+        for (index, part) in parts.iter().enumerate() {
+            let mut stream = ShellTokenStream::new(part);
+            let mut first = stream.next().transpose()?;
+            if matches!(&first, Some(ShellToken::Literal(name)) if name == "ct") {
+                first = stream.next().transpose()?;
+            }
+            let body = stream.remainder();
+            let arguments = stream.collect::<Result<Vec<_>>>()?;
+            let Some(ShellToken::Literal(name)) = first else {
+                bail!("expected a fixed shell command, got {:?}", part.trim());
+            };
+            let command = CloudTerrastodonStandaloneShellCommand::normalize_symbol(&name);
+            let predicate = (command == "where")
+                .then(|| StandaloneShellWhereArgs::predicate_argument(body))
+                .flatten();
+            let row_block = arguments
+                .iter()
+                .any(|token| matches!(token, ShellToken::Block(_)))
+                && AgentShellCommand::resolve(command).is_ok_and(|command| {
+                    matches!(command.name.as_str(), "map" | "select" | "where")
+                });
+            let implicit_block = if name == "%"
+                && let [ShellToken::Literal(child), _, ..] = arguments.as_slice()
+            {
+                let config = figue::builder::<CloudTerrastodonStandaloneShellArgs>()?.build();
+                config.schema.args().find_subcommand(child).is_some()
+            } else {
+                false
+            };
+            if row_block || implicit_block || predicate.is_some() {
+                let arguments = if let Some(predicate) = predicate {
+                    vec![ShellToken::Literal(predicate)]
+                } else if implicit_block {
+                    vec![ShellToken::Block(body.to_owned())]
+                } else {
+                    arguments
+                };
+                let stage = Self::parse_row_block(name, arguments, index + 1)
+                    .wrap_err_with(|| format!("Parsing row command `{}`", part.trim()))?;
+                if !commands.is_empty() {
+                    stages.push(ShellRowPipelineStage::Commands {
+                        arguments: std::mem::take(&mut commands),
+                        output_shape: command_output.take(),
+                    });
+                }
+                stages.push(stage);
+                continue;
+            }
+            let (arguments, output_shape) = Self::parse_command(&name, &arguments)
+                .wrap_err_with(|| format!("Parsing row command `{}`", part.trim()))?;
+            commands.push(arguments);
+            command_output = output_shape;
+        }
+        if !commands.is_empty() {
+            stages.push(ShellRowPipelineStage::Commands {
+                arguments: commands,
+                output_shape: command_output,
+            });
+        }
+        Ok(Self { source, stages })
+    }
+
+    fn parse_row_block(
+        name: String,
+        arguments: Vec<ShellToken>,
+        position: usize,
+    ) -> Result<ShellRowPipelineStage> {
+        let tokens = std::iter::once(ShellToken::Literal(name))
+            .chain(arguments)
+            .collect();
+        let stage = CloudTerrastodonShellExpression::parse_stage(tokens, position)?;
+        let (program, operation, parallelism) = match stage.args.command {
+            CloudTerrastodonStandaloneShellCommand::Map(args) => (
+                args.selection.row_program()?,
+                args.row_operation()?,
+                args.selection.row_parallelism(),
+            ),
+            CloudTerrastodonStandaloneShellCommand::Select(args) => (
+                args.row_program()?,
+                ShellRowOperation::Map,
+                args.row_parallelism(),
+            ),
+            CloudTerrastodonStandaloneShellCommand::Where(args) => {
+                (Some(args.program()?), ShellRowOperation::Filter, None)
+            }
+            _ => {
+                bail!("expected a fixed row operation with a braced expression");
+            }
+        };
+        let program = program.ok_or_else(|| eyre!("expected a braced row expression"))?;
+        operation.validate(&program)?;
+        Ok(ShellRowPipelineStage::Row {
+            program,
+            operation,
+            parallelism,
+        })
+    }
+
+    fn parse_command(
+        name: &str,
+        arguments: &[ShellToken],
+    ) -> Result<(ShellRowCommand, Option<&'static Shape>)> {
+        let config = figue::builder::<CloudTerrastodonStandaloneShellArgs>()?.build();
+        let mut level = config.schema.args();
+        let mut words = vec![name];
+        let mut splats = Vec::new();
+        let mut after_flags = false;
+        for token in arguments {
+            match token {
+                ShellToken::Literal(word) => {
+                    after_flags |= word == "--";
+                    words.push(word.as_str());
+                }
+                ShellToken::Splat(reference) => {
+                    ensure!(
+                        !after_flags,
+                        "put the splat before the end-of-options marker"
+                    );
+                    let reference = ShellRowReference::from_atom(reference).ok_or_else(|| {
+                        eyre!("splat @{reference} needs a row reference such as @$_.account")
+                    })?;
+                    splats.push((words.len(), reference));
+                }
+                _ => {
+                    bail!("use a separate shell stage for nested blocks and array sources");
+                }
+            }
+        }
+        if words
+            .iter()
+            .any(|word| matches!(*word, "help" | "--help" | "-h"))
+            && let Some(help) = StandaloneShellHelpArgs::normalize_request(
+                &words
+                    .iter()
+                    .map(|word| (*word).to_owned())
+                    .collect::<Vec<_>>(),
+            )?
+        {
+            return Ok((
+                ShellRowCommand {
+                    arguments: help,
+                    splats: Vec::new(),
+                    explicit_flags: BTreeSet::new(),
+                    command: None,
+                },
+                None,
+            ));
+        }
+        let mut path = Vec::new();
+        for (index, word) in words.iter().enumerate() {
+            let word = if index == 0 {
+                CloudTerrastodonStandaloneShellCommand::normalize_symbol(word)
+            } else {
+                word
+            };
+            let Some(command) = level.find_subcommand(word) else {
+                break;
+            };
+            path.push(command.cli_name());
+            level = command.args();
+        }
+        ensure!(
+            !path.is_empty(),
+            "expected a fixed shell command, got {:?}",
+            words[0]
+        );
+        ensure!(
+            splats.iter().all(|(position, _)| *position >= path.len()),
+            "put the splat after the command name"
+        );
+        let splats: Vec<_> = splats.into_iter().map(|(_, reference)| reference).collect();
+        let canonical_path = path.join(" ");
+        let arguments = &words[path.len()..];
+        if level.has_subcommands() {
+            let group = words[..path.len()].join(" ");
+            let reason = match arguments
+                .first()
+                .filter(|argument| !argument.starts_with('-'))
+            {
+                Some(subcommand) => format!("Unknown subcommand {subcommand:?} under `{group}`"),
+                None => format!("Expected a subcommand for `{group}`"),
+            };
+            let prefix = format!("{canonical_path} ");
+            let commands = AgentShellCommand::catalogue()
+                .map_err(|error| eyre!("reflecting the shell commands: {error:#}"))?;
+            let choices = commands
+                .iter()
+                .filter(|command| command.is_read_only())
+                .filter_map(|command| {
+                    command
+                        .name
+                        .strip_prefix(&prefix)?
+                        .split_whitespace()
+                        .next()
+                })
+                .collect::<BTreeSet<_>>();
+            if choices.is_empty() {
+                bail!("{reason}. `{group}` has no read-only shell commands");
+            }
+            let choices = choices
+                .into_iter()
+                .map(|choice| format!("`{group} {choice}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            bail!("{reason}. Try {choices} or run `{group} --help` for usage");
+        }
+        let command = AgentShellCommand::resolve(&canonical_path).wrap_err_with(|| {
+            format!(
+                "`{}` is unavailable in a read-only row pipeline",
+                words[..path.len()].join(" ")
+            )
+        })?;
+        ensure!(
+            command.is_read_only(),
+            "{} is unavailable in a read-only row pipeline",
+            command.name
+        );
+
+        let find_flag = |token: &str| {
+            let (flag, _) = token.split_once('=').unwrap_or((token, ""));
+            level.args().into_iter().find_map(|(_, argument)| {
+                let matches = if let Some(long) = flag.strip_prefix("--") {
+                    argument.matches_long_flag(long)
+                } else if let Some(short) = flag.strip_prefix('-') {
+                    argument.kind().short().is_some_and(|letter| {
+                        short.starts_with(letter) && short.len() == letter.len_utf8()
+                    })
+                } else {
+                    false
+                };
+                matches.then(|| argument.long_name()).flatten()
+            })
+        };
+        let has_positional = level
+            .args()
+            .into_iter()
+            .any(|(_, argument)| argument.kind().is_positional());
+        let mut inferred_flags = level
+            .args()
+            .into_iter()
+            .filter(|(_, argument)| argument.required())
+            .filter_map(|(_, argument)| argument.long_name())
+            .filter(|name| {
+                !arguments
+                    .iter()
+                    .take_while(|word| **word != "--")
+                    .any(|word| find_flag(word).as_ref() == Some(name))
+            });
+        let inferred_flag = inferred_flags
+            .next()
+            .filter(|_| inferred_flags.next().is_none());
+
+        let mut output = words[..path.len()]
+            .iter()
+            .map(|word| (*word).to_owned())
+            .collect::<Vec<_>>();
+        let mut arguments = arguments.iter().copied().peekable();
+        let mut flags = true;
+        let mut inferred = false;
+        while let Some(argument) = arguments.next() {
+            if flags && argument == "--" {
+                flags = false;
+            } else if flags
+                && argument.starts_with('-')
+                && !argument.contains('=')
+                && let Some(next) = arguments.peek().copied()
+                && ShellRowReference::parse(next)?.is_some()
+            {
+                let flag = find_flag(argument)
+                    .ok_or_else(|| eyre!("unknown flag {argument:?} for {}", command.name))?;
+                output.push(format!("--{flag}={next}"));
+                arguments.next();
+                continue;
+            }
+
+            if flags
+                && let Some((flag, value)) = argument.split_once('=')
+                && ShellRowReference::parse(value)?.is_some()
+            {
+                let flag = find_flag(flag)
+                    .ok_or_else(|| eyre!("row bindings require a fixed flag name, got {flag:?}"))?;
+                output.push(format!("--{flag}={value}"));
+                continue;
+            }
+            if ShellRowReference::parse(argument)?.is_some() && !has_positional {
+                let flag = inferred_flag
+                    .as_ref()
+                    .filter(|_| flags && !inferred)
+                    .ok_or_else(|| {
+                        eyre!(
+                            "use an explicit named flag for the row binding in {}",
+                            command.name
+                        )
+                    })?;
+                inferred = true;
+                output.push(format!("--{flag}={argument}"));
+            } else {
+                output.push(argument.to_owned());
+            }
+        }
+        // A template consisting of named bindings has enough syntax to check
+        // the required flags without inventing values to parse as service IDs.
+        let explicit_flags = if splats.is_empty() {
+            BTreeSet::new()
+        } else {
+            output[path.len()..]
+                .iter()
+                .map(String::as_str)
+                .take_while(|argument| *argument != "--")
+                .filter_map(find_flag)
+                .collect()
+        };
+        let output_shape = command.registration.output_shape.filter(|_| {
+            let bindings = output[path.len()..]
+                .iter()
+                .filter_map(|argument| {
+                    let (flag, value) = argument.split_once('=')?;
+                    let flag = flag.strip_prefix("--")?;
+                    ShellRowReference::from_atom(value).map(|_| flag)
+                })
+                .collect::<BTreeSet<_>>();
+            splats.is_empty()
+                && bindings.len() == output.len() - path.len()
+                && level.args().into_iter().all(|(_, argument)| {
+                    let bound = argument
+                        .long_name()
+                        .is_some_and(|name| bindings.contains(name.as_str()));
+                    if bound {
+                        !argument.value().inner_if_option().is_bool_or_vec_of_bool()
+                    } else {
+                        !argument.required()
+                    }
+                })
+        });
+        Ok((
+            ShellRowCommand {
+                arguments: output,
+                splats,
+                explicit_flags,
+                command: Some(command),
+            },
+            output_shape,
+        ))
+    }
+
+    pub(crate) fn static_shape(
+        &self,
+        scope: ShellRowShapeScope<'_>,
+    ) -> Result<Option<ShellPipelineShape>> {
+        let mut shape = match &self.source {
+            Some(source) => source.static_shape(scope)?,
+            None => None,
+        };
+        for stage in &self.stages {
+            shape = match stage {
+                ShellRowPipelineStage::Commands {
+                    arguments,
+                    output_shape: Some(output),
+                } => {
+                    let [command] = arguments.as_slice() else {
+                        return Ok(None);
+                    };
+                    for (_, value) in command
+                        .arguments
+                        .iter()
+                        .filter_map(|word| word.split_once('='))
+                    {
+                        if let Some(reference) = ShellRowReference::from_atom(value)
+                            && !reference.is_static_scalar(scope)?
+                        {
+                            return Ok(None);
+                        }
+                    }
+                    Some(ShellPipelineShape::reflected(output))
+                }
+                ShellRowPipelineStage::Commands {
+                    output_shape: None, ..
+                } => return Ok(None),
+                ShellRowPipelineStage::Row {
+                    operation: ShellRowOperation::Filter,
+                    ..
+                } => return Ok(None),
+                ShellRowPipelineStage::Row {
+                    program, operation, ..
+                } => {
+                    let Some(input) = shape else {
+                        return Ok(None);
+                    };
+                    program.static_mapped_shape(&input, Some(&scope), *operation)?
+                }
+            };
+        }
+        Ok(shape)
+    }
+
+    fn bind(commands: &[ShellRowCommand], scope: ShellRowScope<'_>) -> Result<Vec<ShellToken>> {
+        let mut tokens = Vec::new();
+        for command in commands {
+            if !tokens.is_empty() {
+                tokens.push(ShellToken::Pipe);
+            }
+            command.bind(scope, &mut tokens)?;
+        }
+        Ok(tokens)
+    }
+
+    pub(crate) fn invoke<'a>(
+        &'a self,
+        scope: ShellRowScope<'a>,
+        executor: &'a CloudTerrastodonExecutor,
+        variables: Option<&'a ShellVariables>,
+    ) -> ExecutionFuture<'a, CliOutput> {
+        Box::pin(async move {
+            ensure!(
+                executor.origin() != ExecutionOrigin::Agent,
+                "row pipelines run in a human shell session"
+            );
+            let mut output = self
+                .source
+                .as_ref()
+                .map(|source| source.evaluate_input(scope))
+                .transpose()?;
+            for stage in &self.stages {
+                executor.cancellation().bail_if_cancelled()?;
+                let next = match stage {
+                    ShellRowPipelineStage::Commands {
+                        arguments: commands,
+                        ..
+                    } => {
+                        // Bind after validating the command paths. Data remains a single argument.
+                        let tokens = Self::bind(commands, scope)?;
+                        let expression = CloudTerrastodonShellExpression::from_tokens(
+                            tokens.into_iter().map(Ok),
+                        )?;
+                        let prepared = expression
+                            .with_input(output)
+                            .prepare_read_only(executor, None)
+                            .await?;
+                        match variables {
+                            Some(variables) => {
+                                prepared.invoke_with_variables(executor, variables).await?
+                            }
+                            None => prepared.invoke(executor).await?,
+                        }
+                    }
+                    ShellRowPipelineStage::Row {
+                        program,
+                        operation,
+                        parallelism,
+                    } => {
+                        operation
+                            .invoke_scoped(
+                                output,
+                                program,
+                                executor,
+                                variables,
+                                Some(&scope),
+                                *parallelism,
+                            )
+                            .await?
+                    }
+                };
+                if next.is_failure() {
+                    next.into_result()?;
+                    bail!("row pipeline failed");
+                }
+                output = Some(next);
+            }
+            output.ok_or_else(|| eyre!("row pipeline did not produce output"))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell_row_value::ShellRowValue;
+    use cloud_terrastodon_auth_types::AzureBearerAuthSource;
+    use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
+    use facet::Facet;
+    use facet_value::VArray;
+    use facet_value::Value;
+
+    fn bind(input: &str, scope: ShellRowScope<'_>) -> Result<Vec<ShellToken>> {
+        let pipeline = ShellRowPipeline::parse(&ShellTokenStream::split_top_level(input, &['|'])?)?;
+        let [
+            ShellRowPipelineStage::Commands {
+                arguments: commands,
+                ..
+            },
+        ] = pipeline.stages.as_slice()
+        else {
+            bail!("expected fixed commands");
+        };
+        ShellRowPipeline::bind(commands, scope)
+    }
+
+    #[test]
+    fn row_pipeline_distinguishes_mapping_from_projection() -> Result<()> {
+        let pipeline = ShellRowPipeline::parse(&[
+            "$0.groups",
+            "% echo $_.id",
+            "map --throttle-limit 2 { $_ }",
+            "% --values { $_ } --no-parallel",
+            "map { $_ } --values --parallel",
+            "get { $_.value } --throttle-limit=3",
+        ])?;
+        assert!(matches!(
+            pipeline.stages.as_slice(),
+            [
+                ShellRowPipelineStage::Row {
+                    operation: ShellRowOperation::Associate,
+                    parallelism: Some(unlimited),
+                    ..
+                },
+                ShellRowPipelineStage::Row {
+                    operation: ShellRowOperation::Associate,
+                    parallelism: Some(throttled),
+                    ..
+                },
+                ShellRowPipelineStage::Row {
+                    operation: ShellRowOperation::MapValues,
+                    parallelism: None,
+                    ..
+                },
+                ShellRowPipelineStage::Row {
+                    operation: ShellRowOperation::MapValues,
+                    parallelism: Some(explicit_parallel),
+                    ..
+                },
+                ShellRowPipelineStage::Row {
+                    operation: ShellRowOperation::Map,
+                    parallelism: Some(projection_limit),
+                    ..
+                },
+            ] if unlimited.get() == usize::MAX && throttled.get() == 2
+                && explicit_parallel.get() == usize::MAX && projection_limit.get() == 3
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn expands_a_typed_outer_row_splat_into_the_fixed_command_flags() -> Result<()> {
+        #[derive(Facet)]
+        struct Selection {
+            account: AzureBearerAuthenticationSelection,
+        }
+        let source = CliOutput::facet(Selection {
+            account: AzureBearerAuthenticationSelection {
+                tenant_id: "20000000-0000-4000-8000-000000000002".parse()?,
+                account_id: "30000000-0000-4000-8000-000000000003".parse()?,
+                auth_source: AzureBearerAuthSource::Browser,
+            },
+        });
+        let serialized = facet_value::peek_to_value(source.peek_facet().unwrap())?;
+        let outer = ShellRowValue::Reflected {
+            value: &serialized,
+            source: &source,
+            index: None,
+        };
+        let outer_scope = ShellRowScope::new(outer, outer, None);
+        let row: Value = facet_json::from_str(r#"{"id":"10000000-0000-4000-8000-000000000001"}"#)?;
+        let scope = ShellRowScope::dynamic(&row, &row, Some(&outer_scope));
+        let command = "az ad group owner list --group-id $3.id @$0.account";
+        let bound = bind(command, scope)?;
+        let flags = bound
+            .iter()
+            .filter_map(|token| match token {
+                ShellToken::Literal(text) if text.starts_with("--") => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            flags,
+            BTreeSet::from([
+                "--account=30000000-0000-4000-8000-000000000003",
+                "--auth-source=browser",
+                "--group-id=10000000-0000-4000-8000-000000000001",
+                "--tenant=20000000-0000-4000-8000-000000000002",
+            ])
+        );
+        CloudTerrastodonShellExpression::from_tokens(bound.into_iter().map(Ok))?
+            .review_read_only()?;
+        for duplicate in ["--tenant example", "@$0.account"] {
+            let error = bind(&format!("{command} {duplicate}"), scope)
+                .err()
+                .unwrap();
+            assert!(error.to_string().contains("more than once"), "{error}");
+        }
+        let quoted = bind(r#"echo "@$0.account""#, scope)?;
+        assert!(matches!(&quoted[1], ShellToken::Literal(text) if text == "@$0.account"));
+        Ok(())
+    }
+
+    #[test]
+    fn derives_bare_group_binding_from_the_cli_schema() -> Result<()> {
+        let row = Value::from("00000000-0000-0000-0000-000000000001");
+        for input in [
+            "az ad group show $_",
+            "az ad group show --group-id $_",
+            "az ad group show --group-id=$_",
+            "az ad group member list $_",
+            "az ad group owner list $_",
+        ] {
+            let bound = bind(input, ShellRowScope::dynamic(&row, &row, None))?;
+            assert!(
+                matches!(bound.last(), Some(ShellToken::Literal(argument)) if argument == "--group-id=00000000-0000-0000-0000-000000000001")
+            );
+            assert_eq!(
+                CloudTerrastodonShellExpression::from_tokens(bound.into_iter().map(Ok))?
+                    .review_read_only()?
+                    .len(),
+                1,
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn binds_an_organization_for_the_tracked_organization_lookup() -> Result<()> {
+        let organization = "https://dev.azure.com/example";
+        let invocation = "az devops org show $_ --require-tenant";
+        let review = |value: &str| {
+            let row = Value::from(value);
+            let bound = bind(invocation, ShellRowScope::dynamic(&row, &row, None))?;
+            CloudTerrastodonShellExpression::from_tokens(bound.into_iter().map(Ok))?
+                .review_read_only()
+        };
+        assert_eq!(
+            review(organization)?[0].command,
+            "azure dev-ops organization show"
+        );
+        assert!(review("https://dev.azure.com/example/Example/_apis/wit/workItems/123").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn filters_inside_a_multiline_row_pipeline() -> Result<()> {
+        let expression: CloudTerrastodonShellExpression = r#"
+            var show checked-groups
+            | select { var show work-item-organization | select {
+                var show member-resolutions
+                | where { $_.status == "Unresolved" }
+                | ? { $0.tenant_id != $2.tenant_id }
+                | select { az ad user lookup-address --report --address $_.address --tenant $2.tenant_id }
+            } }
+            | as json
+        "#
+        .parse()?;
+        assert_eq!(expression.review_read_only()?[1].command, "select");
+        Ok(())
+    }
+
+    #[test]
+    fn binds_the_current_group_and_outer_tenant_to_the_azure_command() -> Result<()> {
+        let group_id = "00000000-0000-0000-0000-000000000001";
+        let tenant_id = "00000000-0000-0000-0000-000000000002";
+        let outer = facet_json::from_str(&format!(r#"{{"tenant_id":"{tenant_id}"}}"#))?;
+        let row = Value::from(group_id);
+        let outer_scope = ShellRowScope::dynamic(&outer, &outer, None);
+        let groups = Value::from(VArray::from(vec![row.clone()]));
+        let bound = bind(
+            "az ad group show --group-id $3 --tenant $0.tenant_id",
+            ShellRowScope::dynamic(&groups, &row, Some(&outer_scope)),
+        )?;
+        assert!(matches!(
+            &bound[4..],
+            [ShellToken::Literal(group), ShellToken::Literal(tenant)]
+                if group == &format!("--group-id={group_id}")
+                    && tenant == &format!("--tenant={tenant_id}")
+        ));
+        CloudTerrastodonShellExpression::from_tokens(bound.into_iter().map(Ok))?
+            .review_read_only()?;
+        Ok(())
+    }
+
+    #[test]
+    fn member_command_error_names_the_attempt_and_available_read() -> Result<()> {
+        let source = "az ad group member show --group-id $_";
+        let expression: CloudTerrastodonShellExpression =
+            format!("var show temp1 | % groups | % {{ {source} }}").parse()?;
+        let error = expression.review_read_only().unwrap_err();
+        let diagnostic = format!("{error:#}");
+        assert!(diagnostic.contains(source), "{diagnostic}");
+        assert!(
+            diagnostic.contains("`az ad group member list`"),
+            "{diagnostic}"
+        );
+        assert!(
+            diagnostic.contains("`az ad group member --help`"),
+            "{diagnostic}"
+        );
+        assert!(
+            !diagnostic.contains("`az ad group member add`"),
+            "{diagnostic}"
+        );
+
+        let row: Value = facet_json::from_str(r#"{"id":"00000000-0000-0000-0000-000000000001"}"#)?;
+        let bound = bind(
+            "az ad group member list --group-id $_.id",
+            ShellRowScope::dynamic(&row, &row, None),
+        )?;
+        assert!(
+            matches!(bound.last(), Some(ShellToken::Literal(argument)) if argument == "--group-id=00000000-0000-0000-0000-000000000001")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn group_help_is_available_inside_a_row_pipeline() -> Result<()> {
+        let row = Value::from(1);
+        let bound = bind(
+            "az ad group member --help",
+            ShellRowScope::dynamic(&row, &row, None),
+        )?;
+        let expression = CloudTerrastodonShellExpression::from_tokens(bound.into_iter().map(Ok))?;
+        let stages = expression.review_read_only()?;
+        assert_eq!(stages[0].command, "help");
+        Ok(())
+    }
+
+    #[test]
+    fn row_data_cannot_change_pipe_or_flag_structure() -> Result<()> {
+        let row: Value =
+            facet_json::from_str(r#"{"nested":{"text":"two words | echo injected"}}"#)?;
+        let bound = bind(
+            "echo $_.nested.text | as json",
+            ShellRowScope::dynamic(&row, &row, None),
+        )?;
+        assert!(
+            matches!(bound.as_slice(), [ShellToken::Literal(command), ShellToken::Literal(argument), ShellToken::Pipe, ShellToken::Literal(presentation), ShellToken::Literal(format)] if command == "echo" && argument == "two words | echo injected" && presentation == "as" && format == "json")
+        );
+        let row = Value::from("--help");
+        assert!(bind("echo $1", ShellRowScope::dynamic(&row, &row, None)).is_err());
+        assert!(bind("echo -- $1", ShellRowScope::dynamic(&row, &row, None)).is_ok());
+        assert!(ShellRowPipeline::parse(&["$_ echo"]).is_err());
+        assert!(ShellRowPipeline::parse(&["echo --$_=value"]).is_err());
+        assert!(ShellRowPipeline::parse(&["echo --$0=value"]).is_err());
+        assert!(
+            ShellRowPipeline::parse(&["$0", "% { agent rule add --command=echo --action=allow }"])
+                .is_err()
+        );
+        Ok(())
+    }
+}

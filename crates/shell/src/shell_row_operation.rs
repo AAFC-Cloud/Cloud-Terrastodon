@@ -1,0 +1,256 @@
+use crate::ShellMappedEntry;
+use crate::ShellVariables;
+use crate::shell_list_view::ShellListView;
+use crate::shell_row_output::ShellRowOutput;
+use crate::shell_row_program::ShellRowProgram;
+use crate::shell_row_scope::ShellRowScope;
+use crate::shell_row_value::ShellRowValue;
+use crate::shell_row_value_expression::ShellRowValueExpression;
+use crate::shell_scalar_list::shell_list_values;
+use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ConcurrentIteratorExt;
+use cloud_terrastodon_execution::ExecutionFuture;
+use eyre::Result;
+use eyre::WrapErr;
+use eyre::ensure;
+use eyre::eyre;
+use facet_value::VArray;
+use facet_value::Value;
+use facet_value::peek_to_value;
+use std::num::NonZeroUsize;
+use teamy_cancellation::CancellationScope;
+
+/// How a row program contributes to the output collection.
+#[derive(Clone, Copy)]
+pub(crate) enum ShellRowOperation {
+    Map,
+    Associate,
+    MapValues,
+    Filter,
+    Extend,
+}
+
+impl ShellRowOperation {
+    pub fn validate(&self, program: &ShellRowProgram) -> Result<()> {
+        match self {
+            Self::Map | Self::Associate | Self::MapValues => (),
+            Self::Extend => ensure!(
+                matches!(program, ShellRowProgram::Record(_)),
+                "extend requires named fields such as label = $_.name"
+            ),
+            Self::Filter => ensure!(
+                matches!(program, ShellRowProgram::Expression(_)),
+                "where requires a predicate"
+            ),
+        }
+        Ok(())
+    }
+
+    pub fn invoke<'a>(
+        self,
+        input: Option<CliOutput>,
+        program: ShellRowProgram,
+        executor: &'a CloudTerrastodonExecutor,
+        variables: Option<&'a ShellVariables>,
+        parallelism: Option<NonZeroUsize>,
+    ) -> ExecutionFuture<'a, CliOutput> {
+        Box::pin(async move {
+            self.invoke_scoped(input, &program, executor, variables, None, parallelism)
+                .await
+        })
+    }
+
+    pub(crate) async fn invoke_scoped(
+        self,
+        input: Option<CliOutput>,
+        program: &ShellRowProgram,
+        executor: &CloudTerrastodonExecutor,
+        variables: Option<&ShellVariables>,
+        parent: Option<&ShellRowScope<'_>>,
+        parallelism: Option<NonZeroUsize>,
+    ) -> Result<CliOutput> {
+        self.validate(program)?;
+        let uses_pipeline = program.admit(executor)?;
+        let input =
+            input.ok_or_else(|| eyre!("row operations require input from a previous command"))?;
+        if matches!(self, Self::Map | Self::Associate)
+            && let Some(row) = Self::map_record(&input, executor.cancellation())?
+        {
+            // A single record often supplies both the list being mapped and
+            // fields used inside the nested block. Return that block's value.
+            let original = ShellRowValue::Reflected {
+                value: &row,
+                source: &input,
+                index: None,
+            };
+            let scope = ShellRowScope::new(original, original, parent);
+            let output = program.evaluate_output(scope, executor, variables).await?;
+            return input.project_facet_output(output);
+        }
+        let input_rows = input
+            .peek_facet_rows()
+            .ok_or_else(|| eyre!("row operations require structured input"))?;
+        if matches!(self, Self::MapValues) {
+            ensure!(
+                input_rows
+                    .innermost_peek()
+                    .into_list_like()
+                    .is_ok_and(|rows| rows.def().t().is_type::<ShellMappedEntry>()),
+                "map --values requires a keyed result from map"
+            );
+        }
+        // Every row scope can borrow the same complete input. A nested map
+        // may already receive an array materialized by an earlier stage.
+        let materialized;
+        let rows = if let Ok(value) = input_rows.innermost_peek().get::<Value>()
+            && let Some(rows) = value.as_array()
+        {
+            rows
+        } else {
+            materialized = VArray::from(shell_list_values(input_rows, executor.cancellation())?);
+            &materialized
+        };
+        let evaluate = async |executor: &CloudTerrastodonExecutor,
+                              (index, row): (usize, &Value)| {
+            let (key, row) = if matches!(self, Self::MapValues) {
+                let entry = row
+                    .as_object()
+                    .ok_or_else(|| eyre!("expected a mapped entry"))?;
+                (
+                    entry
+                        .get("key")
+                        .ok_or_else(|| eyre!("mapped entry has no key"))?,
+                    entry
+                        .get("value")
+                        .ok_or_else(|| eyre!("mapped entry has no value"))?,
+                )
+            } else {
+                (row, row)
+            };
+            let source = ShellRowValue::Reflected {
+                value: rows.as_ref(),
+                source: &input,
+                index: None,
+            };
+            let current = if matches!(self, Self::MapValues) {
+                ShellRowValue::Dynamic(row)
+            } else {
+                ShellRowValue::Reflected {
+                    value: row,
+                    source: &input,
+                    index: Some(index),
+                }
+            };
+            let scope = ShellRowScope::new(source, current, parent);
+            let key_account = match self {
+                Self::Associate => scope.group_key_account(),
+                Self::MapValues => input
+                    .peek_facet_rows()
+                    .and_then(ShellListView::new)
+                    .and_then(|rows| rows.get(index))
+                    .and_then(|entry| entry.get::<ShellMappedEntry>().ok())
+                    .and_then(|entry| entry.key_account),
+                _ => None,
+            };
+            if matches!(self, Self::Extend) {
+                ensure!(
+                    row.is_object(),
+                    "extend requires record rows. Use select {{ item = $_ }} to wrap scalar rows."
+                );
+            }
+            let value = if matches!(self, Self::Associate | Self::MapValues) {
+                program
+                    .evaluate_output(scope, executor, variables)
+                    .await
+                    .and_then(|output| {
+                        ShellMappedEntry::materialize_result(output, executor.cancellation())
+                    })
+            } else {
+                program.evaluate(scope, executor, variables).await
+            }
+            .wrap_err_with(|| format!("processing row {}", index + 1))?;
+            match self {
+                Self::Map => eyre::Ok(ShellRowOutput::Value(value)),
+                Self::Associate | Self::MapValues => Ok(ShellRowOutput::Entry(ShellMappedEntry {
+                    key: key.clone(),
+                    value,
+                    key_account,
+                })),
+                Self::Filter => {
+                    if ShellRowValueExpression::truthy(&value) {
+                        Ok(ShellRowOutput::Value(row.clone()))
+                    } else {
+                        Ok(ShellRowOutput::Excluded)
+                    }
+                }
+                Self::Extend => {
+                    let mut row = row.clone();
+                    let record = row
+                        .as_object_mut()
+                        .ok_or_else(|| eyre!("extend requires record rows"))?;
+                    let fields = value
+                        .as_object()
+                        .ok_or_else(|| eyre!("extend requires named fields"))?;
+                    for (name, value) in fields.iter() {
+                        executor.cancellation().bail_if_cancelled()?;
+                        record.insert(name.clone(), value.clone());
+                    }
+                    Ok(ShellRowOutput::Value(row))
+                }
+            }
+        };
+
+        let mut entries = Vec::new();
+        let mut output = Vec::new();
+        let mut push = |row| match row {
+            ShellRowOutput::Entry(entry) => entries.push(entry),
+            ShellRowOutput::Value(value) => output.push(value),
+            ShellRowOutput::Excluded => (),
+        };
+        let rows = rows.iter().enumerate();
+        // Scalar expressions never yield. Keep that path inline and schedule
+        // row pipelines on linked child executors so their reads can overlap.
+        if let Some(limit) = parallelism.filter(|_| uses_pipeline) {
+            for row in rows
+                .map_concurrent(executor, limit, |child, row| async move {
+                    evaluate(&child, row).await
+                })
+                .await?
+            {
+                push(row);
+            }
+        } else {
+            for row in rows {
+                executor.cancellation().bail_if_cancelled()?;
+                push(evaluate(executor, row).await?);
+            }
+        }
+        if matches!(self, Self::Associate | Self::MapValues) {
+            input.project_facet(|_| Ok(entries))
+        } else {
+            input.project_facet(|_| Ok(output))
+        }
+    }
+
+    fn map_record(input: &CliOutput, scope: &CancellationScope) -> Result<Option<Value>> {
+        let value = input
+            .peek_facet_rows()
+            .ok_or_else(|| eyre!("map requires structured input"))?
+            .innermost_peek();
+        if value.into_list_like().is_ok() {
+            return Ok(None);
+        }
+        if let Ok(row) = value.get::<Value>() {
+            scope.bail_if_cancelled()?;
+            return Ok(row.is_object().then(|| row.clone()));
+        }
+        if value.into_struct().is_err() {
+            return Ok(None);
+        }
+        scope.bail_if_cancelled()?;
+        let row = peek_to_value(value).wrap_err("reading the record for map")?;
+        ensure!(row.is_object(), "map requires a list or record");
+        Ok(Some(row))
+    }
+}

@@ -1,0 +1,88 @@
+use crate::ShellVariables;
+use crate::shell_pipeline_shape::ShellPipelineShape;
+use crate::shell_row_pipeline::ShellRowPipeline;
+use crate::shell_row_scope::ShellRowScope;
+use crate::shell_row_scope::ShellRowShapeScope;
+use crate::shell_row_value_expression::ShellRowValueExpression;
+use crate::shell_token_stream::ShellTokenStream;
+use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use eyre::Result;
+use eyre::eyre;
+use facet_value::Value;
+use facet_value::peek_to_value;
+
+/// One expression evaluated against the current row.
+pub(crate) enum ShellRowExpression {
+    Value(ShellRowValueExpression),
+    Pipeline(ShellRowPipeline),
+}
+
+impl ShellRowExpression {
+    pub fn parse(source: &str) -> Result<Self> {
+        let source = source.trim();
+        let source = match source
+            .strip_prefix('{')
+            .and_then(|body| body.strip_suffix('}'))
+        {
+            Some(body)
+                if ShellTokenStream::split_top_level(source, &['|'])?.len() == 1
+                    && facet_json::from_str::<Value>(source).is_err() =>
+            {
+                body
+            }
+            _ => source,
+        };
+        let stages = ShellTokenStream::split_top_level(source, &['|'])?;
+        if let [source] = stages.as_slice()
+            && let Some(value) = ShellRowValueExpression::parse(source)?
+        {
+            Ok(Self::Value(value))
+        } else {
+            Ok(Self::Pipeline(ShellRowPipeline::parse(&stages)?))
+        }
+    }
+
+    pub fn uses_commands(&self) -> bool {
+        matches!(self, Self::Pipeline(_))
+    }
+
+    pub(crate) fn static_shape(
+        &self,
+        scope: ShellRowShapeScope<'_>,
+    ) -> Result<Option<ShellPipelineShape>> {
+        match self {
+            Self::Value(expression) => expression.static_shape(scope),
+            Self::Pipeline(pipeline) => pipeline.static_shape(scope),
+        }
+    }
+
+    pub async fn evaluate(
+        &self,
+        scope: ShellRowScope<'_>,
+        executor: &CloudTerrastodonExecutor,
+        variables: Option<&ShellVariables>,
+    ) -> Result<Value> {
+        match self {
+            Self::Value(expression) => expression.evaluate(scope),
+            Self::Pipeline(pipeline) => {
+                let output = pipeline.invoke(scope, executor, variables).await?;
+                let value = output.peek_facet().map(peek_to_value).transpose()?;
+                output.into_result()?;
+                value.ok_or_else(|| eyre!("row pipeline did not return a Facet value"))
+            }
+        }
+    }
+
+    pub async fn evaluate_output(
+        &self,
+        scope: ShellRowScope<'_>,
+        executor: &CloudTerrastodonExecutor,
+        variables: Option<&ShellVariables>,
+    ) -> Result<CliOutput> {
+        match self {
+            Self::Value(expression) => Ok(CliOutput::facet(expression.evaluate(scope)?)),
+            Self::Pipeline(pipeline) => pipeline.invoke(scope, executor, variables).await,
+        }
+    }
+}

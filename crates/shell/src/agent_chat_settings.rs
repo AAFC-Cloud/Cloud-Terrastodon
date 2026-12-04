@@ -16,6 +16,9 @@ pub struct AgentChatSettings {
     /// Require approval at otherwise automatic gates.
     #[facet(default)]
     pub force_approval: bool,
+    /// Permit shell reads and transformations only.
+    #[facet(default)]
+    pub read_only: bool,
 }
 
 impl Default for AgentChatSettings {
@@ -24,6 +27,7 @@ impl Default for AgentChatSettings {
             max_result_bytes: DEFAULT_MAX_RESULT_BYTES,
             unknown_context_bytes: DEFAULT_UNKNOWN_CONTEXT_BYTES,
             force_approval: false,
+            read_only: false,
         }
     }
 }

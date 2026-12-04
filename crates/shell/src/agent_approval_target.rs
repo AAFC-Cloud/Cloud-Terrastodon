@@ -1,9 +1,7 @@
 use crate::AgentApprovalRule;
 use crate::AgentShellCommand;
 use eyre::Report;
-use eyre::eyre;
 use facet::Facet;
-use std::borrow::Cow;
 use std::fmt;
 use std::str::FromStr;
 
@@ -62,21 +60,11 @@ impl FromStr for AgentApprovalTarget {
         match value.trim() {
             Self::SHELL_TOOL_NAME => Ok(Self::ShellTool),
             Self::TOOL_RESULT_NAME => Ok(Self::ToolResult),
-            name => {
-                let name = match name.strip_prefix("az ") {
-                    Some(rest) => Cow::Owned(format!("azure {rest}")),
-                    None => Cow::Borrowed(name),
-                };
-                AgentShellCommand::catalogue()
-                    .map_err(|error| eyre!("reflecting the agent shell commands: {error:#}"))?
-                    .iter()
-                    .find(|command| {
-                        command.name.as_str() == name.as_ref()
-                            || command.aliases.iter().any(|alias| alias.as_str() == name.as_ref())
-                    })
-                    .map(|command| Self::Command(command.name.clone()))
-                    .ok_or_else(|| eyre!("unknown agent approval target {value:?}. Run 'ct ollama approvals list' for targets"))
-            }
+            name => AgentShellCommand::resolve(name)
+                .map(|command| Self::Command(command.name.clone()))
+                .map_err(|error| {
+                    error.wrap_err(format!("unknown agent approval target {value:?}"))
+                }),
         }
     }
 }

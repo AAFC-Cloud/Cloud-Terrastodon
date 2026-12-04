@@ -42,9 +42,9 @@ impl FromStr for AgentApprovalRule {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "ask" => Ok(Self::Ask),
-            "allow" => Ok(Self::Allow),
+            "permit" | "allow" => Ok(Self::Allow),
             "deny" => Ok(Self::Deny),
-            _ => Err(eyre!("approval rule must be ask, allow, or deny")),
+            _ => Err(eyre!("approval rule must be ask, allow (permit), or deny")),
         }
     }
 }

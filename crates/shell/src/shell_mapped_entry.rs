@@ -1,0 +1,44 @@
+use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_app::OutputFormat;
+use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
+use eyre::Result;
+use eyre::eyre;
+use facet::Facet;
+use facet_value::Value;
+use teamy_cancellation::CancellationScope;
+
+/// One ordered association between a map input item and its evaluated result.
+///
+/// Both sides retain their structured values. A list of entries preserves row
+/// order and allows repeated keys and keys that are themselves records or lists.
+#[derive(Debug, Facet)]
+pub struct ShellMappedEntry {
+    pub key: Value,
+    pub value: Value,
+    /// The directory account captured by the selection that supplied this key.
+    #[facet(skip)]
+    pub key_account: Option<AzureBearerAuthenticationSelection>,
+}
+
+impl ShellMappedEntry {
+    pub(crate) fn materialize_result(
+        output: CliOutput,
+        scope: &CancellationScope,
+    ) -> Result<Value> {
+        let value = if let Some(value) = output
+            .peek_facet()
+            .and_then(|peek| peek.get::<Value>().ok())
+        {
+            value.clone()
+        } else {
+            // Use the JSON codec so types with raw JSON proxies (such as Graph
+            // directory objects) remain structured objects in the mapped result.
+            let json = output
+                .render(Some(OutputFormat::Json), false, scope)?
+                .ok_or_else(|| eyre!("map did not produce a structured result"))?;
+            facet_json::from_str(&json)?
+        };
+        output.into_result()?;
+        Ok(value)
+    }
+}

@@ -1,0 +1,191 @@
+use crate::AgentShellCommand;
+use crate::CloudTerrastodonStandaloneShellArgs;
+use crate::shell_help_command::ShellHelpCommand;
+use crate::shell_pipeline_shape::ShellPipelineShape;
+use cloud_terrastodon_app::CliOutput;
+use eyre::Result;
+use eyre::ensure;
+use eyre::eyre;
+use facet::Facet;
+use teamy_cancellation::CancellationScope;
+
+/// Show the commands available in the shell.
+#[derive(Facet)]
+pub struct StandaloneShellHelpArgs {
+    /// Command path, or `list` followed by an optional command path to list available commands.
+    #[facet(figue::positional, default)]
+    pub command: Vec<String>,
+    /// Show only command paths with `help list`.
+    #[facet(figue::named, default)]
+    pub short: bool,
+    /// Return plain help text as the pipeline value for text operations.
+    #[facet(figue::named, default)]
+    pub text: bool,
+}
+
+impl StandaloneShellHelpArgs {
+    /// Translate alternate help spellings after Figue has rejected a shell invocation.
+    pub(crate) fn normalize_request(args: &[String]) -> Result<Option<Vec<String>>> {
+        if args.iter().any(|arg| arg == "--") {
+            return Ok(None);
+        }
+        let suffix_help = args
+            .last()
+            .is_some_and(|arg| arg == "--help" || arg == "-h");
+        if !suffix_help && !args.iter().any(|arg| arg == "help") {
+            return Ok(None);
+        }
+
+        let config = figue::builder::<CloudTerrastodonStandaloneShellArgs>()?.build();
+        let mut level = config.schema.args();
+        let mut path = Vec::new();
+        for arg in args {
+            let Some(subcommand) = level.find_subcommand(arg) else {
+                break;
+            };
+            path.push(subcommand.cli_name().to_owned());
+            level = subcommand.args();
+        }
+        let rest = &args[path.len()..];
+        let mut help = vec!["help".to_owned()];
+        if suffix_help && (rest.len() == 1 || !path.is_empty() && !level.has_subcommands()) {
+            help.extend(path);
+        } else if !path.is_empty() && level.has_subcommands() {
+            match rest {
+                [marker] if marker == "help" => help.extend(path),
+                [marker, list, options @ ..] if marker == "help" && list == "list" => {
+                    help.push(list.clone());
+                    help.extend(path);
+                    help.extend_from_slice(options);
+                }
+                _ => return Ok(None),
+            }
+        } else {
+            return Ok(None);
+        }
+        Ok(Some(help))
+    }
+
+    pub(crate) fn prepare(&self) -> Result<(&'static AgentShellCommand, String, bool)> {
+        self.command_scope()?;
+        let command = AgentShellCommand::for_args(self)?;
+        let mut summary = command.name.clone();
+        if !self.command.is_empty() {
+            summary.push(' ');
+            summary.push_str(&self.command.join(" "));
+        }
+        if self.short {
+            summary.push_str(" --short");
+        }
+        if self.text {
+            summary.push_str(" --text");
+        }
+        Ok((command, summary, false))
+    }
+
+    pub(crate) fn invoke(self, scope: &CancellationScope) -> Result<CliOutput> {
+        if self.short {
+            let paths: Vec<_> = self
+                .matching_commands()?
+                .into_iter()
+                .map(|command| command.name.clone())
+                .collect();
+            return Ok(CliOutput::facet_with_text(paths, |paths, writer, _| {
+                writer.write_all(paths.join("\n").as_bytes())?;
+                Ok(())
+            }));
+        }
+
+        if self.text {
+            return Ok(CliOutput::facet_with_text(
+                self.text(scope)?,
+                |help, writer, _| {
+                    writer.write_all(help.as_bytes())?;
+                    Ok(())
+                },
+            ));
+        }
+
+        Ok(CliOutput::facet_with_text(
+            self.command_scope()?.clone(),
+            move |_, writer, scope| {
+                writer.write_all(self.text(scope)?.as_bytes())?;
+                Ok(())
+            },
+        ))
+    }
+
+    pub(crate) fn static_output_shape(&self) -> Option<ShellPipelineShape> {
+        // Leave invalid requests to prepare so schema inspection reports the same error.
+        self.command_scope().ok()?;
+        Some(ShellPipelineShape::reflected(if self.short {
+            Vec::<String>::SHAPE
+        } else if self.text {
+            String::SHAPE
+        } else {
+            ShellHelpCommand::SHAPE
+        }))
+    }
+
+    /// Render the same plain text as the shell's help command without executing a command.
+    pub fn text(&self, scope: &CancellationScope) -> Result<String> {
+        let commands = self.matching_commands()?;
+        if self.short {
+            return Ok(commands
+                .into_iter()
+                .map(|command| command.name.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"));
+        }
+        if self.command.is_empty() {
+            let entries = commands
+                .into_iter()
+                .map(|command| format!("  {}  {}", command.display_name(), command.description))
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Ok(format!(
+                "Shell commands\n\n{entries}\n\nRun help <command> for arguments or help list --short for command paths."
+            ));
+        }
+        Ok(commands
+            .into_iter()
+            .map(|command| {
+                scope.bail_if_cancelled()?;
+                let help = figue::generate_help_for_shape(
+                    command.registration.shape,
+                    &figue::HelpConfig {
+                        program_name: Some(command.name.clone()),
+                        ..figue::HelpConfig::default()
+                    },
+                );
+                Ok(strip_ansi_escapes::strip_str(help).trim_end().to_owned())
+            })
+            .collect::<Result<Vec<_>>>()?
+            .join("\n\n"))
+    }
+
+    fn matching_commands(&self) -> Result<Vec<&'static AgentShellCommand>> {
+        let command_scope = self.command_scope()?;
+        let catalogue = AgentShellCommand::catalogue()
+            .map_err(|error| eyre!("reflecting the agent shell commands: {error:#}"))?;
+        Ok(catalogue
+            .iter()
+            .filter(|command| command_scope.contains(&command.name))
+            .collect())
+    }
+
+    fn command_scope(&self) -> Result<&'static ShellHelpCommand> {
+        let (list, path) = match self.command.as_slice() {
+            [command, path @ ..] if command == "list" => (true, path),
+            path => (false, path),
+        };
+        ensure!(!self.short || list, "help --short requires help list");
+        ensure!(
+            !self.short || !self.text,
+            "help --short and --text cannot be combined"
+        );
+        ShellHelpCommand::find(path)
+    }
+}
+
+cloud_terrastodon_registry::register_agent_command!(StandaloneShellHelpArgs, ask_by_default: false, effects = []);

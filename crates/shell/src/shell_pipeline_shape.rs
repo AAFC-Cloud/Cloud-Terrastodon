@@ -1,0 +1,261 @@
+use crate::ShellShapeType;
+use crate::StandaloneShellSelectArgs;
+use eyre::Result;
+use eyre::bail;
+use facet::Def;
+use facet::Facet;
+use facet::ScalarType;
+use facet::Shape;
+use facet::Type;
+use facet::UserType;
+use std::collections::HashSet;
+use std::fmt::Display;
+use teamy_cancellation::CancellationScope;
+
+/// The logical type flowing through a pipeline that is only inspecting a schema.
+pub(crate) enum ShellPipelineShape {
+    Reflected {
+        value: &'static Shape,
+        pipeline_rows: Option<&'static Shape>,
+    },
+    /// The source type of a single field materialized as a dynamic Facet value.
+    Serialized(&'static Shape),
+    /// Collection operators describe the selected row type before the runtime
+    /// pipeline materializes it as a dynamic Facet value.
+    List(&'static Shape),
+    /// A record composed from selected fields, optionally repeated for each row.
+    Projection {
+        fields: Vec<(String, &'static Shape)>,
+        list: bool,
+    },
+}
+
+impl ShellPipelineShape {
+    pub fn reflected(value: &'static Shape) -> Self {
+        Self::Reflected {
+            value,
+            pipeline_rows: None,
+        }
+    }
+
+    /// Return the source type when the pipeline result corresponds to a Facet type.
+    pub(crate) fn source_shape(&self) -> Option<&'static Shape> {
+        match self {
+            Self::Reflected { value, .. } | Self::Serialized(value) => Some(*value),
+            Self::List(_) | Self::Projection { .. } => None,
+        }
+    }
+
+    /// The shape of the complete input, the current item, and whether it is a list.
+    pub(crate) fn row_input(&self) -> Option<(Option<&'static Shape>, &'static Shape, bool)> {
+        let value = match *self {
+            Self::Reflected {
+                value,
+                pipeline_rows,
+            } => pipeline_rows.unwrap_or(value),
+            Self::Serialized(value) => value,
+            Self::List(item) => return Some((None, item, true)),
+            Self::Projection { .. } => return None,
+        };
+        let container = Self::innermost(value)?;
+        if value.has_any_proxy() || container.has_any_proxy() {
+            return None;
+        }
+        if let Some(item) = Self::item(container) {
+            Some((Some(container), item, true))
+        } else if matches!(container.ty, Type::User(UserType::Struct(_))) {
+            Some((Some(container), container, false))
+        } else {
+            None
+        }
+    }
+
+    pub fn materialized_rows(self) -> Option<Self> {
+        match self {
+            Self::Reflected {
+                value,
+                pipeline_rows,
+            } => Self::item(Self::innermost(pipeline_rows.unwrap_or(value))?).map(Self::List),
+            Self::Serialized(value) => Self::item(Self::innermost(value)?).map(Self::List),
+            list @ (Self::List(_) | Self::Projection { list: true, .. }) => Some(list),
+            Self::Projection { list: false, .. } => None,
+        }
+    }
+
+    pub fn selected(self, args: &StandaloneShellSelectArgs) -> Result<Option<Self>> {
+        let (value, row_list, serialized) = match self {
+            Self::Reflected { value, .. } => (value, false, false),
+            Self::Serialized(value) => (value, false, true),
+            Self::List(item) => (item, true, true),
+            Self::Projection {
+                fields: projected,
+                list,
+            } => {
+                let available: Vec<_> = projected
+                    .iter()
+                    .map(|(name, shape)| (name.as_str(), *shape))
+                    .collect();
+                return Self::project_fields(
+                    args.selected_fields()?,
+                    list,
+                    &available,
+                    "the previous projection",
+                );
+            }
+        };
+        let uses_proxy = value.has_any_proxy();
+        let Some(value) = Self::innermost(value) else {
+            return Ok(None);
+        };
+        if !row_list
+            && !(serialized && uses_proxy)
+            && matches!(
+                value.scalar_type(),
+                Some(ScalarType::Str | ScalarType::String | ScalarType::CowStr)
+            )
+        {
+            return Ok(Some(Self::reflected(String::SHAPE)));
+        }
+        let item = if row_list { None } else { Self::item(value) };
+        let list = row_list || item.is_some();
+        let record = if let Some(item) = item {
+            let Some(record) = Self::innermost(item) else {
+                return Ok(None);
+            };
+            record
+        } else {
+            value
+        };
+        // A map has open keys. Serialized wrappers, enum variants and flattened
+        // fields can also change the keys from those declared on the Rust type.
+        if matches!(record.def, Def::DynamicValue(_) | Def::Map(_))
+            || serialized
+                && (uses_proxy
+                    || item.is_some_and(Shape::has_any_proxy)
+                    || record.has_any_proxy()
+                    || matches!(record.def, Def::Option(_) | Def::Result(_))
+                    || matches!(record.ty, Type::User(UserType::Enum(_)))
+                    || StandaloneShellSelectArgs::selectable_fields(record)
+                        .any(facet::Field::is_flattened))
+        {
+            return Ok(None);
+        }
+        let available: Vec<_> = StandaloneShellSelectArgs::selectable_fields(record)
+            .map(|field| (field.effective_name(), field.shape()))
+            .collect();
+        Self::project_fields(
+            args.selected_fields()?,
+            list,
+            &available,
+            record.type_name(),
+        )
+    }
+
+    fn project_fields(
+        fields: Vec<String>,
+        list: bool,
+        available: &[(&str, &'static Shape)],
+        source: impl Display,
+    ) -> Result<Option<Self>> {
+        let mut selected = Vec::with_capacity(fields.len());
+        let mut missing = Vec::new();
+        for key in fields {
+            let find = |field| {
+                available
+                    .iter()
+                    .find(|(name, _)| *name == field)
+                    .map(|(_, shape)| *shape)
+            };
+            if let Some(shape) = find(key.as_str()) {
+                selected.push((key, shape));
+                continue;
+            }
+            if let Some((field, indices)) = StandaloneShellSelectArgs::indexed_field(&key)
+                && let Some(mut shape) = find(field)
+            {
+                for index in indices {
+                    let Some(container) = Self::innermost(shape) else {
+                        return Ok(None);
+                    };
+                    if matches!(
+                        container.def,
+                        Def::DynamicValue(_) | Def::Option(_) | Def::Result(_)
+                    ) || container.has_any_proxy()
+                    {
+                        return Ok(None);
+                    }
+                    let Some(item) = Self::item(container) else {
+                        bail!(
+                            "cannot select {key:?} on {source}: expected a list before index {index}"
+                        );
+                    };
+                    shape = item;
+                }
+                selected.push((key, shape));
+                continue;
+            }
+            missing.push(format!("{key:?}"));
+        }
+        if !missing.is_empty() {
+            let missing = missing.join(", ");
+            if available.is_empty() {
+                bail!(
+                    "select cannot find {missing} on {source}. This type has no selectable fields."
+                );
+            }
+            let names = available
+                .iter()
+                .map(|(name, _)| format!("{name:?}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            bail!("select cannot find {missing} on {source}. Selectable fields are {names}.");
+        }
+        Ok(Some(match selected.as_slice() {
+            [(_, shape)] if list => Self::List(*shape),
+            [(_, shape)] => Self::Serialized(*shape),
+            _ => Self::Projection {
+                fields: selected,
+                list,
+            },
+        }))
+    }
+
+    pub fn describe(self, depth: usize, scope: &CancellationScope) -> Result<Vec<ShellShapeType>> {
+        match self {
+            Self::Reflected { value, .. } | Self::Serialized(value) => {
+                ShellShapeType::describe(value, depth, scope)
+            }
+            Self::List(item) => ShellShapeType::describe_list(item, depth, scope),
+            Self::Projection { fields, list } => {
+                ShellShapeType::describe_projection(fields, list, depth, scope)
+            }
+        }
+    }
+
+    pub(crate) fn item(shape: &'static Shape) -> Option<&'static Shape> {
+        match shape.def {
+            Def::Array(array) => Some(array.t()),
+            Def::Slice(slice) => Some(slice.t()),
+            Def::List(list) => Some(list.t()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn innermost(mut shape: &'static Shape) -> Option<&'static Shape> {
+        let mut visited = HashSet::new();
+        while visited.insert(shape) {
+            let next = match shape.def {
+                Def::Pointer(pointer) if pointer.vtable.borrow_fn.is_some() => pointer.pointee(),
+                // Collections also set `inner` to their item type. Follow it only
+                // when Facet can unwrap the value, as `Peek::innermost_peek` does.
+                _ if shape.vtable.has_try_borrow_inner() => shape.inner,
+                _ => None,
+            };
+            let Some(inner) = next else {
+                return Some(shape);
+            };
+            shape = inner;
+        }
+        None
+    }
+}
