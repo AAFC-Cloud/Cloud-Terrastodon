@@ -15,6 +15,9 @@ use cloud_terrastodon_auth_types::AzureCredentialResource;
 use cloud_terrastodon_auth_types::AzureDevOpsAuthSelection;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountArgument;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
+use cloud_terrastodon_auth_types::CloudTerrastodonAccountNamespace;
+use cloud_terrastodon_auth_types::CloudTerrastodonAccountScope;
+use cloud_terrastodon_auth_types::CloudTerrastodonAccountService;
 use cloud_terrastodon_auth_types::CloudTerrastodonCredentialSource;
 use cloud_terrastodon_auth_types::ContainerRegistryBearerChallenge;
 use cloud_terrastodon_azure_devops_types::AzureDevOpsOrganizationUrl;
@@ -64,6 +67,7 @@ pub struct CloudTerrastodonExecutor {
     // ancestry when rebinding children.
     cache: WorkCache,
     authentication: Arc<dyn AuthenticationProvider>,
+    account_scope: Option<Arc<CloudTerrastodonAccountScope>>,
     cancellation: CancellationScope,
     mode: ExecutionMode,
     origin: ExecutionOrigin,
@@ -82,9 +86,14 @@ impl CloudTerrastodonExecutor {
             matches!(self.mode, ExecutionMode::Normal(_)),
             "credential infrastructure cannot retire accounts"
         );
-        self.authentication
+        if let Some(scope) = self.account_scope() {
+            scope.validate_argument(&CloudTerrastodonAccountArgument::Id(account_id))?;
+        }
+        let result = self
+            .authentication
             .retire_account(account_id, source, &self.cache, &self.cancellation)
-            .await
+            .await;
+        self.scoped_provider_result(result)
     }
 
     /// Stop new work for one Helix server and drain its admitted requests.
@@ -97,9 +106,17 @@ impl CloudTerrastodonExecutor {
             matches!(self.mode, ExecutionMode::Normal(_)),
             "credential infrastructure cannot retire Helix sessions"
         );
-        self.authentication
+        if let Some(scope) = self.account_scope() {
+            scope.validate_selection(AuthenticationSelection::BmcHelix {
+                account_id,
+                server_id,
+            })?;
+        }
+        let result = self
+            .authentication
             .retire_bmc_helix_session(account_id, server_id, &self.cache, &self.cancellation)
-            .await
+            .await;
+        self.scoped_provider_result(result)
     }
 
     /// Resolve explicit CLI account metadata without selecting a current account
@@ -114,8 +131,21 @@ impl CloudTerrastodonExecutor {
             matches!(self.mode, ExecutionMode::Normal(_)),
             "credential infrastructure cannot resolve account selectors"
         );
-        self.authentication
-            .resolve_azure_authentication(tenant_id, account, source)
+        if let Some(scope) = self.account_scope() {
+            ensure!(
+                scope.tenant_id() == Some(tenant_id),
+                "tenant is unavailable in demo mode"
+            );
+        }
+        let scoped_account = self.scoped_account_selector(account)?;
+        let result = self.authentication.resolve_azure_authentication(
+            tenant_id,
+            scoped_account.as_deref().or(account),
+            source,
+        );
+        let selection = self.scoped_provider_result(result)?;
+        self.validate_scoped_selection(selection.into())?;
+        Ok(selection)
     }
 
     /// Resolve a named Entra account and infer the tenant from its registration.
@@ -128,6 +158,13 @@ impl CloudTerrastodonExecutor {
             matches!(self.mode, ExecutionMode::Normal(_)),
             "credential infrastructure cannot resolve account selectors"
         );
+        if let Some(scope) = self.account_scope() {
+            scope.validate_argument(account)?;
+            let tenant_id = scope
+                .tenant_id()
+                .ok_or_else(|| eyre::eyre!("tenant is unavailable in demo mode"))?;
+            return self.resolve_azure_authentication(tenant_id, None, source);
+        }
         self.authentication
             .resolve_azure_account_authentication(account, source)
     }
@@ -145,12 +182,37 @@ impl CloudTerrastodonExecutor {
             matches!(self.mode, ExecutionMode::Normal(_)),
             "credential infrastructure cannot resolve account selectors"
         );
-        self.authentication.resolve_azure_devops_authentication(
+        let tenant_id = match self
+            .account_scope()
+            .map(CloudTerrastodonAccountScope::namespace)
+        {
+            Some(CloudTerrastodonAccountNamespace::Entra {
+                tenant_id: scoped_tenant,
+            }) => {
+                ensure!(
+                    tenant_id.is_none_or(|requested| requested == *scoped_tenant),
+                    "tenant is unavailable in demo mode"
+                );
+                Some(*scoped_tenant)
+            }
+            Some(CloudTerrastodonAccountNamespace::AzureDevOps {
+                organization: scoped_organization,
+            }) if scoped_organization == organization && tenant_id.is_none() => None,
+            Some(_) => {
+                eyre::bail!("organization or tenant is unavailable in demo mode");
+            }
+            None => tenant_id,
+        };
+        let scoped_account = self.scoped_account_selector(account)?;
+        let result = self.authentication.resolve_azure_devops_authentication(
             organization,
             tenant_id,
-            account,
+            scoped_account.as_deref().or(account),
             source,
-        )
+        );
+        let selection = self.scoped_provider_result(result)?;
+        self.validate_scoped_selection(selection.into())?;
+        Ok(selection)
     }
 
     /// Resolve a Gitea account without reading its captured credential session.
@@ -163,9 +225,55 @@ impl CloudTerrastodonExecutor {
             matches!(self.mode, ExecutionMode::Normal(_)),
             "credential infrastructure cannot resolve account selectors"
         );
-        self.authentication
-            .resolve_gitea_authentication(instance, account)
+        if let Some(scope) = self.account_scope() {
+            ensure!(
+                matches!(
+                    scope.namespace(),
+                    CloudTerrastodonAccountNamespace::Gitea { instance: scoped }
+                        if instance.parse::<CloudTerrastodonAccountService>().is_ok_and(|requested| *scoped == requested)
+                ),
+                "service instance is unavailable in demo mode"
+            );
+        }
+        let scoped_account = self.scoped_account_selector(account)?;
+        let result = self
+            .authentication
+            .resolve_gitea_authentication(instance, scoped_account.as_deref().or(account));
+        let account_id = self.scoped_provider_result(result)?;
+        self.validate_scoped_selection(AuthenticationSelection::Gitea { account_id })?;
+        Ok(account_id)
     }
+
+    /// Pass only the scoped account ID to the provider, including for an omitted
+    /// selector. This avoids discovery through configured defaults or alias collisions.
+    fn scoped_account_selector(&self, account: Option<&str>) -> Result<Option<String>> {
+        let Some(scope) = self.account_scope() else {
+            return Ok(None);
+        };
+        if let Some(account) = account {
+            scope.validate_argument(&account.parse()?)?;
+        }
+        Ok(Some(scope.account_id().to_string()))
+    }
+
+    fn validate_scoped_selection(&self, selection: AuthenticationSelection) -> Result<()> {
+        match self.account_scope() {
+            Some(scope) => scope.validate_selection(selection),
+            None => Ok(()),
+        }
+    }
+
+    // Providers may report global catalogue errors while loading the selected
+    // profile or its credentials. Those details are private in a scoped window.
+    fn scoped_provider_result<T>(&self, result: Result<T>) -> Result<T> {
+        match result {
+            Err(error) if self.account_scope.is_some() && !error.is::<CancellationError>() => {
+                eyre::bail!("could not authenticate the selected demo account");
+            }
+            result => result,
+        }
+    }
+
     /// Resolve a captured tea profile only for its configured service instance.
     pub fn gitea_session(
         &self,
@@ -173,7 +281,7 @@ impl CloudTerrastodonExecutor {
         instance: &str,
     ) -> Result<Arc<crate::GiteaCommandSession>> {
         self.admit(&AuthenticationSelection::Gitea { account_id })?;
-        self.authentication.gitea_session(account_id, instance)
+        self.scoped_provider_result(self.authentication.gitea_session(account_id, instance))
     }
     /// Bind explicitly supplied resources to an existing bounded scope.
     pub fn new(
@@ -184,6 +292,7 @@ impl CloudTerrastodonExecutor {
         Self {
             cache,
             authentication,
+            account_scope: None,
             cancellation,
             mode: ExecutionMode::Normal(None),
             origin: ExecutionOrigin::User,
@@ -202,6 +311,20 @@ impl CloudTerrastodonExecutor {
     /// Identify who initiated the command, including from nested work.
     pub fn origin(&self) -> ExecutionOrigin {
         self.origin
+    }
+
+    /// Restrict this invocation and its descendants to a single account.
+    ///
+    /// The window owner keeps an unscoped executor for leaving demo mode.
+    pub fn with_account_scope(&self, scope: CloudTerrastodonAccountScope) -> Self {
+        Self {
+            account_scope: Some(Arc::new(scope)),
+            ..self.clone()
+        }
+    }
+
+    pub fn account_scope(&self) -> Option<&CloudTerrastodonAccountScope> {
+        self.account_scope.as_deref()
     }
 
     /// Replace the injected provider for embedding or a retained execution lease.
@@ -317,7 +440,8 @@ impl CloudTerrastodonExecutor {
 
     /// Check owned authentication policy without acquiring credentials.
     pub fn admit(&self, selection: &AuthenticationSelection) -> Result<AuthPartition> {
-        self.authentication.admit(selection)
+        self.validate_scoped_selection(*selection)?;
+        self.scoped_provider_result(self.authentication.admit(selection))
     }
 
     /// Check service-bound account scope before cache lookup or credential use.
@@ -326,7 +450,8 @@ impl CloudTerrastodonExecutor {
         selection: &AuthenticationSelection,
         target: &Url,
     ) -> Result<()> {
-        self.authentication.validate_target(selection, target)
+        self.validate_scoped_selection(*selection)?;
+        self.scoped_provider_result(self.authentication.validate_target(selection, target))
     }
 
     /// Borrow the authorization for a validated Helix request from the admitted provider.
@@ -340,15 +465,18 @@ impl CloudTerrastodonExecutor {
             "credential acquisition cannot recursively request authorization"
         );
         self.validate_authentication_target(selection, target)?;
-        self.authentication
-            .bmc_helix_authorization(selection, target)
+        self.scoped_provider_result(
+            self.authentication
+                .bmc_helix_authorization(selection, target),
+        )
     }
 
     /// Retain this request's admitted credential session through all completion
     /// work. New leases fail after retirement; existing leases keep the same
     /// identity so logout cannot interrupt post-mutation cache invalidation.
     pub fn with_authentication_lease(&self, selection: &AuthenticationSelection) -> Result<Self> {
-        match self.authentication.lease(selection)? {
+        self.validate_scoped_selection(*selection)?;
+        match self.scoped_provider_result(self.authentication.lease(selection))? {
             Some(provider) => self.with_authentication(provider),
             None => {
                 self.admit(selection)?;
@@ -396,10 +524,11 @@ impl CloudTerrastodonExecutor {
                 child
                     .with_account_cancellation(move |mut infrastructure| async move {
                         infrastructure.mode = ExecutionMode::NoWorkCacheOrAuthorizationReentry;
-                        infrastructure
+                        let result = infrastructure
                             .authentication
                             .authorization(selection, resource, &infrastructure)
-                            .await
+                            .await;
+                        infrastructure.scoped_provider_result(result)
                     })
                     .await
             })
@@ -435,10 +564,11 @@ impl CloudTerrastodonExecutor {
                 child
                     .with_account_cancellation(move |mut infrastructure| async move {
                         infrastructure.mode = ExecutionMode::NoWorkCacheOrAuthorizationReentry;
-                        infrastructure
+                        let result = infrastructure
                             .authentication
                             .container_registry_authorization(selection, challenge, &infrastructure)
-                            .await
+                            .await;
+                        infrastructure.scoped_provider_result(result)
                     })
                     .await
             })
@@ -736,7 +866,8 @@ impl CloudTerrastodonExecutor {
                 // Another owner may have retired this credential and invalidated
                 // its partition while we were waiting for the root.
                 child.cache.acquire(child.cancellation()).await?;
-                child.authentication.validate_cache_reuse(selection)?;
+                child
+                    .scoped_provider_result(child.authentication.validate_cache_reuse(selection))?;
             }
             initialization_binding.set(child.clone()).map_err(|_| {
                 eyre::eyre!("cached work account admission was installed more than once")
@@ -1169,5 +1300,75 @@ impl CloudTerrastodonExecutor {
             return Err(error);
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod account_scope_tests {
+    use super::*;
+    use crate::TestAuthenticationProvider;
+    use cloud_terrastodon_auth_types::CloudTerrastodonAccountCredential;
+    use cloud_terrastodon_auth_types::CloudTerrastodonAccountProfile;
+    use std::sync::atomic::Ordering;
+
+    #[tokio::test]
+    async fn rejects_hidden_selectors_and_admission_before_the_provider() -> Result<()> {
+        let tenant_id = "00000000-0000-0000-0000-000000000001".parse()?;
+        let other_tenant = "00000000-0000-0000-0000-000000000002".parse()?;
+        let profile = CloudTerrastodonAccountProfile::new(
+            "00000000-0000-0000-0000-000000000003".parse()?,
+            "selected".parse()?,
+            CloudTerrastodonAccountCredential::AzureCli { tenant_id },
+        );
+        let allowed = profile.azure_bearer_selection(AuthSource::Auto)?;
+        let other_account = AzureBearerAuthenticationSelection {
+            account_id: "00000000-0000-0000-0000-000000000004".parse()?,
+            ..allowed
+        };
+        let hidden = AuthenticationSelection::AzureBearer(other_account);
+        let provider = Arc::new(TestAuthenticationProvider::offline("account-scope")?);
+
+        CancellationToken::new()
+            .with_async_scope(async |cancellation| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    provider.clone(),
+                    cancellation,
+                );
+                let scoped =
+                    executor.with_account_scope(CloudTerrastodonAccountScope::from(&profile));
+                for guess in ["another", "never-registered"] {
+                    assert_eq!(
+                        scoped
+                            .resolve_azure_authentication(tenant_id, Some(guess), AuthSource::Auto)
+                            .unwrap_err()
+                            .to_string(),
+                        "account is unavailable in demo mode",
+                    );
+                }
+                assert_eq!(
+                    scoped
+                        .resolve_azure_authentication(
+                            other_tenant,
+                            Some("selected"),
+                            AuthSource::Auto
+                        )
+                        .unwrap_err()
+                        .to_string(),
+                    "tenant is unavailable in demo mode",
+                );
+                scoped
+                    .cancellable_scope(async |child| {
+                        assert!(child.with_authentication_lease(&hidden).is_err());
+                        assert_eq!(provider.admissions.load(Ordering::SeqCst), 0);
+                        child.admit(&AuthenticationSelection::AzureBearer(allowed))?;
+                        child.admit(&AuthenticationSelection::Anonymous)?;
+                        eyre::Ok(())
+                    })
+                    .await?;
+                executor.admit(&hidden)?;
+                eyre::Ok(())
+            })
+            .await
     }
 }
