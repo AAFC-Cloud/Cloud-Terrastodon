@@ -1,4 +1,5 @@
 use crate::OllamaChatRequest;
+use crate::OllamaPromptTooLong;
 use crate::OllamaToolHandler;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_ollama_types::OllamaChatResponse;
@@ -7,11 +8,10 @@ use cloud_terrastodon_ollama_types::OllamaMessageRole;
 use cloud_terrastodon_ollama_types::OllamaModelName;
 use cloud_terrastodon_ollama_types::OllamaServerUrl;
 use cloud_terrastodon_ollama_types::OllamaToolCall;
-use cloud_terrastodon_ollama_types::OllamaToolName;
 use eyre::Result;
 use eyre::bail;
 use eyre::ensure;
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 /// An in-memory [Ollama chat](https://docs.ollama.com/api/chat) transcript.
 ///
@@ -24,10 +24,6 @@ pub struct OllamaConversation {
 }
 
 impl OllamaConversation {
-    // Bounds on local orchestration, independent of model and server limits.
-    const MAX_TOOL_ROUNDS: usize = 8;
-    const MAX_CALLS_PER_ROUND: usize = 16;
-
     /// Start an empty transcript for the chosen model.
     pub fn new(server: OllamaServerUrl, model: OllamaModelName) -> Self {
         Self {
@@ -49,6 +45,8 @@ impl OllamaConversation {
 
     /// Stream a turn with an optional caller-provided tool handler.
     /// The transcript is committed once the assistant finishes the whole turn.
+    /// If the daemon rejects a prompt after tool execution, try the generation
+    /// once more with shorter tool replies, retaining their call identities.
     pub async fn send(
         &mut self,
         user: OllamaMessage,
@@ -64,26 +62,45 @@ impl OllamaConversation {
             .map(OllamaToolHandler::definitions)
             .transpose()?
             .unwrap_or_default();
-        let mut advertised = HashSet::with_capacity(definitions.len());
+        let mut advertised = BTreeSet::new();
         for definition in &definitions {
             ensure!(
-                advertised.insert(&definition.function.name),
+                advertised.insert(definition.function.name.as_str()),
                 "duplicate Ollama tool definition for {}",
                 definition.function.name
             );
         }
         let mut pending = vec![user];
-        let mut tool_rounds = 0;
+        let mut retried_with_shorter_results = false;
+        let mut sent_unavailable_tool_feedback = false;
         loop {
             executor.cancellation().bail_if_cancelled()?;
+            let mut received_frame = false;
             let response = OllamaChatRequest {
                 server: self.server.clone(),
                 model: self.model.clone(),
                 messages: self.messages.iter().chain(&pending).cloned().collect(),
                 tools: definitions.clone(),
             }
-            .receive(executor, &mut on_chunk)
-            .await?;
+            .receive(executor, |chunk| {
+                received_frame = true;
+                on_chunk(chunk)
+            })
+            .await;
+            let response = match response {
+                Err(error)
+                    if !received_frame
+                        && !retried_with_shorter_results
+                        && error.downcast_ref::<OllamaPromptTooLong>().is_some()
+                        && Self::shorten_tool_results(&mut pending) =>
+                {
+                    // Retry the rejected generation. The assistant call and
+                    // tool messages are already present, so nothing runs again.
+                    retried_with_shorter_results = true;
+                    continue;
+                }
+                response => response?,
+            };
             executor.cancellation().bail_if_cancelled()?;
             ensure!(
                 response.done && response.message.role == OllamaMessageRole::Assistant,
@@ -102,37 +119,68 @@ impl OllamaConversation {
                 response.done_reason.as_deref() != Some("length"),
                 "Ollama reached the response limit before completing its tool calls"
             );
-            ensure!(
-                tool_rounds < Self::MAX_TOOL_ROUNDS && calls.len() <= Self::MAX_CALLS_PER_ROUND,
-                "Ollama exceeded the conversation's tool call limit"
-            );
-            let results = invoke_tool_calls(calls, &advertised, tools, executor).await?;
+            let results = respond_to_tool_calls(
+                calls,
+                &advertised,
+                tools,
+                executor,
+                &mut sent_unavailable_tool_feedback,
+            )
+            .await?;
             pending.push(response.message);
             pending.extend(results);
-            tool_rounds += 1;
         }
+    }
+
+    fn shorten_tool_results(pending: &mut [OllamaMessage]) -> bool {
+        const TOO_LARGE: &str = "Tool result exceeded the model's context window. Request a smaller result or explain the limitation.";
+        let mut shortened = false;
+        for message in pending {
+            if message.role == OllamaMessageRole::Tool && message.content.len() > TOO_LARGE.len() {
+                message.content = TOO_LARGE.to_owned();
+                shortened = true;
+            }
+        }
+        shortened
     }
 }
 
-async fn invoke_tool_calls(
+async fn respond_to_tool_calls(
     calls: &[OllamaToolCall],
-    advertised: &HashSet<&OllamaToolName>,
+    advertised: &BTreeSet<&str>,
     tools: &dyn OllamaToolHandler,
     executor: &CloudTerrastodonExecutor,
+    sent_unavailable_tool_feedback: &mut bool,
 ) -> Result<Vec<OllamaMessage>> {
     // Check the complete batch before allowing any of its calls to run.
-    for call in calls {
+    let unavailable = calls
+        .iter()
+        .map(|call| call.function.name.as_str())
+        .find(|name| !advertised.contains(name));
+    let rejection = if let Some(name) = unavailable {
         ensure!(
-            advertised.contains(&call.function.name),
-            "Ollama requested an unavailable tool {}",
-            call.function.name
+            !*sent_unavailable_tool_feedback,
+            "Ollama requested unavailable tool {name:?} after receiving a correction"
         );
-    }
+        let names = advertised.iter().copied().collect::<Vec<_>>().join(", ");
+        Some(format!(
+            "No calls in this batch ran because a requested function was unavailable. Retry with an advertised function name ({names}) and put its inputs in the arguments object."
+        ))
+    } else {
+        None
+    };
+    // Allow a correction without looping if the model repeats the mistake.
+    *sent_unavailable_tool_feedback = rejection.is_some();
     let mut results = Vec::with_capacity(calls.len());
     for call in calls {
-        let content = executor
-            .cancellable_scope(async |child| tools.invoke(call, &child).await)
-            .await?;
+        let content = match &rejection {
+            Some(message) => message.clone(),
+            None => {
+                executor
+                    .cancellable_scope(async |child| tools.invoke(call, &child).await)
+                    .await?
+            }
+        };
         executor.cancellation().bail_if_cancelled()?;
         let mut message = OllamaMessage::new(OllamaMessageRole::Tool, content);
         message.tool_name = Some(call.function.name.clone());
@@ -177,20 +225,43 @@ mod tests {
         }
     }
 
-    fn call(name: &str, id: &str) -> Result<OllamaToolCall> {
-        Ok(OllamaToolCall {
+    fn call(name: &str, id: &str) -> OllamaToolCall {
+        OllamaToolCall {
             id: Some(id.to_owned()),
             function: OllamaToolCallFunction {
                 index: 0,
-                name: name.parse()?,
+                name: name.to_owned(),
                 arguments: Default::default(),
             },
             kind: Some(OllamaToolKind::Function),
-        })
+        }
+    }
+
+    #[test]
+    fn shortening_results_preserves_the_pending_turn_and_tool_call_ids() -> Result<()> {
+        let user = OllamaMessage::new(OllamaMessageRole::User, "Show the first few rows");
+        let mut assistant = OllamaMessage::new(OllamaMessageRole::Assistant, "Checking the rows");
+        assistant.tool_calls = vec![call("list", "long"), call("list", "short")];
+        let mut long = OllamaMessage::new(OllamaMessageRole::Tool, "many rows\n".repeat(200));
+        long.tool_name = Some("list".to_owned());
+        long.tool_call_id = Some("long".to_owned());
+        let mut short = OllamaMessage::new(OllamaMessageRole::Tool, "[]");
+        short.tool_name = long.tool_name.clone();
+        short.tool_call_id = Some("short".to_owned());
+        let original = [user, assistant, long, short];
+        let mut pending = original.clone();
+
+        assert!(OllamaConversation::shorten_tool_results(&mut pending));
+        assert_eq!(&pending[..2], &original[..2]);
+        assert_eq!(pending[3], original[3]);
+        assert!(pending[2].content.contains("context window"));
+        pending[2].content.clone_from(&original[2].content);
+        assert_eq!(pending, original);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn invokes_admitted_tools_and_preserves_the_call_identity() -> Result<()> {
+    async fn corrects_unavailable_tool_calls_without_running_the_batch() -> Result<()> {
         let cancellation = CancellationToken::new();
         let cancel = cancellation.clone();
         cancellation
@@ -201,17 +272,48 @@ mod tests {
                     scope,
                 );
                 let tools = RecordingToolHandler::default();
-                let calls = [call("first", "call-first")?, call("second", "call-second")?];
-                let advertised = calls.iter().map(|call| &call.function.name).collect();
+                let calls = [
+                    call("shell_execute", "call-first"),
+                    call("second", "call-second"),
+                ];
+                let advertised = BTreeSet::from(["shell_execute", "second"]);
+                let mut corrected = false;
 
-                let rejected = [calls[0].clone(), call("unregistered", "call-unknown")?];
-                let error = invoke_tool_calls(&rejected, &advertised, &tools, &executor)
-                    .await
-                    .unwrap_err();
-                assert!(error.to_string().contains("unavailable tool unregistered"));
+                let mut assistant = OllamaMessage::new(OllamaMessageRole::Assistant, "");
+                assistant.tool_calls = vec![
+                    calls[0].clone(),
+                    call("tool-result show", "call-unavailable"),
+                ];
+                let wire = facet_json::to_string(&assistant)?;
+                let assistant: OllamaMessage = facet_json::from_str(&wire)?;
+                let rejected = &assistant.tool_calls;
+                let replies =
+                    respond_to_tool_calls(rejected, &advertised, &tools, &executor, &mut corrected)
+                        .await?;
+                assert_eq!(tools.0.load(Ordering::Relaxed), 0);
+                assert_eq!(replies.len(), rejected.len());
+                for (reply, call) in replies.iter().zip(rejected) {
+                    assert_eq!(reply.role, OllamaMessageRole::Tool);
+                    assert_eq!(reply.tool_name.as_ref(), Some(&call.function.name));
+                    assert_eq!(reply.tool_call_id, call.id);
+                    assert!(reply.content.contains("No calls in this batch ran"));
+                    assert!(reply.content.contains("shell_execute"));
+                }
+                let repeated =
+                    respond_to_tool_calls(rejected, &advertised, &tools, &executor, &mut corrected)
+                        .await
+                        .unwrap_err();
+                assert!(
+                    repeated
+                        .to_string()
+                        .contains("after receiving a correction")
+                );
                 assert_eq!(tools.0.load(Ordering::Relaxed), 0);
 
-                let replies = invoke_tool_calls(&calls, &advertised, &tools, &executor).await?;
+                let replies =
+                    respond_to_tool_calls(&calls, &advertised, &tools, &executor, &mut corrected)
+                        .await?;
+                assert!(!corrected);
                 assert_eq!(replies.len(), calls.len());
                 for (reply, call) in replies.iter().zip(&calls) {
                     assert_eq!(reply.role, OllamaMessageRole::Tool);
@@ -221,9 +323,10 @@ mod tests {
                 }
 
                 cancel.request_cancel("test cancelled tool invocation");
-                let error = invoke_tool_calls(&calls, &advertised, &tools, &executor)
-                    .await
-                    .unwrap_err();
+                let error =
+                    respond_to_tool_calls(&calls, &advertised, &tools, &executor, &mut corrected)
+                        .await
+                        .unwrap_err();
                 assert!(error.downcast_ref::<CancellationError>().is_some());
                 assert_eq!(tools.0.load(Ordering::Relaxed), calls.len());
                 eyre::Ok(())

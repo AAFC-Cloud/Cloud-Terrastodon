@@ -365,15 +365,10 @@ impl<'a> ReflectedTable<'a> {
         });
         let field = self.columns[sort.column].field;
         if headings.is_empty() {
-            sort_rows(rows, field, sort.descending, value);
+            sort_rows(rows, field, sort, value);
         } else {
             for heading in &headings {
-                sort_rows(
-                    &mut rows[heading.visible_rows.clone()],
-                    field,
-                    sort.descending,
-                    &value,
-                );
+                sort_rows(&mut rows[heading.visible_rows.clone()], field, sort, &value);
             }
         }
         headings
@@ -685,16 +680,24 @@ fn group_rows<T>(
 fn sort_rows<'row, T: Facet<'static> + 'row, R>(
     rows: &mut [(Id, R)],
     field: &str,
-    descending: bool,
+    sort: ReflectedTableSort,
     value: impl Fn(&R) -> &'row T,
 ) {
     rows.sort_by_cached_key(|(id, row)| {
-        let key = ReflectedValue::new(value(row))
-            .column(field)
-            .map(ReflectedValue::table_sort_key);
+        let key = ReflectedValue::new(value(row)).column(field).map(|cell| {
+            if sort.from_right {
+                (
+                    None,
+                    cell.table_text()
+                        .map_or_else(String::new, |text| sort.text_key(&text)),
+                )
+            } else {
+                cell.table_sort_key()
+            }
+        });
         (key, id.value())
     });
-    if descending {
+    if sort.descending {
         rows.reverse();
     }
 }
@@ -812,6 +815,77 @@ mod tests {
             assert_eq!(header_y(&frame), initial_header_y);
         }
         assert_eq!(search, "zab");
+    }
+
+    #[test]
+    fn right_click_sorts_cached_rows_by_the_end_of_the_column_value() {
+        let context = Context::default();
+        let columns = [ReflectedTableColumn::new("Name", "label")];
+        let table = ReflectedTable::new("suffix-sort", &columns).without_selection();
+        let rows = ["Alpha-z", "Zulu-a"].map(|label| Record {
+            label: label.into(),
+            id: label.into(),
+            credential: String::new(),
+        });
+        let mut order = None;
+        let mut draw = |events| {
+            let mut frame = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(480.0, 240.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    table.show_cached(
+                        ui,
+                        &rows,
+                        &mut HashMap::new(),
+                        &mut order,
+                        |row| Id::new(&row.id),
+                        None,
+                    );
+                },
+            );
+            frame.textures_delta.clear();
+            frame
+        };
+        let text_center = |frame: &FullOutput, label| {
+            frame
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Text(shape) if shape.galley.text() == label => {
+                        Some(shape.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let frame = draw(vec![]);
+        let header = text_center(&frame, "Name ↑");
+        assert!(text_center(&frame, "Alpha-z").y < text_center(&frame, "Zulu-a").y);
+
+        for (button, title, first, second) in [
+            (PointerButton::Secondary, "Name ←↑", "Zulu-a", "Alpha-z"),
+            (PointerButton::Secondary, "Name ←↓", "Alpha-z", "Zulu-a"),
+            (PointerButton::Primary, "Name ↑", "Alpha-z", "Zulu-a"),
+            (PointerButton::Primary, "Name ↓", "Zulu-a", "Alpha-z"),
+        ] {
+            for pressed in [true, false] {
+                draw(vec![
+                    Event::PointerMoved(header),
+                    Event::PointerButton {
+                        pos: header,
+                        button,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+            }
+            let frame = draw(vec![]);
+            text_center(&frame, title);
+            assert!(text_center(&frame, first).y < text_center(&frame, second).y);
+        }
     }
 
     #[test]

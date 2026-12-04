@@ -41,7 +41,6 @@ impl MyApp {
         self.agent_chat.poll(ui.ctx());
         self.handle_history_input(ui);
         self.handle_portal_tab_shortcuts(ui);
-        ui_file_drag_and_drop(self, ui.ctx());
         Panel::top("portal_browser_toolbar")
             .frame(
                 Frame::new()
@@ -60,6 +59,7 @@ impl MyApp {
         CentralPanel::default()
             .frame(Frame::new().fill(Color32::WHITE))
             .show(ui, |ui| self.show_portal_workspace(ui, split_rails));
+        ui_file_drag_and_drop(self, ui.ctx());
         self.show_portal_tab_drag_preview(ui);
         self.show_toasts(ui);
     }

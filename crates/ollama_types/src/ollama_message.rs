@@ -1,7 +1,6 @@
 use crate::OllamaImage;
 use crate::OllamaMessageRole;
 use crate::OllamaToolCall;
-use crate::OllamaToolName;
 use arbitrary::Arbitrary;
 use facet::Facet;
 
@@ -19,8 +18,9 @@ pub struct OllamaMessage {
     pub images: Vec<OllamaImage>,
     #[facet(default, skip_serializing_if = Vec::is_empty)]
     pub tool_calls: Vec<OllamaToolCall>,
+    /// Preserve the requested name when replying to a tool call, including a rejection.
     #[facet(default, skip_serializing_if = Option::is_none)]
-    pub tool_name: Option<OllamaToolName>,
+    pub tool_name: Option<String>,
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub tool_call_id: Option<String>,
 }

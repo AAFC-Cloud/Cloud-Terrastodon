@@ -3,10 +3,12 @@ use eyre::ensure;
 use facet::Facet;
 use reqwest::Response;
 use std::any::type_name;
+use std::borrow::Cow;
 
 pub(crate) async fn read_ndjson<T: Facet<'static>>(
     mut response: Response,
     max_frame_bytes: usize,
+    include_failed_frame: bool,
     mut on_frame: impl FnMut(T) -> Result<()>,
 ) -> Result<()> {
     let mut pending = Vec::new();
@@ -17,19 +19,47 @@ pub(crate) async fn read_ndjson<T: Facet<'static>>(
             return Ok(());
         }
         frame_number += 1;
-        let frame = facet_json::from_slice(frame).map_err(|_| {
-            // A decoder diagnostic can contain the input frame.
-            eyre::eyre!(
-                "Could not decode NDJSON frame {frame_number} as {}",
-                type_name::<T>()
-            )
-        })?;
-        on_frame(frame)
+        on_frame(decode_ndjson_frame(
+            frame,
+            frame_number,
+            include_failed_frame,
+        )?)
     };
     while let Some(chunk) = response.chunk().await? {
         frame_ndjson_chunk(&mut pending, &chunk, max_frame_bytes, &mut decode)?;
     }
     decode(&pending)
+}
+
+fn decode_ndjson_frame<T: Facet<'static>>(
+    frame: &[u8],
+    frame_number: usize,
+    include_failed_frame: bool,
+) -> Result<T> {
+    facet_json::from_slice(frame).map_err(|error| {
+        let path = error
+            .path()
+            .map_or_else(|| "unavailable".to_owned(), ToString::to_string);
+        let offset = error
+            .span()
+            .map_or_else(|| "unavailable".to_owned(), |span| span.offset.to_string());
+        let summary = format!(
+            "Could not decode NDJSON frame {frame_number} as {} ({} bytes, schema path {path}, byte offset {offset})",
+            type_name::<T>(),
+            frame.len()
+        );
+        if include_failed_frame {
+            let raw_frame = match std::str::from_utf8(frame) {
+                Ok(text) if !text.chars().any(char::is_control) => Cow::Borrowed(text),
+                // Keep malformed bytes inspectable without sending raw control codes to a terminal.
+                _ => Cow::Owned(frame.escape_ascii().to_string()),
+            };
+            eyre::Report::msg(format!("{summary}\nRaw frame:\n{raw_frame}"))
+        } else {
+            // Decoder messages can contain input values. Schema paths and spans only describe their location.
+            eyre::Report::msg(summary)
+        }
+    })
 }
 
 fn frame_ndjson_chunk(
@@ -87,5 +117,32 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("exceeds 5 bytes"));
         Ok(())
+    }
+
+    #[test]
+    fn decode_reports_frame_metadata_without_echoing_values() {
+        #[derive(Debug, Facet)]
+        #[facet(deny_unknown_fields)]
+        struct Frame {
+            metrics: Vec<u64>,
+        }
+
+        let frame = br#"{"metrics":[{"private_key":"private_value"}]}"#;
+        let report = format!(
+            "{:?}",
+            decode_ndjson_frame::<Frame>(frame, 38, false).unwrap_err()
+        );
+        assert!(report.contains("NDJSON frame 38"));
+        assert!(report.contains(&format!("{} bytes", frame.len())));
+        assert!(report.contains("schema path"));
+        assert!(report.contains("byte offset"));
+        assert!(!report.contains("private_key"));
+        assert!(!report.contains("private_value"));
+    }
+
+    #[test]
+    fn included_frame_preserves_non_utf8_bytes_as_escapes() {
+        let error = decode_ndjson_frame::<u64>(b"\xff\x1b", 3, true).unwrap_err();
+        assert!(error.to_string().contains("Raw frame:\n\\xff\\x1b"));
     }
 }

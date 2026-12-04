@@ -183,6 +183,46 @@ fn deferred_command_errors_follow_output_and_flush_without_changing_json_shape()
 }
 
 #[test]
+fn cloned_output_shares_the_value_and_renderer_without_replaying_the_command_error()
+-> eyre::Result<()> {
+    CancellationToken::new().with_scope(|cancellation| {
+        let original = CliOutput::facet_with_text(
+            Report {
+                name: "partial inventory".into(),
+                count: 3,
+            },
+            |report, writer, _| {
+                write!(writer, "{}: {}", report.name, report.count)?;
+                Ok(())
+            },
+        )
+        .with_result(Err(eyre::eyre!("inventory was incomplete")));
+        let replay = original.clone_value();
+        assert!(std::ptr::eq(
+            original.peek_facet().unwrap().get::<Report>()?,
+            replay.peek_facet().unwrap().get::<Report>()?,
+        ));
+
+        let mut replayed = Vec::new();
+        replay.write_to(
+            Some(OutputFormat::Text),
+            false,
+            &mut replayed,
+            &cancellation,
+        )?;
+        assert_eq!(replayed, b"partial inventory: 3\n");
+
+        let mut emitted = Vec::new();
+        let error = original
+            .write_to(Some(OutputFormat::Text), false, &mut emitted, &cancellation)
+            .unwrap_err();
+        assert_eq!(error.to_string(), "inventory was incomplete");
+        assert_eq!(emitted, replayed);
+        Ok(())
+    })
+}
+
+#[test]
 fn deferred_command_errors_are_returned_when_there_is_no_output() -> eyre::Result<()> {
     CancellationToken::new().with_scope(|cancellation| {
         let mut bytes = Vec::new();

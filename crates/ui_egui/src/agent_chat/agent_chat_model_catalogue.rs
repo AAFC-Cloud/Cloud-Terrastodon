@@ -4,7 +4,10 @@ use cloud_terrastodon_command::app_work::AppWorkTracker;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_ollama::OllamaModelListRequest;
+use cloud_terrastodon_ollama::OllamaRunningModelListRequest;
 use cloud_terrastodon_ollama_types::OllamaModel;
+use cloud_terrastodon_ollama_types::OllamaModelName;
+use cloud_terrastodon_ollama_types::OllamaRunningModelListResponse;
 use cloud_terrastodon_ollama_types::OllamaServerUrl;
 use eframe::egui::Context;
 use eyre::Result;
@@ -12,6 +15,9 @@ use teamy_tracing::DiagnosticReport;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
+use tracing::debug;
+
+type ModelInventory = (Vec<OllamaModel>, OllamaRunningModelListResponse);
 
 /// Window-local installed models with at most one refresh in progress.
 #[derive(Default)]
@@ -19,7 +25,8 @@ pub(super) struct AgentChatModelCatalogue {
     pub server: Option<OllamaServerUrl>,
     pub models: Vec<OllamaModel>,
     pub error: Option<DiagnosticReport>,
-    pending: Option<oneshot::Receiver<Result<Vec<OllamaModel>>>>,
+    running_models: OllamaRunningModelListResponse,
+    pending: Option<oneshot::Receiver<Result<ModelInventory>>>,
     requested: bool,
 }
 
@@ -30,6 +37,10 @@ impl AgentChatModelCatalogue {
 
     pub fn is_loading(&self) -> bool {
         self.pending.is_some()
+    }
+
+    pub(super) fn loaded_context_length(&self, model: &OllamaModelName) -> Option<u64> {
+        self.running_models.context_length(model)
     }
 
     pub fn load(
@@ -58,9 +69,28 @@ impl AgentChatModelCatalogue {
                 let outcome = async {
                     let executor =
                         cache.job_executor(&job_executor.with_cancellation_scope(scope))?;
-                    OllamaModelListRequest { server }
-                        .execute(&executor)
-                        .with_invalidation(refresh)
+                    executor
+                        .join2(
+                            async |child| {
+                                OllamaModelListRequest {
+                                    server: server.clone(),
+                                }
+                                .execute(&child)
+                                .with_invalidation(refresh)
+                                .await
+                            },
+                            async |child| {
+                                let runners = OllamaRunningModelListRequest {
+                                    server: server.clone(),
+                                }
+                                .execute(&child)
+                                .await;
+                                eyre::Ok(runners.unwrap_or_else(|error| {
+                                    debug!(%error, "Could not read Ollama runner context");
+                                    OllamaRunningModelListResponse::default()
+                                }))
+                            },
+                        )
                         .await
                 }
                 .await;
@@ -87,9 +117,10 @@ impl AgentChatModelCatalogue {
         };
         self.pending = None;
         match outcome {
-            Ok(mut models) => {
+            Ok((mut models, running_models)) => {
                 models.sort_by(|left, right| left.name.cmp(&right.name));
                 self.models = models;
+                self.running_models = running_models;
                 self.error = None;
             }
             Err(error) => {

@@ -983,7 +983,9 @@ dependencies = [
  "cloud_terrastodon_azure_devops_types",
  "cloud_terrastodon_cli_types",
  "cloud_terrastodon_execution",
+ "cloud_terrastodon_registry",
  "eyre",
+ "linkme",
  "teamy-cancellation",
  "teamy-facet",
  "teamy-figue",
@@ -1392,6 +1394,7 @@ dependencies = [
  "cloud_terrastodon_registry",
  "cloud_terrastodon_registry_execution",
  "cloud_terrastodon_rest",
+ "cloud_terrastodon_shell",
  "cloud_terrastodon_source_cli",
  "cloud_terrastodon_tracing",
  "cloud_terrastodon_ui_egui",
@@ -1785,16 +1788,22 @@ name = "cloud_terrastodon_shell"
 version = "0.38.0"
 dependencies = [
  "cloud_terrastodon_app",
+ "cloud_terrastodon_auth_cli",
  "cloud_terrastodon_azure_cli",
  "cloud_terrastodon_execution",
+ "cloud_terrastodon_pathing",
  "cloud_terrastodon_registry",
  "eyre",
  "jiff",
  "linkme",
+ "strip-ansi-escapes",
  "teamy-cancellation",
  "teamy-facet",
+ "teamy-facet-json",
+ "teamy-facet-reflect",
  "teamy-facet-value",
  "teamy-figue",
+ "tempfile",
 ]
 
 [[package]]

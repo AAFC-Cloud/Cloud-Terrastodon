@@ -5,6 +5,7 @@ use crate::network_security_group_rules::network_security_group_rules_ui;
 use crate::portal_resource_scope::PortalResourceScope;
 use crate::portal_resource_scope::network_security_group_id;
 use crate::portal_scope_view::PortalScopeView;
+use crate::portal_section_tabs::portal_section_tabs;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_value::ReflectedValue;
@@ -19,6 +20,8 @@ use crate::scope_navigation::scope_navigation;
 use crate::scope_tags_ui::scope_tags_ui;
 use crate::storage_explorer_ui::storage_explorer_ui;
 use crate::storage_networking::storage_networking_ui;
+use crate::subscription_inventory_section::SubscriptionInventorySection;
+use crate::windows::resource_groups_window::resource_groups_for_subscription_ui;
 use crate::windows::resources_window::load_resources;
 use crate::windows::resources_window::scoped_resources_ui;
 use cloud_terrastodon_azure::Scope;
@@ -156,9 +159,32 @@ fn scope_overview_ui(app: &mut MyApp, ui: &mut Ui, scope: &PortalResourceScope) 
         return;
     }
     match scope {
-        PortalResourceScope::ResourceGroup(_) | PortalResourceScope::Subscription(_) => {
+        PortalResourceScope::ResourceGroup(_) => {
             overview_separator(ui);
+            ui.heading("Resources");
             scoped_resources_ui(app, ui, &arm_scope);
+        }
+        PortalResourceScope::Subscription(id) => {
+            overview_separator(ui);
+            let section = app
+                .azure
+                .subscription_inventory_sections
+                .entry(*id)
+                .or_default();
+            ui.horizontal_wrapped(|ui| {
+                portal_section_tabs(
+                    ui,
+                    section,
+                    SubscriptionInventorySection::ALL,
+                    SubscriptionInventorySection::label,
+                );
+            });
+            match *section {
+                SubscriptionInventorySection::Resources => scoped_resources_ui(app, ui, &arm_scope),
+                SubscriptionInventorySection::ResourceGroups => {
+                    resource_groups_for_subscription_ui(app, ui, *id);
+                }
+            }
         }
         PortalResourceScope::ManagementGroup(id) => {
             overview_separator(ui);

@@ -77,20 +77,24 @@ pub(crate) fn show_storage_audit_findings(
         })
         .collect();
     match sort.column {
-        1 => findings.sort_by_key(|(finding, _)| verdict(finding)),
+        1 => findings.sort_by_cached_key(|(finding, _)| sort.text_key(verdict(finding))),
+        2 if sort.from_right => findings.sort_by_cached_key(|(finding, _)| {
+            container_count(finding).map(|count| sort.text_key(&count.to_string()))
+        }),
         2 => findings.sort_by_key(|(finding, _)| container_count(finding)),
         3 => findings.sort_by_cached_key(|(finding, _)| {
-            finding
-                .account()
-                .id
-                .resource_group_id
-                .resource_group_name
-                .as_str()
-                .to_lowercase()
+            sort.text_key(
+                finding
+                    .account()
+                    .id
+                    .resource_group_id
+                    .resource_group_name
+                    .as_str(),
+            )
         }),
-        4 => findings.sort_by_cached_key(|(_, subscription)| subscription.to_lowercase()),
+        4 => findings.sort_by_cached_key(|(_, subscription)| sort.text_key(subscription)),
         _ => findings
-            .sort_by_cached_key(|(finding, _)| finding.account().name.as_str().to_lowercase()),
+            .sort_by_cached_key(|(finding, _)| sort.text_key(finding.account().name.as_str())),
     }
     if sort.descending {
         findings.reverse();

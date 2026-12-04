@@ -6,6 +6,7 @@ use super::AzureTenantForgetArgs;
 use super::AzureTenantListArgs;
 use super::AzureTenantShowArgs;
 use super::AzureTenantShowDefaultArgs;
+use crate::AzureShellCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
@@ -40,6 +41,13 @@ pub enum AzureTenantCommand {
 }
 
 impl AzureTenantArgs {
+    pub(crate) fn shell_command(&mut self) -> Option<&mut dyn AzureShellCommand> {
+        match &mut self.command {
+            AzureTenantCommand::List(args) => Some(args),
+            _ => None,
+        }
+    }
+
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         let cancellation = executor.cancellation();
         match self.command {

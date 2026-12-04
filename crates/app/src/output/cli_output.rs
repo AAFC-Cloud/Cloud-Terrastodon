@@ -9,12 +9,13 @@ use facet_reflect::Peek;
 use std::io;
 use std::io::IsTerminal;
 use std::io::Write;
+use std::sync::Arc;
 use teamy_cancellation::CancellableWriter;
 use teamy_cancellation::CancellationScope;
 
 /// A command's output and optional result to return after emission.
 pub struct CliOutput {
-    value: Option<Box<dyn CliOutputValue>>,
+    value: Option<Arc<dyn CliOutputValue>>,
     result: eyre::Result<()>,
     // Completed work can owe a final report even after cancellation. Keep that
     // responsibility with the output, rather than teaching App about commands.
@@ -36,7 +37,7 @@ impl CliOutput {
     #[must_use]
     pub fn new(value: impl CliOutputValue + 'static) -> Self {
         Self {
-            value: Some(Box::new(value)),
+            value: Some(Arc::new(value)),
             result: Ok(()),
             required_emission: None,
         }
@@ -52,6 +53,17 @@ impl CliOutput {
         }
     }
 
+    /// Share the typed value and its renderer for later inspection or use in a pipeline.
+    /// The original output retains its command result and required emission obligation.
+    /// Emitting the cloned value succeeds unless it encounters a new error.
+    #[must_use]
+    pub fn clone_value(&self) -> Self {
+        Self {
+            value: self.value.clone(),
+            ..Self::none()
+        }
+    }
+
     /// Use Facet's pretty printer for text/`facet-pretty` and serializer for JSON.
     ///
     /// JSON and pretty output stream through the cancellation-aware writer.
@@ -61,9 +73,22 @@ impl CliOutput {
     #[must_use]
     pub fn facet<T>(value: T) -> Self
     where
-        T: Facet<'static> + Send + 'static,
+        T: Facet<'static> + Send + Sync + 'static,
     {
-        Self::new(FacetCliOutput { value })
+        Self::facet_with_pipeline_rows(value, |value| value)
+    }
+
+    /// Render and inspect the full value while exposing a nested collection as pipeline rows.
+    #[must_use]
+    pub fn facet_with_pipeline_rows<T, R>(value: T, pipeline_rows: fn(&T) -> &R) -> Self
+    where
+        T: Facet<'static> + Send + Sync + 'static,
+        R: Facet<'static> + 'static,
+    {
+        Self::new(FacetCliOutput {
+            value,
+            pipeline_rows,
+        })
     }
 
     /// Customize text while retaining Facet's JSON and pretty representations.
@@ -78,8 +103,8 @@ impl CliOutput {
     #[must_use]
     pub fn facet_with_text<T, F>(value: T, write_text: F) -> Self
     where
-        T: Facet<'static> + Send + 'static,
-        F: Fn(&T, &mut dyn Write, &CancellationScope) -> eyre::Result<()> + Send + 'static,
+        T: Facet<'static> + Send + Sync + 'static,
+        F: Fn(&T, &mut dyn Write, &CancellationScope) -> eyre::Result<()> + Send + Sync + 'static,
     {
         Self::new(FacetWithTextCliOutput { value, write_text })
     }
@@ -95,23 +120,78 @@ impl CliOutput {
     /// # Errors
     /// Returns an error when there is no Facet value or the projection fails.
     pub fn project_facet<T>(
-        mut self,
+        self,
         project: impl FnOnce(Peek<'_, 'static>) -> eyre::Result<T>,
     ) -> eyre::Result<Self>
     where
-        T: Facet<'static> + Send + 'static,
+        T: Facet<'static> + Send + Sync + 'static,
     {
-        let Some(value) = self.peek_facet() else {
+        self.project_facet_value(Self::peek_facet, project, Self::facet)
+    }
+
+    /// Project the structured value and customize the new value's text rendering.
+    /// Preserve the deferred command result and required emission policy.
+    ///
+    /// # Errors
+    /// Returns an error when there is no Facet value or the projection fails.
+    pub fn project_facet_with_text<T, F>(
+        self,
+        project: impl FnOnce(Peek<'_, 'static>) -> eyre::Result<T>,
+        write_text: F,
+    ) -> eyre::Result<Self>
+    where
+        T: Facet<'static> + Send + Sync + 'static,
+        F: Fn(&T, &mut dyn Write, &CancellationScope) -> eyre::Result<()> + Send + Sync + 'static,
+    {
+        self.project_facet_value(Self::peek_facet, project, |value| {
+            Self::facet_with_text(value, write_text)
+        })
+    }
+
+    /// Operate on the declared pipeline rows and replace the output with the result.
+    /// Commands without a declared projection use the entire structured value.
+    ///
+    /// # Errors
+    /// Returns an error when there is no Facet value or the projection fails.
+    pub fn project_facet_rows<T>(
+        self,
+        project: impl FnOnce(Peek<'_, 'static>) -> eyre::Result<T>,
+    ) -> eyre::Result<Self>
+    where
+        T: Facet<'static> + Send + Sync + 'static,
+    {
+        self.project_facet_value(
+            |output| output.value.as_deref()?.peek_facet_rows(),
+            project,
+            Self::facet,
+        )
+    }
+
+    fn project_facet_value<T>(
+        mut self,
+        peek: for<'a> fn(&'a Self) -> Option<Peek<'a, 'static>>,
+        project: impl FnOnce(Peek<'_, 'static>) -> eyre::Result<T>,
+        render: impl FnOnce(T) -> Self,
+    ) -> eyre::Result<Self>
+    where
+        T: Facet<'static> + Send + Sync + 'static,
+    {
+        let Some(value) = peek(&self) else {
             eyre::bail!("command output has no Facet value to project");
         };
         let value = project(value)?;
-        self.value = Some(Box::new(FacetCliOutput { value }));
+        self.value = render(value).value;
         Ok(self)
     }
 
     /// Report whether emission is followed by a command error.
     pub fn is_failure(&self) -> bool {
         self.result.is_err()
+    }
+
+    /// Consume the output and return its deferred command result without rendering.
+    pub fn into_result(self) -> eyre::Result<()> {
+        self.result
     }
 
     /// Return a command result after its output has been written and flushed.

@@ -11,5 +11,12 @@ pub struct OllamaErrorResponse {
     pub signin_url: Option<OllamaSignInUrl>,
 }
 
+impl OllamaErrorResponse {
+    /// Display the daemon's message without its sign-in URL or terminal control characters.
+    pub fn message_for_display(&self) -> String {
+        self.error.replace(char::is_control, " ")
+    }
+}
+
 cloud_terrastodon_registry::register_thing!(OllamaErrorResponse);
 cloud_terrastodon_registry::register_arbitrary!(OllamaErrorResponse);

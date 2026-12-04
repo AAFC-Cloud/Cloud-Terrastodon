@@ -33,7 +33,7 @@ impl OllamaToolHandler for OllamaDemoTools {
                 .into_iter()
                 .find(|tool| tool.name() == name.as_str())
             else {
-                bail!("Ollama requested an unavailable tool {name}");
+                bail!("Ollama requested an unavailable tool {name:?}");
             };
             tool.invoke(call, executor).await
         })
@@ -52,16 +52,16 @@ mod tests {
     use teamy_cancellation::CancellationError;
     use teamy_cancellation::CancellationToken;
 
-    fn call(name: &str) -> Result<OllamaToolCall> {
-        Ok(OllamaToolCall {
+    fn call(name: &str) -> OllamaToolCall {
+        OllamaToolCall {
             id: None,
             function: OllamaToolCallFunction {
                 index: 0,
-                name: name.parse()?,
+                name: name.to_owned(),
                 arguments: Default::default(),
             },
             kind: Some(OllamaToolKind::Function),
-        })
+        }
     }
 
     #[tokio::test]
@@ -76,7 +76,7 @@ mod tests {
                     scope,
                 );
                 let tools = OllamaDemoTools;
-                let mut echo = call("echo")?;
+                let mut echo = call("echo");
                 let text = "Echo \"this\" back.";
                 echo.function.arguments.insert(
                     "text".to_owned(),
@@ -85,12 +85,12 @@ mod tests {
                 let echoed = tools.invoke(&echo, &executor).await?;
                 assert_eq!(facet_json::from_str::<String>(&echoed)?, text);
 
-                let clock = call("get_current_time")?;
+                let clock = call("get_current_time");
                 let time = tools.invoke(&clock, &executor).await?;
                 let time = facet_json::from_str::<ZonedDateTime>(&time)?;
                 assert_eq!(time.time_zone(), ZonedDateTime::now().time_zone());
 
-                let unknown = call("execute")?;
+                let unknown = call("execute");
                 assert!(tools.invoke(&unknown, &executor).await.is_err());
 
                 cancel.request_cancel("test cancelled demo invocation");

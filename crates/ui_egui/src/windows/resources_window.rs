@@ -148,7 +148,6 @@ pub(crate) fn scoped_resources_ui(app: &mut MyApp, ui: &mut Ui, scope: &ScopeImp
     let mut search = ui
         .data(|data| data.get_temp::<String>(filter_id))
         .unwrap_or_default();
-    ui.heading("Resources");
     if portal_search(ui, &mut search, "Filter resources", 260.0).changed() {
         ui.data_mut(|data| data.insert_temp(filter_id, search.clone()));
     }

@@ -646,6 +646,7 @@ impl RestRequest {
 
     /// Decode independent newline-delimited JSON frames within one cancellable
     /// HTTP exchange. Request and response bodies stay outside artifact storage.
+    /// For loopback Ollama streams, a decoding failure includes the failed frame.
     #[track_caller]
     pub fn receive_ndjson<'a, T>(
         self,
@@ -656,7 +657,67 @@ impl RestRequest {
     where
         T: Facet<'static> + Send + 'static,
     {
-        let location = RelativeLocation::from(Location::caller());
+        self.receive_ndjson_from(
+            executor,
+            max_frame_bytes,
+            on_frame,
+            |_, error| async move { Report::new(error) },
+            Location::caller(),
+        )
+    }
+
+    /// Stream NDJSON and decode a bounded JSON error body on unsuccessful HTTP statuses.
+    /// The mapper receives the decoded body and the report containing [`RestHttpError`].
+    /// It can attach typed context to that report. For loopback Ollama streams, a
+    /// decoding failure on a successful HTTP response includes the failed frame.
+    #[track_caller]
+    pub fn receive_ndjson_with_http_error<'a, T, E>(
+        self,
+        executor: &'a CloudTerrastodonExecutor,
+        max_frame_bytes: usize,
+        max_error_bytes: usize,
+        on_frame: impl FnMut(T) -> Result<()> + Send + 'a,
+        map_error: impl FnOnce(E, Report) -> Report + Send + 'a,
+    ) -> impl Future<Output = Result<()>> + Send + 'a
+    where
+        T: Facet<'static> + Send + 'static,
+        E: Facet<'static> + Send + 'static,
+    {
+        self.receive_ndjson_from(
+            executor,
+            max_frame_bytes,
+            on_frame,
+            async move |response, error| {
+                let error = Report::new(error);
+                let body = match Self::read_private_body(response, max_error_bytes).await {
+                    Ok(body) => body,
+                    Err(detail) => {
+                        return error.wrap_err(format!("reading the HTTP error body: {detail}"));
+                    }
+                };
+                match facet_json::from_slice::<E>(&body) {
+                    Ok(value) => map_error(value, error),
+                    Err(_) => error
+                        .wrap_err("HTTP error body did not match the expected JSON error schema"),
+                }
+            },
+            Location::caller(),
+        )
+    }
+
+    fn receive_ndjson_from<'a, T, F>(
+        self,
+        executor: &'a CloudTerrastodonExecutor,
+        max_frame_bytes: usize,
+        on_frame: impl FnMut(T) -> Result<()> + Send + 'a,
+        on_http_error: impl FnOnce(Response, RestHttpError) -> F + Send + 'a,
+        caller: &'static Location<'static>,
+    ) -> impl Future<Output = Result<()>> + Send + 'a
+    where
+        T: Facet<'static> + Send + 'static,
+        F: Future<Output = Report> + Send + 'a,
+    {
+        let location = RelativeLocation::from(caller);
         async move {
             ensure!(
                 !self.complete_on_cancellation && self.cache_key.is_none(),
@@ -673,14 +734,20 @@ impl RestRequest {
                                 let response = request.execute_http(&attempt).await?;
                                 let status = response.status();
                                 if !status.is_success() {
-                                    return Err(RestHttpError {
+                                    let error = RestHttpError {
                                         status,
                                         reason_phrase: status.canonical_reason().map(str::to_owned),
                                         headers: Default::default(),
-                                    }
-                                    .into());
+                                    };
+                                    return Err(on_http_error(response, error).await);
                                 }
-                                read_ndjson(response, max_frame_bytes, on_frame).await
+                                read_ndjson(
+                                    response,
+                                    max_frame_bytes,
+                                    request.service == RestService::Ollama,
+                                    on_frame,
+                                )
+                                .await
                             })?
                             .await
                     },
@@ -714,7 +781,7 @@ impl RestRequest {
                         let selection = request.authentication;
                         child
                             .uncached_work(&selection, |attempt| async move {
-                                let mut response =
+                                let response =
                                     request.execute_http(&attempt).await.map_err(|error| {
                                         if error.is_cancellation() {
                                             error
@@ -731,21 +798,7 @@ impl RestRequest {
                                     }
                                     .into());
                                 }
-                                const TOO_LARGE: &str = "REST response exceeds its byte limit";
-                                ensure!(
-                                    response
-                                        .content_length()
-                                        .is_none_or(|size| size <= limit as u64),
-                                    "{TOO_LARGE}"
-                                );
-                                let mut bytes = Vec::new();
-                                while let Some(chunk) = response.chunk().await.map_err(|_| {
-                                    eyre::eyre!("private REST response body could not be read")
-                                })? {
-                                    ensure!(chunk.len() <= limit - bytes.len(), "{TOO_LARGE}");
-                                    bytes.extend_from_slice(&chunk);
-                                }
-                                Ok(bytes)
+                                Self::read_private_body(response, limit).await
                             })?
                             .await
                     },
@@ -753,6 +806,26 @@ impl RestRequest {
                 .await
         }
         .instrument(info_span!("rest_receive_limited_bytes", %location))
+    }
+
+    async fn read_private_body(mut response: Response, limit: usize) -> Result<Vec<u8>> {
+        const TOO_LARGE: &str = "REST response exceeds its byte limit";
+        ensure!(
+            response
+                .content_length()
+                .is_none_or(|size| size <= limit as u64),
+            "{TOO_LARGE}"
+        );
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| eyre::eyre!("private REST response body could not be read"))?
+        {
+            ensure!(chunk.len() <= limit - bytes.len(), "{TOO_LARGE}");
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
     }
     /// Share one accepted JSON body. Warm hits perform no token lookup or decoding.
     #[track_caller]

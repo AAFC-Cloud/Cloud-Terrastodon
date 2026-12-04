@@ -1,4 +1,5 @@
 use crate::agent_chat::AgentChat;
+use crate::agent_chat::AgentChatAttachment;
 use crate::autosave_info::AutoSaveBehaviour;
 use crate::azure_account_manager::AzureAccountManager;
 use crate::azure_account_operation::AzureAccountOperation;
@@ -7,6 +8,8 @@ use crate::azure_account_profiles::AzureAccountProfiles;
 use crate::azure_devops_organization_picker::AzureDevOpsOrganizationPicker;
 use crate::azure_tenant_manager::AzureTenantManager;
 use crate::capture_gui_failure::capture_gui_failure;
+#[cfg(windows)]
+use crate::file_drag_and_drop::track_file_drop_position;
 use crate::gui_work_cache::GuiWorkCache;
 use crate::local_path_preview::LocalPathPreview;
 use crate::portal_address::PortalAddress;
@@ -31,7 +34,9 @@ use cloud_terrastodon_config::WorkDirsConfig;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eframe::App;
 use eframe::Storage;
+use eframe::egui::Context;
 use eframe::egui::Id;
+use eframe::egui::RawInput;
 use eframe::egui::Ui;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -387,7 +392,13 @@ impl App for MyApp {
         self.portal_history.save(storage);
     }
 
+    fn raw_input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
+        AgentChatAttachment::note_paste_shortcut(ctx, input);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        track_file_drop_position(ui.ctx(), _frame);
         self.sync_azure_content();
         if self.executor.cancellation().is_cancelled() {
             ui.ctx()

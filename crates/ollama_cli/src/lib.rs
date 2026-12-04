@@ -1,3 +1,7 @@
+mod ollama_approvals_cli;
+mod ollama_approvals_list_cli;
+mod ollama_approvals_set_cli;
+mod ollama_approvals_settings_cli;
 mod ollama_cli;
 mod ollama_current_time_request;
 mod ollama_demo_tool;
@@ -12,6 +16,11 @@ mod ollama_shell_cli;
 mod read_ollama_image;
 mod terminal_text;
 
+pub use ollama_approvals_cli::OllamaApprovalsArgs;
+pub use ollama_approvals_cli::OllamaApprovalsCommand;
+pub use ollama_approvals_list_cli::OllamaApprovalsListArgs;
+pub use ollama_approvals_set_cli::OllamaApprovalsSetArgs;
+pub use ollama_approvals_settings_cli::OllamaApprovalsSettingsArgs;
 pub use ollama_cli::OllamaArgs;
 pub use ollama_cli::OllamaCommand;
 pub use ollama_model_cli::OllamaModelArgs;

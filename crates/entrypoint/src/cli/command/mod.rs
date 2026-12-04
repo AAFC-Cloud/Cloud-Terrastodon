@@ -3,6 +3,7 @@ use facet::Facet;
 use teamy_tracing::capture::LogBuffer;
 pub mod account;
 pub mod add_work_dir;
+pub mod agent;
 pub mod test;
 pub use cloud_terrastodon_azure_cli as azure;
 pub use cloud_terrastodon_azure_devops_cli as azure_devops;
@@ -33,6 +34,7 @@ pub mod write_all_imports;
 use self::account::AccountArgs;
 use self::test::TestArgs;
 use crate::cli::add_work_dir::AddWorkDirArgs;
+use crate::cli::agent::AgentArgs;
 use crate::cli::azure::AzureArgs;
 use crate::cli::azure_devops::AzureDevOpsArgs;
 use crate::cli::cache::CacheArgs;
@@ -119,6 +121,8 @@ pub enum CloudTerrastodonCommand {
     Helix(BmcHelixArgs),
     /// List installed Ollama models and run local conversations.
     Ollama(OllamaArgs),
+    /// Manage and test Agent Chat command approval rules.
+    Agent(AgentArgs),
     /// Decode or inspect JWTs.
     Jwt(JwtArgs),
     /// Extract UUIDs from text input (use '-' to read from stdin)
@@ -205,6 +209,9 @@ impl CloudTerrastodonCommand {
             }
             CloudTerrastodonCommand::Ollama(args) => {
                 return Box::pin(args.invoke(executor)).await;
+            }
+            CloudTerrastodonCommand::Agent(args) => {
+                return args.invoke(cancellation);
             }
             CloudTerrastodonCommand::Jwt(args) => Box::pin(args.invoke(cancellation)).await,
             CloudTerrastodonCommand::ExtractUuid(args) => Box::pin(args.invoke(cancellation)).await,

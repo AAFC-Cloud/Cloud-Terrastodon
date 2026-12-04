@@ -6,7 +6,7 @@ use facet::Facet;
 use std::fmt;
 use std::str::FromStr;
 
-/// A function name used in [Ollama tool definitions and calls](https://docs.ollama.com/capabilities/tool-calling).
+/// A function name advertised in [Ollama tool definitions](https://docs.ollama.com/capabilities/tool-calling).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Facet)]
 #[facet(proxy = String)]
 pub struct OllamaToolName(String);

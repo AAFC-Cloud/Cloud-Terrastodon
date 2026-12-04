@@ -18,6 +18,7 @@ use crate::scope_iam_browser::ScopeIamBrowser;
 use crate::scope_tags_browser::ScopeTagsBrowser;
 use crate::storage_account_browser::StorageAccountBrowser;
 use crate::storage_explorer::StorageExplorer;
+use crate::subscription_inventory_section::SubscriptionInventorySection;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_azure::AzureNetworkSecurityGroup;
@@ -27,6 +28,7 @@ use cloud_terrastodon_azure::ManagementGroup;
 use cloud_terrastodon_azure::Resource;
 use cloud_terrastodon_azure::ResourceId;
 use cloud_terrastodon_azure::Subscription;
+use cloud_terrastodon_azure::SubscriptionId;
 use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_command::app_work::Loadable;
 use eframe::egui::Id;
@@ -47,6 +49,7 @@ pub(crate) struct PortalAzureContent {
     pub checkboxes: HashMap<Id, bool>,
     pub toggle_intents: HashSet<Id>,
     pub subscriptions: Loadable<Rc<Vec<Arc<Subscription>>>>,
+    pub subscription_inventory_sections: HashMap<SubscriptionId, SubscriptionInventorySection>,
     pub azure_devops_projects: AzureDevOpsProjectInventory,
     pub azure_devops_users: AzureDevOpsUserInventory,
     pub azure_devops_organization: Option<AzureDevOpsOrganizationUrl>,
@@ -77,6 +80,16 @@ pub(crate) struct PortalAzureContent {
 }
 
 impl PortalAzureContent {
+    pub fn subscription_inventory_section(
+        &self,
+        id: SubscriptionId,
+    ) -> SubscriptionInventorySection {
+        self.subscription_inventory_sections
+            .get(&id)
+            .copied()
+            .unwrap_or_default()
+    }
+
     pub fn new(
         authentication: Option<AzureBearerAuthenticationSelection>,
         account_generation: u64,

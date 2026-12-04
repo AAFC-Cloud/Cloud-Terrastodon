@@ -3,9 +3,13 @@
 mod ollama_chat_request;
 mod ollama_conversation;
 mod ollama_model_list_request;
+mod ollama_prompt_too_long;
+mod ollama_running_model_list_request;
 mod ollama_tool_handler;
 
 pub use ollama_chat_request::OllamaChatRequest;
 pub use ollama_conversation::OllamaConversation;
 pub use ollama_model_list_request::OllamaModelListRequest;
+pub use ollama_prompt_too_long::OllamaPromptTooLong;
+pub use ollama_running_model_list_request::OllamaRunningModelListRequest;
 pub use ollama_tool_handler::OllamaToolHandler;

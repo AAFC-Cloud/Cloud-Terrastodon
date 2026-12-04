@@ -6,7 +6,65 @@ use eframe::egui::Context;
 use eframe::egui::Id;
 use eframe::egui::LayerId;
 use eframe::egui::Order;
+use eframe::egui::Pos2;
 use eframe::egui::TextStyle;
+#[cfg(windows)]
+use std::time::Duration;
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::POINT;
+#[cfg(windows)]
+use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+pub(crate) fn file_drop_position(ctx: &Context) -> Option<Pos2> {
+    #[cfg(windows)]
+    if let Some(position) =
+        ctx.data(|data| data.get_temp::<Pos2>(Id::new("native_file_drop_position")))
+    {
+        return Some(position);
+    }
+    ctx.input(|input| input.pointer.latest_pos())
+}
+
+#[cfg(windows)]
+pub(crate) fn track_file_drop_position(ctx: &Context, frame: &eframe::Frame) {
+    let id = Id::new("native_file_drop_position");
+    ctx.data_mut(|data| data.remove::<Pos2>(id));
+    let (hovering, dropped) = ctx.input(|input| {
+        (
+            !input.raw.hovered_files.is_empty(),
+            !input.raw.dropped_files.is_empty(),
+        )
+    });
+    if !hovering && !dropped {
+        return;
+    }
+    // Winit supplies the dropped paths on Windows, but its shell drop handler does not
+    // forward the cursor position. Read it directly to route drops among split panes.
+    let Some(window) = frame.winit_window() else {
+        return;
+    };
+    let Ok(origin) = window.inner_position() else {
+        return;
+    };
+    let mut cursor = POINT::default();
+    // SAFETY: GetCursorPos writes into the valid, stack-owned POINT on success.
+    if unsafe { GetCursorPos(&mut cursor) } == 0 {
+        return;
+    }
+    let scale = ctx.pixels_per_point();
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            id,
+            Pos2::new(
+                (cursor.x - origin.x) as f32 / scale,
+                (cursor.y - origin.y) as f32 / scale,
+            ),
+        );
+    });
+    if hovering {
+        ctx.request_repaint_after(Duration::from_millis(16));
+    }
+}
 
 pub fn ui_file_drag_and_drop(app: &mut MyApp, ctx: &Context) {
     if !ctx.input(|input| input.raw.hovered_files.is_empty()) {
@@ -23,11 +81,11 @@ pub fn ui_file_drag_and_drop(app: &mut MyApp, ctx: &Context) {
         );
     }
 
-    let paths: Vec<_> = ctx.input(|input| {
+    let paths: Vec<_> = ctx.input_mut(|input| {
         input
             .raw
             .dropped_files
-            .iter()
+            .drain(..)
             .map(|file| file.path().to_owned())
             .collect()
     });
@@ -46,4 +104,5 @@ pub fn ui_file_drag_and_drop(app: &mut MyApp, ctx: &Context) {
     }
     app.azure.resource_search.clear();
     app.retain_open_tab_data();
+    ctx.request_repaint();
 }

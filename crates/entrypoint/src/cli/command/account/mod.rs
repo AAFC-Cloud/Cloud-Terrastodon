@@ -11,7 +11,6 @@ mod account_credential_prefer_cli;
 mod account_default_clear_cli;
 mod account_default_cli;
 mod account_default_set_cli;
-mod account_list_cli;
 mod account_login_cli;
 mod account_logout_cli;
 mod account_remove_cli;

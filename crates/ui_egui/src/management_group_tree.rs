@@ -92,7 +92,7 @@ pub(crate) fn show_management_group_tree(
                     .body(|mut body| {
                         let background = TableRowBackground::new(&mut body);
                         body.rows(30.0, rows.len(), |mut row| match &rows[row.index()] {
-                            ManagementGroupTreeRow::Group {
+                            item @ ManagementGroupTreeRow::Group {
                                 group,
                                 depth,
                                 expanded,
@@ -140,7 +140,7 @@ pub(crate) fn show_management_group_tree(
                                     copyable_id(ui, &group.name, || group.id().to_string())
                                 });
                                 row.col(|ui| {
-                                    ui.label("Management group");
+                                    ui.label(item.type_label());
                                 });
                                 row.col(|ui| {
                                     if subscriptions_available {
@@ -152,7 +152,7 @@ pub(crate) fn show_management_group_tree(
                                     }
                                 });
                             }
-                            ManagementGroupTreeRow::Subscription {
+                            item @ ManagementGroupTreeRow::Subscription {
                                 subscription,
                                 depth,
                             } => {
@@ -191,7 +191,7 @@ pub(crate) fn show_management_group_tree(
                                             destination = Some(action);
                                         }
                                     } else {
-                                        ui.label("Subscription");
+                                        ui.label(item.type_label());
                                     }
                                 });
                                 if !subscriptions_only {
@@ -298,18 +298,27 @@ fn sort_rows(
     subscriptions_only: bool,
 ) {
     match sort.column {
-        1 => rows.sort_by_cached_key(|row| row.identifier().to_lowercase()),
+        1 => rows.sort_by_cached_key(|row| sort.text_key(&row.identifier())),
         2 if subscriptions_only => {
-            rows.sort_by_cached_key(|row| row.parent_name().to_lowercase());
+            rows.sort_by_cached_key(|row| sort.text_key(row.parent_name()));
         }
-        2 => rows.sort_by_key(|row| matches!(row, ManagementGroupTreeRow::Subscription { .. })),
-        3 => rows.sort_by_cached_key(|row| match row {
-            ManagementGroupTreeRow::Group { group, .. } => {
-                Some(hierarchy.subscription_count(&group.id()))
+        2 => rows.sort_by_cached_key(|row| sort.text_key(row.type_label())),
+        3 => {
+            let count = |row: &ManagementGroupTreeRow<'_>| match row {
+                ManagementGroupTreeRow::Group { group, .. } => {
+                    Some(hierarchy.subscription_count(&group.id()))
+                }
+                ManagementGroupTreeRow::Subscription { .. } => None,
+            };
+            if sort.from_right {
+                rows.sort_by_cached_key(|row| {
+                    count(row).map(|count| sort.text_key(&count.to_string()))
+                });
+            } else {
+                rows.sort_by_key(count);
             }
-            ManagementGroupTreeRow::Subscription { .. } => None,
-        }),
-        _ => rows.sort_by_cached_key(|row| row.name().to_lowercase()),
+        }
+        _ => rows.sort_by_cached_key(|row| sort.text_key(row.name())),
     }
     if sort.descending {
         rows.reverse();
@@ -375,8 +384,8 @@ mod tests {
                 &hierarchy,
                 &ManagementGroupId::from_name("Root"),
                 ReflectedTableSort {
-                    column: 0,
                     descending: true,
+                    ..ReflectedTableSort::INITIAL
                 },
                 0,
                 &mut rows,

@@ -1,12 +1,15 @@
-use super::agent_approval_policy::AgentApprovalPolicy;
 use super::agent_chat_model_catalogue::AgentChatModelCatalogue;
+use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
 use super::agent_chat_thread::AgentChatThread;
 use crate::app::MyApp;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::portal_tab_id::PortalTabId;
+use cloud_terrastodon_shell::AgentApprovalPolicy;
+use cloud_terrastodon_shell::AgentApprovalStore;
 use eframe::egui::Context;
 use std::collections::HashMap;
 use std::time::Duration;
+use teamy_tracing::DiagnosticReport;
 
 /// The threads, model inventory, and approval rules owned by one GUI window.
 #[derive(Default)]
@@ -14,27 +17,52 @@ pub(crate) struct AgentChat {
     pub(super) threads: Vec<AgentChatThread>,
     pub(super) selected: HashMap<PortalTabId, usize>,
     pub(super) models: AgentChatModelCatalogue,
-    pub(super) rules: AgentApprovalPolicy,
+    pub(super) rules: Option<AgentApprovalPolicy>,
+    pub(super) rules_error: Option<DiagnosticReport>,
+    pub(super) max_result_bytes_edit: Option<usize>,
+    pub(super) unknown_context_bytes_edit: Option<usize>,
 }
 
 impl AgentChat {
+    pub(crate) fn reload_approvals(&mut self) {
+        self.max_result_bytes_edit = None;
+        self.unknown_context_bytes_edit = None;
+        self.refresh_approval_snapshot();
+    }
+
+    fn refresh_approval_snapshot(&mut self) {
+        match AgentApprovalStore::app_home().load() {
+            Ok(policy) => {
+                self.rules = Some(policy);
+                self.rules_error = None;
+            }
+            Err(error) => {
+                self.rules = None;
+                self.rules_error =
+                    Some(capture_gui_failure(error, "Could not load agent approvals"));
+            }
+        }
+    }
+
     pub(crate) fn can_refresh_models(&self) -> bool {
         !self.models.is_loading()
     }
 
     pub(crate) fn poll(&mut self, ctx: &Context) {
         self.models.poll();
+        let mut rules_changed = false;
         for thread in &mut self.threads {
-            thread.poll();
+            rules_changed |= thread.poll();
+        }
+        if rules_changed {
+            self.refresh_approval_snapshot();
         }
         // Cancellation can drop a job before it publishes its final event.
         if self.models.is_loading()
-            || self.threads.iter().any(|thread| {
-                thread
-                    .turn
-                    .as_ref()
-                    .is_some_and(|turn| turn.review.is_none())
-            })
+            || self
+                .threads
+                .iter()
+                .any(|thread| thread.turn.is_some() && !thread.needs_review())
         {
             ctx.request_repaint_after(Duration::from_millis(150));
         }
@@ -42,6 +70,34 @@ impl AgentChat {
 }
 
 impl MyApp {
+    pub(super) fn open_agent_chat_rule_refinement(
+        &mut self,
+        source_index: usize,
+        refinement: AgentChatRuleRefinement,
+        ctx: &Context,
+    ) {
+        let Some(source) = self.agent_chat.threads.get_mut(source_index) else {
+            return;
+        };
+        let mut thread = match source.refinement_thread(refinement, self.executor.cancellation()) {
+            Ok(thread) => thread,
+            Err(error) => {
+                source.record_error(capture_gui_failure(
+                    error,
+                    "Could not open permissions refinement",
+                ));
+                return;
+            }
+        };
+        thread.start_from_ui(&self.executor, &self.work_cache, &self.work_tracker, ctx);
+        let index = self.agent_chat.threads.len();
+        self.agent_chat.threads.push(thread);
+        self.agent_chat
+            .selected
+            .insert(self.tabs.active_id(), index);
+        ctx.request_repaint();
+    }
+
     pub(crate) fn refresh_agent_chat_models(&mut self, ctx: &Context) {
         if let Err(error) = self.agent_chat.models.load(
             &self.executor,

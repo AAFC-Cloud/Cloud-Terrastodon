@@ -162,6 +162,9 @@ impl PortalAddress {
             PortalTabTarget::Page(PortalPage::AgentChatModels) => {
                 return Ok(Some("ct ollama model list".into()));
             }
+            PortalTabTarget::Page(PortalPage::AgentChatTools) => {
+                return Ok(Some("ct ollama approvals list".into()));
+            }
             PortalTabTarget::Page(PortalPage::AzureTenants) => {
                 return Ok(Some("ct az tenant list".into()));
             }

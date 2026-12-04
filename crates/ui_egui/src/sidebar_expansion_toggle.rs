@@ -5,9 +5,9 @@ use eframe::egui::Ui;
 use eframe::egui::WidgetInfo;
 use eframe::egui::WidgetType;
 
-/// Reserve a footer for the toggle before laying out the sidebar's contents.
+/// Reserve a header for the toggle before laying out the sidebar's contents.
 pub(crate) fn sidebar_expansion_toggle(ui: &mut Ui, expanded: &mut bool, label: &str) {
-    Panel::bottom(ui.make_persistent_id("sidebar_expansion_toggle"))
+    Panel::top(ui.make_persistent_id("sidebar_expansion_toggle"))
         .exact_size(32.0)
         .resizable(false)
         .show_separator_line(false)

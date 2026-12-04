@@ -20,6 +20,7 @@ use crate::scope_tags_browser::load_scope_tags;
 use crate::storage_account_browser::load_storage_account;
 use crate::storage_explorer::load_storage_explorer;
 use crate::storage_explorer::load_storage_explorer_container;
+use crate::subscription_inventory_section::SubscriptionInventorySection;
 use crate::windows::dir_window::load_local_path;
 use crate::windows::management_groups_window::load_management_groups;
 use crate::windows::resources_window::load_resources;
@@ -48,6 +49,7 @@ impl MyApp {
             PortalTabTarget::Page(PortalPage::AgentChatModels) => {
                 self.agent_chat.can_refresh_models()
             }
+            PortalTabTarget::Page(PortalPage::AgentChatTools) => true,
             PortalTabTarget::Page(PortalPage::HelixServers)
             | PortalTabTarget::HelixServer {
                 view: PortalHelixServerView::Overview,
@@ -170,10 +172,17 @@ impl MyApp {
                     && !matches!(content.resource_groups, Loadable::Loading { .. })
                     && !matches!(content.resources, Loadable::Loading { .. })
             }
-            PortalTabTarget::Subscription(_) => {
+            PortalTabTarget::Subscription(id) => {
                 has_azure_account
                     && !matches!(content.subscriptions, Loadable::Loading { .. })
-                    && !matches!(content.resources, Loadable::Loading { .. })
+                    && match content.subscription_inventory_section(*id) {
+                        SubscriptionInventorySection::Resources => {
+                            !matches!(content.resources, Loadable::Loading { .. })
+                        }
+                        SubscriptionInventorySection::ResourceGroups => {
+                            !matches!(content.resource_groups, Loadable::Loading { .. })
+                        }
+                    }
             }
             PortalTabTarget::ScopeView { scope, view } => {
                 has_azure_account
@@ -284,7 +293,6 @@ impl MyApp {
                 | PortalPage::AzureDevOpsAudit
                 | PortalPage::StorageAccountAudit
                 | PortalPage::AgentChat
-                | PortalPage::AgentChatTools
                 | PortalPage::History,
             ) => false,
         }
@@ -298,6 +306,7 @@ impl MyApp {
             PortalTabTarget::Page(PortalPage::AgentChatModels) => {
                 self.refresh_agent_chat_models(ui.ctx())
             }
+            PortalTabTarget::Page(PortalPage::AgentChatTools) => self.agent_chat.reload_approvals(),
             PortalTabTarget::Page(PortalPage::HelixServers)
             | PortalTabTarget::HelixServer {
                 view: PortalHelixServerView::Overview,
@@ -388,9 +397,14 @@ impl MyApp {
                 load_resource_groups(self, true);
                 load_resources(self, true);
             }
-            PortalTabTarget::Subscription(_) => {
+            PortalTabTarget::Subscription(id) => {
                 load_subscriptions_with_invalidation(self, true);
-                load_resources(self, true);
+                match self.azure.subscription_inventory_section(*id) {
+                    SubscriptionInventorySection::Resources => load_resources(self, true),
+                    SubscriptionInventorySection::ResourceGroups => {
+                        load_resource_groups(self, true)
+                    }
+                }
             }
             PortalTabTarget::ScopeView { scope, view } => match view {
                 PortalScopeView::ActivityLog => load_scope_activity(self, scope, true),
@@ -489,7 +503,6 @@ impl MyApp {
                 | PortalPage::AzureDevOpsAudit
                 | PortalPage::StorageAccountAudit
                 | PortalPage::AgentChat
-                | PortalPage::AgentChatTools
                 | PortalPage::History,
             ) => {}
         }

@@ -216,6 +216,7 @@ mod storage_explorer;
 mod storage_explorer_container_row;
 mod storage_explorer_ui;
 mod storage_networking;
+mod subscription_inventory_section;
 mod table_row_background;
 pub mod widgets;
 pub mod windows;

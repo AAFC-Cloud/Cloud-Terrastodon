@@ -16,6 +16,13 @@ pub(crate) enum ManagementGroupTreeRow<'a> {
 }
 
 impl<'a> ManagementGroupTreeRow<'a> {
+    pub fn type_label(&self) -> &'static str {
+        match self {
+            Self::Group { .. } => "Management group",
+            Self::Subscription { .. } => "Subscription",
+        }
+    }
+
     pub fn name(&self) -> &'a str {
         match self {
             Self::Group { group, .. } => &group.display_name,

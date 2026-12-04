@@ -8,16 +8,16 @@ use linkme::distributed_slice;
 /// support preparing and invoking the registered CLI leaf.
 pub struct AgentCommandRegistration {
     pub shape: &'static Shape,
-    /// Whether the user can change the command's approval rule from asking each time.
-    pub configurable: bool,
+    /// Whether this command asks for approval in the absence of a user override.
+    pub ask_by_default: bool,
 }
 
 impl AgentCommandRegistration {
     #[doc(hidden)]
-    pub const fn of<T: Facet<'static>>(configurable: bool) -> Self {
+    pub const fn of<T: Facet<'static>>(ask_by_default: bool) -> Self {
         Self {
             shape: T::SHAPE,
-            configurable,
+            ask_by_default,
         }
     }
 
@@ -37,11 +37,11 @@ pub static AGENT_COMMAND_REGISTRATIONS: [AgentCommandRegistration];
 /// Register a supported CLI leaf for agent command review.
 #[macro_export]
 macro_rules! register_agent_command {
-    ($command:ty, configurable: $configurable:expr $(,)?) => {
+    ($command:ty, ask_by_default: $ask_by_default:expr $(,)?) => {
         const _: () = {
             #[$crate::distributed_slice($crate::AGENT_COMMAND_REGISTRATIONS)]
             static REGISTERED_AGENT_COMMAND: $crate::AgentCommandRegistration =
-                $crate::AgentCommandRegistration::of::<$command>($configurable);
+                $crate::AgentCommandRegistration::of::<$command>($ask_by_default);
         };
     };
 }

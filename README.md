@@ -135,9 +135,92 @@ memory and excludes prompts, replies, and attachments from REST artifacts.
 
 In egui, open **Agent Chat** to start a thread, browse installed models, or
 review tool permissions. Threads and attachments live for the window session.
-The agent can request a typed shell expression. Tool approval and approval of
-the parsed command are separate. Azure resource-group reads always ask at the
-command step and require both `--account` and `--tenant`.
+Select a model card to start a thread. Press Enter to send or Shift+Enter for a
+newline. Paste an image or drop a PNG or JPEG onto the chat to attach it. Use
+**Copy conversation** to export the transcript and errors. **Copy with tool
+results** includes the full JSON of retained results, including private results.
+**Copy with result shapes** includes field names and types for retained results.
+
+The **Tools** page manages separate approvals for the Ollama tool call, shell
+commands, and result sharing. Account, tenant, and resource-group list commands
+ask by default. The other gates allow by default. The GUI and CLI share saved
+preferences. Command rule edits apply to the next tool call. Tool and result
+sharing settings apply when the next turn starts.
+`Require approval` temporarily treats Allow rules as Ask while keeping saved
+rules and Deny decisions in effect.
+
+```pwsh
+ct ollama approvals list
+ct ollama approvals set 'azure resource-group list' ask
+ct ollama approvals set tool-result-sharing ask
+ct ollama approvals settings
+ct ollama approvals settings --max-result-bytes 32768 --unknown-context-bytes 4096 --force-approval
+ct ollama approvals settings --use-configured-rules
+```
+
+Agent Chat shows each pipeline stage and its approval decision inline.
+**Permit always with these arguments** matches the complete ordered argument
+list, including positional arguments. **Permit always with any arguments**
+matches the command regardless of its arguments.
+
+**Refine permissions in new chat** opens a separate thread with the same model
+and the selected command. It starts with a runnable test command and generated
+help for `agent rule`. The refinement chat can test rules speculatively.
+It can propose changes for that command, and each write requires approval.
+The original pipeline stays pending in its thread.
+
+Conditional rules compare all their supplied flag values. For example,
+`--account personal` and `--account <guid>` are distinct conditions. `rule test`
+checks the policy without looking up an account or executing the pipeline.
+
+A matching deny takes precedence. Exact rules take precedence over conditional
+rules, which are ranked by the number of matching conditions, with Ask winning a tie.
+When no rule matches, the command uses its fallback approval setting. Saved rules are stored as
+`rule add` lines in `agent-chat/command-rules.txt` under the app configuration directory.
+
+```pwsh
+ct agent rule list
+ct agent rule add --command 'az resource-group list' --arg account --arg-value personal --arg tenant --arg-value personal --action permit
+ct agent rule add --command 'az resource-group list' --exact-arguments '--account personal --tenant personal' --action permit
+ct agent rule test -- az resource-group list --account personal --tenant personal
+ct agent rule test -- 'account list | select accounts | select alias, namespace'
+```
+
+Expand a retained result to view it as JSON, Facet Pretty, or CLI text.
+With result sharing set to Ask, a result that fits the context allowance gets
+its own **Share once** decision.
+
+Oversized results stay in the thread. The agent receives their index and can
+inspect them through a new pipeline without rerunning the original command.
+Command and sharing preferences also apply to that pipeline.
+
+```text
+help
+help list --short
+agent rule help list
+agent rule add --help | select -- --exact-arguments
+help az resource-group list
+tool-result list
+tool-result show 0 | shape --depth 2
+tool-result show 0 | limit 5 | select name
+az resource-group list | select name | shape
+```
+
+Shell help lists the operations available in Agent Chat. Pass a command path to
+`help` to see its arguments. `help list --short` returns one command path per row
+and can feed a pipeline.
+For text output, `select` keeps lines containing the supplied text. Use `--`
+before a search string that starts with a dash.
+
+A pipeline ending in `shape` uses the known command output types when it can
+work out the shape statically. Only `shape` runs in that case. Inspecting a
+resource-group schema this way requires no Azure account or tenant.
+When the input has a known set of fields, `select` and `map` reject unknown
+keys during preflight and list the fields you can use.
+
+Agent Chat can run `account list` and
+`az tenant list` with command approval to look up configured identities. Azure
+resource-group reads also require both `--account` and `--tenant`.
 
 Run the same expression directly from the CLI by passing it as one argument.
 Start Azure commands in the expression with `az` or `azure`. Direct runs use
@@ -146,12 +229,23 @@ the usual Azure CLI identity defaults.
 ```pwsh
 ct ollama shell 'time'
 ct ollama shell 'az resource-group list --tenant ssc --account admin | limit 3'
+ct ollama shell 'account list | select defaults | select namespace, account_id'
 ```
 
 Separate commands with `|` to pass each result to the next command. `limit N`
-and its alias `top N` take the first rows from a list. `echo` with no text passes
-its input through. Use `limit` to keep list results within Agent Chat's 16 KiB
-tool output budget.
+and its alias `top N` take the first rows from a list. `account list | limit 5`
+selects the first five account profiles. `select FIELD` and its alias `map FIELD`
+extract a value from each record. `select FIELD1, FIELD2` keeps those named fields
+on each record.
+`echo` with no text passes its input through.
+
+The **Tool result limits** controls cap serialized JSON per result at 16 KiB by
+default. When Ollama reports the runner's context size, Agent Chat also subtracts
+the last reported token usage and reserves a quarter of the context window. It
+budgets one token per JSON byte and deducts results already shared since the last
+model response. When the runner size is unknown, a separate allowance defaults
+to 2 KiB across those results. An oversized result stays in the thread with the
+byte allowance shown. Zero disables sharing under the corresponding limit.
 
 ## Caching
 

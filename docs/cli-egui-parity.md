@@ -24,6 +24,7 @@ specific account, tenant, organization, project, or Helix server.
 | Account credentials and scoped defaults | `ct account credential` and `ct account default` |
 | Tracked Azure tenants, aliases, discovery, and directory details | `ct az tenant list`, `add`, `forget`, `alias`, `discover`, and `show` |
 | Default Azure tenant | `ct az tenant show-default` to read and `ct az tenant default <tenant>` to set |
+| Resource groups and resources in a subscription's Overview | `ct az resource-group list` and `ct az resource list`. The desktop filters the tenant-wide results by subscription ID. |
 | Entra users, My User, and user search | `ct az entra user list`, `show`, `me`, and `search` |
 | Entra user profile photo | `ct az entra user photo --file <path> [--user-id <user-id>]`. Omit the ID for the signed-in user. |
 | User group memberships and ownerships | `ct az entra group list --for-member <user-id>` and `ct az entra user owned-groups --user-id <user-id>` |
@@ -42,6 +43,9 @@ specific account, tenant, organization, project, or Helix server.
 | Helix work orders and exact-ID lookup | `ct helix work-order list` and `ct helix work-order show <work-order-id>` |
 | Helix Shared Ticket Console and ticket details | `ct helix ticket list` and `ct helix ticket show <record-id>` |
 | Agent Chat model inventory and local conversation | `ct ollama model list` and `ct ollama run <model>` |
+| Agent Chat approval preferences | `ct ollama approvals list` and `ct ollama approvals set <target> <ask\|allow\|deny>` |
+| Agent Chat command rules and inline pipeline evaluations | `ct agent rule list`, `ct agent rule add`, and `ct agent rule test -- <command>` |
+| Agent Chat tool result limits and require-approval override | `ct ollama approvals settings` |
 | Typed agent shell expression | `ct ollama shell '<expression>'` |
 
 Use `--no-cache` on the cached Entra and Azure DevOps inventory reads for fresh

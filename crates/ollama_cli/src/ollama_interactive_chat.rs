@@ -8,7 +8,6 @@ use cloud_terrastodon_ollama::OllamaToolHandler;
 use cloud_terrastodon_ollama_types::OllamaImage;
 use cloud_terrastodon_ollama_types::OllamaMessage;
 use cloud_terrastodon_ollama_types::OllamaMessageRole;
-use cloud_terrastodon_ollama_types::OllamaToolName;
 use cloud_terrastodon_user_input::InlineTerminal;
 use cloud_terrastodon_user_input::TerminalCoordinator;
 use cloud_terrastodon_user_input::TerminalGuard;
@@ -363,7 +362,7 @@ fn write_transcript(terminal: &mut InlineTerminal, text: &str) -> Result<()> {
 
 fn write_tool_requests(
     terminal: &mut InlineTerminal,
-    requested_tools: &mut mpsc::UnboundedReceiver<OllamaToolName>,
+    requested_tools: &mut mpsc::UnboundedReceiver<String>,
 ) -> Result<()> {
     let mut records = Vec::new();
     while let Ok(tool) = requested_tools.try_recv() {

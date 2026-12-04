@@ -14,6 +14,7 @@ use cloud_terrastodon_cache::NonEmptyString;
 use cloud_terrastodon_cache::WorkCache;
 use cloud_terrastodon_cache::WorkOutput;
 use cloud_terrastodon_cache::WorkReuse;
+use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::TestAuthenticationProvider;
 use cloud_terrastodon_rest::RequestHeaders;
@@ -805,6 +806,136 @@ async fn failures_keep_http_metadata_and_raw_artifacts_without_becoming_hits() -
                 2
             );
             assert!(files_named(executor.cache()?.root(), "selection.json")?.is_empty());
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn ndjson_decode_errors_include_the_failed_frame_only_for_ollama() -> Result<()> {
+    #[derive(Facet)]
+    struct Frame {
+        message: String,
+    }
+
+    const RESPONSE: &str = concat!(
+        r#"{"message":"synthetic-valid-frame"}"#,
+        "\n",
+        r#"{"message":{"name":"synthetic-invalid-tool"}}"#,
+        "\n",
+    );
+    let failed_frame = RESPONSE.lines().nth(1).unwrap();
+
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let server = LocalServer::start(200, RESPONSE, None).await?;
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+
+            for service in [RestService::Ollama, RestService::AzureRetailPrices] {
+                let mut messages = Vec::new();
+                let error = RestRequest::from_method_and_url_for_service(
+                    Method::POST,
+                    server.url.clone(),
+                    service,
+                )?
+                .cancellation_safe()
+                .receive_ndjson::<Frame>(&executor, RESPONSE.len(), |frame| {
+                    messages.push(frame.message);
+                    Ok(())
+                })
+                .await
+                .unwrap_err();
+                let report = format!("{error:#}");
+                assert_eq!(messages, ["synthetic-valid-frame"]);
+                assert!(report.contains("NDJSON frame 2"));
+                assert!(report.contains(&format!("{} bytes", failed_frame.len())));
+                assert!(report.contains("schema path"));
+                assert!(report.contains("byte offset"));
+                if service == RestService::Ollama {
+                    assert!(report.contains(failed_frame));
+                    assert!(!report.contains("synthetic-valid-frame"));
+                } else {
+                    assert!(!report.contains("synthetic-invalid-tool"));
+                }
+            }
+
+            assert_eq!(server.requests.load(Ordering::SeqCst), 2);
+            assert!(
+                std::fs::read_dir(executor.cache()?.root())?
+                    .next()
+                    .is_none()
+            );
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn ndjson_http_errors_expose_only_bounded_mapped_details() -> Result<()> {
+    #[derive(Facet)]
+    struct ErrorBody {
+        code: String,
+    }
+
+    const ERROR_BODY: &str =
+        r#"{"code":"model-rejected","private":"synthetic-private-response-detail"}"#;
+    const REQUEST_BODY: &str = r#"{"prompt":"synthetic-private-request-text"}"#;
+    const MALFORMED_BODY: &str = r#"{"code":"synthetic-private-malformed-body""#;
+
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(TestAuthenticationProvider::new(
+                    "synthetic-test-session",
+                    Authorization::bearer("synthetic-test-credential")?,
+                )?),
+                scope,
+            );
+
+            for (body, limit, mapped) in [
+                (ERROR_BODY, ERROR_BODY.len(), true),
+                (ERROR_BODY, ERROR_BODY.len() - 1, false),
+                (MALFORMED_BODY, MALFORMED_BODY.len(), false),
+            ] {
+                let server = LocalServer::start(400, body, None).await?;
+                let error = server
+                    .request(Method::POST)?
+                    .use_cache(None)
+                    .cancellation_safe()
+                    .body(REQUEST_BODY)
+                    .receive_ndjson_with_http_error::<u64, ErrorBody>(
+                        &executor,
+                        64,
+                        limit,
+                        |_| panic!("an HTTP error cannot emit an NDJSON frame"),
+                        |error, source| {
+                            source.wrap_err(format!("synthetic stream rejected: {}", error.code))
+                        },
+                    )
+                    .await
+                    .unwrap_err();
+                assert_eq!(
+                    error.downcast_ref::<RestHttpError>().unwrap().status,
+                    http::StatusCode::BAD_REQUEST
+                );
+                let report = format!("{error:#}");
+                assert_eq!(
+                    report.contains("synthetic stream rejected: model-rejected"),
+                    mapped
+                );
+                assert!(!format!("{error:?}").contains("synthetic-private-"));
+                assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+            }
+            assert!(
+                std::fs::read_dir(executor.cache()?.root())?
+                    .next()
+                    .is_none()
+            );
             Ok(())
         })
         .await

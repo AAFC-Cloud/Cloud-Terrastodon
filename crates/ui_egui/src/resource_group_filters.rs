@@ -23,38 +23,41 @@ impl ResourceGroupFilters {
         &mut self,
         ui: &mut Ui,
         resource_groups: impl Iterator<Item = &'a AzureResourceGroup> + Clone,
+        include_subscription: bool,
     ) -> bool {
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
             changed |= portal_search(ui, &mut self.name, "Filter by name", 260.0).changed();
             portal_filter_chip(ui, "Add filter", |ui| {
-                ui.menu_button("Subscription", |ui| {
-                    let subscriptions: BTreeMap<_, _> = resource_groups
-                        .clone()
-                        .map(|group| (group.id.subscription_id, &group.subscription_name))
-                        .collect();
-                    let mut choices: Vec<_> = subscriptions.into_iter().collect();
-                    choices.sort_unstable_by_key(|(id, name)| (*name, *id));
-                    ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                        for (id, name) in choices {
-                            ui.push_id(id, |ui| {
-                                let mut selected = self.subscriptions.contains_key(&id);
-                                if ui
-                                    .checkbox(&mut selected, name.as_str())
-                                    .on_hover_text(id.to_string())
-                                    .changed()
-                                {
-                                    changed = true;
-                                    if selected {
-                                        self.subscriptions.insert(id, name.clone());
-                                    } else {
-                                        self.subscriptions.remove(&id);
+                if include_subscription {
+                    ui.menu_button("Subscription", |ui| {
+                        let subscriptions: BTreeMap<_, _> = resource_groups
+                            .clone()
+                            .map(|group| (group.id.subscription_id, &group.subscription_name))
+                            .collect();
+                        let mut choices: Vec<_> = subscriptions.into_iter().collect();
+                        choices.sort_unstable_by_key(|(id, name)| (*name, *id));
+                        ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                            for (id, name) in choices {
+                                ui.push_id(id, |ui| {
+                                    let mut selected = self.subscriptions.contains_key(&id);
+                                    if ui
+                                        .checkbox(&mut selected, name.as_str())
+                                        .on_hover_text(id.to_string())
+                                        .changed()
+                                    {
+                                        changed = true;
+                                        if selected {
+                                            self.subscriptions.insert(id, name.clone());
+                                        } else {
+                                            self.subscriptions.remove(&id);
+                                        }
                                     }
-                                }
-                            });
-                        }
+                                });
+                            }
+                        });
                     });
-                });
+                }
                 ui.menu_button("Location", |ui| {
                     let locations: BTreeSet<_> = resource_groups
                         .clone()

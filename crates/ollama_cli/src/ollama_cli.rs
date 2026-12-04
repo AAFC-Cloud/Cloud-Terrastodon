@@ -1,3 +1,4 @@
+use crate::OllamaApprovalsArgs;
 use crate::OllamaModelArgs;
 use crate::OllamaRunArgs;
 use crate::OllamaShellArgs;
@@ -16,6 +17,8 @@ pub struct OllamaArgs {
 #[derive(Debug, Facet)]
 #[repr(u8)]
 pub enum OllamaCommand {
+    /// Manage saved Agent Chat approvals.
+    Approvals(OllamaApprovalsArgs),
     /// Browse locally installed models.
     Model(OllamaModelArgs),
     /// Chat with an installed model.
@@ -27,6 +30,7 @@ pub enum OllamaCommand {
 impl OllamaArgs {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         match self.command {
+            OllamaCommand::Approvals(args) => args.invoke(executor),
             OllamaCommand::Model(args) => Box::pin(args.invoke(executor)).await,
             OllamaCommand::Run(args) => Box::pin(args.invoke(executor)).await,
             OllamaCommand::Shell(args) => Box::pin(args.invoke(executor)).await,
