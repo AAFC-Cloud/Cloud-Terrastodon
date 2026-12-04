@@ -1,6 +1,7 @@
 use crate::OllamaApprovalsArgs;
 use crate::OllamaModelArgs;
 use crate::OllamaRunArgs;
+use crate::OllamaServerArgs;
 use crate::OllamaShellArgs;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
@@ -23,6 +24,8 @@ pub enum OllamaCommand {
     Model(OllamaModelArgs),
     /// Chat with an installed model.
     Run(OllamaRunArgs),
+    /// Manage the default local Ollama server.
+    Server(OllamaServerArgs),
     /// Run a typed Agent Chat command pipeline directly.
     Shell(OllamaShellArgs),
 }
@@ -33,6 +36,7 @@ impl OllamaArgs {
             OllamaCommand::Approvals(args) => args.invoke(executor),
             OllamaCommand::Model(args) => Box::pin(args.invoke(executor)).await,
             OllamaCommand::Run(args) => Box::pin(args.invoke(executor)).await,
+            OllamaCommand::Server(args) => Box::pin(args.invoke(executor)).await,
             OllamaCommand::Shell(args) => Box::pin(args.invoke(executor)).await,
         }
     }

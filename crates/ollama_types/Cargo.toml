@@ -17,13 +17,11 @@ cloud_terrastodon_azure_types.workspace = true
 cloud_terrastodon_registry.workspace = true
 eyre.workspace = true
 facet.workspace = true
+facet-json.workspace = true
 indexmap.workspace = true
 jiff.workspace = true
 linkme.workspace = true
 url.workspace = true
-
-[dev-dependencies]
-facet-json.workspace = true
 
 [lints]
 workspace = true

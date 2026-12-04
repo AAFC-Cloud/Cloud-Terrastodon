@@ -1,4 +1,5 @@
 use crate::OllamaModelListArgs;
+use crate::OllamaModelShowArgs;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
@@ -16,12 +17,15 @@ pub struct OllamaModelArgs {
 pub enum OllamaModelCommand {
     /// List models installed on the selected Ollama server.
     List(OllamaModelListArgs),
+    /// Show metadata for an installed model without loading it.
+    Show(OllamaModelShowArgs),
 }
 
 impl OllamaModelArgs {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         match self.command {
             OllamaModelCommand::List(args) => Box::pin(args.invoke(executor)).await,
+            OllamaModelCommand::Show(args) => Box::pin(args.invoke(executor)).await,
         }
     }
 }

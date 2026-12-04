@@ -20,6 +20,12 @@ pub struct OllamaApprovalsSettingsArgs {
     /// Use the configured approval rules without an override.
     #[facet(figue::named, default)]
     pub use_configured_rules: bool,
+    /// Restrict Agent Chat shell execution to reads and transformations.
+    #[facet(figue::named, default)]
+    pub read_only: bool,
+    /// Let Agent Chat propose writes subject to its command rules and approvals.
+    #[facet(figue::named, default)]
+    pub allow_writes: bool,
 }
 
 impl OllamaApprovalsSettingsArgs {
@@ -30,10 +36,16 @@ impl OllamaApprovalsSettingsArgs {
         );
         let force_approval =
             (self.force_approval || self.use_configured_rules).then_some(self.force_approval);
+        ensure!(
+            !(self.read_only && self.allow_writes),
+            "--read-only and --allow-writes are mutually exclusive"
+        );
+        let read_only = (self.read_only || self.allow_writes).then_some(self.read_only);
         let store = AgentApprovalStore::app_home();
         let policy = if self.max_result_bytes.is_none()
             && self.unknown_context_bytes.is_none()
             && force_approval.is_none()
+            && read_only.is_none()
         {
             store.load()?
         } else {
@@ -49,6 +61,9 @@ impl OllamaApprovalsSettingsArgs {
                         }
                         if let Some(force_approval) = force_approval {
                             settings.force_approval = force_approval;
+                        }
+                        if let Some(read_only) = read_only {
+                            settings.read_only = read_only;
                         }
                     })
                 })?

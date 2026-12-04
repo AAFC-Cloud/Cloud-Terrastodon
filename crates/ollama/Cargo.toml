@@ -24,10 +24,10 @@ facet.workspace = true
 facet-json.workspace = true
 http.workspace = true
 linkme.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 teamy-cancellation.workspace = true
-tokio.workspace = true
 
 [lints]
 workspace = true

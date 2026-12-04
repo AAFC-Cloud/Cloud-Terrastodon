@@ -1,0 +1,196 @@
+use crate::ollama_connection_refused;
+use arbitrary::Arbitrary;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_ollama_types::OllamaServerUrl;
+use cloud_terrastodon_ollama_types::OllamaServerVersionResponse;
+use cloud_terrastodon_rest::RestRequest;
+use cloud_terrastodon_rest::RestService;
+use eyre::Report;
+use eyre::Result;
+use eyre::WrapErr;
+use facet::Facet;
+use http::Method;
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::net::TcpStream;
+use tokio::process::Child;
+use tokio::process::Command;
+use tokio::sync::Mutex;
+use tokio::time::sleep;
+use tokio::time::timeout;
+
+/// Starts an installed Ollama daemon on its default loopback address or reports
+/// the version of the daemon already listening there. Readiness is checked with
+/// [GET /api/version](https://docs.ollama.com/api-reference/get-version).
+///
+/// Uses the [Windows app](https://docs.ollama.com/windows) when found, and
+/// otherwise launches a detached [`ollama serve`](https://docs.ollama.com/linux).
+/// The server outlives the startup request and Cloud Terrastodon.
+#[derive(Debug, Clone, Arbitrary, Facet)]
+#[facet(traits(Clone))]
+pub struct OllamaServerStartRequest;
+
+impl OllamaServerStartRequest {
+    async fn probe(
+        server: &OllamaServerUrl,
+        executor: &CloudTerrastodonExecutor,
+    ) -> Result<OllamaServerVersionResponse> {
+        const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+        // Avoid creating REST artifacts for each retry while the process has
+        // yet to listen. An open socket still needs the typed version check.
+        let listener = timeout(
+            PROBE_TIMEOUT,
+            TcpStream::connect(server.as_url().authority()),
+        )
+        .await
+        .wrap_err("Waiting for the local Ollama listener")??;
+        drop(listener);
+        executor.cancellation().bail_if_cancelled()?;
+        RestRequest::from_method_and_url_for_service(
+            Method::GET,
+            server.as_url().join("api/version")?,
+            RestService::Ollama,
+        )?
+        .transport_timeout(PROBE_TIMEOUT)
+        .receive(executor)
+        .await
+    }
+
+    fn spawn_server(server: &OllamaServerUrl) -> std::io::Result<Child> {
+        #[cfg(windows)]
+        let mut command = Self::windows_command();
+        #[cfg(not(windows))]
+        let mut command = {
+            let mut command = Command::new("ollama");
+            command.arg("serve");
+            command
+        };
+
+        // Use the default listener for the standalone server. The desktop app
+        // also reads settings from its own configuration.
+        command
+            .env("OLLAMA_HOST", server.as_url().authority())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            // https://learn.microsoft.com/windows/win32/procthread/process-creation-flags
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            command.creation_flags(DETACHED_PROCESS);
+        }
+        #[cfg(unix)]
+        command.process_group(0);
+
+        // Dropping the handle leaves the server running.
+        command.spawn()
+    }
+
+    #[cfg(windows)]
+    fn windows_command() -> Command {
+        use std::env;
+        use std::path::PathBuf;
+
+        const APP_NAME: &str = "ollama app.exe";
+        let local_app_data = env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        let path = env::var_os("PATH");
+        let directories: Vec<_> = path
+            .as_ref()
+            .into_iter()
+            .flat_map(env::split_paths)
+            .chain(local_app_data.iter().flat_map(|directory| {
+                [
+                    directory.join("Programs").join("Ollama"),
+                    directory.join("Ollama"),
+                ]
+            }))
+            .filter(|directory| directory.is_absolute())
+            .collect();
+        if let Some(app) = directories
+            .iter()
+            .map(|directory| directory.join(APP_NAME))
+            .find(|path| path.is_file())
+        {
+            // Match the flags used by Ollama's Windows CLI autostart.
+            // https://github.com/ollama/ollama/blob/main/cmd/start_windows.go
+            let mut command = Command::new(app);
+            command.args(["--hide", "--fast-startup"]);
+            return command;
+        }
+        let cli = directories
+            .iter()
+            .map(|directory| directory.join("ollama.exe"))
+            .find(|path| path.is_file())
+            .unwrap_or_else(|| PathBuf::from("ollama.exe"));
+        let mut command = Command::new(cli);
+        command.arg("serve");
+        command
+    }
+}
+
+impl ExecutableRequest for OllamaServerStartRequest {
+    type Error = Report;
+    type Output = OllamaServerVersionResponse;
+
+    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    where
+        Self: 'exec,
+        Self::Output: 'exec,
+    {
+        Box::pin(async move {
+            static STARTING: Mutex<()> = Mutex::const_new(());
+            const START_TIMEOUT: Duration = Duration::from_secs(15);
+            const PROBE_DELAY: Duration = Duration::from_millis(350);
+
+            let _starting = STARTING.lock().await;
+            let server = OllamaServerUrl::local()?;
+            let refusal = match Self::probe(&server, &executor).await {
+                Ok(version) => return Ok(version),
+                Err(report) if ollama_connection_refused(&report) => report,
+                Err(report) => return Err(report.wrap_err(format!("Checking Ollama at {server}"))),
+            };
+            executor.cancellation().bail_if_cancelled()?;
+            let mut process = Self::spawn_server(&server).wrap_err(
+                "Starting Ollama. Check that Ollama is installed and available on PATH",
+            )?;
+
+            let ready = timeout(START_TIMEOUT, async {
+                loop {
+                    sleep(PROBE_DELAY).await;
+                    executor.cancellation().bail_if_cancelled()?;
+                    match Self::probe(&server, &executor).await {
+                        Ok(version) => return Ok(version),
+                        Err(report) if ollama_connection_refused(&report) => {}
+                        Err(report) => {
+                            return Err(report.wrap_err(format!("Checking Ollama at {server}")));
+                        }
+                    }
+                }
+            })
+            .await;
+            match ready {
+                Ok(result) => result,
+                Err(_) => {
+                    let status = process.try_wait().wrap_err("Checking the Ollama process")?;
+                    let detail = status.map_or_else(String::new, |status| {
+                        format!(" Launcher exited with {status}.")
+                    });
+                    Err(refusal.wrap_err(format!(
+                        "Ollama did not become ready at {server} in {} seconds.{detail} \
+                         Check the Ollama logs or try running `ollama serve` in a terminal.",
+                        START_TIMEOUT.as_secs()
+                    )))
+                }
+            }
+        })
+    }
+}
+
+cloud_terrastodon_registry::register_thing!(OllamaServerStartRequest);
+cloud_terrastodon_registry::register_arbitrary!(OllamaServerStartRequest);
+cloud_terrastodon_registry_execution::register_executable_request!(
+    OllamaServerStartRequest => OllamaServerVersionResponse,
+    effects = [Read, Write]
+);

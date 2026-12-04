@@ -20,6 +20,7 @@ use std::collections::BTreeSet;
 pub struct OllamaConversation {
     server: OllamaServerUrl,
     model: OllamaModelName,
+    system_message: Option<OllamaMessage>,
     messages: Vec<OllamaMessage>,
 }
 
@@ -29,8 +30,14 @@ impl OllamaConversation {
         Self {
             server,
             model,
+            system_message: None,
             messages: Vec::new(),
         }
+    }
+
+    /// Set the system message that precedes the transcript on subsequent requests.
+    pub fn set_system_prompt(&mut self, prompt: String) {
+        self.system_message = Some(OllamaMessage::new(OllamaMessageRole::System, prompt));
     }
 
     /// Clear the transcript while keeping the model.
@@ -79,7 +86,13 @@ impl OllamaConversation {
             let response = OllamaChatRequest {
                 server: self.server.clone(),
                 model: self.model.clone(),
-                messages: self.messages.iter().chain(&pending).cloned().collect(),
+                messages: self
+                    .system_message
+                    .iter()
+                    .chain(&self.messages)
+                    .chain(&pending)
+                    .cloned()
+                    .collect(),
                 tools: definitions.clone(),
             }
             .receive(executor, |chunk| {
