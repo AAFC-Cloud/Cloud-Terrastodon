@@ -1,9 +1,12 @@
+use super::agent_chat_approval_mode::AgentChatApprovalMode;
 use super::agent_chat_attachment::AgentChatAttachment;
 use super::agent_chat_thread::AgentChatThread;
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::portal_tab_open::PortalTabOpen;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::Color32;
+use eframe::egui::ComboBox;
 use eframe::egui::Event;
 use eframe::egui::Frame;
 use eframe::egui::Image;
@@ -12,6 +15,7 @@ use eframe::egui::KeyboardShortcut;
 use eframe::egui::Layout;
 use eframe::egui::Modifiers;
 use eframe::egui::RichText;
+use eframe::egui::ScrollArea;
 use eframe::egui::Stroke;
 use eframe::egui::TextEdit;
 use eframe::egui::TextureHandle;
@@ -19,11 +23,13 @@ use eframe::egui::Ui;
 use eframe::egui::Vec2;
 use std::path::PathBuf;
 use teamy_cancellation::CancellationScope;
+use teamy_tracing::gui::escape_display;
 
 pub(super) fn show_composer(
     ui: &mut Ui,
     thread: &mut AgentChatThread,
     scope: &CancellationScope,
+    navigation: &mut Option<PortalTabOpen>,
 ) -> bool {
     if let Some(turn) = &thread.turn {
         if let Some(review) = &turn.review {
@@ -35,7 +41,7 @@ pub(super) fn show_composer(
                 .stroke(Stroke::new(1.0, Color32::from_rgb(217, 183, 120)))
                 .corner_radius(4)
                 .inner_margin(8)
-                .show(ui, |ui| review.show(ui, result, scope))
+                .show(ui, |ui| review.show(ui, result, scope, navigation))
                 .inner;
             if let Some(decision) = decision {
                 thread.decide(decision);
@@ -159,11 +165,58 @@ pub(super) fn show_composer(
                     )
                     .on_hover_text("Enter to send · Shift+Enter for a new line")
                     .clicked();
+                ComboBox::from_id_salt("agent-chat-approval-mode")
+                    .selected_text(format!("Approvals · {}", thread.approval_mode.label()))
+                    .show_ui(ui, |ui| {
+                        for mode in AgentChatApprovalMode::ALL {
+                            ui.selectable_value(&mut thread.approval_mode, mode, mode.label())
+                                .on_hover_text(mode.description());
+                        }
+                    })
+                    .response
+                    .on_hover_text(thread.approval_mode.description());
+                show_read_grants(ui, thread);
                 can_send && (send || keyboard_send)
             })
             .inner
         })
         .inner
+}
+
+fn show_read_grants(ui: &mut Ui, thread: &mut AgentChatThread) {
+    let grants = match thread.read_grants.list() {
+        Ok(grants) if grants.is_empty() => return,
+        Ok(grants) => grants,
+        Err(error) => {
+            ui.weak(format!("{error:#}"));
+            return;
+        }
+    };
+    let mut revoke = None;
+    ui.menu_button(format!("Read grants · {}", grants.len()), |ui| {
+        ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+            for (index, grant) in grants.iter().enumerate() {
+                ui.push_id(index, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(escape_display(&grant.to_string()));
+                        if ui.button("Revoke").clicked() {
+                            revoke = Some(grant);
+                        }
+                    });
+                });
+            }
+        });
+    })
+    .response
+    .on_hover_text("Review or revoke read access for this thread");
+    if let Some(grant) = revoke
+        && let Err(error) = thread.read_grants.revoke(grant)
+    {
+        thread.record_error(capture_gui_failure(
+            error,
+            "Could not revoke a thread read grant",
+        ));
+    }
 }
 
 pub(super) fn attach_dropped_images(ui: &Ui, thread: &mut AgentChatThread, paths: Vec<PathBuf>) {

@@ -21,7 +21,7 @@ use eframe::egui::Vec2;
 use eframe::egui::WidgetInfo;
 use eframe::egui::WidgetType;
 
-const NAVIGATION_PAGES: [(PortalPage, &str); 19] = [
+const NAVIGATION_PAGES: [(PortalPage, &str); 20] = [
     (PortalPage::Home, "home"),
     (PortalPage::Resources, "resources"),
     (PortalPage::Subscriptions, "subscriptions"),
@@ -37,6 +37,7 @@ const NAVIGATION_PAGES: [(PortalPage, &str); 19] = [
     (PortalPage::HelixServers, "helix"),
     (PortalPage::Auditing, "auditing"),
     (PortalPage::AgentChat, "agent-chat"),
+    (PortalPage::Shell, "shell"),
     (PortalPage::StartingPoints, "starting-points"),
     (PortalPage::SelectedItems, "selected-items"),
     (PortalPage::WorkDirs, "work-directories"),
@@ -134,7 +135,8 @@ impl MyApp {
             || (page == PortalPage::Entra && current.is_entra())
             || (page == PortalPage::Auditing && current.is_audit_section())
             || (page == PortalPage::Pim && current.is_pim_section())
-            || (page == PortalPage::AgentChat && current.is_agent_chat_section());
+            || (page == PortalPage::AgentChat && current.is_agent_chat_section())
+            || (page == PortalPage::Shell && current.is_shell_section());
         if active || response.hovered() || response.has_focus() {
             ui.painter().rect_filled(
                 response.rect,

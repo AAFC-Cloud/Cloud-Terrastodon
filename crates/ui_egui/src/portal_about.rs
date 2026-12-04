@@ -1,5 +1,6 @@
 use crate::app::MyApp;
 use crate::icons::page_icon;
+use crate::portal_demo_mode::show_demo_mode;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
@@ -20,8 +21,10 @@ pub(crate) fn show_portal_about(app: &mut MyApp, ui: &mut Ui, target: &PortalTab
             app.navigate_current_tab(target);
             return;
         }
-        Some(PortalTabOpen::Background(target)) => {
-            app.open_background_tab(target);
+        Some(open) => {
+            if open.apply(app) {
+                return;
+            }
         }
         None => {}
     }
@@ -39,6 +42,7 @@ pub(crate) fn show_portal_about(app: &mut MyApp, ui: &mut Ui, target: &PortalTab
                 PortalTabTarget::Page(PortalPage::Logs) => app.show_portal_logs(ui),
                 PortalTabTarget::Page(PortalPage::BackgroundWork) => app.show_background_work(ui),
                 PortalTabTarget::Page(PortalPage::Accounts) => app.show_accounts_page(ui),
+                PortalTabTarget::Page(PortalPage::DemoMode) => show_demo_mode(app, ui),
                 PortalTabTarget::Page(PortalPage::AzureTenants) => {
                     app.show_azure_tenants_page(ui, None)
                 }
@@ -79,6 +83,7 @@ fn about_navigation(
                 PortalPage::BackgroundWork,
                 PortalPage::Accounts,
                 PortalPage::AzureTenants,
+                PortalPage::DemoMode,
             ] {
                 if let Some(open) = navigation_tile(
                     ui,
@@ -141,6 +146,7 @@ mod tests {
             PortalPage::About,
             PortalPage::Accounts,
             PortalPage::AzureTenants,
+            PortalPage::DemoMode,
         ] {
             assert_eq!(
                 labels

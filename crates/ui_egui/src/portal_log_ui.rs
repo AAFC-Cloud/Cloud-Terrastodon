@@ -3,6 +3,7 @@ use crate::inventory_table::show_inventory_table;
 use crate::portal_log_exclusion::DEFAULT_LOG_EXCLUSIONS;
 use crate::portal_log_exclusion::PortalLogExclusion;
 use crate::portal_search::portal_search;
+use crate::reflected_table_sort::ReflectedTableSort;
 use crate::table_row_background::TableRowBackground;
 use eframe::egui::Button;
 use eframe::egui::Checkbox;
@@ -28,8 +29,14 @@ use teamy_tracing::gui::DiagnosticReportView;
 use teamy_tracing::gui::LogView;
 use teamy_tracing::gui::escape_display;
 
+const LOG_SORT_ID: &str = "log-record-order";
+
 impl MyApp {
     pub(crate) fn show_portal_logs(&mut self, ui: &mut Ui) {
+        if self.executor.account_scope().is_some() {
+            ui.label("Logs are hidden in demo mode because they can contain details from other accounts.");
+            return;
+        }
         let mut end = 0;
         let records = self.log_capture.records_since(&mut end);
         let start = end - records.len();
@@ -38,6 +45,7 @@ impl MyApp {
         let mut selected = ui.data(|data| data.get_temp::<usize>(selected_id));
         let revealed_id = ui.make_persistent_id("revealed-log-record");
         let follow_id = ui.make_persistent_id("follow-latest-log");
+        let sort_id = ui.make_persistent_id(LOG_SORT_ID);
         let mut follow_latest = ui.data(|data| {
             data.get_temp::<bool>(follow_id)
                 .unwrap_or(self.log_view.follow_tail)
@@ -89,7 +97,9 @@ impl MyApp {
                         );
                     }
                 });
-            ui.checkbox(&mut follow_latest, "Follow latest");
+            if ui.checkbox(&mut follow_latest, "Follow latest").changed() && follow_latest {
+                ui.data_mut(|data| data.remove::<ReflectedTableSort>(sort_id));
+            }
             if ui
                 .add_enabled(
                     !checked.is_empty(),
@@ -148,7 +158,7 @@ impl MyApp {
         }
 
         let excludes = PortalLogExclusion::parse_list(&exclusions);
-        let visible = visible_log_records(
+        let mut visible = visible_log_records(
             &records,
             start,
             &self.log_view,
@@ -157,8 +167,8 @@ impl MyApp {
         );
         show_log_records(
             ui,
-            &visible,
-            follow_latest,
+            &mut visible,
+            &mut follow_latest,
             jump,
             &mut selected,
             &mut checked,
@@ -204,20 +214,26 @@ fn visible_log_records<'a>(
 
 fn show_log_records(
     ui: &mut Ui,
-    visible: &[(usize, &LogRecord)],
-    follow_latest: bool,
+    visible: &mut [(usize, &LogRecord)],
+    follow_latest: &mut bool,
     jump: Option<usize>,
     selected: &mut Option<usize>,
     checked: &mut HashSet<usize>,
 ) {
     const HEADER_HEIGHT: f32 = 26.0;
     const ROW_HEIGHT: f32 = 26.0;
+    let sort_id = ui.make_persistent_id(LOG_SORT_ID);
+    let mut sort = ui
+        .data(|data| data.get_temp::<ReflectedTableSort>(sort_id))
+        .unwrap_or(ReflectedTableSort::UNSORTED);
+    let initial_sort = sort;
+    sort_log_records(visible, sort);
     let row_spacing = ui.spacing().item_spacing.y;
     let height = (ui.available_height() - HEADER_HEIGHT - row_spacing).max(0.0);
     let tail_id = ui.make_persistent_id("log-table-tail");
     let tail = visible
         .last()
-        .filter(|_| follow_latest)
+        .filter(|_| *follow_latest)
         .map(|(identity, _)| (*identity, visible.len(), height.to_bits()));
     let jump_to_tail = ui.data_mut(|data| {
         let previous = data.remove_temp::<(usize, usize, u32)>(tail_id);
@@ -230,7 +246,7 @@ fn show_log_records(
     let rows_height = visible.len() as f32 * row_pitch - row_spacing;
     let max_offset = (rows_height - height).max(0.0);
     let scroll_offset = jump
-        .and_then(|id| visible.binary_search_by_key(&id, |(id, _)| *id).ok())
+        .and_then(|id| visible.iter().position(|&(identity, _)| identity == id))
         .map(|row| ((row as f32 + 0.5) * row_pitch - height * 0.5).clamp(0.0, max_offset))
         .or_else(|| jump_to_tail.then_some(max_offset));
 
@@ -238,7 +254,7 @@ fn show_log_records(
         show_inventory_table(ui, |table| {
             let table = table
                 .id_salt("log-records")
-                .stick_to_bottom(follow_latest)
+                .stick_to_bottom(*follow_latest)
                 .max_scroll_height(height)
                 .column(Column::exact(32.0))
                 .column(Column::initial(96.0).at_least(80.0).clip(true))
@@ -268,7 +284,7 @@ fn show_log_records(
                             .on_hover_text("Select all matching logs")
                             .changed()
                         {
-                            for &(id, _) in visible {
+                            for &(id, _) in visible.iter() {
                                 if all {
                                     checked.insert(id);
                                 } else {
@@ -278,9 +294,12 @@ fn show_log_records(
                             ui.ctx().request_repaint();
                         }
                     });
-                    for title in ["Time", "Level", "Target", "Message"] {
+                    for (column, title) in ["Time", "Level", "Target", "Message"]
+                        .into_iter()
+                        .enumerate()
+                    {
                         header.col(|ui| {
-                            ui.strong(title);
+                            sort.show_column_header(ui, title, column, sort_id);
                         });
                     }
                 })
@@ -305,18 +324,7 @@ fn show_log_records(
                             is_checked
                         });
                         row.col(|ui| {
-                            ui.add(
-                                Label::new(
-                                    Timestamp::try_from(record.timestamp)
-                                        .map(|time| {
-                                            time.to_zoned_datetime(TimeZone::system())
-                                                .strftime("%H:%M:%S%.3f")
-                                                .to_string()
-                                        })
-                                        .unwrap_or_else(|_| "Unknown time".into()),
-                                )
-                                .truncate(),
-                            );
+                            ui.add(Label::new(log_time_text(record)).truncate());
                         });
                         row.col(|ui| {
                             ui.label(
@@ -346,6 +354,35 @@ fn show_log_records(
                 });
         });
     });
+    if sort != initial_sort {
+        *follow_latest = false;
+    }
+}
+
+fn sort_log_records(visible: &mut [(usize, &LogRecord)], sort: ReflectedTableSort) {
+    match sort.column {
+        0 if !sort.from_right => visible.sort_by_key(|&(_, record)| record.timestamp),
+        0 => visible.sort_by_cached_key(|&(_, record)| sort.text_key(&log_time_text(record))),
+        1 => visible.sort_by_cached_key(|&(_, record)| sort.text_key(level_text(record.level))),
+        2 => visible
+            .sort_by_cached_key(|&(_, record)| sort.text_key(&escape_display(&record.target))),
+        3 => visible
+            .sort_by_cached_key(|&(_, record)| sort.text_key(&escape_display(&record.message))),
+        _ => return,
+    }
+    if sort.descending {
+        visible.reverse();
+    }
+}
+
+fn log_time_text(record: &LogRecord) -> String {
+    Timestamp::try_from(record.timestamp)
+        .map(|time| {
+            time.to_zoned_datetime(TimeZone::system())
+                .strftime("%H:%M:%S%.3f")
+                .to_string()
+        })
+        .unwrap_or_else(|_| "Unknown time".into())
 }
 
 fn selected_log_text(records: &[LogRecord], start: usize, checked: &HashSet<usize>) -> String {
@@ -534,13 +571,21 @@ mod tests {
             .map(|index| synthetic_log(&format!("Line {index}")))
             .collect();
         let draw = |records: &[LogRecord], follow, expected_message: &str| {
-            let rows: Vec<_> = records.iter().enumerate().collect();
+            let mut rows: Vec<_> = records.iter().enumerate().collect();
             let input = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 260.0))),
                 ..Default::default()
             };
+            let mut follow = follow;
             let mut output = context.run_ui(input, |ui| {
-                show_log_records(ui, &rows, follow, None, &mut None, &mut HashSet::new());
+                show_log_records(
+                    ui,
+                    &mut rows,
+                    &mut follow,
+                    None,
+                    &mut None,
+                    &mut HashSet::new(),
+                );
             });
             output.textures_delta.clear();
             output.shapes.iter().any(|clipped| {
@@ -576,7 +621,7 @@ mod tests {
         };
         let exclusions = PortalLogExclusion::parse_list("test[Hidden record]");
         let draw = |revealed, jump| {
-            let visible = visible_log_records(&records, START, &view, &exclusions, revealed);
+            let mut visible = visible_log_records(&records, START, &view, &exclusions, revealed);
             let input = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 260.0))),
                 ..Default::default()
@@ -585,8 +630,8 @@ mod tests {
             let mut output = context.run_ui(input, |ui| {
                 show_log_records(
                     ui,
-                    &visible,
-                    false,
+                    &mut visible,
+                    &mut false,
                     jump,
                     &mut selected,
                     &mut HashSet::new(),
@@ -604,6 +649,21 @@ mod tests {
         assert!(!draw(None, None));
         assert!(draw(Some(TARGET), Some(TARGET)));
         assert!(draw(Some(TARGET), None));
+
+        let _ = context.run_ui(RawInput::default(), |ui| {
+            let sort_id = ui.make_persistent_id(LOG_SORT_ID);
+            ui.data_mut(|data| {
+                data.insert_temp(
+                    sort_id,
+                    ReflectedTableSort {
+                        column: 3,
+                        descending: false,
+                        from_right: true,
+                    },
+                )
+            });
+        });
+        assert!(draw(Some(TARGET), Some(TARGET)));
     }
 
     #[test]

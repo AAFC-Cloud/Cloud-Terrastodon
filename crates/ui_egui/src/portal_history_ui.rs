@@ -6,6 +6,7 @@ use crate::portal_page::PortalPage;
 use crate::portal_resource_output_target::PortalResourceOutputTarget;
 use crate::portal_resource_scope::PortalResourceScope;
 use crate::portal_scope_view::PortalScopeView;
+use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use eframe::egui::Atom;
@@ -22,10 +23,10 @@ use jiff::tz::TimeZone;
 impl MyApp {
     pub(crate) fn record_portal_visit(&mut self) {
         self.sync_azure_content();
-        self.record_portal_visit_to(self.tabs.active().clone());
+        self.record_portal_visit_to(self.tabs.active().clone(), self.tabs.active_id());
     }
 
-    pub(crate) fn record_portal_visit_to(&mut self, target: PortalTabTarget) {
+    pub(crate) fn record_portal_visit_to(&mut self, target: PortalTabTarget, tab: PortalTabId) {
         if target == PortalTabTarget::Page(PortalPage::History) {
             return;
         }
@@ -45,8 +46,8 @@ impl MyApp {
         };
         let title = self.portal_tab_title(&target).into_owned();
         let authentication = self
-            .azure
-            .authentication
+            .azure_content_for_tab(tab)
+            .and_then(|content| content.authentication)
             .filter(|_| PortalHistoryEntry::uses_azure_authentication(&target));
         self.portal_history.record(PortalHistoryEntry {
             target,

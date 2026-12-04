@@ -1,5 +1,8 @@
+use crate::azure_devops_pipeline_inventory::AzureDevOpsPipelineInventory;
 use crate::azure_devops_project_inventory::AzureDevOpsProjectInventory;
 use crate::azure_devops_user_inventory::AzureDevOpsUserInventory;
+use crate::azure_devops_work_item_inventory::AzureDevOpsWorkItemInventory;
+use crate::entra_application_azure_role_assignments::EntraApplicationAzureRoleAssignments;
 use crate::entra_devops_permissions::EntraDevOpsPermissionOrganization;
 use crate::entra_directory::EntraDirectory;
 use crate::entra_group_data::EntraGroupData;
@@ -23,12 +26,15 @@ use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_azure::AzureNetworkSecurityGroup;
 use cloud_terrastodon_azure::AzureResourceGroupMap;
+use cloud_terrastodon_azure::EntraApplicationObjectId;
+use cloud_terrastodon_azure::EntraDirectoryObject;
 use cloud_terrastodon_azure::EntraGroupId;
 use cloud_terrastodon_azure::ManagementGroup;
 use cloud_terrastodon_azure::Resource;
 use cloud_terrastodon_azure::ResourceId;
 use cloud_terrastodon_azure::Subscription;
 use cloud_terrastodon_azure::SubscriptionId;
+use cloud_terrastodon_azure::uuid::Uuid;
 use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_command::app_work::Loadable;
 use eframe::egui::Id;
@@ -51,7 +57,10 @@ pub(crate) struct PortalAzureContent {
     pub subscriptions: Loadable<Rc<Vec<Arc<Subscription>>>>,
     pub subscription_inventory_sections: HashMap<SubscriptionId, SubscriptionInventorySection>,
     pub azure_devops_projects: AzureDevOpsProjectInventory,
+    pub azure_devops_pipelines: AzureDevOpsPipelineInventory,
     pub azure_devops_users: AzureDevOpsUserInventory,
+    pub azure_devops_work_items: AzureDevOpsWorkItemInventory,
+    pub pipeline_variable_objects: HashMap<Id, Loadable<HashMap<Uuid, Arc<EntraDirectoryObject>>>>,
     pub azure_devops_organization: Option<AzureDevOpsOrganizationUrl>,
     pub devops_pat_accounts: HashMap<AzureDevOpsOrganizationUrl, CloudTerrastodonAccountId>,
     pub devops_organization_generation: u64,
@@ -71,9 +80,13 @@ pub(crate) struct PortalAzureContent {
     pub entra_user_groups: EntraUserGroups,
     pub entra_user_applications: EntraUserApplicationData,
     pub entra_user_permissions: EntraUserPermissions,
+    pub entra_application_azure_roles:
+        HashMap<EntraApplicationObjectId, Loadable<EntraApplicationAzureRoleAssignments>>,
     pub entra_group_data: EntraGroupData,
     pub entra_group_devops_permissions:
         HashMap<EntraGroupId, Loadable<Vec<EntraDevOpsPermissionOrganization>>>,
+    pub entra_application_devops_permissions:
+        HashMap<EntraApplicationObjectId, Loadable<Vec<EntraDevOpsPermissionOrganization>>>,
     pub pim_roles: PimRoleInventory,
     pub pim_activation: Option<PimActivation>,
     pub audit_results: HashMap<Id, Arc<dyn Any + Send + Sync>>,
@@ -117,17 +130,28 @@ impl PortalAzureContent {
             || matches!(self.resource_groups, Loadable::Loading { .. })
             || matches!(self.management_groups, Loadable::Loading { .. })
             || self.azure_devops_projects.is_loading()
+            || self.azure_devops_pipelines.is_loading()
             || self.azure_devops_users.is_loading()
+            || self.azure_devops_work_items.is_loading()
+            || self
+                .pipeline_variable_objects
+                .values()
+                .any(|lookup| matches!(lookup, Loadable::Loading { .. }))
             || self.storage_account_browser.is_loading()
             || self.storage_explorer.is_loading()
             || self.entra_directory.is_loading()
             || self.entra_user_groups.is_loading()
             || self.entra_user_applications.is_loading()
             || self.entra_user_permissions.is_loading()
+            || self
+                .entra_application_azure_roles
+                .values()
+                .any(|result| matches!(result, Loadable::Loading { .. }))
             || self.entra_group_data.is_loading()
             || self
                 .entra_group_devops_permissions
                 .values()
+                .chain(self.entra_application_devops_permissions.values())
                 .any(|result| matches!(result, Loadable::Loading { .. }))
             || self.pim_roles.is_loading()
             || self
@@ -137,10 +161,13 @@ impl PortalAzureContent {
     }
 
     pub fn reset_inventory(&mut self, generation: u64) {
+        let mut work_items = std::mem::take(&mut self.azure_devops_work_items);
+        work_items.retain_edits_and_saves();
         *self = Self {
             azure_devops_organization: self.azure_devops_organization.take(),
             devops_pat_accounts: std::mem::take(&mut self.devops_pat_accounts),
             devops_organization_generation: self.devops_organization_generation,
+            azure_devops_work_items: work_items,
             ..Self::new(self.authentication, generation)
         };
     }

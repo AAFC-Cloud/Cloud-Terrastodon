@@ -17,11 +17,13 @@ pub enum EntraUserSection {
     ApplicationAssignments,
     AzureRoleAssignments,
     AzureDevOpsPermissions,
+    DirectoryAttributes,
 }
 
 impl EntraUserSection {
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::Overview,
+        Self::DirectoryAttributes,
         Self::GroupMemberships,
         Self::GroupOwnerships,
         Self::ApplicationOwnership,
@@ -33,6 +35,7 @@ impl EntraUserSection {
     pub(crate) fn title(self) -> &'static str {
         match self {
             Self::Overview => "Overview",
+            Self::DirectoryAttributes => "Directory attributes",
             Self::GroupMemberships => "Group memberships",
             Self::GroupOwnerships => "Group ownerships",
             Self::ApplicationOwnership => "Application ownership",
@@ -44,7 +47,7 @@ impl EntraUserSection {
 
     pub(crate) fn icon(self) -> ImageSource<'static> {
         match self {
-            Self::Overview => page_icon(PortalPage::EntraUsers),
+            Self::Overview | Self::DirectoryAttributes => page_icon(PortalPage::EntraUsers),
             Self::GroupMemberships | Self::GroupOwnerships => page_icon(PortalPage::EntraGroups),
             Self::ApplicationOwnership | Self::ApplicationAssignments => {
                 page_icon(PortalPage::EntraAppRegistrations)

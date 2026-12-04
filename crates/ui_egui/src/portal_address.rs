@@ -1,9 +1,14 @@
 use crate::app::MyApp;
+use crate::azure_devops_project_inventory::AzureDevOpsProjectInventory;
+use crate::azure_devops_work_item_scope::AzureDevOpsWorkItemScope;
+use crate::entra_application_registration_section::EntraApplicationRegistrationSection;
 use crate::entra_group_section::EntraGroupSection;
 use crate::entra_user_section::EntraUserSection;
 use crate::entra_user_subject::EntraUserSubject;
 use crate::portal_address_format::PortalAddressFormat;
 use crate::portal_azure_devops_organization_view::PortalAzureDevOpsOrganizationView;
+use crate::portal_azure_devops_pipeline_view::PortalAzureDevOpsPipelineView;
+use crate::portal_azure_devops_project_view::PortalAzureDevOpsProjectView;
 use crate::portal_helix_server_view::PortalHelixServerView;
 use crate::portal_omnibox::OMNIBOX_CONTENT_HEIGHT;
 use crate::portal_omnibox::portal_omnibox;
@@ -25,19 +30,24 @@ use cloud_terrastodon_auth_types::AzureDevOpsAuthSelection;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountAlias;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_azure::AzureTenantId;
+use cloud_terrastodon_azure::EntraApplicationClientId;
 use cloud_terrastodon_azure::EntraUserId;
 use cloud_terrastodon_azure::PercentEncodeExt;
 use cloud_terrastodon_azure::Scope;
 use cloud_terrastodon_azure_cli::audit_cli::AzureAuditArgs;
+use cloud_terrastodon_azure_cli::entra::application_registration::AzureEntraApplicationRegistrationApiPermissionsArgs;
+use cloud_terrastodon_azure_cli::entra::application_registration::AzureEntraApplicationRegistrationAzureRoleAssignmentsArgs;
 use cloud_terrastodon_azure_cli::entra::application_registration::AzureEntraApplicationRegistrationListArgs;
+use cloud_terrastodon_azure_cli::entra::application_registration::AzureEntraApplicationRegistrationOwnersArgs;
 use cloud_terrastodon_azure_cli::entra::application_registration::AzureEntraApplicationRegistrationShowArgs;
 use cloud_terrastodon_azure_cli::entra::group::AzureEntraGroupAuditLogArgs;
 use cloud_terrastodon_azure_cli::entra::group::AzureEntraGroupAzureRoleAssignmentsArgs;
 use cloud_terrastodon_azure_cli::entra::group::AzureEntraGroupListArgs;
-use cloud_terrastodon_azure_cli::entra::group::AzureEntraGroupOwnersArgs;
 use cloud_terrastodon_azure_cli::entra::group::AzureEntraGroupRoleAssignmentsArgs;
 use cloud_terrastodon_azure_cli::entra::group::AzureEntraGroupSearchArgs;
 use cloud_terrastodon_azure_cli::entra::group::member::AzureEntraGroupMemberListArgs;
+use cloud_terrastodon_azure_cli::entra::group::owner::AzureEntraGroupOwnerListArgs;
+use cloud_terrastodon_azure_cli::entra::service_principal::AzureEntraServicePrincipalApiPermissionCatalogueArgs;
 use cloud_terrastodon_azure_cli::entra::user::AzureEntraUserApplicationAssignmentsArgs;
 use cloud_terrastodon_azure_cli::entra::user::AzureEntraUserAzureRoleAssignmentsArgs;
 use cloud_terrastodon_azure_cli::entra::user::AzureEntraUserListArgs;
@@ -50,11 +60,13 @@ use cloud_terrastodon_azure_cli::storage::account::AzureStorageAccountAuditArgs;
 use cloud_terrastodon_azure_cli::storage::blob::container::AzureStorageBlobContainerListArgs;
 use cloud_terrastodon_azure_cli::storage::blob::container::AzureStorageBlobContainerShowArgs;
 use cloud_terrastodon_azure_cli::tenant::AzureTenantShowArgs;
+use cloud_terrastodon_azure_devops::AzureDevOpsWorkItemExpand;
 use cloud_terrastodon_azure_devops_cli::AzureDevOpsAuditArgs;
 use cloud_terrastodon_azure_devops_cli::AzureDevOpsEntraPermissionsArgs;
 use cloud_terrastodon_azure_devops_cli::license_entitlement::user::AzureDevOpsLicenseEntitlementUserListArgs;
 use cloud_terrastodon_azure_devops_cli::organization::AzureDevOpsOrganizationShowArgs;
 use cloud_terrastodon_azure_devops_cli::project::list::AzureDevOpsProjectListArgs;
+use cloud_terrastodon_azure_devops_cli::work_item::show::AzureDevOpsWorkItemShowArgs;
 use cloud_terrastodon_bmc_helix::BmcHelixTicketListRequest;
 use cloud_terrastodon_bmc_helix::BmcHelixWorkOrderListRequest;
 use cloud_terrastodon_bmc_helix_cli::BmcHelixServerShowArgs;
@@ -94,6 +106,7 @@ pub(crate) struct PortalAddress {
     devops_authentication: Option<AzureDevOpsAuthSelection>,
     account_alias: Option<CloudTerrastodonAccountAlias>,
     devops_project_name: Option<String>,
+    application_client_id: Option<EntraApplicationClientId>,
     cli_command: Result<Option<String>>,
     identifier: Option<String>,
     azure_portal_url: Option<String>,
@@ -102,10 +115,11 @@ pub(crate) struct PortalAddress {
 impl PortalAddress {
     fn devops_cli_command(
         target: &PortalTabTarget,
-        authentication: AzureDevOpsAuthSelection,
+        selection: AzureDevOpsAuthSelection,
         account_alias: Option<&CloudTerrastodonAccountAlias>,
+        inventory: Option<&AzureDevOpsProjectInventory>,
     ) -> Result<Option<String>> {
-        let authentication = match authentication {
+        let authentication = match selection {
             AzureDevOpsAuthSelection::Bearer(selection) => AzureDevOpsAuthenticationArgs {
                 tenant: Some(selection.tenant_id.into()),
                 account: Some(account_argument(selection.account_id, account_alias)),
@@ -119,6 +133,19 @@ impl PortalAddress {
                 }
             }
         };
+        if let PortalTabTarget::AzureDevOpsProject {
+            organization,
+            project,
+            view: PortalAzureDevOpsProjectView::WorkItems,
+        } = target
+            && let Some(inventory) = inventory
+        {
+            let scope =
+                inventory.work_item_scope(&(organization.as_ref().clone(), selection, *project));
+            if *scope != AzureDevOpsWorkItemScope::Recent {
+                return scope.cli_command(organization, *project, authentication);
+            }
+        }
         match target {
             PortalTabTarget::AzureDevOpsOrganization {
                 organization,
@@ -149,6 +176,33 @@ impl PortalAddress {
                 project,
                 view,
             } => view.cli_command(organization, *project, authentication),
+            PortalTabTarget::AzureDevOpsPipeline {
+                organization,
+                project,
+                definition_id,
+                view,
+            } => view.cli_command(organization, *project, *definition_id, authentication),
+            PortalTabTarget::AzureDevOpsPipelineRun(run) => {
+                run.cli_command(authentication).map(Some)
+            }
+            PortalTabTarget::AzureDevOpsWorkItem {
+                organization,
+                project,
+                id,
+            } => format_shell_command(
+                "ct az devops work-item show".to_owned(),
+                &AzureDevOpsWorkItemShowArgs {
+                    org: organization.as_ref().clone(),
+                    project: (*project).into(),
+                    authentication,
+                    id: *id,
+                    expand: AzureDevOpsWorkItemExpand::All,
+                    fields: None,
+                    as_of: None,
+                    no_cache: false,
+                },
+            )
+            .map(Some),
             _ => Ok(None),
         }
     }
@@ -159,11 +213,17 @@ impl PortalAddress {
         account_alias: Option<&CloudTerrastodonAccountAlias>,
     ) -> Result<Option<String>> {
         match target {
+            PortalTabTarget::Page(PortalPage::Shell | PortalPage::ShellCommands) => {
+                return Ok(Some("ct shell \"help list --short\"".into()));
+            }
             PortalTabTarget::Page(PortalPage::AgentChatModels) => {
                 return Ok(Some("ct ollama model list".into()));
             }
             PortalTabTarget::Page(PortalPage::AgentChatTools) => {
                 return Ok(Some("ct ollama approvals list".into()));
+            }
+            PortalTabTarget::Page(PortalPage::AgentChatPrompt) => {
+                return Ok(Some("ct agent prompt show".into()));
             }
             PortalTabTarget::Page(PortalPage::AzureTenants) => {
                 return Ok(Some("ct az tenant list".into()));
@@ -179,6 +239,7 @@ impl PortalAddress {
                     "devops org show",
                     &AzureDevOpsOrganizationShowArgs {
                         organization: organization.as_ref().clone(),
+                        require_tenant: false,
                     },
                 )?));
             }
@@ -253,6 +314,14 @@ impl PortalAddress {
                     no_cache: false,
                 },
             )?,
+            PortalTabTarget::EntraServicePrincipal(id) => format_cli_command(
+                "entra service-principal api-permission-catalogue",
+                &AzureEntraServicePrincipalApiPermissionCatalogueArgs {
+                    authentication,
+                    service_principal_id: *id,
+                    no_cache: false,
+                },
+            )?,
             PortalTabTarget::Page(PortalPage::EntraMyUser)
             | PortalTabTarget::EntraUserSection {
                 user: EntraUserSubject::SignedIn,
@@ -269,6 +338,7 @@ impl PortalAddress {
                 &AzureEntraUserShowArgs {
                     authentication,
                     user: (*id).into(),
+                    deep: false,
                     no_cache: false,
                 },
             )?,
@@ -292,8 +362,8 @@ impl PortalAddress {
                 group_id,
                 section: EntraGroupSection::Owners,
             } => format_cli_command(
-                "entra group owners",
-                &AzureEntraGroupOwnersArgs {
+                "entra group owner list",
+                &AzureEntraGroupOwnerListArgs {
                     authentication,
                     group_id: *group_id,
                     no_cache: false,
@@ -351,6 +421,7 @@ impl PortalAddress {
                 &AzureDevOpsEntraPermissionsArgs {
                     user: None,
                     group: Some(*group_id),
+                    application: None,
                     org: Vec::new(),
                     authentication: AzureAuthenticationArgs {
                         tenant: authentication.tenant,
@@ -359,11 +430,65 @@ impl PortalAddress {
                     no_cache: false,
                 },
             )?,
-            PortalTabTarget::EntraAppRegistration(id) => format_cli_command(
+            PortalTabTarget::EntraAppRegistration(id)
+            | PortalTabTarget::EntraAppRegistrationSection {
+                id,
+                section:
+                    EntraApplicationRegistrationSection::Overview
+                    | EntraApplicationRegistrationSection::Authentication
+                    | EntraApplicationRegistrationSection::CertificatesAndSecrets,
+            } => format_cli_command(
                 "entra application-registration show",
                 &AzureEntraApplicationRegistrationShowArgs {
                     authentication,
                     application_registration: id.to_string(),
+                    no_cache: false,
+                },
+            )?,
+            PortalTabTarget::EntraAppRegistrationSection {
+                id,
+                section: EntraApplicationRegistrationSection::ApiPermissions,
+            } => format_cli_command(
+                "entra application-registration api-permissions",
+                &AzureEntraApplicationRegistrationApiPermissionsArgs {
+                    authentication,
+                    application_object_id: *id,
+                    no_cache: false,
+                },
+            )?,
+            PortalTabTarget::EntraAppRegistrationSection {
+                id,
+                section: EntraApplicationRegistrationSection::Owners,
+            } => format_cli_command(
+                "entra application-registration owners",
+                &AzureEntraApplicationRegistrationOwnersArgs {
+                    authentication,
+                    application_object_id: *id,
+                    no_cache: false,
+                },
+            )?,
+            PortalTabTarget::EntraAppRegistrationSection {
+                id,
+                section: EntraApplicationRegistrationSection::AzureRoleAssignments,
+            } => format_cli_command(
+                "entra application-registration azure-role-assignments",
+                &AzureEntraApplicationRegistrationAzureRoleAssignmentsArgs {
+                    authentication,
+                    application_object_id: *id,
+                    no_cache: false,
+                },
+            )?,
+            PortalTabTarget::EntraAppRegistrationSection {
+                id,
+                section: EntraApplicationRegistrationSection::AzureDevOpsPermissions,
+            } => format_cli_command(
+                "devops entra-permissions",
+                &AzureDevOpsEntraPermissionsArgs {
+                    user: None,
+                    group: None,
+                    application: Some(*id),
+                    org: Vec::new(),
+                    authentication,
                     no_cache: false,
                 },
             )?,
@@ -430,7 +555,9 @@ impl PortalAddress {
             } => return None,
             PortalTabTarget::EntraGroup(id) => id.to_string(),
             PortalTabTarget::EntraGroupSection { group_id, .. } => group_id.to_string(),
-            PortalTabTarget::EntraAppRegistration(id) => id.to_string(),
+            PortalTabTarget::EntraServicePrincipal(id) => id.to_string(),
+            PortalTabTarget::EntraAppRegistration(id)
+            | PortalTabTarget::EntraAppRegistrationSection { id, .. } => id.to_string(),
             PortalTabTarget::AzureTenant(id) => id.to_string(),
             PortalTabTarget::ResourcesOfType(kind) => kind.to_string(),
             PortalTabTarget::LocalPath(path) => path.display().to_string(),
@@ -439,6 +566,9 @@ impl PortalAddress {
                 _ => organization.expanded_form(),
             },
             PortalTabTarget::AzureDevOpsProject { project, .. } => project.to_string(),
+            PortalTabTarget::AzureDevOpsPipeline { definition_id, .. } => definition_id.to_string(),
+            PortalTabTarget::AzureDevOpsPipelineRun(run) => run.build_id.to_string(),
+            PortalTabTarget::AzureDevOpsWorkItem { id, .. } => id.to_string(),
             PortalTabTarget::HelixServer { server, view } => match view {
                 PortalHelixServerView::WorkOrder(id) => id.to_string(),
                 PortalHelixServerView::Ticket(id)
@@ -452,6 +582,7 @@ impl PortalAddress {
     fn azure_portal_url(
         target: &PortalTabTarget,
         tenant_id: Option<AzureTenantId>,
+        application_client_id: Option<EntraApplicationClientId>,
     ) -> Option<String> {
         let id = match target {
             // Microsoft documents this shortcut for opening My roles directly.
@@ -478,6 +609,59 @@ impl PortalAddress {
                         .into(),
                 );
             }
+            PortalTabTarget::AzureDevOpsPipeline {
+                organization,
+                project,
+                definition_id,
+                ..
+            } => {
+                return Some(PortalAzureDevOpsPipelineView::portal_url(
+                    organization,
+                    *project,
+                    *definition_id,
+                ));
+            }
+            PortalTabTarget::AzureDevOpsWorkItem {
+                organization,
+                project,
+                id,
+            } => {
+                // Azure DevOps accepts the project ID in place of its name in web links.
+                // https://learn.microsoft.com/azure/devops/organizations/projects/rename-project
+                return Some(format!(
+                    "{}/{project}/_workitems/edit/{id}",
+                    organization.expanded_form().trim_end_matches('/')
+                ));
+            }
+            PortalTabTarget::AzureDevOpsPipelineRun(run) => return Some(run.portal_url()),
+            PortalTabTarget::Page(PortalPage::EntraAppRegistrations) => {
+                let tenant_prefix = tenant_id.map_or_else(String::new, |id| format!("@{id}/"));
+                return Some(format!(
+                    "https://portal.azure.com/#{tenant_prefix}view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade"
+                ));
+            }
+            PortalTabTarget::EntraAppRegistration(_) => {
+                return Some(Self::app_registration_portal_url(
+                    EntraApplicationRegistrationSection::Overview,
+                    tenant_id?,
+                    application_client_id?,
+                ));
+            }
+            PortalTabTarget::EntraAppRegistrationSection { section, .. } => {
+                return Some(Self::app_registration_portal_url(
+                    *section,
+                    tenant_id?,
+                    application_client_id?,
+                ));
+            }
+            PortalTabTarget::EntraServicePrincipal(id) => {
+                let tenant_id = tenant_id?;
+                let client_id = application_client_id?;
+                // https://learn.microsoft.com/en-ie/answers/questions/5837481/enterprise-application-display-name-is-not-matchin
+                return Some(format!(
+                    "https://portal.azure.com/#@{tenant_id}/view/Microsoft_AAD_IAM/ManagedAppMenuBlade/~/Overview/objectId/{id}/appId/{client_id}"
+                ));
+            }
             PortalTabTarget::Subscription(id) => id.expanded_form(),
             PortalTabTarget::ResourceGroup(id) => id.expanded_form(),
             PortalTabTarget::ScopeView { scope, .. } => scope.arm_scope().expanded_form(),
@@ -499,6 +683,28 @@ impl PortalAddress {
         ))
     }
 
+    fn app_registration_portal_url(
+        section: EntraApplicationRegistrationSection,
+        tenant_id: AzureTenantId,
+        client_id: EntraApplicationClientId,
+    ) -> String {
+        let blade = match section {
+            EntraApplicationRegistrationSection::ApiPermissions => "CallAnAPI",
+            EntraApplicationRegistrationSection::Authentication => "Authentication",
+            EntraApplicationRegistrationSection::CertificatesAndSecrets => "Credentials",
+            EntraApplicationRegistrationSection::Owners => "Owners",
+            // The role and permission scans span scopes or organizations.
+            EntraApplicationRegistrationSection::Overview
+            | EntraApplicationRegistrationSection::AzureRoleAssignments
+            | EntraApplicationRegistrationSection::AzureDevOpsPermissions => "Overview",
+        };
+        // The portal's appId parameter is the application (client) ID.
+        // https://source.dot.net/Aspire.Hosting.Azure.EntraId/EntraIdUrls.cs.html
+        format!(
+            "https://portal.azure.com/#@{tenant_id}/view/Microsoft_AAD_RegisteredApps/ApplicationMenuBlade/~/{blade}/appId/{client_id}/isMSAApp~/false"
+        )
+    }
+
     fn value(&self, format: PortalAddressFormat) -> Option<&str> {
         match format {
             PortalAddressFormat::PortalUrl => self.azure_portal_url.as_deref(),
@@ -513,6 +719,18 @@ impl PortalAddress {
             PortalTabTarget::ResourceOutput { .. }
                 | PortalTabTarget::ScopeView { .. }
                 | PortalTabTarget::StorageContainer(_)
+                | PortalTabTarget::AzureDevOpsPipeline {
+                    view: PortalAzureDevOpsPipelineView::Security
+                        | PortalAzureDevOpsPipelineView::Settings
+                        | PortalAzureDevOpsPipelineView::Yaml(_)
+                        | PortalAzureDevOpsPipelineView::Variables,
+                    ..
+                }
+                | PortalTabTarget::EntraAppRegistrationSection {
+                    section: EntraApplicationRegistrationSection::AzureRoleAssignments
+                        | EntraApplicationRegistrationSection::AzureDevOpsPermissions,
+                    ..
+                }
         ) {
             [
                 PortalAddressFormat::Cli,
@@ -729,11 +947,12 @@ fn entra_user_section_command(
     section: EntraUserSection,
 ) -> Result<String> {
     match section {
-        EntraUserSection::Overview => format_cli_command(
+        EntraUserSection::Overview | EntraUserSection::DirectoryAttributes => format_cli_command(
             "entra user show",
             &AzureEntraUserShowArgs {
                 authentication,
                 user: user_id.into(),
+                deep: section == EntraUserSection::DirectoryAttributes,
                 no_cache: false,
             },
         ),
@@ -782,6 +1001,7 @@ fn entra_user_section_command(
             &AzureDevOpsEntraPermissionsArgs {
                 user: Some(user_id),
                 group: None,
+                application: None,
                 org: Vec::new(),
                 authentication: AzureAuthenticationArgs {
                     tenant: authentication.tenant,
@@ -950,6 +1170,7 @@ impl MyApp {
                 devops_authentication: None,
                 account_alias: None,
                 devops_project_name: None,
+                application_client_id: None,
                 cli_command: self.helix_cli_command(target),
                 identifier: PortalAddress::identifier(target),
                 azure_portal_url: None,
@@ -963,6 +1184,7 @@ impl MyApp {
                 devops_authentication: None,
                 account_alias: None,
                 devops_project_name: None,
+                application_client_id: None,
                 cli_command: Ok(self.account_manager.cli_command()),
                 identifier: None,
                 azure_portal_url: None,
@@ -995,6 +1217,7 @@ impl MyApp {
                 devops_authentication: None,
                 account_alias: None,
                 devops_project_name: None,
+                application_client_id: None,
                 cli_command,
                 identifier: None,
                 azure_portal_url: None,
@@ -1018,18 +1241,42 @@ impl MyApp {
                 self.ready_azure_devops_authentication_for(organization),
                 self.azure_devops_project_name_in(&self.azure, organization, *project),
             ),
+            PortalTabTarget::AzureDevOpsPipeline { organization, .. }
+            | PortalTabTarget::AzureDevOpsWorkItem { organization, .. } => (
+                self.ready_azure_devops_authentication_for(organization),
+                None,
+            ),
+            PortalTabTarget::AzureDevOpsPipelineRun(run) => (
+                self.ready_azure_devops_authentication_for(&run.organization),
+                None,
+            ),
             _ => (None, None),
         };
         let account_alias = devops_authentication
             .and_then(|selection| AuthenticationSelection::from(selection).account_id())
             .or_else(|| authentication.map(|selection| selection.account_id))
             .and_then(|id| self.portal_account_alias(id));
+        let application_client_id = match *target {
+            PortalTabTarget::EntraAppRegistration(id)
+            | PortalTabTarget::EntraAppRegistrationSection { id, .. } => self
+                .azure
+                .entra_directory
+                .app_registration(id)
+                .map(|registration| registration.app_id),
+            PortalTabTarget::EntraServicePrincipal(id) => self
+                .azure
+                .entra_directory
+                .service_principal(id)
+                .map(|principal| principal.app_id),
+            _ => None,
+        };
         if self.portal_address.as_ref().is_none_or(|address| {
             &address.target != target
                 || address.authentication != authentication
                 || address.devops_authentication != devops_authentication
                 || address.account_alias.as_ref() != account_alias
                 || address.devops_project_name.as_deref() != devops_project_name
+                || address.application_client_id != application_client_id
         }) {
             self.portal_address = Some(PortalAddress {
                 target: target.clone(),
@@ -1037,10 +1284,14 @@ impl MyApp {
                 devops_authentication,
                 account_alias: account_alias.cloned(),
                 devops_project_name: devops_project_name.map(str::to_owned),
+                application_client_id,
                 cli_command: match devops_authentication {
-                    Some(selection) => {
-                        PortalAddress::devops_cli_command(target, selection, account_alias)
-                    }
+                    Some(selection) => PortalAddress::devops_cli_command(
+                        target,
+                        selection,
+                        account_alias,
+                        Some(&self.azure.azure_devops_projects),
+                    ),
                     None => PortalAddress::cli_command(target, authentication, account_alias),
                 },
                 identifier: PortalAddress::identifier(target),
@@ -1051,6 +1302,7 @@ impl MyApp {
                     _ => PortalAddress::azure_portal_url(
                         target,
                         authentication.map(|selection| selection.tenant_id),
+                        application_client_id,
                     ),
                 },
             });
@@ -1085,6 +1337,7 @@ mod tests {
             devops_authentication: None,
             account_alias: None,
             devops_project_name: None,
+            application_client_id: None,
             cli_command: Ok(Some("ct az resource list".to_owned())),
             identifier: None,
             azure_portal_url: Some("https://portal.azure.com/".to_owned()),
@@ -1144,9 +1397,25 @@ mod tests {
     fn subscriptions_list_has_a_portal_url_without_a_selected_tenant() {
         let target = PortalTabTarget::Page(PortalPage::Subscriptions);
         assert_eq!(
-            PortalAddress::azure_portal_url(&target, None).as_deref(),
+            PortalAddress::azure_portal_url(&target, None, None).as_deref(),
             Some("https://portal.azure.com/#view/Microsoft_Azure_Billing/SubscriptionsBladeV2")
         );
+    }
+
+    #[test]
+    fn app_registration_portal_address_uses_the_client_id_and_selected_tenant() -> Result<()> {
+        let tenant_id = "00000000-0000-0000-0000-000000000001".parse()?;
+        let object_id = "00000000-0000-0000-0000-000000000002".parse()?;
+        let client_id = "00000000-0000-0000-0000-000000000003".parse()?;
+        let target = EntraApplicationRegistrationSection::CertificatesAndSecrets.target(object_id);
+        assert!(PortalAddress::azure_portal_url(&target, Some(tenant_id), None).is_none());
+        assert_eq!(
+            PortalAddress::azure_portal_url(&target, Some(tenant_id), Some(client_id)).as_deref(),
+            Some(
+                "https://portal.azure.com/#@00000000-0000-0000-0000-000000000001/view/Microsoft_AAD_RegisteredApps/ApplicationMenuBlade/~/Credentials/appId/00000000-0000-0000-0000-000000000003/isMSAApp~/false"
+            ),
+        );
+        Ok(())
     }
 
     #[test]
@@ -1165,6 +1434,7 @@ mod tests {
                 account_id: account_id.parse()?,
             },
             Some(&alias),
+            None,
         )?
         .unwrap();
         assert!(command.starts_with("ct az devops agent pool entitlement list "));
@@ -1187,6 +1457,36 @@ mod tests {
     }
 
     #[test]
+    fn work_item_addresses_keep_the_collection_project_and_work_item_scope() -> Result<()> {
+        let organization = "https://dev.example.test/tfs/Synthetic%20collection";
+        let project = "00000000-0000-0000-0000-000000000001";
+        let target = PortalTabTarget::AzureDevOpsWorkItem {
+            organization: Box::new(organization.parse()?),
+            project: project.parse()?,
+            id: "42".parse()?,
+        };
+        let command = PortalAddress::devops_cli_command(
+            &target,
+            AzureDevOpsAuthSelection::PersonalAccessToken {
+                account_id: "00000000-0000-0000-0000-000000000002".parse()?,
+            },
+            None,
+            None,
+        )?
+        .unwrap();
+        assert!(command.starts_with("ct az devops work-item show "));
+        assert!(command.contains(organization));
+        assert!(command.contains(&format!("--project {project}")));
+        assert!(command.split_whitespace().any(|argument| argument == "42"));
+        assert_eq!(
+            PortalAddress::azure_portal_url(&target, None, None),
+            Some(format!("{organization}/{project}/_workitems/edit/42"))
+        );
+        assert_eq!(PortalAddress::identifier(&target).as_deref(), Some("42"));
+        Ok(())
+    }
+
+    #[test]
     fn resource_overview_link_uses_the_selected_tenant_and_escapes_the_id() -> Result<()> {
         let target = PortalTabTarget::ResourceGroup(
             concat!(
@@ -1196,8 +1496,8 @@ mod tests {
             .parse::<AzureResourceGroupId>()?,
         );
         let tenant_id = "00000000-0000-0000-0000-000000000002".parse()?;
-        assert!(PortalAddress::azure_portal_url(&target, None).is_none());
-        let url = PortalAddress::azure_portal_url(&target, Some(tenant_id)).unwrap();
+        assert!(PortalAddress::azure_portal_url(&target, None, None).is_none());
+        let url = PortalAddress::azure_portal_url(&target, Some(tenant_id), None).unwrap();
         assert_eq!(
             url,
             concat!(
@@ -1296,10 +1596,11 @@ mod tests {
         assert!(command.contains(&authentication.account_id.to_string()));
         assert_eq!(PortalAddress::identifier(&target), Some(resource_id));
         assert_eq!(
-            PortalAddress::azure_portal_url(&target, Some(authentication.tenant_id)),
+            PortalAddress::azure_portal_url(&target, Some(authentication.tenant_id), None),
             PortalAddress::azure_portal_url(
                 &PortalTabTarget::StorageAccount(storage_account),
                 Some(authentication.tenant_id),
+                None,
             )
         );
         Ok(())
@@ -1358,8 +1659,8 @@ mod tests {
             };
             assert_eq!(PortalAddress::identifier(&output), Some(id));
             assert_eq!(
-                PortalAddress::azure_portal_url(&output, Some(tenant_id)),
-                PortalAddress::azure_portal_url(&overview, Some(tenant_id))
+                PortalAddress::azure_portal_url(&output, Some(tenant_id), None),
+                PortalAddress::azure_portal_url(&overview, Some(tenant_id), None)
             );
         }
         Ok(())
@@ -1384,6 +1685,11 @@ mod tests {
                 PortalTabTarget::EntraAppRegistration(object_id.parse()?),
                 "application-registration show",
             ),
+            (
+                EntraApplicationRegistrationSection::CertificatesAndSecrets
+                    .target(object_id.parse()?),
+                "application-registration show",
+            ),
         ] {
             let command = PortalAddress::cli_command(&target, Some(authentication), None)?.unwrap();
             assert!(command.starts_with(&format!("ct az entra {operation} ")));
@@ -1392,9 +1698,6 @@ mod tests {
             assert_eq!(
                 PortalAddress::identifier(&target).as_deref(),
                 Some(object_id)
-            );
-            assert!(
-                PortalAddress::azure_portal_url(&target, Some(authentication.tenant_id)).is_none()
             );
         }
         Ok(())
@@ -1425,6 +1728,33 @@ mod tests {
             .expect("the generated permission scan command should parse")
             .get();
         assert_eq!(parsed.user, Some(user_id.parse()?));
+        Ok(())
+    }
+
+    #[test]
+    fn app_registration_permission_scan_address_keeps_the_page_account() -> Result<()> {
+        let object_id = "00000000-0000-0000-0000-000000000001".parse()?;
+        let authentication = AzureBearerAuthenticationSelection {
+            account_id: "00000000-0000-0000-0000-000000000002".parse()?,
+            tenant_id: "00000000-0000-0000-0000-000000000003".parse()?,
+            auth_source: AzureBearerAuthSource::AzureCli,
+        };
+        let target = EntraApplicationRegistrationSection::AzureDevOpsPermissions.target(object_id);
+        let command = PortalAddress::cli_command(&target, Some(authentication), None)?.unwrap();
+        let flags = command
+            .strip_prefix("ct az devops entra-permissions ")
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>();
+        let parsed = figue::from_slice::<AzureDevOpsEntraPermissionsArgs>(&flags)
+            .into_result()
+            .expect("the generated permission scan command should parse")
+            .get();
+        assert_eq!(parsed.application, Some(object_id));
+        assert_eq!(
+            parsed.authentication.to_args()?,
+            authentication_args(authentication, None).to_args()?
+        );
         Ok(())
     }
 }

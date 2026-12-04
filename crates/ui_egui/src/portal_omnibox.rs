@@ -1,6 +1,5 @@
 use eframe::egui::Align;
 use eframe::egui::Frame;
-use eframe::egui::Id;
 use eframe::egui::Key;
 use eframe::egui::Margin;
 use eframe::egui::Modifiers;
@@ -23,7 +22,7 @@ pub(crate) fn portal_omnibox(
     focus_search: bool,
 ) -> bool {
     // The field keeps focus when entering a query changes the active destination.
-    let id = Id::new("portal-omnibox");
+    let id = ui.make_persistent_id("portal-omnibox");
     let search_mode = id.with("search-mode");
     let focused = ui.memory(|memory| memory.has_focus(id));
     let escaped = (focused || ui.memory(|memory| memory.had_focus_last_frame(id)))

@@ -1,6 +1,7 @@
 use crate::app::MyApp;
 use crate::portal_azure_content::PortalAzureContent;
 use crate::portal_azure_devops_organization_view::PortalAzureDevOpsOrganizationView;
+use crate::portal_azure_devops_pipeline_view::PortalAzureDevOpsPipelineView;
 use crate::portal_azure_devops_project_view::PortalAzureDevOpsProjectView;
 use crate::portal_helix_server_view::PortalHelixServerView;
 use crate::portal_page::PortalPage;
@@ -136,7 +137,7 @@ fn hierarchy_from_ancestors(
 ) -> Vec<PortalTabTarget> {
     if matches!(
         target.page(),
-        PortalPage::Accounts | PortalPage::AzureTenants
+        PortalPage::Accounts | PortalPage::AzureTenants | PortalPage::DemoMode
     ) {
         let mut hierarchy = vec![
             PortalTabTarget::Page(PortalPage::Home),
@@ -174,6 +175,46 @@ fn hierarchy_from_ancestors(
                     );
                 }
             }
+            PortalTabTarget::AzureDevOpsPipeline {
+                organization,
+                project,
+                definition_id,
+                view,
+            } => {
+                hierarchy.push(PortalTabTarget::Page(PortalPage::AzureDevOpsOrganizations));
+                hierarchy.push(Overview.target(organization));
+                hierarchy.push(Projects.target(organization));
+                hierarchy
+                    .push(PortalAzureDevOpsProjectView::Overview.target(organization, *project));
+                hierarchy
+                    .push(PortalAzureDevOpsProjectView::Pipelines.target(organization, *project));
+                if *view != PortalAzureDevOpsPipelineView::RunHistory {
+                    hierarchy.push(PortalAzureDevOpsPipelineView::RunHistory.target(
+                        organization,
+                        *project,
+                        *definition_id,
+                    ));
+                }
+            }
+            PortalTabTarget::AzureDevOpsWorkItem {
+                organization,
+                project,
+                ..
+            } => {
+                hierarchy.push(PortalTabTarget::Page(PortalPage::AzureDevOpsOrganizations));
+                hierarchy.push(Overview.target(organization));
+                hierarchy.push(Projects.target(organization));
+                hierarchy
+                    .push(PortalAzureDevOpsProjectView::Overview.target(organization, *project));
+                hierarchy
+                    .push(PortalAzureDevOpsProjectView::WorkItems.target(organization, *project));
+            }
+            PortalTabTarget::AzureDevOpsPipelineRun(run) => {
+                return hierarchy_from_ancestors(&run.pipeline(), ancestors)
+                    .into_iter()
+                    .chain(std::iter::once(target.clone()))
+                    .collect();
+            }
             _ => {}
         }
         hierarchy.push(target.clone());
@@ -206,6 +247,8 @@ fn hierarchy_from_ancestors(
         Some(PortalPage::Pim)
     } else if page.is_agent_chat_section() {
         Some(PortalPage::AgentChat)
+    } else if page.is_shell_section() {
+        Some(PortalPage::Shell)
     } else {
         None
     };
@@ -228,11 +271,15 @@ fn hierarchy_from_ancestors(
                 | PortalTabTarget::EntraGroup(_)
                 | PortalTabTarget::EntraGroupSection { .. }
                 | PortalTabTarget::EntraAppRegistration(_)
+                | PortalTabTarget::EntraAppRegistrationSection { .. }
         ) {
             hierarchy.push(PortalTabTarget::Page(target.page()));
         }
         if let PortalTabTarget::EntraGroupSection { group_id, .. } = target {
             hierarchy.push(PortalTabTarget::EntraGroup(*group_id));
+        }
+        if let PortalTabTarget::EntraAppRegistrationSection { id, .. } = target {
+            hierarchy.push(PortalTabTarget::EntraAppRegistration(*id));
         }
         if let PortalTabTarget::EntraUserSection { user, .. } = target {
             if target.page() == PortalPage::EntraUsers {

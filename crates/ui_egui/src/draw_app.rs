@@ -7,7 +7,10 @@ use crate::portal_about::show_portal_about;
 use crate::portal_auditing::show_portal_auditing;
 use crate::portal_azure_devops_organization::show_azure_devops_organization;
 use crate::portal_azure_devops_organization_view::PortalAzureDevOpsOrganizationView;
+use crate::portal_azure_devops_pipeline::show_azure_devops_pipeline;
+use crate::portal_azure_devops_pipeline_run::show_azure_devops_pipeline_run;
 use crate::portal_azure_devops_project::show_azure_devops_project;
+use crate::portal_azure_devops_work_item::show_azure_devops_work_item;
 use crate::portal_helix_server_ui::show_helix_server;
 use crate::portal_helix_servers_ui::show_helix_servers;
 use crate::portal_home::portal_home;
@@ -39,9 +42,11 @@ use eframe::egui::Ui;
 impl MyApp {
     pub fn draw_app(&mut self, ui: &mut Ui) {
         self.agent_chat.poll(ui.ctx());
-        self.handle_history_input(ui);
-        self.handle_portal_tab_shortcuts(ui);
-        Panel::top("portal_browser_toolbar")
+        if self.work_item_leave.is_none() {
+            self.handle_history_input(ui);
+            self.handle_portal_tab_shortcuts(ui);
+        }
+        Panel::top(ui.make_persistent_id("portal_browser_toolbar"))
             .frame(
                 Frame::new()
                     .fill(Color32::from_rgb(245, 248, 251))
@@ -75,6 +80,7 @@ impl MyApp {
             && !target.page().is_audit_section()
             && !target.page().is_pim_section()
             && !target.page().is_agent_chat_section()
+            && !target.page().is_shell_section()
             && !matches!(
                 target,
                 PortalTabTarget::Page(PortalPage::Home)
@@ -87,6 +93,9 @@ impl MyApp {
                     | PortalTabTarget::Resource(_)
                     | PortalTabTarget::AzureDevOpsOrganization { .. }
                     | PortalTabTarget::AzureDevOpsProject { .. }
+                    | PortalTabTarget::AzureDevOpsPipeline { .. }
+                    | PortalTabTarget::AzureDevOpsPipelineRun(_)
+                    | PortalTabTarget::AzureDevOpsWorkItem { .. }
                     | PortalTabTarget::HelixServer { .. }
             );
         // Home places its account control beside the services heading.
@@ -126,7 +135,11 @@ impl MyApp {
             | PortalTabTarget::EntraUserSection { .. }
             | PortalTabTarget::EntraGroup(_)
             | PortalTabTarget::EntraGroupSection { .. }
-            | PortalTabTarget::EntraAppRegistration(_) => show_entra_directory(self, ui, &target),
+            | PortalTabTarget::EntraAppRegistration(_)
+            | PortalTabTarget::EntraServicePrincipal(_)
+            | PortalTabTarget::EntraAppRegistrationSection { .. } => {
+                show_entra_directory(self, ui, &target)
+            }
             PortalTabTarget::ResourceGroup(id) => {
                 scope_detail_ui(self, ui, &PortalResourceScope::ResourceGroup(id), None)
             }
@@ -160,8 +173,12 @@ impl MyApp {
             PortalTabTarget::Page(
                 page @ (PortalPage::AgentChat
                 | PortalPage::AgentChatModels
-                | PortalPage::AgentChatTools),
+                | PortalPage::AgentChatTools
+                | PortalPage::AgentChatPrompt),
             ) => show_agent_chat(self, ui, page),
+            PortalTabTarget::Page(
+                page @ (PortalPage::Shell | PortalPage::ShellVariables | PortalPage::ShellCommands),
+            ) => crate::portal_shell_ui::show_portal_shell(self, ui, page),
             PortalTabTarget::Page(
                 page
                 @ (PortalPage::Pim | PortalPage::PimEntraRoles | PortalPage::PimAzureResources),
@@ -171,7 +188,8 @@ impl MyApp {
                 | PortalPage::Logs
                 | PortalPage::BackgroundWork
                 | PortalPage::Accounts
-                | PortalPage::AzureTenants,
+                | PortalPage::AzureTenants
+                | PortalPage::DemoMode,
             )
             | PortalTabTarget::AzureTenant(_) => show_portal_about(self, ui, &target),
             PortalTabTarget::Page(
@@ -200,6 +218,20 @@ impl MyApp {
                 project,
                 view,
             } => show_azure_devops_project(self, ui, &organization, project, view),
+            PortalTabTarget::AzureDevOpsPipeline {
+                organization,
+                project,
+                definition_id,
+                view,
+            } => show_azure_devops_pipeline(self, ui, &organization, project, definition_id, &view),
+            PortalTabTarget::AzureDevOpsPipelineRun(run) => {
+                show_azure_devops_pipeline_run(self, ui, &run);
+            }
+            PortalTabTarget::AzureDevOpsWorkItem {
+                organization,
+                project,
+                id,
+            } => show_azure_devops_work_item(self, ui, &organization, project, id),
             PortalTabTarget::Page(PortalPage::HelixServers) => show_helix_servers(self, ui),
             PortalTabTarget::HelixServer { server, view } => {
                 show_helix_server(self, ui, &server, &view)
@@ -235,7 +267,11 @@ impl MyApp {
 
 pub(crate) fn show_account_in_tab_header(target: &PortalTabTarget) -> bool {
     match target {
-        PortalTabTarget::AzureTenant(_) | PortalTabTarget::AzureDevOpsProject { .. } => true,
+        PortalTabTarget::AzureTenant(_)
+        | PortalTabTarget::AzureDevOpsProject { .. }
+        | PortalTabTarget::AzureDevOpsPipeline { .. }
+        | PortalTabTarget::AzureDevOpsPipelineRun(_)
+        | PortalTabTarget::AzureDevOpsWorkItem { .. } => true,
         PortalTabTarget::AzureDevOpsOrganization { view, .. } => {
             *view != PortalAzureDevOpsOrganizationView::Overview
         }

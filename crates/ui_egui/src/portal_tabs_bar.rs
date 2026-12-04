@@ -2,6 +2,7 @@ use crate::app::MyApp;
 use crate::entra_user_subject::EntraUserSubject;
 use crate::icons::portal_target_icon_in;
 use crate::portal_azure_content::PortalAzureContent;
+use crate::portal_azure_devops_pipeline_view::PortalAzureDevOpsPipelineView;
 use crate::portal_azure_devops_project_view::PortalAzureDevOpsProjectView;
 use crate::portal_pane_id::PortalPaneId;
 use crate::portal_tab::PortalTab;
@@ -425,6 +426,40 @@ impl MyApp {
                 Cow::Owned(format!("{name} · {}", view.label()))
             };
         }
+        if let PortalTabTarget::AzureDevOpsPipeline {
+            organization,
+            project,
+            definition_id,
+            view,
+        } = target
+            && let Some(name) =
+                self.azure_devops_pipeline_name_in(azure, organization, *project, *definition_id)
+            && !name.trim().is_empty()
+            && (!self.egui_config.demo_mode || !name.contains('@'))
+        {
+            return if *view == PortalAzureDevOpsPipelineView::RunHistory {
+                Cow::Borrowed(name)
+            } else {
+                Cow::Owned(format!("{name} · {}", view.label()))
+            };
+        }
+        if let PortalTabTarget::AzureDevOpsWorkItem {
+            organization,
+            project,
+            id,
+        } = target
+            && let Some(name) =
+                self.azure_devops_work_item_title_in(azure, organization, *project, *id)
+            && !name.trim().is_empty()
+            && (!self.egui_config.demo_mode || !name.contains('@'))
+        {
+            return Cow::Borrowed(name);
+        }
+        if let PortalTabTarget::AzureDevOpsPipelineRun(run) = target
+            && let Some(build) = self.pipeline_run_build(azure, run)
+        {
+            return Cow::Owned(format!("Run #{}", build.build_number));
+        }
         let directory_name = match target {
             PortalTabTarget::EntraUser(id) => azure.entra_directory.user_name(*id),
             PortalTabTarget::EntraGroup(id) => azure.entra_directory.group_name(*id),
@@ -432,6 +467,11 @@ impl MyApp {
             PortalTabTarget::EntraAppRegistration(id) => {
                 azure.entra_directory.app_registration_name(*id)
             }
+            PortalTabTarget::EntraServicePrincipal(id) => azure
+                .entra_directory
+                .service_principal(*id)
+                .map(|principal| principal.display_name.as_str())
+                .filter(|_| !self.egui_config.demo_mode),
             _ => None,
         };
         if let PortalTabTarget::EntraGroupSection { group_id, section } = target {
@@ -449,6 +489,16 @@ impl MyApp {
             && let Some(name) = azure.entra_directory.user_name(*id).filter(|name| {
                 !name.trim().is_empty() && (!self.egui_config.demo_mode || !name.contains('@'))
             })
+        {
+            return Cow::Owned(format!("{name} · {}", section.title()));
+        }
+        if let PortalTabTarget::EntraAppRegistrationSection { id, section } = target
+            && let Some(name) = azure
+                .entra_directory
+                .app_registration_name(*id)
+                .filter(|name| {
+                    !name.trim().is_empty() && (!self.egui_config.demo_mode || !name.contains('@'))
+                })
         {
             return Cow::Owned(format!("{name} · {}", section.title()));
         }

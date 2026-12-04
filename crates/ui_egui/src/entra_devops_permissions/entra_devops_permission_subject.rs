@@ -1,5 +1,6 @@
 use super::EntraDevOpsPermissionOrganization;
 use crate::portal_azure_content::PortalAzureContent;
+use cloud_terrastodon_azure::EntraApplicationObjectId;
 use cloud_terrastodon_azure::EntraGroupId;
 use cloud_terrastodon_azure::EntraUserId;
 use cloud_terrastodon_command::app_work::Loadable;
@@ -9,6 +10,7 @@ use cloud_terrastodon_command::app_work::Loadable;
 pub(super) enum EntraDevOpsPermissionSubject {
     Group(EntraGroupId),
     User(EntraUserId),
+    Application(EntraApplicationObjectId),
 }
 
 impl EntraDevOpsPermissionSubject {
@@ -19,6 +21,10 @@ impl EntraDevOpsPermissionSubject {
         match self {
             Self::Group(id) => azure.entra_group_devops_permissions.entry(id).or_default(),
             Self::User(id) => azure.entra_user_permissions.devops.entry(id).or_default(),
+            Self::Application(id) => azure
+                .entra_application_devops_permissions
+                .entry(id)
+                .or_default(),
         }
     }
 
@@ -29,6 +35,7 @@ impl EntraDevOpsPermissionSubject {
         match self {
             Self::Group(id) => azure.entra_group_devops_permissions.get(&id),
             Self::User(id) => azure.entra_user_permissions.devops.get(&id),
+            Self::Application(id) => azure.entra_application_devops_permissions.get(&id),
         }
     }
 
@@ -36,6 +43,7 @@ impl EntraDevOpsPermissionSubject {
         match self {
             Self::Group(_) => "group",
             Self::User(_) => "user",
+            Self::Application(_) => "application service principal",
         }
     }
 }

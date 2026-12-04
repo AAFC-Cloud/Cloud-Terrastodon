@@ -62,26 +62,35 @@ fn show_resource_groups(app: &mut MyApp, ui: &mut Ui, subscription: Option<Subsc
     }
 }
 
+pub(crate) fn resource_group_columns(include_subscription: bool) -> Vec<ReflectedTableColumn> {
+    let mut columns = vec![
+        ReflectedTableColumn::new("Name", "name")
+            .with_link("id")
+            .with_icon(|_, _| Some(RESOURCE_GROUP_ICON)),
+    ];
+    if include_subscription {
+        columns.push(
+            ReflectedTableColumn::new("Subscription", "subscription_name")
+                .with_width(220.0)
+                .with_link("id.subscription_id")
+                .groupable(),
+        );
+    }
+    columns.push(
+        ReflectedTableColumn::new("Location", "location")
+            .with_width(132.0)
+            .groupable(),
+    );
+    columns
+}
+
 fn show_loaded_resource_groups<'a>(
     app: &mut MyApp,
     ui: &mut Ui,
     groups: impl ExactSizeIterator<Item = &'a AzureResourceGroup> + Clone,
     subscription: Option<SubscriptionId>,
 ) {
-    let mut columns = vec![
-        ReflectedTableColumn::new("Name", "name")
-            .with_link("id")
-            .with_icon(|_, _| Some(RESOURCE_GROUP_ICON)),
-    ];
-    if subscription.is_none() {
-        columns.push(
-            ReflectedTableColumn::new("Subscription", "subscription_name")
-                .with_width(220.0)
-                .with_link("id.subscription_id"),
-        );
-    }
-    columns.push(ReflectedTableColumn::new("Location", "location").with_width(132.0));
-
+    let columns = resource_group_columns(subscription.is_none());
     let id = Id::new((
         "resource-groups",
         app.azure.account_generation,

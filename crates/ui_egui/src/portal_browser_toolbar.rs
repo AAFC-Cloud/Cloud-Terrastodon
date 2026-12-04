@@ -3,6 +3,7 @@ use crate::portal_browser_control::PortalBrowserControl;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::portal_tabs::PortalTabs;
 use eframe::egui::Align;
 use eframe::egui::Key;
 use eframe::egui::Layout;
@@ -24,9 +25,39 @@ impl MyApp {
                 || input.pointer.button_pressed(PointerButton::Extra2);
             (back, forward)
         });
-        if (back && self.tabs.back()) || (forward && self.tabs.forward()) {
-            self.after_history_navigation();
+        if back {
+            self.step_portal_history(true);
+        } else if forward {
+            self.step_portal_history(false);
         }
+    }
+
+    fn step_portal_history(&mut self, back: bool) {
+        let (visits, current) = self.tabs.history();
+        if back && current > 0 {
+            self.navigate_portal_history(PortalTabs::back);
+        } else if !back && current + 1 < visits.len() {
+            self.navigate_portal_history(PortalTabs::forward);
+        }
+    }
+
+    pub(crate) fn jump_portal_history(&mut self, position: usize) -> bool {
+        let (visits, current) = self.tabs.history();
+        position != current
+            && position < visits.len()
+            && self.navigate_portal_history(move |tabs| tabs.go_to(position))
+    }
+
+    fn navigate_portal_history(
+        &mut self,
+        navigate: impl FnOnce(&mut PortalTabs) -> bool + 'static,
+    ) -> bool {
+        let tab = self.tabs.active_id();
+        self.confirm_work_item_leave([tab], move |app| {
+            if app.select_tab_for_navigation(tab) && navigate(&mut app.tabs) {
+                app.after_history_navigation();
+            }
+        })
     }
 
     pub(crate) fn after_history_navigation(&mut self) {
@@ -76,8 +107,12 @@ impl MyApp {
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             if self.show_portal_address(ui, target, focus_search) {
                                 let search = self.azure.resource_search.clone();
-                                self.navigate(PortalPage::Resources);
-                                self.azure.resource_search = search;
+                                self.navigate_tab_with(
+                                    PortalTabTarget::Page(PortalPage::Resources),
+                                    move |app, _| {
+                                        app.azure.resource_search = search;
+                                    },
+                                );
                             }
                         });
                     });
@@ -108,26 +143,20 @@ impl MyApp {
             }
             return;
         }
-        let moved = match control {
-            PortalBrowserControl::Back => self.tabs.back(),
-            PortalBrowserControl::Forward => self.tabs.forward(),
+        match control {
+            PortalBrowserControl::Back => self.step_portal_history(true),
+            PortalBrowserControl::Forward => self.step_portal_history(false),
             PortalBrowserControl::Refresh => {
                 if response.clicked() {
                     self.refresh_portal_view(ui, target);
                 }
-                return;
             }
             PortalBrowserControl::Home => {
                 self.navigate_current_tab(PortalTabTarget::Page(PortalPage::Home));
-                return;
             }
             PortalBrowserControl::History => {
                 self.navigate(PortalPage::History);
-                return;
             }
-        };
-        if moved {
-            self.after_history_navigation();
         }
     }
 }

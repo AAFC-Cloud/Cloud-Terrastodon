@@ -1,12 +1,21 @@
 use crate::app::MyApp;
+use crate::entra_application_authentication_ui::show_entra_application_authentication;
+use crate::entra_application_registration_azure_roles_ui::show_entra_application_azure_roles;
+use crate::entra_application_registration_section::EntraApplicationRegistrationSection;
+use crate::entra_application_registration_sections_ui::show_entra_application_api_permissions;
+use crate::entra_application_registration_sections_ui::show_entra_application_owners;
+use crate::entra_application_registration_sections_ui::show_entra_service_principal;
 use crate::entra_application_registrations_ui::show_app_registration;
+use crate::entra_application_registrations_ui::show_app_registration_credentials;
 use crate::entra_application_registrations_ui::show_app_registrations;
+use crate::entra_devops_permissions::show_entra_application_devops_permissions;
 use crate::entra_devops_permissions::show_entra_group_devops_permissions;
 use crate::entra_directory_inventory::EntraDirectoryInventory;
 use crate::entra_group_section::EntraGroupSection;
 use crate::entra_group_sections_ui::show_entra_group_section;
 use crate::entra_user_application_sections_ui::show_entra_user_application_assignments;
 use crate::entra_user_application_sections_ui::show_entra_user_application_ownership;
+use crate::entra_user_directory_attributes_ui::show_entra_user_directory_attributes;
 use crate::entra_user_groups_ui::show_entra_user_group_memberships;
 use crate::entra_user_groups_ui::show_entra_user_group_ownerships;
 use crate::entra_user_permissions::show_entra_user_azure_roles;
@@ -26,11 +35,15 @@ use crate::scope_iam_thumbnails::scope_iam_thumbnail;
 use crate::scope_iam_thumbnails::with_iam_thumbnails;
 use crate::scope_navigation::navigation_tile;
 use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
+use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_types::AzureBearerAuthSource;
+use cloud_terrastodon_azure::EntraApplicationObjectId;
 use cloud_terrastodon_azure::EntraGroupId;
 use cloud_terrastodon_azure::EntraUser;
 use cloud_terrastodon_azure::EntraUserId;
 use cloud_terrastodon_command::app_work::Loadable;
+use cloud_terrastodon_shell::ShellEntraGroupSelection;
+use eframe::egui::Button;
 use eframe::egui::CollapsingHeader;
 use eframe::egui::CornerRadius;
 use eframe::egui::Frame;
@@ -46,6 +59,7 @@ use eframe::egui::Ui;
 use eframe::egui::Vec2;
 use std::borrow::Cow;
 use std::hash::Hash;
+use std::sync::Arc;
 use teamy_tracing::gui::DiagnosticReportView;
 
 pub(crate) fn show_entra_directory(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget) {
@@ -71,21 +85,26 @@ pub(crate) fn show_entra_directory(app: &mut MyApp, ui: &mut Ui, target: &Portal
         PortalTabTarget::EntraUserSection { user, section } => {
             return show_entra_user(app, ui, user, section);
         }
+        PortalTabTarget::EntraAppRegistration(id) => {
+            return show_entra_app_registration(
+                app,
+                ui,
+                id,
+                EntraApplicationRegistrationSection::Overview,
+            );
+        }
+        PortalTabTarget::EntraAppRegistrationSection { id, section } => {
+            return show_entra_app_registration(app, ui, id, section);
+        }
+        PortalTabTarget::EntraServicePrincipal(id) => {
+            return show_entra_service_principal(app, ui, id);
+        }
         _ => return show_directory_page(app, ui, target),
     };
     let overview = PortalTabTarget::EntraGroup(id);
     app.load_entra_directory(&overview, false);
     let title = app.portal_tab_title(&overview);
-    if resource_detail_header(
-        ui,
-        &title,
-        "Group",
-        "Groups",
-        page_icon(PortalPage::EntraGroups),
-        &PortalTabTarget::Page(PortalPage::EntraGroups),
-    )
-    .is_some_and(|open| open.apply(app))
-    {
+    if entra_group_header(ui, &title).is_some_and(|open| open.apply(app)) {
         return;
     }
 
@@ -165,10 +184,7 @@ fn show_directory_object_navigation(
             ui.ctx().request_repaint();
             true
         }
-        Some(PortalTabOpen::Background(target)) => {
-            app.open_background_tab(target);
-            false
-        }
+        Some(open) => open.apply(app),
         None => false,
     }
 }
@@ -254,6 +270,9 @@ fn show_entra_user(
             };
             match section {
                 EntraUserSection::Overview => {}
+                EntraUserSection::DirectoryAttributes => {
+                    show_entra_user_directory_attributes(app, ui, id)
+                }
                 EntraUserSection::GroupMemberships => {
                     show_entra_user_group_memberships(app, ui, id)
                 }
@@ -272,36 +291,84 @@ fn show_entra_user(
         });
 }
 
+fn show_entra_app_registration(
+    app: &mut MyApp,
+    ui: &mut Ui,
+    id: EntraApplicationObjectId,
+    section: EntraApplicationRegistrationSection,
+) {
+    let overview = PortalTabTarget::EntraAppRegistration(id);
+    let list = PortalPage::EntraAppRegistrations;
+    app.load_entra_directory(&overview, false);
+    let title = app.portal_tab_title(&overview);
+    if resource_detail_header(
+        ui,
+        &title,
+        "App registration",
+        list.title(),
+        page_icon(list),
+        &PortalTabTarget::Page(list),
+    )
+    .is_some_and(|open| open.apply(app))
+        || show_directory_object_navigation(
+            app,
+            ui,
+            EntraApplicationRegistrationSection::ALL
+                .into_iter()
+                .map(|choice| {
+                    (
+                        choice.title(),
+                        choice.icon(),
+                        section == choice,
+                        choice.target(id),
+                    )
+                }),
+        )
+    {
+        return;
+    }
+    Frame::NONE
+        .inner_margin(Margin::symmetric(16, 8))
+        .show(ui, |ui| {
+            if app.show_azure_authentication_required(ui) {
+                return;
+            }
+            match section {
+                EntraApplicationRegistrationSection::Overview => {
+                    show_app_registration(app, ui, id);
+                }
+                EntraApplicationRegistrationSection::Authentication => {
+                    show_entra_application_authentication(app, ui, id);
+                }
+                EntraApplicationRegistrationSection::ApiPermissions => {
+                    show_entra_application_api_permissions(app, ui, id);
+                }
+                EntraApplicationRegistrationSection::CertificatesAndSecrets => {
+                    show_app_registration_credentials(app, ui, id);
+                }
+                EntraApplicationRegistrationSection::Owners => {
+                    show_entra_application_owners(app, ui, id);
+                }
+                EntraApplicationRegistrationSection::AzureRoleAssignments => {
+                    show_entra_application_azure_roles(app, ui, id);
+                }
+                EntraApplicationRegistrationSection::AzureDevOpsPermissions => {
+                    show_entra_application_devops_permissions(app, ui, id);
+                }
+            }
+        });
+}
+
 fn show_directory_page(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget) {
     let page = target.page();
-    let kind = match target {
-        PortalTabTarget::EntraAppRegistration(_) => Some("App registration"),
-        _ => None,
-    };
-    if let Some(kind) = kind {
-        let title = app.portal_tab_title(target);
-        if resource_detail_header(
-            ui,
-            &title,
-            kind,
-            page.title(),
-            page_icon(page),
-            &PortalTabTarget::Page(page),
-        )
-        .is_some_and(|open| open.apply(app))
-        {
-            return;
-        }
-    } else {
-        Frame::NONE
-            .inner_margin(Margin::symmetric(16, 10))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add(Image::new(page_icon(page)).fit_to_exact_size(Vec2::splat(30.0)));
-                    ui.label(RichText::new(page.title()).strong().size(22.0));
-                });
+    Frame::NONE
+        .inner_margin(Margin::symmetric(16, 10))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.add(Image::new(page_icon(page)).fit_to_exact_size(Vec2::splat(30.0)));
+                ui.label(RichText::new(page.title()).strong().size(22.0));
             });
-    }
+        });
 
     let expanded = app.resource_navigation_expanded;
     let destination = Panel::left(ui.make_persistent_id("entra-directory-navigation"))
@@ -355,7 +422,6 @@ fn show_directory_page(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget) {
                 PortalTabTarget::Page(PortalPage::EntraAppRegistrations) => {
                     show_app_registrations(app, ui)
                 }
-                PortalTabTarget::EntraAppRegistration(id) => show_app_registration(app, ui, id),
                 _ => {}
             }
         });
@@ -446,14 +512,7 @@ fn user_thumbnail(ui: &Ui, row: ReflectedValue<'_>) -> Option<ImageSource<'stati
     scope_iam_thumbnail(ui, id).or_else(|| Some(page_icon(PortalPage::EntraUsers)))
 }
 
-fn show_groups(app: &mut MyApp, ui: &mut Ui) {
-    app.azure
-        .entra_directory
-        .groups
-        .receive_pages(|group| group.id);
-    let inventory = &app.azure.entra_directory.groups;
-    show_inventory_errors(ui, inventory, "Could not load groups.");
-    let progress = inventory_progress(inventory);
+pub(crate) fn entra_group_columns(demo_mode: bool) -> Vec<ReflectedTableColumn> {
     let object_id = ReflectedTableColumn::new("Object ID", "id").with_width(260.0);
     let security = ReflectedTableColumn::new("Security enabled", "security_enabled")
         .with_width(120.0)
@@ -461,14 +520,14 @@ fn show_groups(app: &mut MyApp, ui: &mut Ui) {
     let visibility = ReflectedTableColumn::new("Visibility", "visibility")
         .with_width(120.0)
         .groupable();
-    let columns: &[ReflectedTableColumn] = if app.egui_config.demo_mode {
-        &[
+    if demo_mode {
+        vec![
             object_id.with_link("id").with_icon(group_icon),
             security,
             visibility,
         ]
     } else {
-        &[
+        vec![
             ReflectedTableColumn::new("Display name", "display_name")
                 .with_width(260.0)
                 .with_link("id")
@@ -478,11 +537,60 @@ fn show_groups(app: &mut MyApp, ui: &mut Ui) {
             visibility,
             ReflectedTableColumn::new("Email", "mail"),
         ]
-    };
+    }
+}
+
+fn show_groups(app: &mut MyApp, ui: &mut Ui) {
+    app.azure
+        .entra_directory
+        .groups
+        .receive_pages(|group| group.id);
+    let inventory = &app.azure.entra_directory.groups;
+    show_inventory_errors(ui, inventory, "Could not load groups.");
+    let progress = inventory_progress(inventory);
+    let columns = entra_group_columns(app.egui_config.demo_mode);
     let id = Id::new(("entra-groups", app.azure.account_generation));
-    let table = ReflectedTable::new(id, columns)
+    let table = ReflectedTable::new(id, &columns)
         .with_search_hint("Search groups by name or ID")
         .with_status(progress.as_deref());
+    let variable_id = ui.make_persistent_id((id, "stored-groups-variable"));
+    let checkboxes = &app.azure.checkboxes;
+    let selected_groups = || {
+        inventory
+            .rows_shared(|group| group.id)
+            .filter(move |group| checkboxes.get(&id.with(group.id)) == Some(&true))
+    };
+    let has_selected_groups =
+        checkboxes.values().any(|checked| *checked) && selected_groups().next().is_some();
+    let demo_mode = app.egui_config.demo_mode;
+    let capture = app
+        .azure
+        .authentication
+        .filter(|_| has_selected_groups)
+        .map(|authentication| {
+            move || {
+                let selection = ShellEntraGroupSelection::new(
+                    authentication,
+                    selected_groups().map(Arc::clone).collect(),
+                );
+                if demo_mode {
+                    CliOutput::facet(selection.into_demo_selection())
+                } else {
+                    CliOutput::facet(selection)
+                }
+            }
+        });
+    let open_shell = ui
+        .horizontal(|ui| {
+            app.shell.show_store_variable(
+                ui,
+                variable_id,
+                Button::new("Store selection as variable"),
+                "Store the selected groups and their tenant in the shell workspace.",
+                capture,
+            )
+        })
+        .inner;
     let target = table.show_explorable_matching(
         ui,
         inventory.rows(|group| group.id),
@@ -491,6 +599,10 @@ fn show_groups(app: &mut MyApp, ui: &mut Ui) {
         |group, search| !app.egui_config.demo_mode && inventory.lookup_matched(search, group.id),
     );
     app.search_entra_directory(PortalPage::EntraGroups, &table.search_text(ui), ui.ctx());
+    if let Some((open, name)) = open_shell {
+        app.open_shell_variable(open, name, ui.ctx());
+        return;
+    }
     if let Some(target) = target {
         target.apply(app);
     }
@@ -580,27 +692,56 @@ fn show_group(app: &MyApp, ui: &mut Ui, id: EntraGroupId, section: EntraGroupSec
     let Some(group) = loaded(ui, response, "Could not load this group.") else {
         return;
     };
+    let demo_mode = app.egui_config.demo_mode;
     ScrollArea::vertical().show(ui, |ui| {
-        Grid::new(("entra-group", id))
-            .spacing([18.0, 6.0])
-            .show(ui, |ui| {
-                copyable_id(ui, "Object ID", id);
-                property(ui, "Visibility", group.visibility.as_deref());
-                property(
-                    ui,
-                    "Security enabled",
-                    Some(if group.security_enabled { "Yes" } else { "No" }),
-                );
-                if !app.egui_config.demo_mode {
-                    property(ui, "Email", group.mail.as_deref());
-                    property(ui, "Description", group.description.as_deref());
-                }
-            });
-        if section == EntraGroupSection::Properties && !app.egui_config.demo_mode {
+        show_entra_group_overview(
+            ui,
+            id,
+            group.visibility.as_deref(),
+            group.security_enabled,
+            group.mail.as_deref().filter(|_| !demo_mode),
+            group.description.as_deref().filter(|_| !demo_mode),
+        );
+        if section == EntraGroupSection::Properties && !demo_mode {
             ui.separator();
             ReflectedValue::new(group.as_ref()).show(ui);
         }
     });
+}
+
+pub(crate) fn entra_group_header(ui: &mut Ui, title: &str) -> Option<PortalTabOpen> {
+    resource_detail_header(
+        ui,
+        title,
+        "Group",
+        "Groups",
+        page_icon(PortalPage::EntraGroups),
+        &PortalTabTarget::Page(PortalPage::EntraGroups),
+    )
+}
+
+/// Display the overview fields of an already loaded Entra group.
+pub(crate) fn show_entra_group_overview(
+    ui: &mut Ui,
+    id: EntraGroupId,
+    visibility: Option<&str>,
+    security_enabled: bool,
+    mail: Option<&str>,
+    description: Option<&str>,
+) {
+    Grid::new(("entra-group", id))
+        .spacing([18.0, 6.0])
+        .show(ui, |ui| {
+            copyable_id(ui, "Object ID", id);
+            property(ui, "Visibility", visibility);
+            property(
+                ui,
+                "Security enabled",
+                Some(if security_enabled { "Yes" } else { "No" }),
+            );
+            property(ui, "Email", mail);
+            property(ui, "Description", description);
+        });
 }
 
 pub(crate) fn loaded<'a, T>(

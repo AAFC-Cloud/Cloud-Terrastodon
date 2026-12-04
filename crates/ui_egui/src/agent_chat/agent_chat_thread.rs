@@ -1,58 +1,197 @@
-use super::agent_approval_policy::AgentApprovalPolicy;
+use super::agent_chat_approval_mode::AgentChatApprovalMode;
 use super::agent_chat_attachment::AgentChatAttachment;
+use super::agent_chat_context_usage::AgentChatContextUsage;
 use super::agent_chat_entry::AgentChatEntry;
+use super::agent_chat_pipeline_review::AgentChatPipelineReview;
+use super::agent_chat_read_grants::AgentChatReadGrants;
+use super::agent_chat_reply_stopped::AgentChatReplyStopped;
+use super::agent_chat_review_decision::AgentChatReviewDecision;
+use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
+use super::agent_chat_system_prompt;
 use super::agent_chat_tool_handler::AgentChatToolHandler;
+use super::agent_chat_tool_result::AgentChatToolResult;
+use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
 use super::agent_chat_turn::AgentChatTurn;
 use super::agent_chat_turn_event::AgentChatTurnEvent;
+use super::agent_tool_result_budget::AgentToolResultBudget;
+use super::estimate_text_tokens::estimate_text_tokens;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::gui_work_cache::GuiWorkCache;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_ollama::OllamaConversation;
+use cloud_terrastodon_ollama::OllamaRunningModelListRequest;
 use cloud_terrastodon_ollama_types::OllamaMessage;
 use cloud_terrastodon_ollama_types::OllamaMessageRole;
 use cloud_terrastodon_ollama_types::OllamaModel;
 use cloud_terrastodon_ollama_types::OllamaModelCapability;
 use cloud_terrastodon_ollama_types::OllamaServerUrl;
+use cloud_terrastodon_shell::AgentApprovalPolicy;
+use cloud_terrastodon_shell::AgentApprovalRule;
+use cloud_terrastodon_shell::AgentApprovalStore;
+use cloud_terrastodon_shell::AgentApprovalTarget;
+use cloud_terrastodon_shell::AgentChatThreadId;
+use cloud_terrastodon_shell::AgentChatThreadTitle;
+use cloud_terrastodon_shell::AgentChatThreadTitleOwner;
+use cloud_terrastodon_shell::AgentChatThreadTitleStore;
+use cloud_terrastodon_shell::AgentPromptStore;
+use cloud_terrastodon_shell::ShellToolResults;
 use eframe::egui::Context;
 use eyre::Result;
+use eyre::WrapErr;
 use eyre::ensure;
 use std::sync::Arc;
+use teamy_cancellation::CancellationScope;
 use teamy_tracing::DiagnosticReport;
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TryRecvError;
+use tokio::sync::oneshot;
+use tracing::debug;
 
 /// One window-session conversation and its independent composer.
 pub(super) struct AgentChatThread {
     pub title: String,
+    title_id: AgentChatThreadId,
+    title_owner: AgentChatThreadTitleOwner,
+    has_chosen_title: bool,
+    base_system_prompt: String,
+    last_system_prompt: Option<String>,
     pub model: OllamaModel,
     pub entries: Vec<AgentChatEntry>,
     pub draft: String,
     pub attachments: Vec<AgentChatAttachment>,
     pub preview: String,
-    pub error: Option<DiagnosticReport>,
     pub turn: Option<AgentChatTurn>,
+    pub approval_mode: AgentChatApprovalMode,
+    pub read_grants: AgentChatReadGrants,
+    server: OllamaServerUrl,
+    rule_refinement: Option<String>,
     conversation: Arc<Mutex<OllamaConversation>>,
+    tool_results: ShellToolResults,
+    last_used_tokens: Option<u64>,
+    loaded_context_tokens: Option<u64>,
+    pending_context: Option<oneshot::Receiver<Option<u64>>>,
 }
 
 impl AgentChatThread {
     pub(super) const MAX_ATTACHMENTS: usize = 4;
 
-    pub(super) fn new(server: OllamaServerUrl, model: OllamaModel) -> Self {
-        let conversation = OllamaConversation::new(server, model.name.clone());
-        Self {
+    pub(super) fn new(
+        server: OllamaServerUrl,
+        model: OllamaModel,
+        loaded_context_tokens: Option<u64>,
+        prompt_store: &AgentPromptStore,
+    ) -> Result<Self> {
+        Self::new_in_store(
+            server,
+            model,
+            loaded_context_tokens,
+            &AgentChatThreadTitleStore::app_home(),
+            prompt_store,
+        )
+    }
+
+    pub(super) fn new_in_store(
+        server: OllamaServerUrl,
+        model: OllamaModel,
+        loaded_context_tokens: Option<u64>,
+        store: &AgentChatThreadTitleStore,
+        prompt_store: &AgentPromptStore,
+    ) -> Result<Self> {
+        let base_system_prompt = prompt_store.load()?;
+        let conversation = OllamaConversation::new(server.clone(), model.name.clone());
+        let title_id = AgentChatThreadId::new();
+        Ok(Self {
             title: "New thread".to_owned(),
+            title_id,
+            title_owner: store.open(title_id)?,
+            has_chosen_title: false,
+            base_system_prompt,
+            last_system_prompt: None,
             model,
             entries: Vec::new(),
             draft: String::new(),
             attachments: Vec::new(),
             preview: String::new(),
-            error: None,
             turn: None,
+            approval_mode: AgentChatApprovalMode::default(),
+            read_grants: AgentChatReadGrants::default(),
+            server,
+            rule_refinement: None,
             conversation: Arc::new(Mutex::new(conversation)),
+            tool_results: ShellToolResults::default(),
+            last_used_tokens: None,
+            loaded_context_tokens,
+            pending_context: None,
+        })
+    }
+
+    pub(super) fn id(&self) -> AgentChatThreadId {
+        self.title_id
+    }
+
+    pub(super) fn rename(&mut self, title: String) -> Result<()> {
+        let title: AgentChatThreadTitle = title.parse()?;
+        self.title_owner.rename(&title)?;
+        self.title = title.as_str().to_owned();
+        self.has_chosen_title = true;
+        Ok(())
+    }
+
+    pub(super) fn refresh_title(&mut self) -> Result<()> {
+        if let Some(title) = self.title_owner.title()? {
+            self.has_chosen_title = true;
+            if self.title != title.as_str() {
+                self.title = title.as_str().to_owned();
+            }
         }
+        Ok(())
+    }
+
+    pub(super) fn system_prompt_preview(&self, rules: Option<&AgentApprovalPolicy>) -> String {
+        if let Some(prompt) = &self.last_system_prompt {
+            return prompt.clone();
+        }
+        let suggest_title = self.is_first_message()
+            && self.can_choose_title(rules.unwrap_or(&AgentApprovalPolicy::default()));
+        agent_chat_system_prompt::render(&self.base_system_prompt, self.id(), suggest_title)
+    }
+
+    fn is_first_message(&self) -> bool {
+        !self.entries.iter().any(|entry| entry.label == "You")
+    }
+
+    fn can_choose_title(&self, rules: &AgentApprovalPolicy) -> bool {
+        !self.has_chosen_title
+            && self.supports(OllamaModelCapability::Tools)
+            && !self.approval_mode.apply(rules.settings).read_only
+            && rules.rule(&AgentApprovalTarget::ShellTool) != AgentApprovalRule::Deny
+            && rules.rule(&AgentApprovalTarget::Command(
+                "agent thread rename".to_owned(),
+            )) != AgentApprovalRule::Deny
+    }
+
+    pub(super) fn refinement_thread(
+        &self,
+        refinement: AgentChatRuleRefinement,
+        scope: &CancellationScope,
+        prompt_store: &AgentPromptStore,
+    ) -> Result<Self> {
+        let mut thread = Self::new_in_store(
+            self.server.clone(),
+            self.model.clone(),
+            self.loaded_context_tokens,
+            self.title_owner.store(),
+            prompt_store,
+        )?;
+        thread.rename(format!("Refine permissions · {}", refinement.command))?;
+        thread.draft = refinement.initial_message(scope)?;
+        thread.rule_refinement = Some(refinement.command);
+        thread.approval_mode = self.approval_mode;
+        Ok(thread)
     }
 
     fn supports(&self, capability: OllamaModelCapability) -> bool {
@@ -63,27 +202,47 @@ impl AgentChatThread {
         self.supports(OllamaModelCapability::Vision)
     }
 
-    pub(super) fn paste_image(&mut self, ctx: &Context) -> Result<()> {
-        ensure!(
-            self.supports_vision(),
-            "this model does not advertise vision"
-        );
-        ensure!(
-            self.attachments.len() < Self::MAX_ATTACHMENTS,
-            "at most four images may be attached to each message"
-        );
-        self.attachments.push(AgentChatAttachment::paste(ctx)?);
-        self.error = None;
-        Ok(())
+    pub(super) fn context_usage(&self) -> AgentChatContextUsage {
+        AgentChatContextUsage {
+            last_used_tokens: self.last_used_tokens,
+            loaded_context_tokens: self.loaded_context_tokens,
+        }
     }
 
-    pub(super) fn start(
+    pub(super) fn record_error(&mut self, error: DiagnosticReport) {
+        self.entries
+            .push(AgentChatEntry::new("Error", error.styled().to_string()));
+    }
+
+    pub(super) fn tool_result(&self, index: usize) -> Option<&AgentChatToolResult> {
+        self.entries
+            .iter()
+            .rev()
+            .filter_map(|entry| entry.tool_result.as_ref())
+            .find(|result| result.index == index)
+    }
+
+    pub(super) fn start_from_ui(
         &mut self,
         executor: &CloudTerrastodonExecutor,
         cache: &GuiWorkCache,
         tracker: &AppWorkTracker,
         ctx: &Context,
-        rules: AgentApprovalPolicy,
+    ) {
+        if let Err(error) = self.start(executor, cache, tracker, ctx) {
+            self.record_error(capture_gui_failure(
+                error,
+                "Could not start Agent Chat reply",
+            ));
+        }
+    }
+
+    fn start(
+        &mut self,
+        executor: &CloudTerrastodonExecutor,
+        cache: &GuiWorkCache,
+        tracker: &AppWorkTracker,
+        ctx: &Context,
     ) -> Result<()> {
         ensure!(
             self.turn.is_none(),
@@ -93,6 +252,20 @@ impl AgentChatThread {
             !self.draft.trim().is_empty() || !self.attachments.is_empty(),
             "enter a message or attach an image"
         );
+        let rule_store = AgentApprovalStore::for_demo_scope(
+            executor.account_scope().map(|scope| scope.account_id()),
+        );
+        let mut rules = rule_store
+            .load()
+            .wrap_err("loading agent approval preferences")?;
+        rules.settings = self.approval_mode.apply(rules.settings);
+        self.refresh_title()
+            .wrap_err("reading the current chat title")?;
+        let can_choose_title = self.can_choose_title(&rules);
+        let suggest_title = self.is_first_message() && can_choose_title;
+        let system_prompt =
+            agent_chat_system_prompt::render(&self.base_system_prompt, self.id(), suggest_title);
+        let sent_system_prompt = system_prompt.clone();
         let mut user = OllamaMessage::new(OllamaMessageRole::User, self.draft.clone());
         user.images = self
             .attachments
@@ -100,12 +273,21 @@ impl AgentChatThread {
             .map(|attachment| attachment.image.clone())
             .collect();
         let conversation = Arc::clone(&self.conversation);
+        let model_name = self.model.name.clone();
+        let server = self.server.clone();
         let worker_executor = executor.clone();
         let (tx, events) = mpsc::unbounded_channel();
+        let (send_context, receive_context) = oneshot::channel();
         let handler = AgentChatToolHandler {
+            result_budget: AgentToolResultBudget::new(self.loaded_context_tokens, rules.settings),
             rules,
+            rule_store,
+            read_grants: self.read_grants.clone(),
+            rule_refinement: self.rule_refinement.clone(),
+            thread_id: can_choose_title.then_some(self.id()),
             supports_tools: self.supports(OllamaModelCapability::Tools),
             work_cache: cache.clone(),
+            tool_results: self.tool_results.clone(),
             events: tx,
             ctx: ctx.clone(),
         };
@@ -117,24 +299,58 @@ impl AgentChatThread {
                 let executor = worker_executor.with_cancellation_scope(scope);
                 // Keep the conversation outside the cancellable task. Dropping
                 // a pending turn releases the lock and preserves completed turns.
-                let mut conversation = conversation.lock().await;
-                let outcome = conversation
-                    .send(user, &executor, Some(&handler), |chunk| {
-                        if !chunk.message.content.is_empty() {
-                            handler.publish(AgentChatTurnEvent::Delta(
-                                chunk.message.content.clone(),
-                            ))?;
+                let outcome = {
+                    let mut conversation = conversation.lock().await;
+                    conversation.set_system_prompt(system_prompt);
+                    conversation
+                        .send(user, &executor, Some(&handler), |chunk| {
+                            if !chunk.message.content.is_empty() {
+                                handler.publish(AgentChatTurnEvent::Delta(
+                                    chunk.message.content.clone(),
+                                ))?;
+                            }
+                            if chunk.done {
+                                // The reported prompt count already includes cached input tokens.
+                                let used = chunk.prompt_eval_count.map(|prompt| {
+                                    prompt.saturating_add(chunk.eval_count.unwrap_or_default())
+                                });
+                                handler.result_budget.observe_response(used);
+                                if let Some(used) = used {
+                                    handler.publish(AgentChatTurnEvent::ContextUsed(used))?;
+                                }
+                            }
+                            Ok(())
+                        })
+                        .await
+                };
+                let outcome = match outcome {
+                    Err(error) if error.is::<AgentChatReplyStopped>() => {
+                        return handler.publish(AgentChatTurnEvent::StoppedByDenial);
+                    }
+                    Err(error) => Err(capture_gui_failure(error, "Agent chat failed")),
+                    Ok(response) => Ok(response.message.content),
+                };
+                handler.publish(AgentChatTurnEvent::Finished(outcome))?;
+                // Finish the visible reply first. A slow inventory probe should
+                // never keep the composer busy or delay a turn error.
+                if !send_context.is_closed() {
+                    match (OllamaRunningModelListRequest { server })
+                        .execute(&executor)
+                        .await
+                    {
+                        Ok(runners) => {
+                            let _ = send_context.send(runners.context_length(&model_name));
+                            handler.ctx.request_repaint();
                         }
-                        Ok(())
-                    })
-                    .await
-                    .map(|response| response.message.content)
-                    .map_err(|error| capture_gui_failure(error, "Agent chat failed"));
-                handler.publish(AgentChatTurnEvent::Finished(outcome))
+                        Err(error) => debug!(%error, "Could not read Ollama runner context"),
+                    }
+                }
+                Ok(())
             },
         )?;
+        self.last_system_prompt = Some(sent_system_prompt);
 
-        if self.entries.is_empty() {
+        if !self.has_chosen_title && self.is_first_message() {
             let title = self.draft.lines().find(|line| !line.trim().is_empty());
             self.title = title.map_or_else(
                 || "Image message".to_owned(),
@@ -142,6 +358,7 @@ impl AgentChatThread {
             );
         }
         let mut text = std::mem::take(&mut self.draft);
+        let estimated_text_tokens = estimate_text_tokens(&text);
         let image_count = self.attachments.len();
         if image_count > 0 {
             if !text.is_empty() {
@@ -153,13 +370,14 @@ impl AgentChatThread {
             ));
         }
         let mut entry = AgentChatEntry::new("You", text);
+        entry.estimated_text_tokens = Some(estimated_text_tokens);
         entry.thumbnails = self
             .attachments
             .drain(..)
             .map(|attachment| attachment.thumbnail)
             .collect();
         self.entries.push(entry);
-        self.error = None;
+        self.pending_context = Some(receive_context);
         self.turn = Some(AgentChatTurn {
             events,
             cancellation,
@@ -168,13 +386,26 @@ impl AgentChatThread {
         Ok(())
     }
 
-    pub(super) fn decide(&mut self, approved: bool) {
+    pub(super) fn decide(&mut self, decision: AgentChatReviewDecision) {
         if let Some(turn) = &mut self.turn
             && let Some(review) = turn.review.take()
             && !turn.cancellation.is_cancelled()
         {
-            let _ = review.answer.send(approved);
+            let _ = review.answer.send(decision);
         }
+    }
+
+    pub(super) fn needs_review(&self) -> bool {
+        self.turn.as_ref().is_some_and(|turn| {
+            !turn.cancellation.is_cancelled()
+                && (turn.review.is_some()
+                    || self
+                        .entries
+                        .iter()
+                        .rfind(|entry| entry.label == "Tool command")
+                        .and_then(|entry| entry.pipeline_review.as_ref())
+                        .is_some_and(AgentChatPipelineReview::is_pending))
+        })
     }
 
     pub(super) fn cancel(&mut self) {
@@ -184,69 +415,189 @@ impl AgentChatThread {
             // Request cancellation before dropping the review sender so a
             // stopped thread reports cancellation instead of a departed UI.
             turn.review = None;
+            self.cancel_pending_reviews();
         }
     }
 
-    pub(super) fn poll(&mut self) {
+    /// Drain turn events and report whether the saved command rules changed.
+    pub(super) fn poll(&mut self) -> bool {
+        if let Some(pending) = &mut self.pending_context {
+            match pending.try_recv() {
+                Ok(context) => {
+                    self.loaded_context_tokens = context;
+                    self.pending_context = None;
+                }
+                Err(oneshot::error::TryRecvError::Closed) => self.pending_context = None,
+                Err(oneshot::error::TryRecvError::Empty) => {}
+            }
+        }
         let Some(turn) = &mut self.turn else {
-            return;
+            return false;
         };
+        let mut rules_changed = false;
         loop {
             match turn.events.try_recv() {
                 Ok(AgentChatTurnEvent::Delta(delta)) => self.preview.push_str(&delta),
-                Ok(AgentChatTurnEvent::Tool(message)) => {
+                Ok(AgentChatTurnEvent::ContextUsed(tokens)) => self.last_used_tokens = Some(tokens),
+                Ok(
+                    event @ (AgentChatTurnEvent::Tool { .. }
+                    | AgentChatTurnEvent::ToolCommand(_)
+                    | AgentChatTurnEvent::ToolResult(_)),
+                ) => {
                     if !self.preview.is_empty() {
                         self.entries.push(AgentChatEntry::new(
                             "Assistant",
                             std::mem::take(&mut self.preview),
                         ));
                     }
-                    self.entries.push(AgentChatEntry::new("Tool", message));
+                    match event {
+                        AgentChatTurnEvent::Tool {
+                            message,
+                            estimated_response_tokens,
+                        } => {
+                            let mut entry = AgentChatEntry::new("Tool", message);
+                            entry.estimated_text_tokens = estimated_response_tokens;
+                            self.entries.push(entry);
+                        }
+                        AgentChatTurnEvent::ToolCommand(command) => {
+                            self.entries.push(AgentChatEntry::tool_command(command))
+                        }
+                        AgentChatTurnEvent::ToolResult(result) => {
+                            self.entries.push(AgentChatEntry::tool_result(result))
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                Ok(AgentChatTurnEvent::ToolResultStatus {
+                    index,
+                    status,
+                    estimated_response_tokens,
+                }) => {
+                    if let Some(result) = self
+                        .entries
+                        .iter_mut()
+                        .rev()
+                        .filter_map(|entry| entry.tool_result.as_mut())
+                        .find(|result| result.index == index)
+                    {
+                        result.status = status;
+                        result.estimated_response_tokens = estimated_response_tokens;
+                    }
+                }
+                Ok(AgentChatTurnEvent::PipelineReview(mut review)) => {
+                    if turn.cancellation.is_cancelled() {
+                        review.cancel();
+                    }
+                    // The worker processes calls serially and sends each raw command first.
+                    if let Some(entry) = self
+                        .entries
+                        .iter_mut()
+                        .rfind(|entry| entry.label == "Tool command")
+                    {
+                        entry.pipeline_review = Some(review);
+                    }
+                }
+                Ok(AgentChatTurnEvent::PipelineRulesSaved) => {
+                    rules_changed = true;
+                    if let Some(review) = self
+                        .entries
+                        .iter_mut()
+                        .rev()
+                        .find_map(|entry| entry.pipeline_review.as_mut())
+                    {
+                        review.mark_rules_saved();
+                    }
+                }
+                Ok(AgentChatTurnEvent::PipelineReadGrantsAdded) => {
+                    if let Some(review) = self
+                        .entries
+                        .iter_mut()
+                        .rev()
+                        .find_map(|entry| entry.pipeline_review.as_mut())
+                    {
+                        review.mark_read_grants_added();
+                    }
+                }
+                Ok(AgentChatTurnEvent::PipelineReviewRefreshed(stages)) => {
+                    if !turn.cancellation.is_cancelled()
+                        && let Some(review) = self
+                            .entries
+                            .iter_mut()
+                            .rfind(|entry| entry.label == "Tool command")
+                            .and_then(|entry| entry.pipeline_review.as_mut())
+                    {
+                        review.apply_refreshed_rules(stages);
+                    }
                 }
                 Ok(AgentChatTurnEvent::Review(review)) if !turn.cancellation.is_cancelled() => {
                     turn.review = Some(review);
                 }
                 Ok(AgentChatTurnEvent::Review(_)) => {}
+                Ok(AgentChatTurnEvent::StoppedByDenial) => {
+                    self.turn = None;
+                    self.cancel_pending_reviews();
+                    self.keep_partial_reply();
+                    self.entries.push(AgentChatEntry::new(
+                        "Stopped",
+                        AgentChatReplyStopped.to_string(),
+                    ));
+                    return rules_changed;
+                }
                 Ok(AgentChatTurnEvent::Finished(outcome)) => {
+                    self.turn = None;
+                    self.cancel_pending_reviews();
                     match outcome {
                         Ok(reply) if !reply.is_empty() => {
                             self.entries.push(AgentChatEntry::new("Assistant", reply))
                         }
                         Ok(_) => {}
                         Err(error) => {
-                            if !self.preview.is_empty() {
-                                self.entries.push(AgentChatEntry::new(
-                                    "Assistant",
-                                    std::mem::take(&mut self.preview),
-                                ));
-                            }
-                            self.error = Some(error);
+                            self.keep_partial_reply();
+                            self.record_error(error);
                         }
                     }
                     self.preview.clear();
-                    self.turn = None;
-                    return;
+                    return rules_changed;
                 }
-                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Empty) => return rules_changed,
                 Err(TryRecvError::Disconnected) => {
-                    if !self.preview.is_empty() {
-                        self.entries.push(AgentChatEntry::new(
-                            "Assistant",
-                            std::mem::take(&mut self.preview),
-                        ));
-                    }
-                    if turn.cancellation.is_cancelled() {
+                    let stopped = turn.cancellation.is_cancelled();
+                    self.turn = None;
+                    self.cancel_pending_reviews();
+                    self.keep_partial_reply();
+                    if stopped {
                         self.entries
                             .push(AgentChatEntry::new("Stopped", "Reply interrupted"));
                     } else {
-                        self.error = Some(capture_gui_failure(
+                        self.record_error(capture_gui_failure(
                             eyre::eyre!("agent chat worker ended before returning a reply"),
                             "Agent chat failed",
                         ));
                     }
-                    self.turn = None;
-                    return;
+                    return rules_changed;
                 }
+            }
+        }
+    }
+
+    fn keep_partial_reply(&mut self) {
+        if !self.preview.is_empty() {
+            self.entries.push(AgentChatEntry::new(
+                "Assistant",
+                std::mem::take(&mut self.preview),
+            ));
+        }
+    }
+
+    fn cancel_pending_reviews(&mut self) {
+        for entry in &mut self.entries {
+            if let Some(review) = &mut entry.pipeline_review {
+                review.cancel();
+            }
+            if let Some(result) = &mut entry.tool_result
+                && result.status == AgentChatToolResultStatus::AwaitingApproval
+            {
+                result.status = AgentChatToolResultStatus::Cancelled;
             }
         }
     }

@@ -31,6 +31,7 @@ impl EntraGroupDirectoryObjectRow {
             EntraDirectoryObject::ServicePrincipal(_) => ("Service principal", None),
             EntraDirectoryObject::Device(_) => ("Device", None),
             EntraDirectoryObject::OrganizationalContact(_) => ("Organizational contact", None),
+            EntraDirectoryObject::Application(_) => ("App registration", None),
         };
         let object_id = object.id().to_string();
         let name = match object {

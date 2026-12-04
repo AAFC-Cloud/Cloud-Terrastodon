@@ -1,5 +1,6 @@
 use crate::app::MyApp;
 use crate::entra_directory_inventory::EntraDirectoryInventory;
+use crate::entra_group_directory_object_row::EntraGroupDirectoryObjectRow;
 use crate::portal_azure_content::PortalAzureContent;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_target::PortalTabTarget;
@@ -8,13 +9,20 @@ use cloud_terrastodon_azure::EntraApplicationRegistration;
 use cloud_terrastodon_azure::EntraApplicationRegistrationGetRequest;
 use cloud_terrastodon_azure::EntraApplicationRegistrationListRequest;
 use cloud_terrastodon_azure::EntraApplicationRegistrationSearchRequest;
+use cloud_terrastodon_azure::EntraConfiguredApiPermissions;
 use cloud_terrastodon_azure::EntraCurrentUserRequest;
 use cloud_terrastodon_azure::EntraGroup;
 use cloud_terrastodon_azure::EntraGroupGetRequest;
 use cloud_terrastodon_azure::EntraGroupId;
 use cloud_terrastodon_azure::EntraGroupListRequest;
 use cloud_terrastodon_azure::EntraGroupSearchRequest;
+use cloud_terrastodon_azure::EntraServicePrincipalApiPermissionCatalogue;
+use cloud_terrastodon_azure::EntraServicePrincipalApiPermissionCatalogueGetRequest;
+use cloud_terrastodon_azure::EntraServicePrincipalLookupId;
+use cloud_terrastodon_azure::EntraServicePrincipalObjectId;
 use cloud_terrastodon_azure::EntraUser;
+use cloud_terrastodon_azure::EntraUserDetails;
+use cloud_terrastodon_azure::EntraUserDetailsGetRequest;
 use cloud_terrastodon_azure::EntraUserGetRequest;
 use cloud_terrastodon_azure::EntraUserId;
 use cloud_terrastodon_azure::EntraUserListRequest;
@@ -44,9 +52,18 @@ pub(crate) struct EntraDirectory {
         EntraDirectoryInventory<EntraApplicationRegistration, EntraApplicationObjectId>,
     pub my_user: Loadable<Arc<EntraUser>>,
     pub user_details: HashMap<EntraUserId, Loadable<Arc<EntraUser>>>,
+    pub user_attributes: HashMap<EntraUserId, Loadable<Arc<EntraUserDetails>>>,
     pub group_details: HashMap<EntraGroupId, Loadable<Arc<EntraGroup>>>,
     pub app_registration_details:
         HashMap<EntraApplicationObjectId, Loadable<Arc<EntraApplicationRegistration>>>,
+    pub app_registration_owners:
+        HashMap<EntraApplicationObjectId, Loadable<Vec<EntraGroupDirectoryObjectRow>>>,
+    pub app_registration_api_permissions:
+        HashMap<EntraApplicationObjectId, Loadable<Vec<EntraConfiguredApiPermissions>>>,
+    pub service_principal_details: HashMap<
+        EntraServicePrincipalObjectId,
+        Loadable<Arc<EntraServicePrincipalApiPermissionCatalogue>>,
+    >,
 }
 
 impl EntraDirectory {
@@ -56,8 +73,15 @@ impl EntraDirectory {
             || self.app_registrations.is_loading()
             || is_loading(&self.my_user)
             || self.user_details.values().any(is_loading)
+            || self.user_attributes.values().any(is_loading)
             || self.group_details.values().any(is_loading)
             || self.app_registration_details.values().any(is_loading)
+            || self.app_registration_owners.values().any(is_loading)
+            || self
+                .app_registration_api_permissions
+                .values()
+                .any(is_loading)
+            || self.service_principal_details.values().any(is_loading)
     }
 
     pub fn can_refresh(&self, target: &PortalTabTarget) -> bool {
@@ -74,6 +98,10 @@ impl EntraDirectory {
                 .app_registration_details
                 .get(id)
                 .is_some_and(is_loading),
+            PortalTabTarget::EntraServicePrincipal(id) => !self
+                .service_principal_details
+                .get(id)
+                .is_some_and(is_loading),
             _ => false,
         }
     }
@@ -87,6 +115,10 @@ impl EntraDirectory {
             .map(|user| user.display_name.as_str())
     }
 
+    pub fn can_refresh_user_attributes(&self, id: EntraUserId) -> bool {
+        !self.user_attributes.get(&id).is_some_and(is_loading)
+    }
+
     pub fn group_name(&self, id: EntraGroupId) -> Option<&str> {
         self.group_details
             .get(&id)
@@ -96,7 +128,10 @@ impl EntraDirectory {
             .map(|group| group.display_name.as_str())
     }
 
-    pub fn app_registration_name(&self, id: EntraApplicationObjectId) -> Option<&str> {
+    pub fn app_registration(
+        &self,
+        id: EntraApplicationObjectId,
+    ) -> Option<&EntraApplicationRegistration> {
         self.app_registration_details
             .get(&id)
             .and_then(Loadable::as_loaded)
@@ -105,11 +140,43 @@ impl EntraDirectory {
                 self.app_registrations
                     .find(id, |registration| registration.id)
             })
+    }
+
+    pub fn app_registration_name(&self, id: EntraApplicationObjectId) -> Option<&str> {
+        self.app_registration(id)
             .map(|registration| registration.display_name.as_str())
+    }
+
+    pub fn service_principal(
+        &self,
+        id: EntraServicePrincipalObjectId,
+    ) -> Option<&EntraServicePrincipalApiPermissionCatalogue> {
+        self.service_principal_details
+            .get(&id)
+            .and_then(Loadable::as_loaded)
+            .map(Arc::as_ref)
     }
 }
 
 impl MyApp {
+    pub(crate) fn load_entra_user_attributes(&mut self, id: EntraUserId, refresh: bool) {
+        if self.egui_config.demo_mode {
+            return;
+        }
+        let Some(authentication) = self.ready_azure_authentication() else {
+            return;
+        };
+        self.load_entra_data(
+            EntraUserDetailsGetRequest {
+                lookup: id.into(),
+                authentication,
+            },
+            refresh,
+            "Load Entra user directory attributes",
+            move |azure| azure.entra_directory.user_attributes.entry(id).or_default(),
+        );
+    }
+
     pub(crate) fn load_entra_directory(&mut self, target: &PortalTabTarget, refresh: bool) {
         let Some(authentication) = self.ready_azure_authentication() else {
             return;
@@ -171,6 +238,21 @@ impl MyApp {
                     azure
                         .entra_directory
                         .app_registration_details
+                        .entry(id)
+                        .or_default()
+                },
+            ),
+            PortalTabTarget::EntraServicePrincipal(id) => self.load_entra_data(
+                EntraServicePrincipalApiPermissionCatalogueGetRequest {
+                    authentication,
+                    lookup: EntraServicePrincipalLookupId::ObjectId(id),
+                },
+                refresh,
+                "Load Entra enterprise application",
+                move |azure| {
+                    azure
+                        .entra_directory
+                        .service_principal_details
                         .entry(id)
                         .or_default()
                 },
@@ -402,6 +484,6 @@ fn is_loading<T>(result: &Loadable<T>) -> bool {
     matches!(result, Loadable::Loading { .. })
 }
 
-fn should_load<T>(result: &Loadable<T>, refresh: bool) -> bool {
+pub(crate) fn should_load<T>(result: &Loadable<T>, refresh: bool) -> bool {
     matches!(result, Loadable::NotLoaded) || (refresh && !is_loading(result))
 }

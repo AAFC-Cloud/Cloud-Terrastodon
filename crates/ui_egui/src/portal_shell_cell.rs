@@ -1,0 +1,1398 @@
+use crate::agent_chat::show_markdown;
+use crate::capture_gui_failure::capture_gui_failure;
+use crate::gui_work_cache::GuiWorkCache;
+use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
+use cloud_terrastodon_command::app_work::AppWorkTracker;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
+use cloud_terrastodon_shell::ShellVariables;
+use eframe::egui::Align;
+use eframe::egui::Button;
+use eframe::egui::CollapsingHeader;
+use eframe::egui::Context;
+use eframe::egui::Event;
+use eframe::egui::Frame;
+use eframe::egui::Id;
+use eframe::egui::Key;
+use eframe::egui::Layout;
+use eframe::egui::Margin;
+use eframe::egui::Modifiers;
+use eframe::egui::RichText;
+use eframe::egui::Sense;
+use eframe::egui::Stroke;
+use eframe::egui::TextEdit;
+use eframe::egui::TextStyle;
+use eframe::egui::Ui;
+use eframe::egui::vec2;
+use eyre::Result;
+use eyre::eyre;
+use std::collections::BTreeSet;
+use std::time::Duration;
+use std::time::Instant;
+use teamy_cancellation::CancellationToken;
+use teamy_cancellation::CancellationScope;
+use teamy_tracing::DiagnosticReport;
+use teamy_tracing::capture::LogBuffer;
+use tokio::runtime::Handle;
+use tokio::sync::oneshot;
+use tokio::sync::oneshot::error::TryRecvError;
+use tracing::Instrument;
+
+mod portal_shell_cell_action;
+mod portal_shell_cell_error;
+mod portal_shell_cell_logs;
+mod portal_shell_cell_output;
+mod portal_shell_cell_preview;
+mod portal_shell_cell_run;
+mod portal_shell_cell_trust;
+mod portal_shell_mapped_table;
+
+pub(crate) use portal_shell_cell_action::PortalShellCellAction;
+use portal_shell_cell_error::show_cell_error;
+use portal_shell_cell_logs::PortalShellCellLogs;
+use portal_shell_cell_output::PortalShellCellOutput;
+use portal_shell_cell_run::PortalShellCellRun;
+pub(crate) use portal_shell_cell_trust::PortalShellCellTrust;
+
+/// One notebook cell and the run associated with its current contents.
+#[derive(Default)]
+pub(crate) struct PortalShellCell {
+    pub id: u64,
+    pub markdown: bool,
+    pub editing: bool,
+    pub source: String,
+    trust: PortalShellCellTrust,
+    auto_evaluate: bool,
+    auto_run_due: Option<Instant>,
+    evaluating_automatically: bool,
+    pub review: Option<Vec<String>>,
+    advance_after_review: bool,
+    output: Option<PortalShellCellOutput>,
+    output_revision: u64,
+    result_expansion: Option<bool>,
+    pub error: Option<DiagnosticReport>,
+    logs: Option<PortalShellCellLogs>,
+    pending: Option<oneshot::Receiver<Result<PortalShellCellRun>>>,
+    pub cancellation: Option<CancellationToken>,
+}
+
+impl PortalShellCell {
+    const AUTO_EVALUATE_DELAY: Duration = Duration::from_millis(350);
+
+    pub fn new(id: u64, markdown: bool, source: String, trust: PortalShellCellTrust) -> Self {
+        Self {
+            id,
+            markdown,
+            editing: true,
+            source,
+            trust,
+            auto_evaluate: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn needs_review(&self) -> bool {
+        self.trust != PortalShellCellTrust::Trusted
+    }
+
+    pub(crate) fn has_result(&self) -> bool {
+        self.output
+            .as_ref()
+            .is_some_and(PortalShellCellOutput::is_visible)
+    }
+
+    pub(crate) fn set_result_expanded(&mut self, expanded: bool) {
+        if self.has_result() {
+            self.result_expansion = Some(expanded);
+        }
+    }
+
+    pub(crate) fn trust(&mut self) {
+        self.trust = PortalShellCellTrust::Trusted;
+        self.review = None;
+        self.advance_after_review = false;
+    }
+
+    pub fn poll_run(&mut self, variables: &mut ShellVariables) {
+        let Some(pending) = &mut self.pending else {
+            return;
+        };
+        let result = match pending.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Closed) => {
+                self.pending = None;
+                self.cancellation = None;
+                self.evaluating_automatically = false;
+                return;
+            }
+        };
+        self.pending = None;
+        self.cancellation = None;
+        self.evaluating_automatically = false;
+        match result {
+            Ok(run) => {
+                for (name, value) in run.assignments {
+                    if let Err(error) = variables.set(&name, value) {
+                        self.error = Some(capture_gui_failure(
+                            error,
+                            "Could not assign shell variable",
+                        ));
+                        return;
+                    }
+                }
+                self.output = Some(run.output);
+            }
+            Err(error) => self.error = Some(capture_gui_failure(error, "Shell cell failed")),
+        }
+    }
+
+    pub fn poll_logs(&mut self, capture: &LogBuffer) {
+        if let Some(logs) = &mut self.logs {
+            logs.poll(capture, self.pending.is_none());
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Cell controls use the notebook state, execution handles, and account renderer directly"
+    )]
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        variables: &mut ShellVariables,
+        executor: &CloudTerrastodonExecutor,
+        cache: &GuiWorkCache,
+        tracker: &AppWorkTracker,
+        focus: bool,
+        demo_mode: bool,
+        show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
+    ) -> Option<PortalShellCellAction> {
+        let editor_id = ui.make_persistent_id("shell-cell-editor");
+        if focus {
+            ui.memory_mut(|memory| memory.request_focus(editor_id));
+        }
+        let (mut run, advance) = Self::take_shortcuts(ui, editor_id);
+        let frame = Frame::NONE
+            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+            .fill(ui.visuals().faint_bg_color)
+            .corner_radius(6)
+            .inner_margin(Margin::symmetric(12, 8));
+        let cell = frame.show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 6.0;
+            let remove = ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), ui.spacing().interact_size.y),
+                Layout::right_to_left(Align::TOP),
+                |ui| {
+                    if !self.markdown {
+                        self.show_trust(ui);
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center).with_main_wrap(true), |ui| {
+                        self.show_controls(ui, variables, editor_id, &mut run)
+                    }).inner
+                },
+            ).inner;
+
+            self.show_source(ui, editor_id);
+            if run {
+                self.auto_run_due = None;
+                self.stop_automatic_run("shell cell started manually");
+            } else if !remove {
+                self.run_automatic_if_due(
+                    Instant::now(), ui.ctx(), variables, executor, cache, tracker,
+                );
+            }
+            let mut advance_cell = false;
+            if run && self.pending.is_none() && !remove {
+                if self.markdown {
+                    self.editing = false;
+                    ui.memory_mut(|memory| memory.request_focus(editor_id));
+                    advance_cell = advance;
+                    ui.ctx().request_repaint();
+                } else if self.source.trim().is_empty() {
+                    advance_cell = advance;
+                } else {
+                    let result: Result<bool> = (|| {
+                        if self.needs_review() && self.review(variables)? {
+                            self.advance_after_review = advance;
+                            return Ok(false);
+                        }
+                        self.start(ui.ctx(), variables, executor, cache, tracker)?;
+                        Ok(advance)
+                    })();
+                    match result {
+                        Ok(advance) => advance_cell = advance,
+                        Err(error) => {
+                            self.error =
+                                Some(capture_gui_failure(error, "Shell cell could not start"))
+                        }
+                    }
+                    if !advance_cell {
+                        ui.memory_mut(|memory| memory.request_focus(editor_id));
+                    }
+                }
+            }
+            if let Some(stages) = &self.review {
+                ui.separator();
+                ui.label("Review the commands for this run");
+                for stage in stages {
+                    ui.monospace(stage);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    let run_once = ui.button("Run once").clicked();
+                    let trust = ui.button("Trust this cell and run")
+                        .on_hover_text("Keep this cell trusted while editing it in this window. A new paste requires review again.")
+                        .clicked();
+                    if run_once || trust {
+                        let advance = self.advance_after_review;
+                        match self.start_reviewed(ui.ctx(), variables, executor, cache, tracker, trust) {
+                            Ok(()) => {
+                                advance_cell = advance;
+                                if !advance {
+                                    ui.memory_mut(|memory| memory.request_focus(editor_id));
+                                }
+                            }
+                            Err(error) => {
+                                self.error =
+                                    Some(capture_gui_failure(error, "Shell cell could not start"))
+                            }
+                        }
+                    }
+                    if ui.button("Cancel review").clicked() {
+                        self.review = None;
+                        self.advance_after_review = false;
+                        ui.memory_mut(|memory| memory.request_focus(editor_id));
+                    }
+                });
+            }
+            let resize_id = ui.make_persistent_id("result-height");
+            if let Some(error) = &self.error {
+                ui.separator();
+                show_cell_error(ui, resize_id, &self.source, error);
+            }
+            let output_action =
+                self.show_result(ui, resize_id, demo_mode, executor.cancellation(), show_account);
+
+            if !demo_mode {
+                if let Some(logs) = &mut self.logs {
+                    logs.show(ui);
+                }
+                if self.pending.is_some() {
+                    ui.ctx().request_repaint_after(Duration::from_millis(100));
+                }
+            }
+            if remove && self.pending.is_none() {
+                Some(PortalShellCellAction::Remove)
+            } else if advance_cell {
+                Some(PortalShellCellAction::Advance)
+            } else {
+                output_action
+            }
+        });
+        if ui.memory(|memory| memory.has_focus(editor_id)) {
+            let rail = cell.response.rect.shrink2(vec2(2.0, 7.0));
+            ui.painter().vline(
+                rail.left(),
+                rail.y_range(),
+                Stroke::new(2.5, ui.visuals().selection.bg_fill),
+            );
+        }
+        if focus {
+            cell.response.scroll_to_me(Some(Align::Center));
+        }
+        cell.inner
+    }
+
+    fn show_result(
+        &mut self,
+        ui: &mut Ui,
+        resize_id: Id,
+        demo_mode: bool,
+        scope: &CancellationScope,
+        show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
+    ) -> Option<PortalShellCellAction> {
+        let expanded = self.result_expansion.take();
+        let output = self.output.as_ref().filter(|output| output.is_visible())?;
+        ui.separator();
+        CollapsingHeader::new("Result")
+            .default_open(true)
+            .open(expanded)
+            .show(ui, |ui| {
+                ui.push_id(self.output_revision, |ui| {
+                    output.show(ui, resize_id, demo_mode, scope, show_account)
+                })
+                .inner
+            })
+            .body_returned
+            .flatten()
+    }
+
+    fn show_trust(&mut self, ui: &mut Ui) {
+        let trust = self.trust;
+        if self.needs_review() {
+            ui.menu_button(trust.label(), |ui| {
+                if ui.button("Trust this cell").clicked() {
+                    self.trust();
+                    ui.close();
+                }
+            })
+            .response
+            .on_hover_text(trust.tooltip());
+        } else {
+            ui.weak(trust.label()).on_hover_text(trust.tooltip());
+        }
+    }
+
+    fn show_controls(
+        &mut self,
+        ui: &mut Ui,
+        variables: &mut ShellVariables,
+        editor_id: Id,
+        run: &mut bool,
+    ) -> bool {
+        ui.label(
+            RichText::new(if self.markdown { "Markdown" } else { "Shell" })
+                .small()
+                .weak(),
+        );
+        ui.separator();
+        if !self.markdown
+            && ui
+                .checkbox(&mut self.auto_evaluate, "Auto-evaluate")
+                .on_hover_text("Evaluate read-only expressions after a short pause. Review pasted or imported code first.")
+                .changed()
+        {
+            if !self.auto_evaluate {
+                self.stop_automatic_run("notebook auto-evaluation disabled");
+            }
+            self.schedule_automatic_run(ui.ctx(), Instant::now());
+        }
+        if self.markdown {
+            if self.editing {
+                *run |= ui
+                    .add(Button::new("Preview").frame_when_inactive(false))
+                    .on_hover_text("Ctrl+Enter previews. Shift+Enter previews and advances.")
+                    .clicked();
+            } else if ui
+                .add(Button::new("Edit").frame_when_inactive(false))
+                .clicked()
+            {
+                self.editing = true;
+                ui.memory_mut(|memory| memory.request_focus(editor_id));
+            }
+        } else if let Some(cancellation) = &self.cancellation {
+            ui.spinner();
+            if ui
+                .add(Button::new("Cancel").frame_when_inactive(false))
+                .clicked()
+            {
+                if self.evaluating_automatically {
+                    self.stop_automatic_run("shell cell cancelled");
+                } else {
+                    cancellation.request_cancel("shell cell cancelled");
+                }
+            }
+        } else {
+            let (label, tooltip) = if self.needs_review() {
+                ("Run (Review)", self.trust.tooltip())
+            } else {
+                (
+                    "Run",
+                    "Ctrl+Enter runs this cell. Shift+Enter runs and advances.",
+                )
+            };
+            *run |= ui
+                .add_enabled(!self.source.trim().is_empty(), Button::new(label))
+                .on_hover_text(tooltip)
+                .clicked();
+            if let Some(output) = &self.output
+                && output.value.peek_facet().is_some()
+                && ui
+                    .add(Button::new("Store result as variable").frame_when_inactive(false))
+                    .clicked()
+            {
+                let name = variables.store(output.value.clone_value());
+                ui.ctx().copy_text(name);
+            }
+        }
+        ui.add_enabled(
+            self.pending.is_none(),
+            Button::new("Remove").frame_when_inactive(false),
+        )
+        .on_hover_text("Remove this cell")
+        .clicked()
+    }
+
+    fn show_source(&mut self, ui: &mut Ui, editor_id: Id) {
+        if self.markdown && !self.editing {
+            let preview = ui.scope(|ui| {
+                ui.set_min_size(vec2(ui.available_width(), 18.0));
+                show_markdown(ui, &self.source);
+            });
+            let response = ui.interact(
+                preview.response.rect,
+                editor_id,
+                Sense::focusable_noninteractive(),
+            );
+            if ui.rect_contains_pointer(response.rect)
+                && ui.input(|input| input.pointer.primary_clicked())
+            {
+                response.request_focus();
+            }
+            return;
+        }
+        let clipboard_edit = !self.markdown
+            && ui.memory(|memory| memory.has_focus(editor_id))
+            && ui.input(|input| {
+                input
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, Event::Paste(text) if !text.is_empty()))
+            });
+        let response = ui.add(
+            TextEdit::multiline(&mut self.source)
+                .id(editor_id)
+                .interactive(self.pending.is_none() || self.evaluating_automatically)
+                .font(if self.markdown {
+                    TextStyle::Body
+                } else {
+                    TextStyle::Monospace
+                })
+                .hint_text(if self.markdown {
+                    "Write Markdown"
+                } else {
+                    "Enter a shell expression"
+                })
+                .desired_width(f32::INFINITY)
+                .desired_rows(2),
+        );
+        if response.changed() {
+            self.stop_automatic_run("shell cell source changed");
+            self.review = None;
+            self.advance_after_review = false;
+            self.output = None;
+            self.error = None;
+            if self.source.trim().is_empty() {
+                self.trust = PortalShellCellTrust::Trusted;
+            } else if clipboard_edit {
+                self.trust = PortalShellCellTrust::UntrustedClipboard;
+            }
+            self.schedule_automatic_run(ui.ctx(), Instant::now());
+        }
+    }
+
+    fn schedule_automatic_run(&mut self, ctx: &Context, now: Instant) {
+        self.auto_run_due = None;
+        if self.auto_evaluate
+            && !self.markdown
+            && !self.needs_review()
+            && !self.source.trim().is_empty()
+        {
+            self.auto_run_due = Some(now + Self::AUTO_EVALUATE_DELAY);
+            ctx.request_repaint_after(Self::AUTO_EVALUATE_DELAY);
+        }
+    }
+
+    fn stop_automatic_run(&mut self, reason: &'static str) {
+        if self.evaluating_automatically {
+            if let Some(cancellation) = self.cancellation.take() {
+                cancellation.request_cancel(reason);
+            }
+            self.pending = None;
+            self.evaluating_automatically = false;
+        }
+    }
+
+    fn run_automatic_if_due(
+        &mut self,
+        now: Instant,
+        ctx: &Context,
+        variables: &ShellVariables,
+        executor: &CloudTerrastodonExecutor,
+        cache: &GuiWorkCache,
+        tracker: &AppWorkTracker,
+    ) {
+        let Some(due) = self.auto_run_due else { return };
+        if now < due {
+            ctx.request_repaint_after(due.duration_since(now));
+            return;
+        }
+        self.auto_run_due = None;
+        if self.pending.is_some() {
+            return;
+        }
+        // Check the plan before scheduling work. Parsing failures while editing
+        // belong to the cell, independently of background execution diagnostics.
+        let expression = self
+            .source
+            .parse::<CloudTerrastodonShellExpression>()
+            .and_then(|mut expression| {
+                let read_only = expression.prepare_shape_inspection(variables)?.is_some()
+                    || expression.is_read_only()?;
+                Ok(read_only.then_some(expression))
+            });
+        match expression {
+            Ok(Some(expression)) => {
+                if let Err(error) = self
+                    .start_expression(expression, ctx, variables, executor, cache, tracker, true)
+                {
+                    self.error = Some(capture_gui_failure(error, "Shell cell could not start"));
+                }
+            }
+            Ok(None) => {}
+            Err(error) => self.error = Some(DiagnosticReport::new(error)),
+        }
+    }
+
+    fn take_shortcuts(ui: &Ui, editor_id: Id) -> (bool, bool) {
+        let mut run = false;
+        let mut advance = false;
+        if ui.memory(|memory| memory.has_focus(editor_id)) {
+            ui.input_mut(|input| {
+                input.events.retain(|event| {
+                    let Event::Key {
+                        key: Key::Enter,
+                        pressed: true,
+                        repeat,
+                        modifiers,
+                        ..
+                    } = event
+                    else {
+                        return true;
+                    };
+                    let next = modifiers.matches_exact(Modifiers::SHIFT);
+                    let stay = modifiers.matches_exact(Modifiers::CTRL) && !modifiers.mac_cmd;
+                    if !next && !stay {
+                        return true;
+                    }
+                    if !repeat {
+                        run = true;
+                        advance |= next;
+                    }
+                    false
+                });
+            });
+        }
+        (run, advance)
+    }
+
+    fn review(&mut self, variables: &ShellVariables) -> Result<bool> {
+        let mut expression = self.source.parse::<CloudTerrastodonShellExpression>()?;
+        if expression.prepare_shape_inspection(variables)?.is_some() {
+            return Ok(false);
+        }
+        let stages = expression.review_notebook()?;
+        self.review = Some(
+            stages
+                .into_iter()
+                .filter(|stage| stage.will_execute)
+                .map(|stage| stage.invocation)
+                .collect(),
+        );
+        Ok(true)
+    }
+
+    pub(crate) fn start(
+        &mut self,
+        ctx: &Context,
+        variables: &ShellVariables,
+        executor: &CloudTerrastodonExecutor,
+        cache: &GuiWorkCache,
+        tracker: &AppWorkTracker,
+    ) -> Result<()> {
+        let expression = self.source.parse::<CloudTerrastodonShellExpression>()?;
+        self.start_expression(expression, ctx, variables, executor, cache, tracker, false)
+    }
+
+    fn start_reviewed(
+        &mut self,
+        ctx: &Context,
+        variables: &ShellVariables,
+        executor: &CloudTerrastodonExecutor,
+        cache: &GuiWorkCache,
+        tracker: &AppWorkTracker,
+        trust: bool,
+    ) -> Result<()> {
+        self.start(ctx, variables, executor, cache, tracker)?;
+        if trust {
+            self.trust();
+        }
+        Ok(())
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Pass the expression, evaluation mode, workspace, and job handles directly"
+    )]
+    fn start_expression(
+        &mut self,
+        mut expression: CloudTerrastodonShellExpression,
+        ctx: &Context,
+        variables: &ShellVariables,
+        executor: &CloudTerrastodonExecutor,
+        cache: &GuiWorkCache,
+        tracker: &AppWorkTracker,
+        automatic: bool,
+    ) -> Result<()> {
+        let shape_plan = expression.prepare_shape_inspection(variables)?;
+        let (send, pending) = oneshot::channel();
+        let job_executor = executor.clone();
+        let cache = cache.clone();
+        let mut variables = variables.clone();
+        let ctx = ctx.clone();
+        let logs = PortalShellCellLogs::new();
+        let span = logs.span(self.id);
+        self.cancellation = Some(tracker.spawn_cancellable(
+            executor.cancellation(),
+            &Handle::current(),
+            "Run shell cell".to_owned(),
+            async move |scope| {
+                let executor = job_executor.with_cancellation_scope(scope);
+                let result = async {
+                    let prepared = if let Some(plan) = shape_plan {
+                        plan
+                    } else if automatic {
+                        expression.prepare_read_only(&executor, None).await?
+                    } else {
+                        expression.prepare_notebook(&executor).await?
+                    };
+                    let names = prepared
+                        .assigned_variable_names()
+                        .map(str::to_owned)
+                        .collect::<BTreeSet<_>>();
+                    let job_executor = prepared
+                        .needs_work_cache()
+                        .then(|| cache.job_executor(&executor))
+                        .transpose()?;
+                    let executor = job_executor.as_ref().unwrap_or(&executor);
+                    let output = if automatic {
+                        prepared.invoke_with_variables(executor, &variables).await?
+                    } else {
+                        prepared
+                            .invoke_with_variables_mut(executor, &mut variables)
+                            .await?
+                    };
+                    let output = PortalShellCellOutput::new(output, executor.cancellation())?;
+                    executor.cancellation().bail_if_cancelled()?;
+                    let assignments = names
+                        .into_iter()
+                        .map(|name| {
+                            let value = variables.get(&name).ok_or_else(|| {
+                                eyre!("Could not find the assigned variable {name:?}")
+                            })?;
+                            Ok((name, value.clone_value()))
+                        })
+                        .collect::<Result<_>>()?;
+                    Ok(PortalShellCellRun {
+                        output,
+                        assignments,
+                    })
+                }
+                .instrument(span)
+                .await;
+                let _ = send.send(result);
+                ctx.request_repaint();
+                Ok(())
+            },
+        )?);
+        self.logs = Some(logs);
+        self.pending = Some(pending);
+        self.auto_run_due = None;
+        self.evaluating_automatically = automatic;
+        self.review = None;
+        self.advance_after_review = false;
+        self.error = None;
+        self.output = None;
+        self.output_revision += 1;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::portal_shell_workspace::PortalShellWorkspace;
+    use crate::portal_tab_id::PortalTabId;
+    use cloud_terrastodon_app::CliOutput;
+    use cloud_terrastodon_cache::WorkCache;
+    use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+    use cloud_terrastodon_shell::ShellNotebookCell;
+    use eframe::egui::RawInput;
+    use eframe::egui::Shape;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn notebook_review_distinguishes_running_once_and_trusting_the_cell() -> Result<()> {
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                let tracker = AppWorkTracker::new();
+                let ctx = Context::default();
+                let mut workspace = PortalShellWorkspace::default();
+                workspace.append_notebook(vec![ShellNotebookCell::Code("echo imported".into())]);
+                assert_eq!(
+                    workspace.cells[1].trust,
+                    PortalShellCellTrust::UntrustedImported
+                );
+
+                let mut cell =
+                    PortalShellCell::new(1, false, String::new(), PortalShellCellTrust::Trusted);
+                let edit = |cell: &mut PortalShellCell, events| {
+                    let mut output = ctx.run_ui(
+                        RawInput {
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            let editor = ui.make_persistent_id("review-editor");
+                            ui.memory_mut(|memory| memory.request_focus(editor));
+                            cell.show_source(ui, editor);
+                        },
+                    );
+                    output.textures_delta.clear();
+                };
+                let backspace = || Event::Key {
+                    key: Key::Backspace,
+                    physical_key: Some(Key::Backspace),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                };
+                edit(&mut cell, vec![Event::Text("echo typed".into())]);
+                assert!(!cell.needs_review());
+                edit(&mut cell, vec![Event::Paste(" and pasted".into())]);
+                assert_eq!(cell.trust, PortalShellCellTrust::UntrustedClipboard);
+
+                for trust in [false, true] {
+                    assert!(cell.review(&workspace.variables)?);
+                    cell.start_reviewed(
+                        &ctx,
+                        &workspace.variables,
+                        &executor,
+                        &GuiWorkCache::CallerOwned,
+                        &tracker,
+                        trust,
+                    )?;
+                    let completed = tokio::time::timeout(Duration::from_secs(10), async {
+                        while cell.pending.is_some() {
+                            tokio::task::yield_now().await;
+                            cell.poll_run(&mut workspace.variables);
+                        }
+                    })
+                    .await;
+                    if let Err(error) = completed {
+                        tracker.finish(executor.cancellation()).await?;
+                        return Err(error.into());
+                    }
+                    assert!(cell.output.is_some());
+                    let previous_source = cell.source.clone();
+                    edit(&mut cell, vec![Event::Paste(String::new()), backspace()]);
+                    assert_ne!(cell.source, previous_source);
+                    assert_eq!(cell.needs_review(), !trust);
+                    assert_eq!(cell.auto_run_due.is_some(), trust);
+                }
+
+                edit(&mut cell, vec![Event::Paste(" new paste".into())]);
+                assert_eq!(cell.trust, PortalShellCellTrust::UntrustedClipboard);
+                assert!(cell.auto_run_due.is_none());
+                tracker.finish(executor.cancellation()).await?;
+                Ok(())
+            })
+            .await
+    }
+
+    #[test]
+    fn notebook_trust_all_clears_review_without_running_or_trusting_future_imports() -> Result<()> {
+        let mut workspace = PortalShellWorkspace::default();
+        workspace.append_notebook(vec![ShellNotebookCell::Code("echo imported".into())]);
+        let pasted = &mut workspace.cells[0];
+        pasted.source = "echo pasted".to_owned();
+        pasted.trust = PortalShellCellTrust::UntrustedClipboard;
+        assert!(pasted.review(&workspace.variables)?);
+
+        workspace.trust_all_cells();
+
+        for cell in &workspace.cells {
+            assert!(!cell.needs_review());
+            assert!(cell.review.is_none());
+            assert!(cell.pending.is_none());
+            assert!(cell.auto_run_due.is_none());
+        }
+
+        workspace.append_notebook(vec![ShellNotebookCell::Code("echo imported later".into())]);
+        assert_eq!(
+            workspace.cells[2].trust,
+            PortalShellCellTrust::UntrustedImported
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn notebook_can_collapse_and_reopen_all_result_panels() -> Result<()> {
+        CancellationToken::new().with_scope(|scope| {
+            let mut workspace = PortalShellWorkspace::default();
+            workspace.add_cell(false);
+            let labels = ["First result body", "Second result body"];
+            for (cell, label) in workspace.cells.iter_mut().zip(labels) {
+                cell.output = Some(PortalShellCellOutput::new(CliOutput::facet(label), &scope)?);
+            }
+            let context = Context::default();
+            context.global_style_mut(|style| style.animation_time = 0.0);
+            let count_drawn_results = |workspace: &mut PortalShellWorkspace| {
+                let mut frame = context.run_ui(RawInput::default(), |ui| {
+                    for cell in &mut workspace.cells {
+                        ui.push_id(cell.id, |ui| {
+                            let resize_id = ui.make_persistent_id("result-height");
+                            cell.show_result(ui, resize_id, false, &scope, |_, _| {});
+                        });
+                    }
+                });
+                frame.textures_delta.clear();
+                frame.shapes.iter().filter(|clipped| {
+                    matches!(&clipped.shape, Shape::Text(text) if labels.contains(&text.galley.text()))
+                }).count()
+            };
+            assert_eq!(count_drawn_results(&mut workspace), 2);
+            workspace.set_results_expanded(false);
+            assert_eq!(count_drawn_results(&mut workspace), 0);
+            workspace.set_results_expanded(true);
+            assert_eq!(count_drawn_results(&mut workspace), 2);
+            Ok(())
+        })
+    }
+
+    #[tokio::test]
+    async fn notebook_describes_nested_group_membership_without_clipboard_review() -> Result<()> {
+        use crate::reflected_value::tests::selected_entra_group_fixture;
+        use cloud_terrastodon_shell::ShellEntraGroupSelection;
+        use cloud_terrastodon_shell::ShellShapeType;
+
+        let (account, _) = selected_entra_group_fixture()?;
+        let mut variables = ShellVariables::default();
+        let name = variables.store(CliOutput::facet(ShellEntraGroupSelection::new(
+            account,
+            Vec::new(),
+        )));
+        let members = format!(
+            "var show {name} | % {{ $0.groups | % {{ az ad group member list --group-id $_.id --tenant $0.tenant_id }} }}"
+        );
+        let mut cell = PortalShellCell::new(
+            1,
+            false,
+            format!("{members} | shape --depth 2"),
+            PortalShellCellTrust::UntrustedClipboard,
+        );
+        assert!(!cell.review(&variables)?);
+        assert!(cell.needs_review());
+
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                let mut expression = cell.source.parse::<CloudTerrastodonShellExpression>()?;
+                let plan = expression.prepare_shape_inspection(&variables)?.unwrap();
+                assert!(!plan.needs_work_cache());
+                assert_eq!(
+                    plan.stages()
+                        .iter()
+                        .filter(|stage| stage.will_execute)
+                        .map(|stage| stage.command.as_str())
+                        .collect::<Vec<_>>(),
+                    ["shape"]
+                );
+                let output = plan.invoke_with_variables(&executor, &variables).await?;
+                let types = output.peek_facet().unwrap().get::<Vec<ShellShapeType>>()?;
+                assert_eq!(types[0].type_name, "Vec<Record>");
+                assert_eq!(
+                    types[1]
+                        .members
+                        .iter()
+                        .map(|member| (member.name.as_str(), member.type_name.as_str()))
+                        .collect::<Vec<_>>(),
+                    [
+                        ("key", "Arc<EntraGroup>"),
+                        ("value", "Vec<Arc<EntraDirectoryObject>>")
+                    ]
+                );
+                eyre::Ok(())
+            })
+            .await?;
+
+        cell.source = members;
+        assert!(cell.review(&variables)?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn nested_map_preserves_group_keys_and_structured_graph_members() -> Result<()> {
+        use crate::reflected_value::tests::selected_entra_group_fixture;
+        use cloud_terrastodon_azure::EntraDirectoryObject;
+        use cloud_terrastodon_shell::ShellEntraGroupSelection;
+        use cloud_terrastodon_shell::ShellMappedEntry;
+
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                let member: EntraDirectoryObject = facet_json::from_str(
+                    r##"{"@odata.type":"#microsoft.graph.user","id":"40000000-0000-4000-8000-000000000004","displayName":"Selected member"}"##,
+                )?;
+                let (account, group) = selected_entra_group_fixture()?;
+                let mut workspace = ShellVariables::default();
+                workspace.set(
+                    "selection",
+                    CliOutput::facet(ShellEntraGroupSelection::new(account, vec![group.clone(), group])),
+                )?;
+                workspace.set("members", CliOutput::facet(vec![Arc::new(member)]))?;
+                let output = "var show selection | % { $0.groups | % { var show members } }"
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .prepare_notebook(&executor).await?
+                    .invoke_with_variables(&executor, &workspace).await?;
+                let entries = output.peek_facet().unwrap().get::<Vec<ShellMappedEntry>>()?;
+                assert_eq!(entries.len(), 2, "duplicate source keys retain both rows");
+                for entry in entries {
+                    let key = entry.key.as_object().unwrap();
+                    assert_eq!(
+                        key.get("displayName").unwrap().as_string().unwrap().as_str(),
+                        "Selected group"
+                    );
+                    let value = entry.value.as_array().unwrap().get(0).unwrap().as_object().unwrap();
+                    assert_eq!(
+                        value.get("displayName").unwrap().as_string().unwrap().as_str(),
+                        "Selected member"
+                    );
+                    assert_eq!(
+                        value.get("@odata.type").unwrap().as_string().unwrap().as_str(),
+                        "#microsoft.graph.user"
+                    );
+                }
+                Ok(())
+            }).await
+    }
+
+    #[tokio::test]
+    async fn group_access_notebook_compares_saved_work_item_and_group_snapshots() -> Result<()> {
+        use crate::portal_shell_ui::GROUP_ACCESS_REVIEW_NOTEBOOK;
+        use crate::reflected_value::tests::selected_entra_group_fixture;
+        use cloud_terrastodon_azure::EntraDirectoryObjectUser;
+        use cloud_terrastodon_azure::EntraUserAddressResolution;
+        use cloud_terrastodon_azure::EntraUserAddressResolutionStatus;
+        use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
+        use cloud_terrastodon_azure_devops::AzureDevOpsWorkItem;
+        use cloud_terrastodon_azure_devops::TrackedAzureDevOpsOrganization;
+        use cloud_terrastodon_shell::ShellEntraGroupSelection;
+        use cloud_terrastodon_shell::ShellMappedEntry;
+
+        let notebook: Vec<ShellNotebookCell> = facet_json::from_str(GROUP_ACCESS_REVIEW_NOTEBOOK)?;
+        let programs: Vec<String> = notebook
+            .into_iter()
+            .filter_map(|cell| match cell {
+                ShellNotebookCell::Code(code) => Some(code),
+                ShellNotebookCell::Markdown(_) => None,
+            })
+            .collect();
+        assert_eq!(programs.len(), 17);
+        for program in &programs {
+            program
+                .parse::<CloudTerrastodonShellExpression>()?
+                .review_notebook()?;
+        }
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                let work_item: AzureDevOpsWorkItem = facet_json::from_str(
+                    r#"{"id":31,"rev":2,"url":"https://dev.azure.com/example/_apis/wit/workitems/31","fields":{"Custom.MemberEmails":"<div><span>expected@example.invalid<br></span><div>expected&#64;example.invalid&nbsp;<br></div><span></span></div>","Custom.OwnerEmails":"actual@example.invalid\r\n\r\nactual@example.invalid"}}"#,
+                )?;
+                let (account, group) = selected_entra_group_fixture()?;
+                let mut workspace = ShellVariables::default();
+                workspace.set("work-item", CliOutput::facet(Arc::new(work_item)))?;
+                workspace.set("checked-groups", CliOutput::facet(ShellEntraGroupSelection::new(account, vec![group])))?;
+                let run = async |program: &str, workspace: &mut ShellVariables| {
+                    program.parse::<CloudTerrastodonShellExpression>()?
+                        .prepare_notebook(&executor).await?
+                        .invoke_with_variables_mut(&executor, workspace).await
+                };
+                for (program, (name, address)) in programs.iter().zip([
+                    ("member-emails", "expected@example.invalid"),
+                    ("owner-emails", "actual@example.invalid"),
+                ]) {
+                    run(program, &mut workspace).await?;
+                    let emails = workspace.get(name).unwrap().peek_facet().unwrap();
+                    let json = facet_json::peek_to_string(emails)?;
+                    assert_eq!(facet_json::from_str::<Vec<String>>(&json)?, [address]);
+                }
+                let identity = run(
+                    "var show checked-groups | select { echo $0.account.account_id.0 $0.tenant_id $0.account.auth_source }",
+                    &mut workspace,
+                ).await?;
+                let identity = identity.peek_facet().unwrap().get::<String>()?;
+                assert_eq!(identity, &format!("{} {} {}", account.account_id, account.tenant_id, account.auth_source));
+
+                let conflicting_owners = programs[9].replace("@$0.account", "@$0.account --account duplicate");
+                let error = run(&conflicting_owners, &mut workspace).await.unwrap_err();
+                let diagnostic = format!("{error:#}");
+                assert!(diagnostic.contains("splat supplies --account more than once"), "{diagnostic}");
+
+                let user = |id: &str, label: &str| eyre::Ok(Arc::new(EntraDirectoryObjectUser {
+                    id: id.parse()?,
+                    display_name: Some(label.to_owned()),
+                    mail: Some(format!("{label}@example.invalid")),
+                    user_principal_name: None,
+                }));
+                let expected = user("10000000-0000-4000-8000-000000000001", "expected")?;
+                let actual = user("20000000-0000-4000-8000-000000000002", "actual")?;
+                // Use typed fixture responses in place of the Microsoft Graph reads.
+                let resolution = |address: &str, matches| {
+                    eyre::Ok(EntraUserAddressResolution::from_matches(address.parse()?, matches))
+                };
+                workspace.set("member-resolutions", CliOutput::facet(vec![
+                    resolution("expected@example.invalid", vec![Arc::clone(&expected)])?,
+                    resolution("unresolved@example.invalid", vec![])?,
+                ]))?;
+                workspace.set("owner-resolutions", CliOutput::facet(vec![
+                    resolution("actual@example.invalid", vec![Arc::clone(&actual)])?,
+                    resolution("ambiguous@example.invalid", vec![Arc::clone(&expected), Arc::clone(&actual)])?,
+                ]))?;
+                for (program, (address, status)) in programs[4..6].iter().zip([
+                    ("unresolved@example.invalid", EntraUserAddressResolutionStatus::Unresolved),
+                    ("ambiguous@example.invalid", EntraUserAddressResolutionStatus::Ambiguous),
+                ]) {
+                    let output = run(program, &mut workspace).await?;
+                    let report = output.peek_facet().unwrap();
+                    let report = facet_json::peek_to_string(report)?;
+                    let rows: Vec<EntraUserAddressResolution> = facet_json::from_str(&report)?;
+                    assert_eq!(rows.len(), 1);
+                    assert_eq!(rows[0].address.as_str(), address);
+                    assert_eq!(rows[0].status(), status);
+                }
+                for program in &programs[6..8] {
+                    run(program, &mut workspace).await?;
+                }
+
+                workspace.set("direct-members", CliOutput::facet(vec![actual]))?;
+                workspace.set("direct-owners", CliOutput::facet(vec![expected]))?;
+                run("var show checked-groups | map { $0.groups | map { var show direct-members } } | var set actual-members", &mut workspace).await?;
+                run("var show checked-groups | map { $0.groups | map { var show direct-owners } } | var set actual-owners", &mut workspace).await?;
+                for (program, label) in programs[10..14].iter().zip(["expected", "actual", "actual", "expected"]) {
+                    let output = run(program, &mut workspace).await?;
+                    let entries = output.peek_facet().unwrap().get::<Vec<ShellMappedEntry>>()?;
+                    let [entry] = entries.as_slice() else {
+                        eyre::bail!("expected a result for the selected group");
+                    };
+                    assert_eq!(entry.key.as_object().unwrap().get("displayName").unwrap().as_string().unwrap().as_str(), "Selected group");
+                    let users = entry.value.as_array().unwrap();
+                    assert_eq!(users.len(), 1);
+                    let user = users.get(0).unwrap().as_object().unwrap();
+                    assert_eq!(user.get("displayName").unwrap().as_string().unwrap().as_str(), label);
+                    assert_eq!(user.get("mail").unwrap().as_string().unwrap().as_str(), format!("{label}@example.invalid"));
+                }
+                // Evaluate the notebook's URL conversion before the device-local organization lookup.
+                let (source, _) = programs[14]
+                    .split_once("\n| select {")
+                    .unwrap();
+                let organization = run(source, &mut workspace).await?;
+                let organization = organization.peek_facet().unwrap().innermost_peek()
+                    .get::<AzureDevOpsOrganizationUrl>()?.clone();
+                assert_eq!(organization, "example".parse()?);
+                workspace.set("work-item-organization", CliOutput::facet(TrackedAzureDevOpsOrganization {
+                    url: organization,
+                    tenant_id: Some(account.tenant_id),
+                }))?;
+                // A work item from the same tenant does not trigger another directory lookup.
+                for program in &programs[15..17] {
+                    let output = run(program, &mut workspace).await?;
+                    let json = facet_json::peek_to_string(output.peek_facet().unwrap())?;
+                    assert!(facet_json::from_str::<Vec<EntraUserAddressResolution>>(&json)?.is_empty());
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn numbered_map_bindings_follow_nested_inputs_and_items() -> Result<()> {
+        use std::collections::BTreeMap;
+
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                let run = async |source: &str| {
+                    let output = source.parse::<CloudTerrastodonShellExpression>()?
+                        .prepare_read_only(&executor, None)
+                        .await?
+                        .invoke(&executor)
+                        .await?;
+                    eyre::Ok(output.render(None, true, executor.cancellation())?.unwrap())
+                };
+                let json = run("[[10,20],[30,40]] | select { $1 | select { whole = $0.1.1, outer = $1.1, input = $2.0, item = $3, current = $_, original = $1.0 } } | as json").await?;
+                let rows: Vec<Vec<BTreeMap<String, u32>>> = facet_json::from_str(&json)?;
+                assert_eq!(rows.len(), 2);
+                for (rows, [first, second]) in rows.into_iter().zip([[10, 20], [30, 40]]) {
+                    let expected = [first, second].map(|item| BTreeMap::from([
+                        ("whole".to_owned(), 40),
+                        ("outer".to_owned(), second),
+                        ("input".to_owned(), first),
+                        ("item".to_owned(), item),
+                        ("current".to_owned(), item),
+                        ("original".to_owned(), first),
+                    ]));
+                    assert_eq!(rows, expected);
+                }
+                let json = run("[[[2,3],[5,7]]] | select { $1 | select { $3 | select { $0.0.1.1 + $5 } } } | as json").await?;
+                assert_eq!(
+                    facet_json::from_str::<Vec<Vec<Vec<u32>>>>(&json)?,
+                    [[[9, 10], [12, 14]]],
+                );
+                let parallel = run("[[10,20],[30,40]] | select { $1 | select --throttle-limit 2 { $_ | as json } } | as json").await?;
+                let serial = run("[[10,20],[30,40]] | select --no-parallel { $1 | select --no-parallel { $_ | as json } } | as json").await?;
+                assert_eq!(parallel, serial);
+                assert_eq!(facet_json::from_str::<Vec<Vec<u32>>>(&parallel)?, [[10, 20], [30, 40]]);
+                let error = run("[1] | map { $2 }").await.err().unwrap();
+                assert!(format!("{error:#}").contains("row binding $2 is unavailable"));
+                Ok(())
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn notebook_opens_stored_variables_as_executed_code_cells() -> Result<()> {
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                let tracker = AppWorkTracker::new();
+                let ctx = Context::default();
+                let tab = PortalTabId(1);
+                let mut workspace = PortalShellWorkspace::default();
+                assert_eq!(workspace.cells.len(), 1);
+                assert!(!workspace.cells[0].markdown);
+                assert!(workspace.cells[0].source.is_empty());
+
+                for value in [1_u32, 2] {
+                    let name = workspace.variables.store(CliOutput::facet(value));
+                    workspace.run_variable_cell(
+                        &name,
+                        tab,
+                        &ctx,
+                        &executor,
+                        &GuiWorkCache::CallerOwned,
+                        &tracker,
+                    );
+                }
+                let mut assignment = PortalShellCell::new(
+                    3,
+                    false,
+                    "$x = [[1],[2],[3]]".to_owned(),
+                    PortalShellCellTrust::Trusted,
+                );
+                assert!(assignment.review(&workspace.variables)?);
+                assignment.start(
+                    &ctx,
+                    &workspace.variables,
+                    &executor,
+                    &GuiWorkCache::CallerOwned,
+                    &tracker,
+                )?;
+                let later = workspace.variables.store(CliOutput::facet(9_u32));
+
+                let completed = tokio::time::timeout(Duration::from_secs(10), async {
+                    for cell in workspace.cells.iter_mut().chain([&mut assignment]) {
+                        while cell.pending.is_some() {
+                            tokio::task::yield_now().await;
+                            cell.poll_run(&mut workspace.variables);
+                        }
+                    }
+                })
+                .await;
+                tracker.finish(executor.cancellation()).await?;
+                completed?;
+
+                assert_eq!(workspace.cells.len(), 2);
+                assert_eq!(workspace.cells[0].source, "var show temp1");
+                assert_eq!(workspace.cells[1].source, "var show temp2");
+                assert_eq!(workspace.take_cell_focus(PortalTabId(2)), None);
+                assert_eq!(workspace.take_cell_focus(tab), Some(workspace.cells[1].id));
+                for (cell, expected) in workspace.cells.iter().zip([1_u32, 2]) {
+                    assert!(cell.review.is_none());
+                    let result = cell.output.as_ref().unwrap().value.peek_facet().unwrap();
+                    assert_eq!(*result.get::<u32>()?, expected);
+                }
+                assert!(workspace.variables.get(&later).is_some());
+                let matches = "$x | flatten | is [1,2,3]"
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .prepare_notebook(&executor)
+                    .await?
+                    .invoke_with_variables_mut(&executor, &mut workspace.variables)
+                    .await?;
+                assert!(*matches.peek_facet().unwrap().get::<bool>()?);
+                Ok(())
+            })
+            .await
+    }
+
+    #[test]
+    fn run_shortcuts_are_consumed_once_by_the_focused_notebook_pane() {
+        let context = Context::default();
+        let mut cell = PortalShellCell::new(
+            1,
+            false,
+            "echo hello".to_string(),
+            PortalShellCellTrust::Trusted,
+        );
+        let mut frame = |events, request_focus| {
+            let mut shortcuts = [(false, false); 2];
+            let mut output = context.run_ui(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    for (pane, shortcut) in shortcuts.iter_mut().enumerate() {
+                        ui.push_id(("notebook-pane", pane), |ui| {
+                            let editor = ui.make_persistent_id("shell-cell-editor");
+                            if request_focus == Some(pane) {
+                                ui.memory_mut(|memory| memory.request_focus(editor));
+                            }
+                            *shortcut = PortalShellCell::take_shortcuts(ui, editor);
+                            cell.show_source(ui, editor);
+                        });
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            shortcuts
+        };
+        let enter = |modifiers, pressed| Event::Key {
+            key: Key::Enter,
+            physical_key: Some(Key::Enter),
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        let shift = Modifiers::SHIFT;
+        let neither = [(false, false); 2];
+        assert_eq!(frame(vec![], Some(1)), neither);
+        assert_eq!(
+            frame(
+                vec![enter(Modifiers::NONE, true), enter(Modifiers::NONE, false)],
+                None
+            ),
+            neither
+        );
+        assert_eq!(
+            frame(vec![enter(ctrl, true), enter(ctrl, false)], None),
+            [(false, false), (true, false)]
+        );
+        assert_eq!(
+            frame(vec![enter(shift, true)], None),
+            [(false, false), (true, true)]
+        );
+        assert_eq!(
+            frame(vec![enter(shift, true), enter(shift, false)], Some(0)),
+            neither
+        );
+        assert_eq!(
+            frame(
+                vec![enter(ctrl | shift, true), enter(ctrl | shift, false)],
+                None
+            ),
+            neither
+        );
+        assert_eq!(cell.source, "echo hello\n");
+    }
+
+    #[tokio::test]
+    async fn auto_evaluation_runs_the_latest_read_only_edit() -> Result<()> {
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                let tracker = AppWorkTracker::new();
+                let ctx = Context::default();
+                let mut variables = ShellVariables::default();
+                let mut cell = PortalShellCell::new(
+                    1,
+                    false,
+                    "echo original".to_owned(),
+                    PortalShellCellTrust::Trusted,
+                );
+                let check = |cell: &mut PortalShellCell, when, vars: &ShellVariables| {
+                    cell.run_automatic_if_due(
+                        when,
+                        &ctx,
+                        vars,
+                        &executor,
+                        &GuiWorkCache::CallerOwned,
+                        &tracker,
+                    );
+                };
+                let start = Instant::now();
+                let delay = PortalShellCell::AUTO_EVALUATE_DELAY;
+                cell.schedule_automatic_run(&ctx, start);
+                check(&mut cell, start, &variables);
+                assert!(cell.pending.is_none());
+                check(&mut cell, start + delay, &variables);
+                assert!(cell.evaluating_automatically);
+
+                let old = cell.cancellation.clone().unwrap();
+                cell.stop_automatic_run("test edit");
+                assert!(old.is_cancelled());
+                cell.source = "echo latest".to_owned();
+                cell.schedule_automatic_run(&ctx, start + delay);
+                check(&mut cell, start + 2 * delay, &variables);
+                let completed = tokio::time::timeout(Duration::from_secs(10), async {
+                    while cell.pending.is_some() {
+                        tokio::task::yield_now().await;
+                        cell.poll_run(&mut variables);
+                    }
+                })
+                .await;
+                if let Err(error) = completed {
+                    tracker.finish(executor.cancellation()).await?;
+                    return Err(error.into());
+                }
+                let output = cell.output.as_ref().unwrap().value.peek_facet().unwrap();
+                assert_eq!(output.as_str(), Some("latest"));
+
+                cell.source = "$x = 42".to_owned();
+                cell.schedule_automatic_run(&ctx, start);
+                check(&mut cell, start + delay, &variables);
+                assert!(cell.pending.is_none() && cell.error.is_none());
+                assert!(variables.get("x").is_none());
+                cell.source = "echo pasted".to_owned();
+                cell.trust = PortalShellCellTrust::UntrustedClipboard;
+                cell.schedule_automatic_run(&ctx, start);
+                assert!(cell.auto_run_due.is_none());
+                tracker.finish(executor.cancellation()).await?;
+                Ok(())
+            })
+            .await
+    }
+}

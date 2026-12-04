@@ -28,9 +28,17 @@ pub(crate) struct AzureAccountManager {
     page: AzureAccountManagerPage,
     error: Option<DiagnosticReport>,
     helix_server_for_new_account: Option<BmcHelixServerUrl>,
+    restricted: bool,
 }
 
 impl AzureAccountManager {
+    pub(crate) fn set_account_scope(&mut self, restricted: bool) {
+        *self = Self {
+            restricted,
+            ..Self::default()
+        };
+    }
+
     pub fn needs_helix_servers(&self, catalogue: &CloudTerrastodonAccountCatalogue) -> bool {
         let AzureAccountManagerPage::Account(details) = &self.page else {
             return false;
@@ -58,10 +66,16 @@ impl AzureAccountManager {
     }
 
     pub fn open_add(&mut self) {
+        if self.restricted {
+            return;
+        }
         self.navigate(AzureAccountManagerPage::Add(Default::default()));
     }
 
     pub fn open_add_helix(&mut self, server: &BmcHelixServerUrl) {
+        if self.restricted {
+            return;
+        }
         self.navigate(AzureAccountManagerPage::Add(
             AzureAccountRegistrationForm::for_helix(),
         ));
@@ -153,7 +167,7 @@ impl AzureAccountManager {
     ) -> Result<Option<AzureAccountAction>> {
         if matches!(self.page, AzureAccountManagerPage::Accounts) {
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Add account").clicked() {
+                if !self.restricted && ui.button("Add account").clicked() {
                     self.open_add();
                 }
                 if ui.button("Tenants").clicked() {
@@ -192,7 +206,7 @@ impl AzureAccountManager {
                             details.clear_drafts();
                             return Ok(None);
                         };
-                        details.show(ui, catalogue, helix_servers)
+                        details.show(ui, catalogue, helix_servers, self.restricted)
                     }
                 }
             })

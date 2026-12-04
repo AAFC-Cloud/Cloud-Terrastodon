@@ -10,6 +10,7 @@ use cloud_terrastodon_auth_types::AzureDevOpsAuthSelection;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountNamespace;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountProfile;
+use cloud_terrastodon_auth_types::CloudTerrastodonAccountScope;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountSession;
 use cloud_terrastodon_auth_types::CloudTerrastodonCredentialSource;
 use cloud_terrastodon_azure::AzureTenantId;
@@ -62,6 +63,7 @@ impl AzureDevOpsOrganizationPicker {
         &'a self,
         current: Option<&'a AzureDevOpsOrganizationUrl>,
         catalogue: Option<&'a CloudTerrastodonAccountCatalogue>,
+        account_scope: Option<&CloudTerrastodonAccountScope>,
     ) -> Vec<(&'a AzureDevOpsOrganizationUrl, Option<AzureTenantId>)> {
         let mut organizations = self
             .tracked_organizations
@@ -84,7 +86,21 @@ impl AzureDevOpsOrganizationPicker {
         {
             organizations.entry(organization).or_insert(None);
         }
-        let mut organizations = organizations.into_iter().collect::<Vec<_>>();
+        let mut organizations = organizations
+            .into_iter()
+            .filter_map(|(organization, tenant)| {
+                let Some(scope) = account_scope else {
+                    return Some((organization, tenant));
+                };
+                if tenant.is_none_or(|tenant| scope.tenant_id() == Some(tenant)) {
+                    return Some((organization, tenant));
+                }
+                matches!(scope.namespace(), CloudTerrastodonAccountNamespace::AzureDevOps {
+                    organization: selected,
+                } if selected == organization)
+                .then_some((organization, None))
+            })
+            .collect::<Vec<_>>();
         organizations.sort_by_cached_key(|(org, _)| org.to_string());
         organizations
     }
@@ -137,6 +153,7 @@ impl AzureDevOpsOrganizationPicker {
         ui: &mut Ui,
         current: &mut Option<AzureDevOpsOrganizationUrl>,
         catalogue: Option<&CloudTerrastodonAccountCatalogue>,
+        account_scope: Option<&CloudTerrastodonAccountScope>,
     ) -> bool {
         let mut selected = None;
         ui.horizontal_wrapped(|ui| {
@@ -148,7 +165,9 @@ impl AzureDevOpsOrganizationPicker {
                         .map_or_else(|| "Choose…".to_owned(), ToString::to_string),
                 )
                 .show_ui(ui, |ui| {
-                    for (organization, _) in self.known_organizations(current.as_ref(), catalogue) {
+                    for (organization, _) in
+                        self.known_organizations(current.as_ref(), catalogue, account_scope)
+                    {
                         if ui
                             .selectable_label(
                                 current.as_ref() == Some(organization),
@@ -245,17 +264,34 @@ impl MyApp {
         organization: &AzureDevOpsOrganizationUrl,
     ) {
         let selection = self
-            .azure_devops_organization_picker
-            .tracked_organizations
-            .as_loaded()
-            .and_then(|_| self.account_picker.catalogue.as_ref().ok())
+            .account_picker
+            .catalogue
+            .as_ref()
+            .ok()
             .and_then(|catalogue| {
-                initial_organization_account(
-                    catalogue,
-                    organization,
+                let tenant = self
+                    .azure_devops_organization_picker
+                    .tracked_tenant(organization);
+                if let Some(scope) = self.executor.account_scope() {
+                    let account = catalogue.by_id(scope.account_id()).ok()?;
+                    if AzureDevOpsOrganizationPicker::has_active_pat(account, organization) {
+                        return Some(AzureDevOpsAuthSelection::PersonalAccessToken {
+                            account_id: account.id,
+                        });
+                    }
+                    if tenant.is_some_and(|tenant| scope.tenant_id() != Some(tenant)) {
+                        return None;
+                    }
+                    account
+                        .azure_bearer_selection(AuthSource::Auto)
+                        .ok()
+                        .map(AzureDevOpsAuthSelection::Bearer)
+                } else {
                     self.azure_devops_organization_picker
-                        .tracked_tenant(organization),
-                )
+                        .tracked_organizations
+                        .as_loaded()?;
+                    initial_organization_account(catalogue, organization, tenant)
+                }
             });
         let (bearer, pat) = match selection {
             Some(AzureDevOpsAuthSelection::Bearer(selection)) => (Some(selection), None),
@@ -289,6 +325,7 @@ impl MyApp {
                 ui,
                 &mut self.azure.azure_devops_organization,
                 self.account_picker.catalogue.as_ref().ok(),
+                self.executor.account_scope(),
             )
         {
             self.azure.devops_organization_generation += 1;
@@ -527,7 +564,7 @@ mod tests {
             ..Default::default()
         };
         let organizations: Vec<_> = picker
-            .known_organizations(current.as_ref(), Some(&catalogue))
+            .known_organizations(current.as_ref(), Some(&catalogue), None)
             .into_iter()
             .map(|(url, tenant)| (url.name(), tenant))
             .collect();
@@ -537,6 +574,21 @@ mod tests {
                 ("entered-org", None),
                 ("registered-org", Some(tenant)),
                 ("tracked-org", None),
+            ]
+        );
+
+        let demo_scope = CloudTerrastodonAccountScope::from(&catalogue.accounts[0]);
+        let visible: Vec<_> = picker
+            .known_organizations(current.as_ref(), Some(&catalogue), Some(&demo_scope))
+            .into_iter()
+            .map(|(url, tenant)| (url.name(), tenant))
+            .collect();
+        assert_eq!(
+            visible,
+            [
+                ("entered-org", None),
+                ("registered-org", None),
+                ("tracked-org", None)
             ]
         );
 
@@ -551,7 +603,7 @@ mod tests {
             finished_at: now,
         };
         let names: Vec<_> = picker
-            .known_organizations(current.as_ref(), Some(&catalogue))
+            .known_organizations(current.as_ref(), Some(&catalogue), None)
             .into_iter()
             .map(|(url, _)| url.name())
             .collect();

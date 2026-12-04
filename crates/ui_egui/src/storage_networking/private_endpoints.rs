@@ -1,9 +1,9 @@
 use super::NOT_REPORTED;
 use super::resource_link;
+use super::show_networking_table;
 use crate::portal_tab_open::PortalTabOpen;
 use cloud_terrastodon_azure::AzureStorageAccountProperties;
 use cloud_terrastodon_azure::Scope;
-use eframe::egui::Grid;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
 use teamy_tracing::gui::escape_display;
@@ -24,19 +24,50 @@ pub(super) fn show_private_endpoints(
     ScrollArea::horizontal()
         .id_salt("storage-private-endpoints")
         .show(ui, |ui| {
-            Grid::new("storage-private-endpoint-connections")
-                .spacing([24.0, 6.0])
-                .striped(true)
-                .show(ui, |ui| {
-                    for heading in [
-                        "Private endpoint",
-                        "Connection",
-                        "Approval",
-                        "Provisioning state",
-                    ] {
-                        ui.strong(heading);
+            show_networking_table(
+                ui,
+                "storage-private-endpoint-connections",
+                &[
+                    "Private endpoint",
+                    "Connection",
+                    "Approval",
+                    "Provisioning state",
+                ],
+                connections,
+                |connection, sort| {
+                    let properties = connection.properties.as_ref();
+                    match sort.column {
+                        1 => sort.text_key(connection.name.as_deref().unwrap_or(NOT_REPORTED)),
+                        2 => sort.text_key(
+                            properties
+                                .and_then(|properties| {
+                                    properties
+                                        .private_link_service_connection_state
+                                        .status
+                                        .as_ref()
+                                })
+                                .map(String::from)
+                                .as_deref()
+                                .unwrap_or(NOT_REPORTED),
+                        ),
+                        3 => sort.text_key(
+                            properties
+                                .and_then(|properties| properties.provisioning_state.as_ref())
+                                .map(String::from)
+                                .as_deref()
+                                .unwrap_or(NOT_REPORTED),
+                        ),
+                        _ => sort.text_key(
+                            properties
+                                .and_then(|properties| properties.private_endpoint.as_ref())
+                                .and_then(|endpoint| endpoint.id.as_ref())
+                                .map_or(NOT_REPORTED, |endpoint| {
+                                    endpoint.azure_private_endpoint_resource_name.as_str()
+                                }),
+                        ),
                     }
-                    ui.end_row();
+                },
+                |ui, connections| {
                     let mut destination = None;
                     for connection in connections {
                         let properties = connection.properties.as_ref();
@@ -74,8 +105,8 @@ pub(super) fn show_private_endpoints(
                         ui.end_row();
                     }
                     destination
-                })
-                .inner
+                },
+            )
         })
         .inner
 }

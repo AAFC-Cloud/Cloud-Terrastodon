@@ -46,6 +46,12 @@ impl ScopeRoleAssignmentGrouping {
         ReflectedTableGroup {
             id: id.with(self),
             label,
+            field: match self {
+                Self::Role => Some("role"),
+                Self::PrincipalType => Some("principal_type"),
+                Self::Scope => Some("scope_label"),
+                Self::None => None,
+            },
         }
     }
 }

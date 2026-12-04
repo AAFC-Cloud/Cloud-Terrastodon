@@ -1,5 +1,6 @@
 use crate::app::MyApp;
 use crate::portal_resource_scope::PortalResourceScope;
+use crate::reflected_table_sort::ReflectedTableSort;
 use crate::scope_tags_browser::apply_scope_tags;
 use crate::scope_tags_browser::load_scope_tags;
 use crate::scope_tags_browser::supports_tags;
@@ -150,7 +151,21 @@ fn show_tag_editor(ui: &mut Ui, editor: &mut ScopeTagsEditor) -> bool {
     }
 
     let mut remove = None;
-    let last = editor.rows.len() - 1;
+    let table_id = ui.make_persistent_id("tag_rows");
+    let sort_id = table_id.with("sort");
+    let mut sort = ui
+        .data(|data| data.get_temp::<ReflectedTableSort>(sort_id))
+        .unwrap_or(ReflectedTableSort::UNSORTED);
+    let mut order: Vec<_> = (0..editor.rows.len()).collect();
+    match sort.column {
+        0 => order.sort_by_cached_key(|&index| sort.text_key(&editor.rows[index].name)),
+        1 => order.sort_by_cached_key(|&index| sort.text_key(&editor.rows[index].value)),
+        _ => {}
+    }
+    if sort.descending {
+        order.reverse();
+    }
+    let new_row = focus_new_row.then_some(editor.rows.len() - 1);
     let table = TableBuilder::new(ui)
         .id_salt("tag_rows")
         .striped(false)
@@ -159,35 +174,33 @@ fn show_tag_editor(ui: &mut Ui, editor: &mut ScopeTagsEditor) -> bool {
         .column(Column::remainder())
         .column(Column::remainder())
         .column(Column::exact(64.0));
-    let table = if focus_new_row {
-        table.scroll_to_row(last, None)
+    let table = if let Some(position) =
+        new_row.and_then(|index| order.iter().position(|&row| row == index))
+    {
+        table.scroll_to_row(position, None)
     } else {
         table
     };
     table
         .header(26.0, |mut header| {
-            header.col(|ui| {
-                ui.strong("Name");
-            });
-            header.col(|ui| {
-                ui.strong("Value");
-            });
+            header.col(|ui| sort.show_column_header(ui, "Name", 0, sort_id));
+            header.col(|ui| sort.show_column_header(ui, "Value", 1, sort_id));
             header.col(|_| {});
         })
         .body(|mut body| {
             let background = TableRowBackground::new(&mut body);
-            body.rows(31.0, editor.rows.len(), |mut row| {
-                let index = row.index();
+            body.rows(31.0, order.len(), |mut row| {
+                let index = order[row.index()];
                 let draft = &mut editor.rows[index];
                 background.first_cell(&mut row, |ui| {
                     let name = ui.add_enabled(
                         !saving,
                         TextEdit::singleline(&mut draft.name)
-                            .id_salt(("tag_name", draft.id))
+                            .id(table_id.with(("name", draft.id)))
                             .hint_text("Tag name")
                             .desired_width(ui.available_width()),
                     );
-                    if focus_new_row && index == last {
+                    if new_row == Some(index) {
                         name.request_focus();
                     }
                     false
@@ -196,7 +209,7 @@ fn show_tag_editor(ui: &mut Ui, editor: &mut ScopeTagsEditor) -> bool {
                     ui.add_enabled(
                         !saving,
                         TextEdit::singleline(&mut draft.value)
-                            .id_salt(("tag_value", draft.id))
+                            .id(table_id.with(("value", draft.id)))
                             .hint_text("Tag value")
                             .desired_width(ui.available_width()),
                     );

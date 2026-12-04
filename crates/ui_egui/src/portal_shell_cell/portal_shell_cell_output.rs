@@ -1,0 +1,864 @@
+use super::PortalShellCellAction;
+use super::portal_shell_cell_preview::show_cell_preview;
+use super::portal_shell_mapped_table::PortalShellMappedTable;
+use crate::azure_account_picker::ACCOUNT_CONTROL_HEIGHT;
+use crate::entra_directory_ui::entra_group_columns;
+use crate::entra_directory_ui::entra_group_header;
+use crate::entra_directory_ui::show_entra_group_overview;
+use crate::portal_tab_target::PortalTabTarget;
+use crate::reflected_output_table::ReflectedOutputTable;
+use crate::reflected_table::ReflectedTable;
+use crate::reflected_value::ReflectedValue;
+use crate::resource_output::format_label;
+use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_app::OutputFormat;
+use cloud_terrastodon_app::OutputPresentation;
+use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
+use cloud_terrastodon_azure::EntraGroup;
+use cloud_terrastodon_shell::ShellEntraGroupSelection;
+use cloud_terrastodon_shell::ShellEntraGroupSummary;
+use cloud_terrastodon_shell::ShellMappedEntry;
+use eframe::egui::Align;
+use eframe::egui::Button;
+use eframe::egui::ComboBox;
+use eframe::egui::Id;
+use eframe::egui::Label;
+use eframe::egui::Layout;
+use eframe::egui::RichText;
+use eframe::egui::ScrollArea;
+use eframe::egui::TextWrapMode;
+use eframe::egui::Ui;
+use eframe::egui::vec2;
+use eyre::Result;
+use facet::Def;
+use facet::Facet;
+use facet_reflect::Peek;
+use facet_reflect::PeekListLike;
+use std::sync::Arc;
+use teamy_cancellation::CancellationScope;
+
+/// A cell's structured output and an explicitly requested text representation.
+pub(super) struct PortalShellCellOutput {
+    pub value: CliOutput,
+    rendered: Option<(OutputFormat, String)>,
+}
+
+impl PortalShellCellOutput {
+    const DEFAULT_PREVIEW_HEIGHT: f32 = 400.0;
+
+    pub fn new(output: CliOutput, scope: &CancellationScope) -> Result<Self> {
+        let value = output.clone_value();
+        output.into_result()?;
+        let rendered = match value.presentation() {
+            Some(OutputPresentation::Terminal(format)) if format != OutputFormat::Auto => {
+                Self::render_text(&value, format, scope)?.map(|text| (format, text))
+            }
+            _ => None,
+        };
+        Ok(Self { value, rendered })
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.value.has_value()
+    }
+
+    pub fn show(
+        &self,
+        ui: &mut Ui,
+        resize_id: Id,
+        demo_mode: bool,
+        scope: &CancellationScope,
+        show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
+    ) -> Option<PortalShellCellAction> {
+        let presentation = self.choose_presentation(ui, resize_id.with("presentation"));
+        show_cell_preview(
+            ui,
+            resize_id,
+            "grip",
+            Self::DEFAULT_PREVIEW_HEIGHT,
+            "Drag to resize result preview",
+            |ui, height| match presentation {
+                OutputPresentation::Terminal(format) => {
+                    self.show_text(ui, height, format, scope);
+                    None
+                }
+                OutputPresentation::Tree => {
+                    if let Some(value) = self.value.peek_facet() {
+                        Self::show_tree(ui, height, value, demo_mode);
+                    }
+                    None
+                }
+                OutputPresentation::Rich => self.show_rich(ui, height, demo_mode, show_account),
+            },
+        )
+    }
+
+    fn choose_presentation(&self, ui: &mut Ui, id: Id) -> OutputPresentation {
+        let structured = self.value.peek_facet().is_some();
+        let preferred = match self.value.presentation() {
+            Some(OutputPresentation::Terminal(format)) if format != OutputFormat::Auto => {
+                OutputPresentation::Terminal(format)
+            }
+            Some(choice @ (OutputPresentation::Rich | OutputPresentation::Tree)) if structured => {
+                choice
+            }
+            _ if structured => OutputPresentation::Rich,
+            _ => OutputPresentation::Terminal(OutputFormat::Text),
+        };
+        let mut selection = ui.data(|data| data.get_temp::<OutputPresentation>(id));
+        if !structured
+            && matches!(
+                selection,
+                Some(OutputPresentation::Rich | OutputPresentation::Tree)
+            )
+        {
+            selection = None;
+        }
+        let previous = selection;
+        let label = |presentation| match presentation {
+            OutputPresentation::Rich => "Rich",
+            OutputPresentation::Tree => "Tree",
+            OutputPresentation::Terminal(format) => format_label(format),
+        };
+        ComboBox::from_id_salt(id)
+            .selected_text(label(selection.unwrap_or(preferred)))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut selection, None, "Use command format");
+                if structured {
+                    for choice in [OutputPresentation::Rich, OutputPresentation::Tree] {
+                        ui.selectable_value(&mut selection, Some(choice), label(choice));
+                    }
+                }
+                for format in [
+                    OutputFormat::Json,
+                    OutputFormat::Text,
+                    OutputFormat::FacetPretty,
+                ] {
+                    let choice = OutputPresentation::Terminal(format);
+                    ui.selectable_value(&mut selection, Some(choice), label(choice));
+                }
+            });
+        if selection != previous {
+            ui.data_mut(|data| match selection {
+                Some(choice) => {
+                    data.insert_temp(id, choice);
+                }
+                None => data.remove::<OutputPresentation>(id),
+            });
+        }
+        selection.unwrap_or(preferred)
+    }
+
+    fn render_text(
+        value: &CliOutput,
+        format: OutputFormat,
+        scope: &CancellationScope,
+    ) -> Result<Option<String>> {
+        Ok(value.render(Some(format), false, scope)?.map(|text| {
+            if text.contains('\x1b') {
+                strip_ansi_escapes::strip_str(text)
+            } else {
+                text
+            }
+        }))
+    }
+
+    fn show_text(&self, ui: &mut Ui, height: f32, format: OutputFormat, scope: &CancellationScope) {
+        if let Some((_, text)) = self
+            .rendered
+            .as_ref()
+            .filter(|(rendered, _)| *rendered == format)
+        {
+            Self::show_rendered_text(ui, height, format, text);
+            return;
+        }
+        let id = ui.make_persistent_id(("rendered-result", format));
+        let cached = ui.data(|data| data.get_temp::<Arc<Result<Option<String>, String>>>(id));
+        let preview = cached.unwrap_or_else(|| {
+            let preview = Arc::new(
+                Self::render_text(&self.value, format, scope).map_err(|error| format!("{error:#}")),
+            );
+            if !scope.is_cancelled() {
+                ui.data_mut(|data| data.insert_temp(id, Arc::clone(&preview)));
+            }
+            preview
+        });
+        match preview.as_ref() {
+            Ok(Some(text)) => Self::show_rendered_text(ui, height, format, text),
+            Ok(None) => (),
+            Err(error) => {
+                ui.weak(error);
+            }
+        }
+    }
+
+    fn show_rendered_text(ui: &mut Ui, height: f32, format: OutputFormat, text: &str) {
+        let label = format_label(format);
+        if ui
+            .add(Button::new(format!("Copy {label}")).frame_when_inactive(false))
+            .clicked()
+        {
+            ui.ctx().copy_text(text.to_owned());
+        }
+        Self::preview_scroll_area(label, height).show(ui, |ui| {
+            ui.add(
+                Label::new(RichText::new(text).monospace())
+                    .selectable(true)
+                    .wrap_mode(TextWrapMode::Extend),
+            );
+        });
+    }
+
+    fn show_tree(ui: &mut Ui, height: f32, value: Peek<'_, 'static>, demo_mode: bool) {
+        ReflectedValue::from_peek(value).show_preview(
+            ui,
+            Self::preview_scroll_area("reflected-result", height),
+            demo_mode,
+        );
+    }
+
+    fn show_rich(
+        &self,
+        ui: &mut Ui,
+        height: f32,
+        demo_mode: bool,
+        show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
+    ) -> Option<PortalShellCellAction> {
+        if let Some(value) = self.value.peek_facet() {
+            let inner = value.innermost_peek();
+            if let Ok(selection) = inner.get::<ShellEntraGroupSelection>() {
+                return Self::show_group_selection(ui, height, selection, demo_mode, show_account);
+            }
+            if let Ok(selection) = inner.get::<ShellEntraGroupSelection<ShellEntraGroupSummary>>() {
+                return Self::show_group_selection(ui, height, selection, true, show_account);
+            }
+            if let Ok(group) = inner.get::<EntraGroup>() {
+                let title = PortalTabTarget::EntraGroup(group.id);
+                let title = if demo_mode {
+                    title.title()
+                } else {
+                    group.display_name.as_str().into()
+                };
+                let navigation = Self::preview_scroll_area("group-result", height)
+                    .show(ui, |ui| {
+                        let navigation = entra_group_header(ui, &title);
+                        show_entra_group_overview(
+                            ui,
+                            group.id,
+                            group.visibility.as_deref(),
+                            group.security_enabled,
+                            group.mail.as_deref().filter(|_| !demo_mode),
+                            group.description.as_deref().filter(|_| !demo_mode),
+                        );
+                        navigation
+                    })
+                    .inner;
+                return navigation.map(PortalShellCellAction::OpenDirectory);
+            }
+            if let Ok(group) = inner.get::<ShellEntraGroupSummary>() {
+                let navigation = Self::preview_scroll_area("group-result", height)
+                    .show(ui, |ui| {
+                        let navigation =
+                            entra_group_header(ui, &PortalTabTarget::EntraGroup(group.id).title());
+                        show_entra_group_overview(
+                            ui,
+                            group.id,
+                            group.visibility.as_deref(),
+                            group.security_enabled,
+                            None,
+                            None,
+                        );
+                        navigation
+                    })
+                    .inner;
+                return navigation.map(PortalShellCellAction::OpenDirectory);
+            }
+            if let Ok(rows) = inner.into_list_like() {
+                if rows.def().t().is_type::<ShellMappedEntry>() {
+                    return PortalShellMappedTable { demo_mode }
+                        .show(ui, height, rows)
+                        .map(PortalShellCellAction::OpenDirectory);
+                }
+                let mut row = rows.def().t();
+                while let Def::Pointer(pointer) = row.def
+                    && let Some(pointee) = pointer.pointee
+                {
+                    row = pointee;
+                }
+                if row.is_type::<EntraGroup>() || row.is_type::<ShellEntraGroupSummary>() {
+                    return Self::show_group_rows(
+                        ui,
+                        height,
+                        rows,
+                        demo_mode || row.is_type::<ShellEntraGroupSummary>(),
+                        None,
+                    );
+                }
+                if let Some(columns) = rows
+                    .get(0)
+                    .map(ReflectedValue::from_peek)
+                    .and_then(|row| PortalShellMappedTable::directory_columns(row, demo_mode))
+                {
+                    return ReflectedTable::new("shell-directory-objects", &columns)
+                        .with_search_hint("Search directory objects")
+                        .without_selection()
+                        .show_inline_rows(
+                            ui,
+                            height,
+                            rows.len(),
+                            |index| {
+                                rows.get(index)
+                                    .map(ReflectedValue::from_peek)
+                                    .map(ReflectedValue::directory_payload)
+                            },
+                            None,
+                        )
+                        .map(PortalShellCellAction::OpenDirectory);
+                }
+            }
+            if let Some(table) = ReflectedOutputTable::new(value) {
+                let id = ui.make_persistent_id("result-table");
+                return table
+                    .show(ui, id, height)
+                    .map(PortalShellCellAction::OpenDirectory);
+            }
+            Self::show_tree(ui, height, value, demo_mode);
+        }
+        None
+    }
+
+    fn preview_scroll_area(id: &'static str, height: f32) -> ScrollArea {
+        // Reserve a viewport even when the cell begins below the notebook's visible area.
+        ScrollArea::both()
+            .id_salt(id)
+            .max_height(height)
+            .min_scrolled_height(height)
+    }
+
+    fn show_group_selection<T: Facet<'static>>(
+        ui: &mut Ui,
+        height: f32,
+        selection: &ShellEntraGroupSelection<T>,
+        demo_mode: bool,
+        show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
+    ) -> Option<PortalShellCellAction> {
+        let account = selection.account();
+        let rows = Peek::new(selection.groups()).into_list_like().ok()?;
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), ACCOUNT_CONTROL_HEIGHT),
+            Layout::right_to_left(Align::Center),
+            |ui| show_account(ui, account),
+        );
+        Self::show_group_rows(ui, height, rows, demo_mode, Some(account))
+    }
+
+    fn show_group_rows(
+        ui: &mut Ui,
+        height: f32,
+        rows: PeekListLike<'_, 'static>,
+        demo_mode: bool,
+        account: Option<AzureBearerAuthenticationSelection>,
+    ) -> Option<PortalShellCellAction> {
+        let columns = entra_group_columns(demo_mode);
+        let target = ReflectedTable::new("shell-entra-groups", &columns)
+            .with_search_hint("Search groups by name or ID")
+            .without_selection()
+            .show_inline(ui, height, rows)?;
+        Some(PortalShellCellAction::OpenDirectory(
+            target.with_directory_account(account),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::portal_tab_open::PortalTabOpen;
+    use crate::reflected_value::tests::selected_entra_group_fixture;
+    use cloud_terrastodon_cache::WorkCache;
+    use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+    use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+    use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
+    use cloud_terrastodon_shell::ShellVariables;
+    use eframe::egui::Context;
+    use eframe::egui::CursorIcon;
+    use eframe::egui::Event;
+    use eframe::egui::FullOutput;
+    use eframe::egui::Modifiers;
+    use eframe::egui::PointerButton;
+    use eframe::egui::Pos2;
+    use eframe::egui::RawInput;
+    use eframe::egui::Rect;
+    use eframe::egui::Shape;
+    use std::sync::Arc;
+    use teamy_cancellation::CancellationToken;
+
+    #[test]
+    fn notebook_opens_nested_lists_and_changes_one_visible_level_at_a_time() -> Result<()> {
+        use cloud_terrastodon_azure::EntraDirectoryObjectUser;
+
+        CancellationToken::new().with_scope(|scope| {
+            let typed: Vec<Option<Arc<Vec<EntraDirectoryObjectUser>>>> = facet_json::from_str(
+                r#"[[{"id":"10000000-0000-4000-8000-000000000001","displayName":"First user","mail":"first@example.test"}],
+                     [{"id":"10000000-0000-4000-8000-000000000002","displayName":"Second user","mail":"second@example.test"}]]"#,
+            )?;
+            let dynamic: ShellMappedEntry = facet_json::from_str(
+                r#"{"key":null,"value":[[{"displayName":"First user","mail":"first@example.test"}],
+                                       [{"displayName":"Second user","mail":"second@example.test"}]]}"#,
+            )?;
+            for output in [CliOutput::facet(typed), CliOutput::facet(dynamic.value)] {
+                let cell = PortalShellCellOutput::new(output, &scope)?;
+                let context = Context::default();
+                context.global_style_mut(|style| style.animation_time = 0.0);
+                let draw = |events| {
+                    let mut frame = context.run_ui(
+                        RawInput {
+                            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            cell.show(ui, Id::new("result-height"), false, &scope, |_, _| {});
+                        },
+                    );
+                    frame.textures_delta.clear();
+                    frame
+                };
+                let position = |frame: &FullOutput, label: &str| {
+                    frame.shapes.iter().find_map(|clipped| match &clipped.shape {
+                        Shape::Text(text) if text.galley.text().starts_with(label) => {
+                            let center = text.visual_bounding_rect().center();
+                            clipped.clip_rect.contains(center).then_some(center)
+                        }
+                        _ => None,
+                    })
+                };
+                let click = |label| {
+                    let target = position(&draw(vec![]), label).unwrap();
+                    for pressed in [true, false] {
+                        draw(vec![
+                            Event::PointerMoved(target),
+                            Event::PointerButton {
+                                pos: target,
+                                button: PointerButton::Primary,
+                                pressed,
+                                modifiers: Modifiers::NONE,
+                            },
+                        ]);
+                    }
+                    draw(vec![])
+                };
+                let first = draw(vec![]);
+                assert!(position(&first, "1 · First user").is_some());
+                assert!(position(&first, "1 · Second user").is_some());
+                assert!(position(&first, "first@example.test").is_none());
+
+                let expanded = click("+");
+                assert!(position(&expanded, "first@example.test").is_some());
+                assert!(position(&expanded, "second@example.test").is_some());
+
+                let collapsed = click("-");
+                assert!(position(&collapsed, "1 · First user").is_some());
+                assert!(position(&collapsed, "first@example.test").is_none());
+                assert!(position(&click("-"), "1 · First user").is_none());
+                assert!(position(&click("-"), "1 (1)").is_none());
+                let outer = click("+");
+                assert!(position(&outer, "1 (1)").is_some());
+                assert!(position(&outer, "1 · First user").is_none());
+                assert!(position(&click("+"), "1 · First user").is_some());
+
+                // A manually closed sibling participates in the next level expansion.
+                let closed = click("1 (1)");
+                assert!(position(&closed, "1 · First user").is_none());
+                assert!(position(&closed, "1 · Second user").is_some());
+                let reopened = click("+");
+                assert!(position(&reopened, "1 · First user").is_some());
+                assert!(position(&reopened, "first@example.test").is_none());
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn mapped_groups_expand_the_member_table_for_the_sorted_row() -> Result<()> {
+        CancellationToken::new().with_scope(|scope| {
+            let (account, _) = selected_entra_group_fixture()?;
+            let group_id = "11111111-1111-1111-1111-111111111111";
+            let member_id = "22222222-2222-2222-2222-222222222222";
+            let result = vec![
+                ShellMappedEntry {
+                    key: facet_json::from_str(
+                        r#"{"id":"second","displayName":"Zulu group","securityEnabled":true}"#,
+                    )?,
+                    value: facet_json::from_str(
+                        r##"[{"id":"member-z","displayName":"Zulu member","@odata.type":"#microsoft.graph.user"}]"##,
+                    )?,
+                    key_account: None,
+                },
+                ShellMappedEntry {
+                    key: facet_json::from_str(&format!(
+                        r#"{{"id":"{group_id}","displayName":"Alpha group","securityEnabled":false}}"#,
+                    ))?,
+                    value: facet_json::from_str(&format!(
+                        r#"[{{"id":"{member_id}","displayName":"Alpha member","userPrincipalName":"alpha@example.test"}}]"#,
+                    ))?,
+                    key_account: Some(account),
+                },
+            ];
+            let cell = PortalShellCellOutput::new(CliOutput::facet(result), &scope)?;
+            let context = Context::default();
+            let draw = |events| {
+                let mut action = None;
+                let mut frame = context.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 630.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        action = cell.show(ui, Id::new("result-height"), false, &scope, |_, _| {});
+                    },
+                );
+                frame.textures_delta.clear();
+                (frame, action)
+            };
+            let visible_label = |frame: &FullOutput, label| {
+                frame.shapes.iter().find_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        let center = text.visual_bounding_rect().center();
+                        clipped.clip_rect.contains(center).then_some(center)
+                    }
+                    _ => None,
+                })
+            };
+            let (frame, _) = draw(vec![]);
+            let alpha = visible_label(&frame, "Alpha group").unwrap();
+            let zulu = visible_label(&frame, "Zulu group").unwrap();
+            let toggle = visible_label(&frame, "▸").unwrap();
+            assert!(alpha.y < zulu.y);
+            assert!((toggle.y - alpha.y).abs() < 5.0);
+            assert!(visible_label(&frame, "Alpha member").is_none());
+            let click = |position, button| {
+                draw(vec![
+                    Event::PointerMoved(position),
+                    Event::PointerButton {
+                        pos: position,
+                        button,
+                        pressed: true,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+                draw(vec![
+                    Event::PointerMoved(position),
+                    Event::PointerButton {
+                        pos: position,
+                        button,
+                        pressed: false,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]).1
+            };
+            let group_target = PortalTabTarget::EntraGroup(group_id.parse()?);
+            let group_id_label = visible_label(&frame, group_id).unwrap();
+            for label in [alpha, group_id_label] {
+                assert!(matches!(
+                    click(label, PointerButton::Primary),
+                    Some(PortalShellCellAction::OpenDirectory(PortalTabOpen::DirectoryLink {
+                        target,
+                        background: false,
+                        account: selected,
+                    })) if target == group_target && selected == account
+                ));
+            }
+            assert!(click(toggle, PointerButton::Primary).is_none());
+            let (frame, _) = draw(vec![]);
+            let member = visible_label(&frame, "Alpha member").unwrap();
+            let zulu = visible_label(&frame, "Zulu group").unwrap();
+            assert!(alpha.y < member.y && member.y < zulu.y);
+            assert!(visible_label(&frame, "Zulu member").is_none());
+            let member_target = PortalTabTarget::EntraUser(member_id.parse()?);
+            let member_id_label = visible_label(&frame, member_id).unwrap();
+            for label in [member, member_id_label] {
+                assert!(matches!(
+                    click(label, PointerButton::Middle),
+                    Some(PortalShellCellAction::OpenDirectory(PortalTabOpen::DirectoryLink {
+                        target,
+                        background: true,
+                        account: selected,
+                    })) if target == member_target && selected == account
+                ));
+            }
+            Ok(())
+        })
+    }
+
+    #[tokio::test]
+    async fn group_map_retains_the_captured_account_after_transforming_values() -> Result<()> {
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let (account, group) = selected_entra_group_fixture()?;
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                let mut variables = ShellVariables::default();
+                variables.store(CliOutput::facet(ShellEntraGroupSelection::new(
+                    account,
+                    vec![group],
+                )));
+                let expression = concat!(
+                    "$temp1 | map { $0.groups | map { $_.id } }",
+                    " | map --values { $_ }"
+                );
+                let output = expression
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .prepare_notebook(&executor)
+                    .await?
+                    .invoke_with_variables_mut(&executor, &mut variables)
+                    .await?;
+                let entries = output
+                    .peek_facet()
+                    .unwrap()
+                    .get::<Vec<ShellMappedEntry>>()?;
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].key_account, Some(account));
+                Ok(())
+            })
+            .await
+    }
+
+    #[test]
+    fn notebook_result_height_survives_a_new_output_revision() -> Result<()> {
+        CancellationToken::new().with_scope(|scope| {
+            let long = PortalShellCellOutput::new(
+                CliOutput::facet((0..150).collect::<Vec<_>>())
+                    .with_default_format(OutputFormat::Json),
+                &scope,
+            )?;
+            let short = PortalShellCellOutput::new(CliOutput::facet("Short result"), &scope)?;
+            let context = Context::default();
+            let resize_id = Id::new("result-height");
+            let frame = |events, revision, result: &PortalShellCellOutput| {
+                let mut frame = context.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 640.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.push_id(revision, |ui| {
+                                    result.show(ui, resize_id, false, &scope, |_, _| {})
+                                });
+                            });
+                    },
+                );
+                frame.textures_delta.clear();
+                (
+                    context
+                        .read_response(resize_id.with("grip"))
+                        .unwrap()
+                        .rect
+                        .center(),
+                    frame.platform_output.cursor_icon,
+                )
+            };
+            let (grip, _) = frame(vec![], 0, &long);
+            assert_eq!(
+                frame(vec![Event::PointerMoved(grip)], 0, &long).1,
+                CursorIcon::ResizeVertical
+            );
+            let button = |pos, pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(vec![button(grip, true)], 0, &long);
+            let dragged = grip + vec2(0.0, 50.0);
+            frame(vec![Event::PointerMoved(dragged)], 0, &long);
+            assert_eq!(
+                context.data(|data| data.get_temp::<f32>(resize_id)),
+                Some(PortalShellCellOutput::DEFAULT_PREVIEW_HEIGHT + 50.0)
+            );
+            frame(vec![button(dragged, false)], 0, &long);
+            let (resized, _) = frame(vec![], 0, &long);
+            assert!(
+                resized.y >= grip.y + 45.0,
+                "grip moved from {grip:?} to {resized:?} after a 50-point drag"
+            );
+            let (replaced, _) = frame(vec![], 1, &short);
+            assert!(replaced.y >= PortalShellCellOutput::DEFAULT_PREVIEW_HEIGHT + 50.0);
+            Ok(())
+        })
+    }
+
+    #[tokio::test]
+    async fn explicit_formats_keep_typed_cell_results_available_for_reuse() -> Result<()> {
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                let mut variables = ShellVariables::default();
+                variables.store(CliOutput::facet(vec!["known group".to_owned()]));
+                for (expression, expected) in [
+                    (
+                        "$temp1 | format json",
+                        OutputPresentation::Terminal(OutputFormat::Json),
+                    ),
+                    (
+                        "$temp1 | as facet",
+                        OutputPresentation::Terminal(OutputFormat::FacetPretty),
+                    ),
+                    (
+                        "$temp1 | format text",
+                        OutputPresentation::Terminal(OutputFormat::Text),
+                    ),
+                    ("$temp1 | format tree", OutputPresentation::Tree),
+                    ("$temp1 | format rich", OutputPresentation::Rich),
+                ] {
+                    let output = expression
+                        .parse::<CloudTerrastodonShellExpression>()?
+                        .prepare_notebook(&executor)
+                        .await?
+                        .invoke_with_variables_mut(&executor, &mut variables)
+                        .await?;
+                    let cell = PortalShellCellOutput::new(output, executor.cancellation())?;
+                    assert_eq!(cell.value.presentation(), Some(expected));
+                    match (expected, &cell.rendered) {
+                        (OutputPresentation::Terminal(expected), Some((format, rendered))) => {
+                            assert_eq!(*format, expected);
+                            assert!(rendered.contains("known group"));
+                            assert!(!rendered.contains('\x1b'));
+                            if expected == OutputFormat::Json {
+                                assert_eq!(
+                                    facet_json::from_str::<Vec<String>>(rendered)?,
+                                    ["known group"]
+                                );
+                            }
+                        }
+                        (OutputPresentation::Rich | OutputPresentation::Tree, None) => (),
+                        _ => panic!("unexpected rendered representation for {expression}"),
+                    }
+                    assert_eq!(
+                        cell.value.peek_facet().unwrap().get::<Vec<String>>()?,
+                        &["known group"]
+                    );
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    #[test]
+    fn group_selection_fits_the_account_and_first_row_in_the_notebook_viewport() -> Result<()> {
+        CancellationToken::new().with_scope(|scope| {
+            let (account, group) = selected_entra_group_fixture()?;
+            let cell = PortalShellCellOutput::new(
+                CliOutput::facet(ShellEntraGroupSelection::new(account, vec![group])),
+                &scope,
+            )?;
+            let mut frame = Context::default().run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 360.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.label("Result");
+                            cell.show(
+                                ui,
+                                Id::new("result-height"),
+                                false,
+                                &scope,
+                                |ui, selection| {
+                                    assert_eq!(selection, account);
+                                    ui.add_sized(
+                                        vec2(160.0, ACCOUNT_CONTROL_HEIGHT),
+                                        Label::new("Captured account"),
+                                    );
+                                },
+                            );
+                        });
+                },
+            );
+            frame.textures_delta.clear();
+            let visible_text = |label| {
+                frame
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        Shape::Text(text) if text.galley.text() == label => {
+                            let bounds = text.visual_bounding_rect();
+                            clipped
+                                .clip_rect
+                                .contains(bounds.center())
+                                .then_some(bounds)
+                        }
+                        _ => None,
+                    })
+            };
+            let format = visible_text("Rich").unwrap();
+            let card = visible_text("Captured account").unwrap();
+            let row = visible_text("Selected group").unwrap();
+            assert!(card.top() - format.bottom() < ACCOUNT_CONTROL_HEIGHT);
+            assert!(row.top() > card.bottom());
+            Ok(())
+        })
+    }
+
+    #[tokio::test]
+    async fn projected_groups_render_the_table_or_overview_without_an_account_card() -> Result<()> {
+        CancellationToken::new().with_async_scope(async |scope| {
+            let (account, group) = selected_entra_group_fixture()?;
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            let mut variables = ShellVariables::default();
+            variables.store(CliOutput::facet(ShellEntraGroupSelection::new(account, vec![group])));
+            for (expression, expected_label, demo_mode) in [
+                ("$temp1 | % groups | top 2", "Showing 1 of 1 entries", false),
+                ("$temp1 | % groups | top | flat", "Object ID", false),
+                ("var show temp1 | % groups[0]", "Object ID", false),
+                ("$group = $temp1.groups[0]", "Object ID", false),
+                ("$group", "Object ID", true),
+            ] {
+                let value = expression
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .prepare_notebook(&executor)
+                    .await?
+                    .invoke_with_variables_mut(&executor, &mut variables)
+                    .await?;
+                let cell = PortalShellCellOutput::new(value, executor.cancellation())?;
+                let mut frame = Context::default().run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 360.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        cell.show(ui, Id::new("result-height"), demo_mode, executor.cancellation(), |_, _| panic!("unexpected account card"));
+                    },
+                );
+                frame.textures_delta.clear();
+                let has_text = |expected| {
+                    frame.shapes.iter().any(|clipped| {
+                        matches!(&clipped.shape, Shape::Text(text) if text.galley.text() == expected)
+                    })
+                };
+                assert!(has_text(expected_label), "{expression}");
+                assert_eq!(has_text("Selected group"), !demo_mode);
+            }
+            Ok(())
+        }).await
+    }
+}

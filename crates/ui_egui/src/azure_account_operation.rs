@@ -85,9 +85,14 @@ impl AzureAccountOperation {
                     .close_and_drain(executor.cancellation())
                     .await;
                 let provider_closed = closed.is_ok();
-                let catalogue = closed.and_then(|()| store.load()).map_err(|error| {
-                    capture_gui_failure(error, "Could not reload account catalogue")
-                });
+                let catalogue = closed
+                    .and_then(|()| match executor.account_scope() {
+                        Some(scope) => store.load_for_account(scope.account_id()),
+                        None => store.load(),
+                    })
+                    .map_err(|error| {
+                        capture_gui_failure(error, "Could not reload account catalogue")
+                    });
                 publish(AzureAccountOperationEvent::Finished {
                     outcome,
                     catalogue,

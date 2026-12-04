@@ -3,38 +3,54 @@ use crate::inventory_table::show_inventory_table;
 use crate::portal_filter_chip::portal_filter_chip;
 use crate::portal_search::portal_search_with_id;
 use crate::portal_tab_open::PortalTabOpen;
+use crate::reflected_shape_renderer::ReflectedShapeRenderer;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_table_group::ReflectedTableGroup;
 use crate::reflected_table_group_heading::ReflectedTableGroupHeading;
+use crate::reflected_table_row_details::ReflectedTableRowDetails;
 use crate::reflected_table_rows::ReflectedTableRows;
 use crate::reflected_table_sort::ReflectedTableSort;
 use crate::reflected_value::ReflectedValue;
 use crate::table_row_background::TableRowBackground;
+use eframe::egui::Align;
 use eframe::egui::AsId;
+use eframe::egui::Button;
 use eframe::egui::Checkbox;
 use eframe::egui::CornerRadius;
 use eframe::egui::Id;
 use eframe::egui::Image;
 use eframe::egui::ImageSource;
 use eframe::egui::Label;
+use eframe::egui::Layout;
 use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
+use eframe::egui::Sense;
 use eframe::egui::TextWrapMode;
 use eframe::egui::Ui;
+use eframe::egui::UiBuilder;
 use eframe::egui::Vec2;
 use egui_extras::Column;
+use egui_extras::TableRow;
 use facet::Facet;
+use facet_reflect::PeekListLike;
 use std::collections::HashMap;
+use std::collections::HashSet;
+use std::sync::Arc;
+
+type InlineTableOrder = (String, Option<&'static str>, Arc<ReflectedTableRows>);
 
 /// A table whose columns look up display values and typed links with Facet.
 pub(crate) struct ReflectedTable<'a> {
     id: Id,
     columns: &'a [ReflectedTableColumn],
     initial_sort: ReflectedTableSort,
+    initial_grouping: Option<&'static str>,
     selection_enabled: bool,
+    row_expansion_controls: bool,
     result_count: bool,
     status: Option<&'a str>,
     search_hint: &'static str,
+    inline_height: Option<f32>,
 }
 
 impl<'a> ReflectedTable<'a> {
@@ -43,10 +59,13 @@ impl<'a> ReflectedTable<'a> {
             id: Id::new(id),
             columns,
             initial_sort: ReflectedTableSort::INITIAL,
+            initial_grouping: None,
             selection_enabled: true,
+            row_expansion_controls: false,
             result_count: false,
             status: None,
             search_hint: "Search results",
+            inline_height: None,
         }
     }
 
@@ -55,9 +74,21 @@ impl<'a> ReflectedTable<'a> {
         self
     }
 
+    /// Select the initial Group by column, while preserving explicit user changes.
+    pub fn initially_grouped_by(mut self, field: &'static str) -> Self {
+        self.initial_grouping = Some(field);
+        self
+    }
+
     /// Hide the checkboxes and disable selection gestures. Existing checked rows still shade.
     pub fn without_selection(mut self) -> Self {
         self.selection_enabled = false;
+        self
+    }
+
+    /// Show controls for opening and closing the details of all visible rows.
+    pub fn with_row_expansion_controls(mut self) -> Self {
+        self.row_expansion_controls = true;
         self
     }
 
@@ -77,6 +108,135 @@ impl<'a> ReflectedTable<'a> {
     pub fn with_search_hint(mut self, hint: &'static str) -> Self {
         self.search_hint = hint;
         self
+    }
+
+    /// Preserve row order for the immutable result identified by this table's ID.
+    pub fn show_inline<'row>(
+        self,
+        ui: &mut Ui,
+        height: f32,
+        rows: PeekListLike<'row, 'static>,
+    ) -> Option<PortalTabOpen> {
+        self.show_inline_rows(
+            ui,
+            height,
+            rows.len(),
+            |index| rows.get(index).map(ReflectedValue::from_peek),
+            None,
+        )
+    }
+
+    /// Explore borrowed rows whose collection is supplied by a Facet view.
+    pub fn show_inline_rows<'row>(
+        mut self,
+        ui: &mut Ui,
+        height: f32,
+        total: usize,
+        value_at: impl Fn(usize) -> Option<ReflectedValue<'row>>,
+        details: Option<&mut dyn ReflectedTableRowDetails<'row>>,
+    ) -> Option<PortalTabOpen> {
+        if self.columns.is_empty() {
+            return None;
+        }
+        self.inline_height = Some(height);
+        let (search, grouping) = self.show_exploration_controls(ui);
+        let sort = self.sort(ui);
+        let order_id = ui.id().with(self.id).with("inline-order");
+        let order = ui
+            .data(|data| data.get_temp::<InlineTableOrder>(order_id))
+            .filter(|(previous_search, previous_grouping, order)| {
+                previous_search == &search && *previous_grouping == grouping && order.sort == sort
+            })
+            .map(|(_, _, order)| order)
+            .unwrap_or_else(|| {
+                let mut visible: Vec<_> = (0..total)
+                    .filter_map(|index| value_at(index).map(|row| (index, row)))
+                    .filter(|(_, row)| self.matches_reflected_search(*row, &search))
+                    .map(|(index, row)| (Id::new(index), (index, row)))
+                    .collect();
+                let shown = visible.len();
+                let group = grouping
+                    .and_then(|field| self.columns.iter().find(|column| column.field == field))
+                    .map(|column| move |row: ReflectedValue<'row>| group_by_column(column, row));
+                let headings = self.prepare_rows(
+                    ui,
+                    &mut visible,
+                    sort,
+                    group.as_ref().map(|group| group as &dyn Fn(_) -> _),
+                    |(_, row)| *row,
+                );
+                let order = Arc::new(ReflectedTableRows {
+                    sort,
+                    indices: visible
+                        .into_iter()
+                        .map(|(id, (index, _))| (id, index))
+                        .collect(),
+                    headings,
+                    shown,
+                });
+                ui.data_mut(|data| {
+                    data.insert_temp(order_id, (search, grouping, Arc::clone(&order)))
+                });
+                order
+            });
+        if self.row_expansion_controls && details.is_some() {
+            self.show_row_expansion_controls(ui, &order.indices);
+        }
+        let (navigation, group_toggled) = self.draw_rows(
+            ui,
+            order.indices.len(),
+            &|index| {
+                let (id, index) = order.indices[index];
+                (id, value_at(index))
+            },
+            &order.headings,
+            &mut HashMap::new(),
+            None,
+            details,
+        );
+        if group_toggled {
+            ui.data_mut(|data| data.remove::<InlineTableOrder>(order_id));
+        }
+        ui.weak(format!("Showing {} of {total} entries", order.shown));
+        navigation
+    }
+
+    fn row_expansion_id(&self, ui: &Ui) -> Id {
+        ui.id().with(self.id).with("expanded-rows")
+    }
+
+    fn show_row_expansion_controls(&self, ui: &mut Ui, rows: &[(Id, usize)]) {
+        let expansion_id = self.row_expansion_id(ui);
+        let (can_expand, can_collapse) = ui.data_mut(|data| {
+            let expanded = data.get_temp_mut_or_default::<HashSet<Id>>(expansion_id);
+            (
+                rows.iter().any(|(id, _)| !expanded.contains(id)),
+                !expanded.is_empty() && rows.iter().any(|(id, _)| expanded.contains(id)),
+            )
+        });
+        ui.horizontal(|ui| {
+            let expand = ui
+                .add_enabled(can_expand, Button::new("+"))
+                .on_hover_text("Expand matching rows")
+                .clicked();
+            let collapse = ui
+                .add_enabled(can_collapse, Button::new("-"))
+                .on_hover_text("Collapse matching rows")
+                .clicked();
+            if expand || collapse {
+                ui.data_mut(|data| {
+                    let expanded = data.get_temp_mut_or_default::<HashSet<Id>>(expansion_id);
+                    if expand {
+                        expanded.extend(rows.iter().map(|(id, _)| *id));
+                    } else {
+                        for (id, _) in rows {
+                            expanded.remove(id);
+                        }
+                    }
+                });
+                ui.ctx().request_repaint();
+            }
+        });
     }
 
     /// Read the table's current text filter for an optional upstream lookup.
@@ -137,11 +297,13 @@ impl<'a> ReflectedTable<'a> {
                 .enumerate()
                 .map(|(index, value)| (row_id(value), index))
                 .collect();
+            let shown = rows.len();
             let headings = self.prepare_rows(ui, &mut rows, sort, group, |index| &values[*index]);
             ReflectedTableRows {
                 sort,
                 indices: rows,
                 headings,
+                shown,
             }
         });
         let (navigation, group_toggled) = self.draw_rows(
@@ -149,10 +311,11 @@ impl<'a> ReflectedTable<'a> {
             prepared.indices.len(),
             &|index| {
                 let (id, index) = prepared.indices[index];
-                (id, &values[index])
+                (id, Some(&values[index]))
             },
             &prepared.headings,
             checked_rows,
+            None,
             None,
         );
         if group_toggled {
@@ -178,7 +341,7 @@ impl<'a> ReflectedTable<'a> {
         rows: impl IntoIterator<Item = &'row T>,
         row_id: impl Fn(&T) -> Id,
         checked_rows: &mut HashMap<Id, bool>,
-        mut activate: impl FnMut(&T),
+        mut activate: impl FnMut(&'row T),
     ) -> Option<PortalTabOpen> {
         self.show_explorable_rows(
             ui,
@@ -208,69 +371,9 @@ impl<'a> ReflectedTable<'a> {
         row_id: impl Fn(&T) -> Id,
         checked_rows: &mut HashMap<Id, bool>,
         extra_match: impl Fn(&T, &str) -> bool,
-        activate: Option<&mut dyn FnMut(&T)>,
+        activate: Option<&mut dyn FnMut(&'row T)>,
     ) -> Option<PortalTabOpen> {
-        let table_id = ui.id().with(self.id);
-        let search_id = table_id.with("search");
-        let grouping_id = table_id.with("grouping");
-        let mut search = self.search_text(ui);
-        let previous_grouping = ui.data(|data| data.get_temp::<&'static str>(grouping_id));
-        let mut grouping = previous_grouping.filter(|field| {
-            self.columns
-                .iter()
-                .any(|column| column.field == *field && column.can_group)
-        });
-        let search_changed = ui
-            .horizontal_wrapped(|ui| {
-                let changed = portal_search_with_id(
-                    ui,
-                    search_id.with("input"),
-                    &mut search,
-                    self.search_hint,
-                    270.0,
-                )
-                .changed();
-                if self.columns.iter().any(|column| column.can_group) {
-                    let label = grouping
-                        .and_then(|field| self.columns.iter().find(|column| column.field == field))
-                        .map_or("None", |column| column.label);
-                    ui.push_id(grouping_id, |ui| {
-                        portal_filter_chip(ui, format!("Group by · {label}"), |ui| {
-                            if ui.selectable_value(&mut grouping, None, "None").clicked() {
-                                ui.close();
-                            }
-                            for column in self.columns.iter().filter(|column| column.can_group) {
-                                if ui
-                                    .selectable_value(
-                                        &mut grouping,
-                                        Some(column.field),
-                                        column.label,
-                                    )
-                                    .clicked()
-                                {
-                                    ui.close();
-                                }
-                            }
-                        });
-                    });
-                }
-                changed
-            })
-            .inner;
-        if search_changed || grouping != previous_grouping {
-            self.reset_selection_anchor(ui);
-            ui.data_mut(|data| {
-                if search_changed {
-                    data.insert_temp(search_id, search.clone());
-                }
-                if let Some(field) = grouping {
-                    data.insert_temp(grouping_id, field);
-                } else {
-                    data.remove::<&'static str>(grouping_id);
-                }
-            });
-        }
-        let search = search.trim().to_lowercase();
+        let (search, grouping) = self.show_exploration_controls(ui);
         let mut total = 0;
         let rows: Vec<_> = rows
             .into_iter()
@@ -301,12 +404,77 @@ impl<'a> ReflectedTable<'a> {
         navigation
     }
 
+    fn show_exploration_controls(&self, ui: &mut Ui) -> (String, Option<&'static str>) {
+        let table_id = ui.id().with(self.id);
+        let search_id = table_id.with("search");
+        let grouping_id = table_id.with("grouping");
+        let mut search = self.search_text(ui);
+        let previous_grouping = ui
+            .data(|data| data.get_temp::<Option<&'static str>>(grouping_id))
+            .unwrap_or(self.initial_grouping);
+        let mut grouping = previous_grouping.filter(|field| {
+            self.columns
+                .iter()
+                .any(|column| column.field == *field && column.can_group)
+        });
+        let search_changed = ui
+            .horizontal_wrapped(|ui| {
+                let changed = portal_search_with_id(
+                    ui,
+                    search_id.with("input"),
+                    &mut search,
+                    self.search_hint,
+                    270.0,
+                )
+                .changed();
+                if self.columns.iter().any(|column| column.can_group) {
+                    let label = grouping
+                        .and_then(|field| self.columns.iter().find(|column| column.field == field))
+                        .map_or("None", |column| column.label.as_ref());
+                    ui.push_id(grouping_id, |ui| {
+                        portal_filter_chip(ui, format!("Group by · {label}"), |ui| {
+                            if ui.selectable_value(&mut grouping, None, "None").clicked() {
+                                ui.close();
+                            }
+                            for column in self.columns.iter().filter(|column| column.can_group) {
+                                if ui
+                                    .selectable_value(
+                                        &mut grouping,
+                                        Some(column.field),
+                                        column.label.as_ref(),
+                                    )
+                                    .clicked()
+                                {
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
+                }
+                changed
+            })
+            .inner;
+        if search_changed || grouping != previous_grouping {
+            self.reset_selection_anchor(ui);
+            ui.data_mut(|data| {
+                if search_changed {
+                    data.insert_temp(search_id, search.clone());
+                }
+                data.insert_temp(grouping_id, grouping);
+            });
+        }
+        (search.trim().to_lowercase(), grouping)
+    }
+
     /// Match a lowercase substring in a row's visible values and linked identifiers.
     pub fn matches_search(&self, row: &impl Facet<'static>, search: &str) -> bool {
+        self.matches_reflected_search(row.into(), search)
+    }
+
+    fn matches_reflected_search(&self, row: ReflectedValue<'_>, search: &str) -> bool {
         if search.is_empty() {
             return true;
         }
-        let row = ReflectedValue::new(row);
         self.columns.iter().any(|column| {
             std::iter::once(column.field)
                 .chain(column.secondary_text)
@@ -316,18 +484,27 @@ impl<'a> ReflectedTable<'a> {
                         .identifier_field
                         .filter(|field| *field != column.field),
                 )
-                .filter_map(|field| row.column(field).and_then(ReflectedValue::table_text))
-                .any(|value| value.to_lowercase().contains(search))
+                .filter_map(|field| row.column(field))
+                .any(|value| {
+                    let renderer = self
+                        .inline_height
+                        .and_then(|_| ReflectedShapeRenderer::for_value(value));
+                    let matches = |text: String| text.to_lowercase().contains(search);
+                    renderer.is_some_and(|renderer| {
+                        renderer.label(value).is_some_and(matches)
+                            || renderer.expanded_text(value).is_some_and(matches)
+                    }) || value.table_text().is_some_and(matches)
+                })
         })
     }
 
-    fn show_rows<'row, T: Facet<'static> + 'row>(
+    fn show_rows<'row, R: Copy + Into<ReflectedValue<'row>>>(
         &self,
         ui: &mut Ui,
-        mut rows: Vec<(Id, &'row T)>,
+        mut rows: Vec<(Id, R)>,
         checked_rows: &mut HashMap<Id, bool>,
-        group: Option<&dyn Fn(&T) -> ReflectedTableGroup>,
-        activate: Option<&mut dyn FnMut(&T)>,
+        group: Option<&dyn Fn(R) -> ReflectedTableGroup>,
+        activate: Option<&mut dyn FnMut(R)>,
     ) -> Option<PortalTabOpen> {
         if self.columns.is_empty() {
             return None;
@@ -336,10 +513,14 @@ impl<'a> ReflectedTable<'a> {
         self.draw_rows(
             ui,
             rows.len(),
-            &|index| rows[index],
+            &|index| {
+                let (id, row) = rows[index];
+                (id, Some(row))
+            },
             &headings,
             checked_rows,
             activate,
+            None,
         )
         .0
     }
@@ -351,49 +532,87 @@ impl<'a> ReflectedTable<'a> {
             .unwrap_or(self.initial_sort)
     }
 
-    fn prepare_rows<'row, T: Facet<'static> + 'row, R>(
+    fn prepare_rows<'row, R: Copy + Into<ReflectedValue<'row>>, K>(
         &self,
         ui: &Ui,
-        rows: &mut Vec<(Id, R)>,
+        rows: &mut Vec<(Id, K)>,
         sort: ReflectedTableSort,
-        group: Option<&dyn Fn(&T) -> ReflectedTableGroup>,
-        value: impl Fn(&R) -> &'row T,
+        group: Option<&dyn Fn(R) -> ReflectedTableGroup>,
+        value: impl Fn(&K) -> R,
     ) -> Vec<ReflectedTableGroupHeading> {
         let table_id = ui.id().with(self.id);
-        let headings = group.map_or_else(Vec::new, |group| {
-            group_rows(ui, table_id, rows, &|row| group(value(row)))
-        });
         let field = self.columns[sort.column].field;
+        let headings = group.map_or_else(Vec::new, |group| {
+            group_rows(ui, table_id, rows, field, sort, &|row| group(value(row)))
+        });
         if headings.is_empty() {
-            sort_rows(rows, field, sort, value);
+            sort_rows(rows, field, sort, self.inline_height.is_some(), value);
         } else {
             for heading in &headings {
-                sort_rows(&mut rows[heading.visible_rows.clone()], field, sort, &value);
+                sort_rows(
+                    &mut rows[heading.visible_rows.clone()],
+                    field,
+                    sort,
+                    self.inline_height.is_some(),
+                    &value,
+                );
             }
         }
         headings
     }
 
-    fn draw_rows<'row, T: Facet<'static> + 'row>(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Draw shared inventory rows with distinct selection, activation and expansion behaviors"
+    )]
+    fn draw_rows<'row, R: Copy + Into<ReflectedValue<'row>>>(
         &self,
         ui: &mut Ui,
         row_count: usize,
-        row_at: &dyn Fn(usize) -> (Id, &'row T),
+        row_at: &dyn Fn(usize) -> (Id, Option<R>),
         headings: &[ReflectedTableGroupHeading],
         checked_rows: &mut HashMap<Id, bool>,
-        mut activate: Option<&mut dyn FnMut(&T)>,
+        mut activate: Option<&mut dyn FnMut(R)>,
+        mut details: Option<&mut dyn ReflectedTableRowDetails<'row>>,
     ) -> (Option<PortalTabOpen>, bool) {
         let table_id = ui.id().with(self.id);
         let sort_id = table_id.with("sort");
         let anchor_id = table_id.with("anchor");
         let mut sort = self.sort(ui);
+        let expandable = details.is_some();
+        let expansion_id = self.row_expansion_id(ui);
+        let mut expanded = expandable
+            .then(|| ui.data(|data| data.get_temp::<HashSet<Id>>(expansion_id)))
+            .flatten()
+            .unwrap_or_default();
+        let mut detail_positions = Vec::new();
+        if let Some(details) = details.as_deref()
+            && !expanded.is_empty()
+        {
+            for index in 0..row_count {
+                let (id, value) = row_at(index);
+                if expanded.contains(&id)
+                    && let Some(value) = value
+                {
+                    let headings_before =
+                        headings.partition_point(|heading| heading.visible_rows.start <= index);
+                    detail_positions.push((
+                        index + headings_before + detail_positions.len() + 1,
+                        index,
+                        details.height(value.into()),
+                    ));
+                }
+            }
+        }
         let min_width = if self.selection_enabled { 40.0 } else { 0.0 }
+            + if expandable { 32.0 } else { 0.0 }
             + self
                 .columns
                 .iter()
                 .map(ReflectedTableColumn::initial_width)
                 .sum::<f32>();
-        let height = ui.available_height();
+        let height = self.inline_height.unwrap_or_else(|| ui.available_height());
+        let body_height = (height - 16.0).max(0.0);
         let row_height = if self
             .columns
             .iter()
@@ -407,14 +626,22 @@ impl<'a> ReflectedTable<'a> {
         let mut navigation = None;
         let mut selection = None;
         let mut group_toggled = false;
+        let mut expansion_changed = false;
         ScrollArea::horizontal().id_salt(self.id).show(ui, |ui| {
             ui.set_min_width(min_width);
             show_inventory_table(ui, |table| {
-                let mut table = table
-                    .id_salt(self.id)
-                    .max_scroll_height((height - 16.0).max(0.0));
+                let mut table = table.id_salt(self.id).max_scroll_height(body_height);
+                if self.inline_height.is_some() {
+                    // The notebook's enclosing scroll area reports only its
+                    // viewport height, even for cells farther down its content.
+                    // Give the inner table its own viewport before egui clips it.
+                    table = table.min_scrolled_height(body_height);
+                }
                 if self.selection_enabled {
                     table = table.column(Column::exact(32.0));
+                }
+                if expandable {
+                    table = table.column(Column::exact(28.0));
                 }
                 for column in self.columns {
                     table = table.column(column.layout());
@@ -449,17 +676,68 @@ impl<'a> ReflectedTable<'a> {
                                 }
                             });
                         }
+                        if expandable {
+                            header.col(|_| {});
+                        }
                         for (index, column) in self.columns.iter().enumerate() {
                             header.col(|ui| {
-                                sort.show_header(ui, column.label, index, sort_id);
+                                sort.show_column_header(ui, &column.label, index, sort_id);
                             });
                         }
                     })
                     .body(|mut body| {
                         let background = TableRowBackground::new(&mut body);
-                        // egui renders only the viewport and its small boundary buffer.
-                        body.rows(row_height, row_count + headings.len(), |mut row| {
-                            let display_index = row.index();
+                        let column_width = body.widths().iter().sum::<f32>();
+                        let gaps = body.widths().len().saturating_sub(1) as f32;
+                        let table_clip = body.ui_mut().clip_rect();
+                        let full_width =
+                            column_width + gaps * body.ui_mut().spacing().item_spacing.x;
+                        if self.inline_height.is_some() {
+                            // An outer scroll area can clip every row. Reserve the
+                            // full body even when the virtual row iterator draws none.
+                            let spacing = body.ui_mut().spacing().item_spacing.y;
+                            let regular_height =
+                                (row_count + headings.len()) as f32 * (row_height + spacing);
+                            let details_height = detail_positions
+                                .iter()
+                                .map(|entry| entry.2 + spacing)
+                                .sum::<f32>();
+                            body.ui_mut()
+                                .set_min_height(regular_height + details_height);
+                            if !table_clip.is_positive() {
+                                return;
+                            }
+                        }
+                        let draw = |mut row: TableRow<'_, '_>| {
+                            let row_index = row.index();
+                            let details_before =
+                                detail_positions.partition_point(|entry| entry.0 < row_index);
+                            if let Some(&(position, index, height)) =
+                                detail_positions.get(details_before)
+                                && position == row_index
+                                && let Some(details) = details.as_deref_mut()
+                                && let (id, Some(value)) = row_at(index)
+                            {
+                                row.col(|ui| {
+                                    let mut rect = ui.max_rect();
+                                    rect.set_width(full_width);
+                                    rect = rect.shrink2(Vec2::new(8.0, 4.0));
+                                    let mut child = ui.new_child(
+                                        UiBuilder::new()
+                                            .id(expansion_id.with(id))
+                                            .max_rect(rect)
+                                            .layout(Layout::top_down(Align::Min)),
+                                    );
+                                    child.set_clip_rect(table_clip.intersect(rect));
+                                    if let Some(open) =
+                                        details.show(&mut child, value.into(), height)
+                                    {
+                                        navigation = Some(open);
+                                    }
+                                });
+                                return;
+                            }
+                            let display_index = row_index - details_before;
                             let headings_before = headings
                                 .partition_point(|heading| heading.display_index < display_index);
                             if let Some(heading) = headings.get(headings_before)
@@ -474,8 +752,10 @@ impl<'a> ReflectedTable<'a> {
                                 return;
                             }
                             let index = display_index - headings_before;
-                            let (id, value) = row_at(index);
-                            let reflected = ReflectedValue::new(value);
+                            let (id, Some(value)) = row_at(index) else {
+                                return;
+                            };
+                            let reflected = value.into();
                             let mut checked = checked_rows.get(&id) == Some(&true);
                             if self.selection_enabled {
                                 background.first_cell(&mut row, |ui| {
@@ -489,8 +769,52 @@ impl<'a> ReflectedTable<'a> {
                                     checked
                                 });
                             }
+                            if expandable {
+                                let mut toggle = |ui: &mut Ui| {
+                                    let open = expanded.contains(&id);
+                                    if ui
+                                        .add(Button::new(if open { "▾" } else { "▸" }).frame(false))
+                                        .on_hover_text(if open {
+                                            "Collapse result"
+                                        } else {
+                                            "Expand result"
+                                        })
+                                        .clicked()
+                                    {
+                                        if open {
+                                            expanded.remove(&id);
+                                        } else {
+                                            expanded.insert(id);
+                                        }
+                                        expansion_changed = true;
+                                        ui.ctx().request_repaint();
+                                    }
+                                };
+                                if self.selection_enabled {
+                                    row.col(toggle);
+                                } else {
+                                    background.first_cell(&mut row, |ui| {
+                                        toggle(ui);
+                                        checked
+                                    });
+                                }
+                            }
                             for (column_index, column) in self.columns.iter().enumerate() {
                                 let mut show_cell = |ui: &mut Ui| {
+                                    let cell = reflected.column(column.field);
+                                    if self.inline_height.is_some()
+                                        && let Some(cell) = cell
+                                        && let Some(renderer) =
+                                            ReflectedShapeRenderer::for_value(cell)
+                                    {
+                                        let cell_id = table_id.with((id, column_index));
+                                        if let Some(open) =
+                                            renderer.show(ui, cell_id, reflected, cell)
+                                        {
+                                            navigation = Some(open);
+                                        }
+                                        return;
+                                    }
                                     if let Some(icon) = column.icon(ui, reflected) {
                                         let size = if column.secondary_text.is_some() {
                                             24.0
@@ -508,24 +832,29 @@ impl<'a> ReflectedTable<'a> {
                                                 .corner_radius(radius),
                                         );
                                     }
-                                    let cell = reflected.column(column.field);
-                                    let text = cell
-                                        .and_then(ReflectedValue::table_text)
-                                        .unwrap_or_else(|| "—".to_owned());
-                                    let link =
-                                        reflected.column(column.link_field.unwrap_or(column.field));
+                                    let (text, inspect) = if let Some(text) =
+                                        cell.and_then(ReflectedValue::table_text)
+                                    {
+                                        (text, None)
+                                    } else if self.inline_height.is_some()
+                                        && let Some(cell) = cell
+                                        && let Some(summary) = cell.table_compound_summary()
+                                    {
+                                        (summary, Some(cell))
+                                    } else {
+                                        ("—".to_owned(), None)
+                                    };
                                     let mut show_value = |ui: &mut Ui| {
-                                        let target =
-                                            link.and_then(ReflectedValue::navigation_target);
-                                        if target.is_some()
+                                        let open = column.navigation_open(reflected);
+                                        if open.is_some()
                                             || (column.activates_row && activate.is_some())
                                         {
                                             ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
                                             let response = ui.link(&text);
-                                            if target.is_some()
+                                            if open.is_some()
                                                 && PortalTabOpen::opens_in_background(&response)
                                             {
-                                                navigation = target.map(PortalTabOpen::Background);
+                                                navigation = open.map(PortalTabOpen::in_background);
                                             } else if response.clicked() {
                                                 if self.selection_enabled && modifiers.shift {
                                                     selection = Some((index, true));
@@ -538,12 +867,17 @@ impl<'a> ReflectedTable<'a> {
                                                 {
                                                     activate(value);
                                                 } else {
-                                                    navigation = target.map(PortalTabOpen::Current);
+                                                    navigation = open;
                                                 }
                                             }
                                             response
                                         } else {
-                                            ui.add(Label::new(&text).truncate())
+                                            let label = Label::new(&text).truncate();
+                                            ui.add(if inspect.is_some() {
+                                                label.sense(Sense::click())
+                                            } else {
+                                                label
+                                            })
                                         }
                                     };
                                     let secondary_text = column
@@ -584,11 +918,20 @@ impl<'a> ReflectedTable<'a> {
                                                 ui.close();
                                             }
                                         });
+                                    } else if let Some(cell) = inspect {
+                                        response
+                                            .on_hover_text("Right-click to inspect")
+                                            .context_menu(|ui| {
+                                                ScrollArea::both()
+                                                    .max_width(360.0)
+                                                    .max_height(260.0)
+                                                    .show(ui, |ui| cell.show(ui));
+                                            });
                                     } else {
                                         response.on_hover_text(text);
                                     }
                                 };
-                                if column_index == 0 && !self.selection_enabled {
+                                if column_index == 0 && !self.selection_enabled && !expandable {
                                     background.first_cell(&mut row, |ui| {
                                         show_cell(ui);
                                         checked
@@ -597,11 +940,27 @@ impl<'a> ReflectedTable<'a> {
                                     row.col(show_cell);
                                 }
                             }
-                        });
+                        };
+                        // egui draws only the viewport and a small boundary buffer.
+                        if detail_positions.is_empty() {
+                            body.rows(row_height, row_count + headings.len(), draw);
+                        } else {
+                            let mut positions = detail_positions.iter().peekable();
+                            let heights = (0..row_count + headings.len() + detail_positions.len())
+                                .map(|index| {
+                                    positions
+                                        .next_if(|entry| entry.0 == index)
+                                        .map_or(row_height, |entry| entry.2)
+                                });
+                            body.heterogeneous_rows(heights, draw);
+                        }
                     });
             });
         });
 
+        if expansion_changed {
+            ui.data_mut(|data| data.insert_temp(expansion_id, expanded));
+        }
         if let Some((index, checked)) = selection {
             let anchor = modifiers
                 .shift
@@ -621,20 +980,22 @@ impl<'a> ReflectedTable<'a> {
     }
 }
 
-fn group_by_column(
+fn group_by_column<'row>(
     column: &ReflectedTableColumn,
-    row: &impl Facet<'static>,
+    row: impl Into<ReflectedValue<'row>>,
 ) -> ReflectedTableGroup {
-    let row = ReflectedValue::new(row);
+    let row = row.into();
     let label = row
         .column(column.field)
         .and_then(ReflectedValue::table_text);
     let identity = column
-        .link_field
-        .and_then(|field| row.column(field))
-        .and_then(ReflectedValue::table_text);
+        .identifier_field
+        .into_iter()
+        .chain(column.link_field)
+        .find_map(|field| row.column(field).and_then(ReflectedValue::table_text));
     ReflectedTableGroup {
         id: Id::new((column.field, identity.as_deref().or(label.as_deref()))),
+        field: Some(column.field),
         label: label
             .or(identity)
             .unwrap_or_else(|| "Unspecified".to_owned()),
@@ -645,6 +1006,8 @@ fn group_rows<T>(
     ui: &Ui,
     table_id: Id,
     rows: &mut Vec<(Id, T)>,
+    sort_field: &str,
+    sort: ReflectedTableSort,
     group_for: &dyn Fn(&T) -> ReflectedTableGroup,
 ) -> Vec<ReflectedTableGroupHeading> {
     let mut groups = HashMap::new();
@@ -656,7 +1019,18 @@ fn group_rows<T>(
         items.push((id, value));
     }
     let mut groups: Vec<_> = groups.into_values().collect();
-    groups.sort_by_cached_key(|(group, _)| (group.label.to_lowercase(), group.id.value()));
+    let group_sort = if groups
+        .first()
+        .is_some_and(|(group, _)| group.field == Some(sort_field))
+    {
+        sort
+    } else {
+        ReflectedTableSort::INITIAL
+    };
+    groups.sort_by_cached_key(|(group, _)| (group_sort.text_key(&group.label), group.id.value()));
+    if group_sort.descending {
+        groups.reverse();
+    }
     let mut headings = Vec::with_capacity(groups.len());
     for (group, items) in groups {
         let start = rows.len();
@@ -677,15 +1051,21 @@ fn group_rows<T>(
     headings
 }
 
-fn sort_rows<'row, T: Facet<'static> + 'row, R>(
-    rows: &mut [(Id, R)],
+fn sort_rows<'row, R: Into<ReflectedValue<'row>>, K>(
+    rows: &mut [(Id, K)],
     field: &str,
     sort: ReflectedTableSort,
-    value: impl Fn(&R) -> &'row T,
+    use_shape_renderers: bool,
+    value: impl Fn(&K) -> R,
 ) {
     rows.sort_by_cached_key(|(id, row)| {
-        let key = ReflectedValue::new(value(row)).column(field).map(|cell| {
-            if sort.from_right {
+        let key = value(row).into().column(field).map(|cell| {
+            let label = use_shape_renderers
+                .then(|| ReflectedShapeRenderer::for_value(cell)?.label(cell))
+                .flatten();
+            if let Some(label) = label {
+                (None, sort.text_key(&label))
+            } else if sort.from_right {
                 (
                     None,
                     cell.table_text()
@@ -716,6 +1096,7 @@ mod tests {
     use eframe::egui::RawInput;
     use eframe::egui::Rect;
     use eframe::egui::Shape;
+    use facet_reflect::Peek;
 
     #[derive(Facet)]
     struct Record {
@@ -723,6 +1104,128 @@ mod tests {
         id: String,
         #[facet(sensitive)]
         credential: String,
+    }
+
+    #[test]
+    fn inline_rows_render_after_scrolling_to_a_cell_below_the_initial_viewport() {
+        let rows = vec!["Visible result row".to_owned(), "Another row".to_owned()];
+        let columns = [ReflectedTableColumn::new("Result", "")];
+        let mut output = Context::default().run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(620.0, 230.0))),
+                ..Default::default()
+            },
+            |ui| {
+                ScrollArea::vertical()
+                    .max_height(185.0)
+                    .vertical_scroll_offset(190.0)
+                    .show(ui, |ui| {
+                        ui.add_space(210.0);
+                        ReflectedTable::new("inline-result", &columns)
+                            .without_selection()
+                            .show_inline(ui, 240.0, Peek::new(&rows).into_list_like().unwrap());
+                    });
+            },
+        );
+        output.textures_delta.clear();
+        assert!(output.shapes.iter().any(|clipped| match &clipped.shape {
+            Shape::Text(text) => {
+                text.galley.text() == "Visible result row"
+                    && clipped
+                        .clip_rect
+                        .contains(text.visual_bounding_rect().center())
+            }
+            _ => false,
+        }));
+    }
+
+    #[test]
+    fn row_expansion_controls_update_only_the_matching_rows() {
+        struct Details;
+
+        impl<'row> ReflectedTableRowDetails<'row> for Details {
+            fn height(&self, _row: ReflectedValue<'row>) -> f32 {
+                36.0
+            }
+
+            fn show(
+                &mut self,
+                ui: &mut Ui,
+                row: ReflectedValue<'row>,
+                _height: f32,
+            ) -> Option<PortalTabOpen> {
+                ui.label(row.table_text()?);
+                None
+            }
+        }
+
+        let context = Context::default();
+        let rows = ["Zulu", "Alpha two", "Alpha one"];
+        let columns = [ReflectedTableColumn::new("Name", "")];
+        let draw = |search: &str, events| {
+            let mut expansion_id = None;
+            let mut frame = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 540.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let table = ReflectedTable::new("matching-results", &columns)
+                        .without_selection()
+                        .with_row_expansion_controls();
+                    expansion_id = Some(table.row_expansion_id(ui));
+                    let search_id = ui.id().with(table.id).with("search");
+                    ui.data_mut(|data| data.insert_temp(search_id, search.to_owned()));
+                    table.show_inline_rows(
+                        ui,
+                        320.0,
+                        rows.len(),
+                        |index| rows.get(index).map(ReflectedValue::new),
+                        Some(&mut Details),
+                    );
+                },
+            );
+            frame.textures_delta.clear();
+            (frame, expansion_id.unwrap())
+        };
+        let click = |search, glyph| {
+            let (frame, expansion_id) = draw(search, vec![]);
+            let pos = frame
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) if text.galley.text() == glyph => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            for pressed in [true, false] {
+                draw(
+                    search,
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            context.data(|data| data.get_temp::<HashSet<Id>>(expansion_id).unwrap())
+        };
+        assert_eq!(
+            click("Alpha", "+"),
+            HashSet::from([Id::new(1usize), Id::new(2usize)])
+        );
+        assert_eq!(
+            click("Zulu", "+"),
+            HashSet::from([Id::new(0usize), Id::new(1usize), Id::new(2usize)])
+        );
+        assert_eq!(click("Alpha", "-"), HashSet::from([Id::new(0usize)]));
     }
 
     #[test]
@@ -862,7 +1365,8 @@ mod tests {
                 .unwrap()
         };
         let frame = draw(vec![]);
-        let header = text_center(&frame, "Name ↑");
+        // Secondary and primary click both reach the empty part of the header cell.
+        let header = text_center(&frame, "Name ↑") + Vec2::new(100.0, 0.0);
         assert!(text_center(&frame, "Alpha-z").y < text_center(&frame, "Zulu-a").y);
 
         for (button, title, first, second) in [
@@ -1055,6 +1559,34 @@ mod tests {
     }
 
     #[test]
+    fn group_identifier_keeps_same_name_apis_distinct_as_links_resolve() {
+        #[derive(Facet)]
+        struct ApiRow {
+            name: String,
+            client_id: String,
+            object_id: Option<String>,
+        }
+
+        let column = ReflectedTableColumn::new("API", "name")
+            .with_link("object_id")
+            .with_identifier("client_id")
+            .groupable();
+        let mut row = ApiRow {
+            name: "Shared API name".into(),
+            client_id: "first application".into(),
+            object_id: None,
+        };
+        let unresolved = group_by_column(&column, &row);
+        row.object_id = Some("service principal".into());
+        let resolved = group_by_column(&column, &row);
+        assert_eq!(unresolved.id, resolved.id);
+        row.client_id = "another application".into();
+        let other_api = group_by_column(&column, &row);
+        assert_eq!(resolved.label, other_api.label);
+        assert_ne!(resolved.id, other_api.id);
+    }
+
+    #[test]
     fn collapsing_a_group_preserves_its_heading_and_excludes_its_rows_from_selection() {
         let mut alpha_ids = [Id::new("alpha tenant one"), Id::new("alpha tenant two")];
         alpha_ids.sort_by_key(|id| id.value());
@@ -1075,10 +1607,18 @@ mod tests {
                     false,
                 );
             });
-            let headings = group_rows(ui, table_id, &mut rows, &|row| ReflectedTableGroup {
-                id: row.0,
-                label: row.1.to_owned(),
-            });
+            let headings = group_rows(
+                ui,
+                table_id,
+                &mut rows,
+                "label",
+                ReflectedTableSort::INITIAL,
+                &|row| ReflectedTableGroup {
+                    id: row.0,
+                    label: row.1.to_owned(),
+                    field: None,
+                },
+            );
             assert_eq!(
                 headings
                     .iter()
@@ -1090,6 +1630,44 @@ mod tests {
                 rows.iter().map(|(_, row)| row.2).collect::<Vec<_>>(),
                 ["three", "four"]
             );
+        });
+        frame.textures_delta.clear();
+    }
+
+    #[test]
+    fn sorting_the_grouped_column_reorders_group_headings_with_the_same_direction() {
+        let source = ["Alpha-z", "Zulu-a"];
+        let mut frame = Context::default().run_ui(Default::default(), |ui| {
+            for (field, descending, expected) in [
+                ("api_name", false, ["Zulu-a", "Alpha-z"]),
+                ("api_name", true, ["Alpha-z", "Zulu-a"]),
+                ("permission", false, ["Alpha-z", "Zulu-a"]),
+            ] {
+                let mut rows = source.map(|label| (Id::new(label), label)).to_vec();
+                let headings = group_rows(
+                    ui,
+                    Id::new("permission-groups"),
+                    &mut rows,
+                    field,
+                    ReflectedTableSort {
+                        column: 0,
+                        descending,
+                        from_right: true,
+                    },
+                    &|label| ReflectedTableGroup {
+                        id: Id::new(label),
+                        label: (*label).to_owned(),
+                        field: Some("api_name"),
+                    },
+                );
+                assert_eq!(
+                    headings
+                        .iter()
+                        .map(|heading| heading.group.label.as_str())
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+            }
         });
         frame.textures_delta.clear();
     }

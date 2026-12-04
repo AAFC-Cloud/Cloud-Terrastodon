@@ -1,0 +1,44 @@
+use cloud_terrastodon_shell::AgentRuleTestArgs;
+use cloud_terrastodon_shell::StandaloneShellHelpArgs;
+use eyre::Result;
+use eyre::WrapErr;
+use teamy_cancellation::CancellationScope;
+
+/// The selected stage to discuss in a new permissions thread.
+pub(super) struct AgentChatRuleRefinement {
+    pub command: String,
+    pub invocation: String,
+}
+
+impl AgentChatRuleRefinement {
+    pub(super) fn initial_message(&self, scope: &CancellationScope) -> Result<String> {
+        let test_command = AgentRuleTestArgs::test_expression_command(&self.invocation);
+        let help = StandaloneShellHelpArgs {
+            command: ["list", "agent", "rule"].map(str::to_owned).into(),
+            short: false,
+            text: false,
+        }
+        .text(scope)
+        .wrap_err("generating help for the agent rule commands")?;
+        let longest_backtick_run = self
+            .invocation
+            .split(|character| character != '`')
+            .chain(help.split(|character| character != '`'))
+            .map(str::len)
+            .max()
+            .unwrap_or_default();
+        let fence = "`".repeat((longest_backtick_run + 1).max(3));
+        Ok(format!(
+            "Help me refine the permissions for `{}` using this invocation.\n\n\
+             {fence}\n{}\n{fence}\n\n\
+             Run this test command as written to evaluate the policy without executing the selected command.\n\n\
+             {fence}\n{test_command}\n{fence}\n\n\
+             Use the test result to explain which rules match. If the test fails, correct the command before interpreting the policy. \
+             Ask whether to match these arguments, a subset, or any arguments. Subset rules match every named flag and value in the rule. \
+             Once I choose a scope, use `agent rule add` to propose a change for this command. Saving requires my approval.\n\
+             Generated output from `agent rule help list`\n\n\
+             {fence}\n{help}\n{fence}",
+            self.command, self.invocation,
+        ))
+    }
+}

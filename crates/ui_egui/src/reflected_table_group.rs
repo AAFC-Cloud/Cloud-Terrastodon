@@ -4,4 +4,6 @@ use eframe::egui::Id;
 pub(crate) struct ReflectedTableGroup {
     pub id: Id,
     pub label: String,
+    /// Column containing the displayed group value, if the table exposes it.
+    pub field: Option<&'static str>,
 }

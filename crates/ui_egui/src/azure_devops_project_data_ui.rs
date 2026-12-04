@@ -1,14 +1,13 @@
 use crate::azure_devops_project_data::AzureDevOpsProjectData;
+use crate::azure_devops_work_item_table_ui::show_flat_work_items;
 use crate::entra_directory_ui::copyable_id;
+use crate::portal_tab_open::PortalTabOpen;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_value::ReflectedValue;
-use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_azure_devops::AzureDevOpsProject;
-use cloud_terrastodon_azure_devops::AzureDevOpsProjectId;
 use cloud_terrastodon_azure_devops::AzureDevOpsProjectState;
 use cloud_terrastodon_azure_devops::AzureDevOpsProjectVisibility;
-use cloud_terrastodon_azure_devops::AzureDevOpsProjectWorkItemListRequest;
 use cloud_terrastodon_azure_devops::AzureDevOpsReferenceLinkUrl;
 use eframe::egui::Context;
 use eframe::egui::Grid;
@@ -63,11 +62,9 @@ pub(crate) fn show_azure_devops_project_overview(ui: &mut Ui, project: &AzureDev
 
 pub(crate) fn show_azure_devops_project_data(
     ui: &mut Ui,
-    organization: &AzureDevOpsOrganizationUrl,
-    project_id: AzureDevOpsProjectId,
     data: &AzureDevOpsProjectData,
     checked_rows: &mut HashMap<Id, bool>,
-) {
+) -> Option<PortalTabOpen> {
     match data {
         AzureDevOpsProjectData::Repositories(repositories) => {
             let id = ui.make_persistent_id("devops-repositories");
@@ -93,41 +90,7 @@ pub(crate) fn show_azure_devops_project_data(
         }
         AzureDevOpsProjectData::WorkItems(work_items) => {
             let id = ui.make_persistent_id("devops-work-items");
-            let columns = [
-                ReflectedTableColumn::new("Changed (UTC)", "fields.changed_date").with_width(168.0),
-                ReflectedTableColumn::new("Title", "fields.title")
-                    .with_identifier("id")
-                    .with_row_link(),
-                ReflectedTableColumn::new("Type", "fields.work_item_type")
-                    .with_width(126.0)
-                    .groupable(),
-                ReflectedTableColumn::new("State", "fields.state")
-                    .with_width(126.0)
-                    .groupable(),
-                ReflectedTableColumn::new("ID", "id").with_width(100.0),
-            ];
-            ui.weak(format!(
-                "Up to {} most recently changed work items",
-                AzureDevOpsProjectWorkItemListRequest::DEFAULT_LIMIT,
-            ));
-            let context = ui.ctx().clone();
-            ReflectedTable::new(id, &columns)
-                .initially_descending()
-                .with_search_hint("Search work items")
-                .with_result_count()
-                .show_explorable_with_activation(
-                    ui,
-                    work_items.iter().map(AsRef::as_ref),
-                    |row| id.with(row.id),
-                    checked_rows,
-                    |row| {
-                        // https://learn.microsoft.com/azure/devops/organizations/projects/rename-project
-                        open_browser_link(
-                            &context,
-                            &format!("{organization}/{project_id}/_workitems/edit/{}", row.id),
-                        );
-                    },
-                );
+            return show_flat_work_items(ui, id, work_items, checked_rows);
         }
         AzureDevOpsProjectData::Groups(groups) => {
             let id = ui.make_persistent_id("devops-groups");
@@ -204,34 +167,25 @@ pub(crate) fn show_azure_devops_project_data(
         AzureDevOpsProjectData::Pipelines(pipelines) => {
             let id = ui.make_persistent_id("devops-pipelines");
             let columns = [
-                ReflectedTableColumn::new("Name", "name")
-                    .with_identifier("id")
-                    .with_row_link(),
-                ReflectedTableColumn::new("Folder", "path").groupable(),
-                ReflectedTableColumn::new("Queue status", "queue_status")
+                ReflectedTableColumn::new("Name", "definition.name")
+                    .with_identifier("definition.id")
+                    .with_link("target"),
+                ReflectedTableColumn::new("Last run queued (UTC)", "last_run").with_width(174.0),
+                ReflectedTableColumn::new("Folder", "definition.path").groupable(),
+                ReflectedTableColumn::new("Queue status", "definition.queue_status")
                     .with_width(132.0)
                     .groupable(),
-                ReflectedTableColumn::new("Created (UTC)", "created_date").with_width(168.0),
+                ReflectedTableColumn::new("Created (UTC)", "definition.created_date")
+                    .with_width(168.0),
             ];
-            let context = ui.ctx().clone();
-            ReflectedTable::new(id, &columns)
+            return ReflectedTable::new(id, &columns)
                 .with_search_hint("Search pipelines")
                 .with_result_count()
-                .show_explorable_with_activation(
+                .show_explorable(
                     ui,
-                    pipelines.iter().map(AsRef::as_ref),
-                    |row| id.with(row.id),
+                    pipelines,
+                    |row| id.with(row.definition.id),
                     checked_rows,
-                    |row| {
-                        // https://learn.microsoft.com/azure/devops/pipelines/tasks/reference/download-pipeline-artifact-v2
-                        open_browser_link(
-                            &context,
-                            &format!(
-                                "{organization}/{project_id}/_build?definitionId={}&_a=summary",
-                                row.id
-                            ),
-                        );
-                    },
                 );
         }
         AzureDevOpsProjectData::TestPlans(plans) => {
@@ -255,9 +209,10 @@ pub(crate) fn show_azure_devops_project_data(
                 );
         }
     }
+    None
 }
 
-fn open_browser_link(context: &Context, link: &str) {
+pub(crate) fn open_browser_link(context: &Context, link: &str) {
     let Ok(link) = AzureDevOpsReferenceLinkUrl::try_new(link) else {
         return;
     };

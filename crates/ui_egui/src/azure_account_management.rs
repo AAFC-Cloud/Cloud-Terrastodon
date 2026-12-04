@@ -17,6 +17,7 @@ use cloud_terrastodon_auth_types::AzureBearerAuthSource;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountNamespace;
+use cloud_terrastodon_auth_types::CloudTerrastodonAccountScope;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountSession;
 use cloud_terrastodon_auth_types::CloudTerrastodonCredentialRegistration;
 use cloud_terrastodon_auth_types::CloudTerrastodonCredentialSource;
@@ -31,6 +32,41 @@ use teamy_tracing::DiagnosticReport;
 use teamy_tracing::gui::DiagnosticReportView;
 
 impl MyApp {
+    pub(crate) fn apply_demo_inventory(&mut self) -> eyre::Result<()> {
+        self.account_picker.clear_selection_state();
+        self.account_sign_in_failure = None;
+        self.account_manager
+            .set_account_scope(self.executor.account_scope().is_some());
+        self.tenant_manager.reset_catalogue();
+
+        let catalogue = match self.executor.account_scope() {
+            Some(scope) => self.account_store.load_for_account(scope.account_id()),
+            None => self.account_store.load(),
+        };
+        match catalogue {
+            Ok(catalogue) => {
+                self.apply_account_catalogue(Ok(catalogue), false);
+                Ok(())
+            }
+            Err(error) => {
+                self.apply_account_catalogue(Ok(Default::default()), false);
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) fn demo_allows_tenant(&self, tenant: AzureTenantId) -> bool {
+        self.executor
+            .account_scope()
+            .is_none_or(|scope| scope.tenant_id() == Some(tenant))
+    }
+
+    pub(crate) fn demo_allows_account(&self, account: CloudTerrastodonAccountId) -> bool {
+        self.executor
+            .account_scope()
+            .is_none_or(|scope| scope.account_id() == account)
+    }
+
     pub(crate) fn handle_account_picker_action(
         &mut self,
         action: AzureAccountPickerAction,
@@ -88,13 +124,20 @@ impl MyApp {
     }
 
     fn select_account(&mut self, tab: PortalTabId, selection: AzureBearerAuthenticationSelection) {
+        if !self.demo_allows_account(selection.account_id)
+            || !self.demo_allows_tenant(selection.tenant_id)
+        {
+            return;
+        }
         let Some(content) = self.azure_content_for_tab_mut(tab) else {
             return;
         };
         let changed = content.authentication != Some(selection);
         content.authentication = Some(selection);
         self.account_picker.set_selection_error(tab, None);
-        self.egui_config.azure_authentication = Some(selection);
+        if self.executor.account_scope().is_none() {
+            self.egui_config.azure_authentication = Some(selection);
+        }
         if changed {
             self.reset_azure_content_for_tab(tab);
         }
@@ -259,6 +302,10 @@ impl MyApp {
     }
 
     pub(crate) fn show_azure_tenants_page(&mut self, ui: &mut Ui, tenant: Option<AzureTenantId>) {
+        if tenant.is_some_and(|tenant| !self.demo_allows_tenant(tenant)) {
+            ui.label("This tenant is unavailable in demo mode.");
+            return;
+        }
         if self.account_operation.is_some() {
             ui.spinner();
             return;
@@ -389,9 +436,25 @@ impl MyApp {
 
     fn apply_account_catalogue(
         &mut self,
-        catalogue: Result<CloudTerrastodonAccountCatalogue, DiagnosticReport>,
+        mut catalogue: Result<CloudTerrastodonAccountCatalogue, DiagnosticReport>,
         provider_closed: bool,
     ) {
+        let restricted = self.executor.account_scope().is_some();
+        if let (Some(scope), Ok(catalogue)) = (self.executor.account_scope(), &mut catalogue) {
+            let profile = catalogue
+                .by_id(scope.account_id())
+                .ok()
+                .filter(|profile| &profile.namespace == scope.namespace());
+            if let Some(profile) = profile {
+                let refreshed = CloudTerrastodonAccountScope::from(profile);
+                catalogue.retain_account(scope.account_id());
+                if &refreshed != scope {
+                    self.executor = self.executor.with_account_scope(refreshed);
+                }
+            } else {
+                *catalogue = CloudTerrastodonAccountCatalogue::default();
+            }
+        }
         self.helix.invalidate_accounts();
         // Wait for the previous provider's leases before admitting any work
         // against the new catalogue. Workers hold only the provider they used.
@@ -433,7 +496,7 @@ impl MyApp {
         });
         if let Ok(catalogue) = &catalogue {
             let missing = |selection| selected_registration(catalogue, selection).is_none();
-            if self.egui_config.azure_authentication.is_some_and(missing) {
+            if !restricted && self.egui_config.azure_authentication.is_some_and(missing) {
                 self.egui_config.azure_authentication = None;
             }
             let tabs: Vec<_> = self.tabs.iter().map(|(_, tab, _)| tab.id).collect();

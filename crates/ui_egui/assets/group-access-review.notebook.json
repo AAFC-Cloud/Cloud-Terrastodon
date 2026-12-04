@@ -1,0 +1,86 @@
+[
+  {
+    "Markdown": "# Review group access against a work item\n\nStore the saved work item and the Entra group selection as variables. Rename them to `work-item` and `checked-groups` in **Variables**. Edit the two field reference names below to match the work item. Use one email address or sign-in name per line in each field. Run the cells in order."
+  },
+  {
+    "Markdown": "## 1. Extract the expected addresses"
+  },
+  {
+    "Code": "var show work-item | field Custom.MemberEmails | from html | lines | unique | var set member-emails"
+  },
+  {
+    "Code": "var show work-item | field Custom.OwnerEmails | from html | lines | unique | var set owner-emails"
+  },
+  {
+    "Markdown": "## 2. Resolve addresses in the groups' tenant\n\nA guest can have a different object ID and sign-in name in this tenant. Keep the outcome for each address, including addresses with no match or multiple candidates."
+  },
+  {
+    "Code": "var show checked-groups\n| select { var show member-emails | select { az ad user lookup-address --report --address $_ @$0.account } }\n| var set member-resolutions"
+  },
+  {
+    "Code": "var show checked-groups\n| select { var show owner-emails | select { az ad user lookup-address --report --address $_ @$0.account } }\n| var set owner-resolutions"
+  },
+  {
+    "Markdown": "## 3. Review unresolved and ambiguous addresses\n\nThe first result is for members and the second is for owners. For an unresolved address, check the guest's sign-in name in the target tenant and whether they need a B2B invitation. For an ambiguous address, verify which candidate is the intended user. Use a verified target-tenant sign-in name in the work item if the home address cannot be matched."
+  },
+  {
+    "Code": "var show member-resolutions | where { $_.status != \"Matched\" } | as json"
+  },
+  {
+    "Code": "var show owner-resolutions | where { $_.status != \"Matched\" } | as json"
+  },
+  {
+    "Markdown": "## 4. Keep the uniquely matched users\n\nComparisons use these users' object IDs in the groups' tenant. As long as there are unresolved or ambiguous addresses, some existing group users may be unmatched in the comparison."
+  },
+  {
+    "Code": "var show member-resolutions | where { $_.status == \"Matched\" } | select { $_.matches.0 } | var set expected-members"
+  },
+  {
+    "Code": "var show owner-resolutions | where { $_.status == \"Matched\" } | select { $_.matches.0 } | var set expected-owners"
+  },
+  {
+    "Markdown": "## 5. Capture direct group users\n\nExpand a group to inspect the snapshot. Rerun these two cells when you want fresh reads."
+  },
+  {
+    "Code": "var show checked-groups\n| map { $0.groups | map { az ad group member list --group-id $3.id @$0.account --no-cache | where-variant User } }\n| var set actual-members"
+  },
+  {
+    "Code": "var show checked-groups\n| map { $0.groups | map { az ad group owner list --group-id $3.id @$0.account --no-cache | where-variant User } }\n| var set actual-owners"
+  },
+  {
+    "Markdown": "## 6. Matched members missing from the groups"
+  },
+  {
+    "Code": "var show actual-members | map --values { $_ | set-diff --against expected-members --key id | select missing }"
+  },
+  {
+    "Markdown": "## 7. Group members not included in the work item"
+  },
+  {
+    "Code": "var show actual-members | map --values { $_ | set-diff --against expected-members --key id | select unexpected }"
+  },
+  {
+    "Markdown": "## 8. Matched owners missing from the groups"
+  },
+  {
+    "Code": "var show actual-owners | map --values { $_ | set-diff --against expected-owners --key id | select missing }"
+  },
+  {
+    "Markdown": "## 9. Group owners not included in the work item"
+  },
+  {
+    "Code": "var show actual-owners | map --values { $_ | set-diff --against expected-owners --key id | select unexpected }"
+  },
+  {
+    "Markdown": "## 10. Check whether a B2B invitation may be needed\n\nFor addresses with no match in the groups' tenant, check the tenant associated with the work item's Azure DevOps organization. Track the organization with its tenant and configure a default Entra account for that tenant before running this section.\n\nThe first lookup result is for members and the second is for owners. If the address uniquely matches a user here, check whether they need an invitation to the groups' tenant. If it has no match here, verify the address on the work item. Review ambiguous results manually. If the two tenants are the same, there is no second directory to check."
+  },
+  {
+    "Code": "var show work-item\n| select url\n| from string as AzureDevOpsWorkItemUrl\n| select org_id\n| select { az devops org show $_ --require-tenant }\n| var set work-item-organization"
+  },
+  {
+    "Code": "var show checked-groups\n| select { var show work-item-organization | select {\n    var show member-resolutions\n    | where { $_.status == \"Unresolved\" }\n    | where { $0.tenant_id != $2.tenant_id }\n    | select { az ad user lookup-address --report --address $_.address --tenant $2.tenant_id }\n} }\n| as json"
+  },
+  {
+    "Code": "var show checked-groups\n| select { var show work-item-organization | select {\n    var show owner-resolutions\n    | where { $_.status == \"Unresolved\" }\n    | where { $0.tenant_id != $2.tenant_id }\n    | select { az ad user lookup-address --report --address $_.address --tenant $2.tenant_id }\n} }\n| as json"
+  }
+]

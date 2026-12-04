@@ -55,6 +55,12 @@ impl ResourceInventoryGrouping {
         ReflectedTableGroup {
             id: id.with(self),
             label,
+            field: Some(match self {
+                Self::Type => "type_label",
+                Self::ResourceGroup => "group_name",
+                Self::Location => "location",
+                Self::Subscription => "subscription_name",
+            }),
         }
     }
 }

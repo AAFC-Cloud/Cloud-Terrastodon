@@ -4,6 +4,7 @@ use crate::azure_devops_project_data_ui::show_azure_devops_project_overview;
 use crate::icons::DEVOPS_PROJECT_ICON;
 use crate::portal_azure_devops_organization_view::PortalAzureDevOpsOrganizationView;
 use crate::portal_azure_devops_project_view::PortalAzureDevOpsProjectView;
+use crate::portal_azure_devops_work_items::show_azure_devops_work_items;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::resource_detail_header::resource_detail_header;
 use crate::scope_navigation::navigation_tile;
@@ -85,8 +86,10 @@ pub(crate) fn show_azure_devops_project(
             ui.ctx().request_repaint();
             return;
         }
-        Some(PortalTabOpen::Background(target)) => {
-            app.open_background_tab(target);
+        Some(open) => {
+            if open.apply(app) {
+                return;
+            }
         }
         None => {}
     }
@@ -128,6 +131,14 @@ fn show_project_section(
             app.azure.account_generation,
         ),
         |ui| {
+            if view == PortalAzureDevOpsProjectView::WorkItems {
+                show_azure_devops_work_items(
+                    app,
+                    ui,
+                    (organization.clone(), authentication, project),
+                );
+                return;
+            }
             if view == PortalAzureDevOpsProjectView::Overview {
                 match app
                     .azure
@@ -191,13 +202,11 @@ fn show_project_section(
                     });
                 }
                 Loadable::Loaded { value, .. } => {
-                    show_azure_devops_project_data(
-                        ui,
-                        organization,
-                        project,
-                        value,
-                        &mut app.azure.checkboxes,
-                    );
+                    if let Some(open) =
+                        show_azure_devops_project_data(ui, value, &mut app.azure.checkboxes)
+                    {
+                        open.apply(app);
+                    }
                 }
             }
         },

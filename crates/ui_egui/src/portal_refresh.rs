@@ -1,5 +1,6 @@
 use crate::app::MyApp;
 use crate::azure_account_picker_action::AzureAccountPickerAction;
+use crate::entra_application_registration_section::EntraApplicationRegistrationSection;
 use crate::entra_group_section::EntraGroupSection;
 use crate::entra_user_section::EntraUserSection;
 use crate::entra_user_subject::EntraUserSubject;
@@ -97,6 +98,10 @@ impl MyApp {
                         (EntraUserSection::Overview, _) | (_, None) => {
                             content.entra_directory.can_refresh(&user.overview())
                         }
+                        (EntraUserSection::DirectoryAttributes, Some(id)) => {
+                            !self.egui_config.demo_mode
+                                && content.entra_directory.can_refresh_user_attributes(id)
+                        }
                         (EntraUserSection::GroupMemberships, Some(id)) => {
                             content.entra_user_groups.can_refresh_memberships(id)
                         }
@@ -115,6 +120,34 @@ impl MyApp {
                         (EntraUserSection::AzureDevOpsPermissions, Some(id)) => content
                             .entra_user_permissions
                             .can_refresh_devops_permissions(id),
+                    }
+            }
+            PortalTabTarget::EntraAppRegistrationSection { id, section } => {
+                has_azure_account
+                    && match section {
+                        EntraApplicationRegistrationSection::Overview
+                        | EntraApplicationRegistrationSection::Authentication
+                        | EntraApplicationRegistrationSection::CertificatesAndSecrets => content
+                            .entra_directory
+                            .can_refresh(&PortalTabTarget::EntraAppRegistration(*id)),
+                        EntraApplicationRegistrationSection::ApiPermissions => !matches!(
+                            content
+                                .entra_directory
+                                .app_registration_api_permissions
+                                .get(id),
+                            Some(Loadable::Loading { .. })
+                        ),
+                        EntraApplicationRegistrationSection::Owners => !matches!(
+                            content.entra_directory.app_registration_owners.get(id),
+                            Some(Loadable::Loading { .. })
+                        ),
+                        EntraApplicationRegistrationSection::AzureRoleAssignments => {
+                            content.can_refresh_entra_application_azure_roles(*id)
+                        }
+                        EntraApplicationRegistrationSection::AzureDevOpsPermissions => !matches!(
+                            content.entra_application_devops_permissions.get(id),
+                            Some(Loadable::Loading { .. })
+                        ),
                     }
             }
             PortalTabTarget::Page(PortalPage::Pim) => false,
@@ -138,6 +171,7 @@ impl MyApp {
             )
             | PortalTabTarget::EntraUser(_)
             | PortalTabTarget::EntraGroup(_)
+            | PortalTabTarget::EntraServicePrincipal(_)
             | PortalTabTarget::EntraAppRegistration(_) => {
                 has_azure_account && content.entra_directory.can_refresh(target)
             }
@@ -263,6 +297,26 @@ impl MyApp {
                 project,
                 view,
             } => self.can_refresh_azure_devops_project_in(content, organization, *project, *view),
+            PortalTabTarget::AzureDevOpsPipeline {
+                organization,
+                project,
+                definition_id,
+                view,
+            } => self.can_refresh_azure_devops_pipeline_in(
+                content,
+                organization,
+                *project,
+                *definition_id,
+                view,
+            ),
+            PortalTabTarget::AzureDevOpsWorkItem {
+                organization,
+                project,
+                id,
+            } => self.can_refresh_azure_devops_work_item_in(content, organization, *project, *id),
+            PortalTabTarget::AzureDevOpsPipelineRun(run) => {
+                self.can_refresh_pipeline_run(content, run)
+            }
             PortalTabTarget::Page(PortalPage::Accounts) => self.account_operation.is_none(),
             PortalTabTarget::Page(PortalPage::AzureDevOpsOrganizations)
             | PortalTabTarget::AzureDevOpsOrganization {
@@ -289,11 +343,16 @@ impl MyApp {
                 | PortalPage::Logs
                 | PortalPage::BackgroundWork
                 | PortalPage::About
+                | PortalPage::DemoMode
                 | PortalPage::Auditing
                 | PortalPage::AzureDevOpsAudit
                 | PortalPage::StorageAccountAudit
                 | PortalPage::AgentChat
-                | PortalPage::History,
+                | PortalPage::AgentChatPrompt
+                | PortalPage::History
+                | PortalPage::Shell
+                | PortalPage::ShellVariables
+                | PortalPage::ShellCommands,
             ) => false,
         }
     }
@@ -338,6 +397,9 @@ impl MyApp {
                     (EntraUserSection::Overview, _) | (_, None) => {
                         self.load_entra_directory(&user.overview(), true);
                     }
+                    (EntraUserSection::DirectoryAttributes, Some(id)) => {
+                        self.load_entra_user_attributes(id, true);
+                    }
                     (EntraUserSection::GroupMemberships, Some(id)) => {
                         self.load_entra_user_group_memberships(id, true);
                     }
@@ -358,6 +420,25 @@ impl MyApp {
                     }
                 }
             }
+            PortalTabTarget::EntraAppRegistrationSection { id, section } => match section {
+                EntraApplicationRegistrationSection::Overview
+                | EntraApplicationRegistrationSection::Authentication
+                | EntraApplicationRegistrationSection::CertificatesAndSecrets => {
+                    self.load_entra_directory(&PortalTabTarget::EntraAppRegistration(*id), true);
+                }
+                EntraApplicationRegistrationSection::ApiPermissions => {
+                    self.load_entra_application_api_permissions(*id, true);
+                }
+                EntraApplicationRegistrationSection::Owners => {
+                    self.load_entra_application_owners(*id, true);
+                }
+                EntraApplicationRegistrationSection::AzureRoleAssignments => {
+                    self.load_entra_application_azure_roles(*id, true);
+                }
+                EntraApplicationRegistrationSection::AzureDevOpsPermissions => {
+                    self.load_entra_application_devops_permissions(*id, true);
+                }
+            },
             PortalTabTarget::Page(PortalPage::Pim) => {}
             PortalTabTarget::Page(
                 page @ (PortalPage::PimEntraRoles | PortalPage::PimAzureResources),
@@ -371,6 +452,7 @@ impl MyApp {
             )
             | PortalTabTarget::EntraUser(_)
             | PortalTabTarget::EntraGroup(_)
+            | PortalTabTarget::EntraServicePrincipal(_)
             | PortalTabTarget::EntraAppRegistration(_) => self.load_entra_directory(target, true),
             PortalTabTarget::Page(
                 PortalPage::Home
@@ -462,6 +544,30 @@ impl MyApp {
             } => {
                 self.load_azure_devops_project_section(organization, *project, *view, true);
             }
+            PortalTabTarget::AzureDevOpsPipeline {
+                organization,
+                project,
+                definition_id,
+                view,
+            } => {
+                self.load_azure_devops_pipeline(organization, *project, *definition_id, view, true)
+            }
+            PortalTabTarget::AzureDevOpsPipelineRun(run) => self.load_pipeline_run(run, true),
+            PortalTabTarget::AzureDevOpsWorkItem {
+                organization,
+                project,
+                id,
+            } => {
+                let tab = self.tabs.active_id();
+                let organization = organization.clone();
+                let project = *project;
+                let id = *id;
+                self.confirm_work_item_leave([tab], move |app| {
+                    if app.select_tab_for_navigation(tab) {
+                        app.load_azure_devops_work_item(&organization, project, id, true);
+                    }
+                });
+            }
             PortalTabTarget::Page(PortalPage::Accounts) => {
                 if self
                     .account_picker
@@ -499,11 +605,16 @@ impl MyApp {
                 | PortalPage::Logs
                 | PortalPage::BackgroundWork
                 | PortalPage::About
+                | PortalPage::DemoMode
                 | PortalPage::Auditing
                 | PortalPage::AzureDevOpsAudit
                 | PortalPage::StorageAccountAudit
                 | PortalPage::AgentChat
-                | PortalPage::History,
+                | PortalPage::AgentChatPrompt
+                | PortalPage::History
+                | PortalPage::Shell
+                | PortalPage::ShellVariables
+                | PortalPage::ShellCommands,
             ) => {}
         }
     }

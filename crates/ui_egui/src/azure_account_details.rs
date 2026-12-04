@@ -80,6 +80,7 @@ impl AzureAccountDetails {
         ui: &mut Ui,
         catalogue: &CloudTerrastodonAccountCatalogue,
         helix_servers: Option<&BmcHelixServerCatalog>,
+        restricted: bool,
     ) -> Result<Option<AzureAccountAction>> {
         let Ok(account) = catalogue.by_id(self.id) else {
             self.clear_drafts();
@@ -89,7 +90,7 @@ impl AzureAccountDetails {
         let rename_clicked = ui
             .horizontal_wrapped(|ui| {
                 ui.heading(account.alias.as_str());
-                self.rename_alias.is_none() && ui.button("Rename account").clicked()
+                !restricted && self.rename_alias.is_none() && ui.button("Rename account").clicked()
             })
             .inner;
         if rename_clicked {
@@ -204,7 +205,7 @@ impl AzureAccountDetails {
         for registration in &account.credentials {
             let action = ui
                 .push_id(registration.credential.source(), |ui| {
-                    self.show_credential(ui, account, registration)
+                    self.show_credential(ui, account, registration, restricted)
                 })
                 .inner;
             if action.is_some() || self.confirmation.is_some() {
@@ -222,6 +223,7 @@ impl AzureAccountDetails {
         ui: &mut Ui,
         account: &CloudTerrastodonAccountProfile,
         registration: &CloudTerrastodonCredentialRegistration,
+        restricted: bool,
     ) -> Option<AzureAccountAction> {
         use CloudTerrastodonAccountSession as Session;
         use CloudTerrastodonCredentialSource as Source;
@@ -315,7 +317,8 @@ impl AzureAccountDetails {
                         method: AzureAccountSignInMethod::AzureCliDeviceCode,
                     });
                 }
-                if can_sign_in
+                if !restricted
+                    && can_sign_in
                     && matches!(
                         source,
                         Source::Browser | Source::AzureCli | Source::PersonalAccessToken

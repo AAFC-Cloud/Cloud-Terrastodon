@@ -99,11 +99,14 @@ impl<T, I: Copy + Eq + Hash> EntraDirectoryInventory<T, I> {
     }
 
     pub fn rows(&self, id: impl Fn(&T) -> I) -> impl Iterator<Item = &T> {
+        self.rows_shared(id).map(Arc::as_ref)
+    }
+
+    pub fn rows_shared(&self, id: impl Fn(&T) -> I) -> impl Iterator<Item = &Arc<T>> {
         self.primary_rows()
             .iter()
             .filter(move |row| self.lookup_ids.is_empty() || !self.lookup_ids.contains(&id(row)))
             .chain(self.lookup.as_loaded().into_iter().flatten())
-            .map(Arc::as_ref)
     }
 
     /// Graph already matched these rows, including UUIDs with alternate formatting and

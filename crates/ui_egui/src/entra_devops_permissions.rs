@@ -12,12 +12,15 @@ use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use cloud_terrastodon_auth_types::AuthSource;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountNamespace;
+use cloud_terrastodon_azure::EntraApplicationObjectId;
+use cloud_terrastodon_azure::EntraApplicationRegistrationGetRequest;
 use cloud_terrastodon_azure::EntraGroupId;
 use cloud_terrastodon_azure::EntraUserId;
 use cloud_terrastodon_azure_devops::AzureDevOpsEntraPermissionSubject;
 use cloud_terrastodon_azure_devops::TrackedAzureDevOpsOrganizationStore;
 use cloud_terrastodon_azure_devops::scan_azure_devops_entra_permissions;
 use cloud_terrastodon_command::app_work::Loadable;
+use cloud_terrastodon_execution::ExecutableRequest;
 use eframe::egui::CollapsingHeader;
 use eframe::egui::Id;
 use eframe::egui::ScrollArea;
@@ -43,6 +46,17 @@ impl MyApp {
         self.load_entra_devops_permissions(EntraDevOpsPermissionSubject::User(user_id), refresh);
     }
 
+    pub(crate) fn load_entra_application_devops_permissions(
+        &mut self,
+        application_object_id: EntraApplicationObjectId,
+        refresh: bool,
+    ) {
+        self.load_entra_devops_permissions(
+            EntraDevOpsPermissionSubject::Application(application_object_id),
+            refresh,
+        );
+    }
+
     fn load_entra_devops_permissions(
         &mut self,
         subject: EntraDevOpsPermissionSubject,
@@ -59,27 +73,25 @@ impl MyApp {
         }
 
         let tenant_id = authentication.tenant_id;
-        let namespace = CloudTerrastodonAccountNamespace::Entra { tenant_id };
-        let default = self
-            .account_picker
-            .catalogue
-            .as_ref()
-            .ok()
-            .and_then(|catalogue| catalogue.resolve(None, Some(&namespace)).ok())
-            .and_then(|profile| profile.azure_bearer_selection(AuthSource::Auto).ok());
-        let devops_auth = self.ready_azure_authentication_for(default);
-        let (description, request_subject) = match subject {
-            EntraDevOpsPermissionSubject::Group(id) => (
-                "Check Azure DevOps group permissions",
-                AzureDevOpsEntraPermissionSubject::Group(id),
-            ),
-            EntraDevOpsPermissionSubject::User(id) => (
-                "Check Azure DevOps user permissions",
-                AzureDevOpsEntraPermissionSubject::User(id),
-            ),
+        let devops_auth = if matches!(subject, EntraDevOpsPermissionSubject::Application(_)) {
+            Some(authentication)
+        } else {
+            let namespace = CloudTerrastodonAccountNamespace::Entra { tenant_id };
+            let default = self
+                .account_picker
+                .catalogue
+                .as_ref()
+                .ok()
+                .and_then(|catalogue| catalogue.resolve(None, Some(&namespace)).ok())
+                .and_then(|profile| profile.azure_bearer_selection(AuthSource::Auto).ok());
+            self.ready_azure_authentication_for(default)
         };
         let _ = self.queue_entra_work(
-            description,
+            match subject {
+                EntraDevOpsPermissionSubject::Group(_) => "Check Azure DevOps group permissions",
+                EntraDevOpsPermissionSubject::User(_) => "Check Azure DevOps user permissions",
+                EntraDevOpsPermissionSubject::Application(_) => "Check Azure DevOps application permissions",
+            },
             move |azure, load| *subject.results_mut(azure) = load,
             async move |executor| {
                 let organizations = TrackedAzureDevOpsOrganizationStore::configured()
@@ -91,6 +103,20 @@ impl MyApp {
                 let authentication = devops_auth.ok_or_eyre(
                     "Set and sign in to the tenant's default account to check Azure DevOps permissions.",
                 )?;
+                let request_subject = match subject {
+                    EntraDevOpsPermissionSubject::Group(id) => AzureDevOpsEntraPermissionSubject::Group(id),
+                    EntraDevOpsPermissionSubject::User(id) => AzureDevOpsEntraPermissionSubject::User(id),
+                    EntraDevOpsPermissionSubject::Application(application_object_id) => {
+                        let application = EntraApplicationRegistrationGetRequest {
+                            authentication,
+                            application_object_id,
+                        }
+                        .execute(&executor)
+                        .with_invalidation(refresh)
+                        .await?;
+                        AzureDevOpsEntraPermissionSubject::Application(application.app_id)
+                    }
+                };
                 let organizations = scan_azure_devops_entra_permissions(
                     organizations,
                     authentication,
@@ -124,6 +150,18 @@ pub(crate) fn show_entra_user_devops_permissions(
     show_entra_devops_permissions(app, ui, EntraDevOpsPermissionSubject::User(user_id));
 }
 
+pub(crate) fn show_entra_application_devops_permissions(
+    app: &mut MyApp,
+    ui: &mut Ui,
+    application_object_id: EntraApplicationObjectId,
+) {
+    show_entra_devops_permissions(
+        app,
+        ui,
+        EntraDevOpsPermissionSubject::Application(application_object_id),
+    );
+}
+
 fn show_entra_devops_permissions(
     app: &mut MyApp,
     ui: &mut Ui,
@@ -132,7 +170,11 @@ fn show_entra_devops_permissions(
     app.load_entra_devops_permissions(subject, false);
     let demo_mode = app.egui_config.demo_mode;
     ui.heading("Azure DevOps permissions");
-    ui.label("Direct and parent-group grants visible to the tenant’s default account across its tracked organizations.");
+    if matches!(subject, EntraDevOpsPermissionSubject::Application(_)) {
+        ui.label("Direct and parent-group grants visible to the selected account across this tenant’s tracked organizations.");
+    } else {
+        ui.label("Direct and parent-group grants visible to the tenant’s default account across its tracked organizations.");
+    }
     let mut navigate = None;
     match subject.results(&app.azure) {
         None | Some(Loadable::NotLoaded) => {}

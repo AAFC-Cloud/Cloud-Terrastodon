@@ -81,11 +81,13 @@ impl MyApp {
             }
             Loadable::Failed { error, .. } => {
                 ui.label("Organization catalogue unavailable.");
-                CollapsingHeader::new("Error details")
-                    .id_salt("tracked_azure_devops_organizations")
-                    .show(ui, |ui| {
-                        DiagnosticReportView::new(error).show(ui);
-                    });
+                if self.executor.account_scope().is_none() {
+                    CollapsingHeader::new("Error details")
+                        .id_salt("tracked_azure_devops_organizations")
+                        .show(ui, |ui| {
+                            DiagnosticReportView::new(error).show(ui);
+                        });
+                }
             }
             Loadable::Loaded { .. } => return true,
             Loadable::NotLoaded => {}
@@ -94,6 +96,9 @@ impl MyApp {
     }
 
     pub(crate) fn show_track_azure_devops_organization_button(&mut self, ui: &mut Ui) {
+        if self.executor.account_scope().is_some() {
+            return;
+        }
         self.show_organization_tracking_dialog(ui, "Track organization", None, None);
     }
 
@@ -102,6 +107,9 @@ impl MyApp {
         ui: &mut Ui,
         organization: &AzureDevOpsOrganizationUrl,
     ) {
+        if self.executor.account_scope().is_some() {
+            return;
+        }
         let tracked = self
             .azure_devops_organization_picker
             .tracked_organization(organization);

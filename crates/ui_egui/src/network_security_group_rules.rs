@@ -113,6 +113,7 @@ pub(crate) fn network_security_group_rules_ui(
         |row| ReflectedTableGroup {
             id: Id::new(&row.direction),
             label: format!("{} security rules", row.direction.as_str()),
+            field: None,
         },
     ) {
         destination.apply(app);

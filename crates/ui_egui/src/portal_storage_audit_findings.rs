@@ -137,7 +137,7 @@ pub(crate) fn show_storage_audit_findings(
                     .into_iter()
                     .enumerate()
                     {
-                        header.col(|ui| sort.show_header(ui, label, index, sort_id));
+                        header.col(|ui| sort.show_column_header(ui, label, index, sort_id));
                     }
                 })
                 .body(|mut body| {

@@ -9,6 +9,7 @@ use cloud_terrastodon_auth::CloudTerrastodonAccountCatalogue;
 use cloud_terrastodon_auth::CloudTerrastodonAccountStore;
 use cloud_terrastodon_auth_types::AzureBearerAuthSource;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
+use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountNamespace;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountProfile;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountSession;
@@ -43,12 +44,13 @@ use eframe::egui::WidgetInfo;
 use eframe::egui::WidgetText;
 use eframe::egui::WidgetType;
 use eframe::egui::include_image;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use teamy_tracing::DiagnosticReport;
 use teamy_tracing::gui::DiagnosticReportView;
 
-const ACCOUNT_CONTROL_HEIGHT: f32 = 36.0;
+pub(crate) const ACCOUNT_CONTROL_HEIGHT: f32 = 36.0;
 
 /// Account selection over a local catalogue snapshot.
 pub struct AzureAccountPicker {
@@ -58,10 +60,16 @@ pub struct AzureAccountPicker {
 }
 
 impl AzureAccountPicker {
-    pub fn new(store: &CloudTerrastodonAccountStore) -> Self {
+    pub fn new(
+        store: &CloudTerrastodonAccountStore,
+        demo_account: Option<CloudTerrastodonAccountId>,
+    ) -> Self {
+        let catalogue = match demo_account {
+            Some(account) => store.load_for_account(account),
+            None => store.load(),
+        };
         Self {
-            catalogue: store
-                .load()
+            catalogue: catalogue
                 .map_err(|error| capture_gui_failure(error, "Could not load account catalogue")),
             selection_errors: HashMap::new(),
             open_requested: HashSet::new(),
@@ -94,6 +102,11 @@ impl AzureAccountPicker {
         self.open_requested.retain(|&(tab, _)| is_open(tab));
     }
 
+    pub(crate) fn clear_selection_state(&mut self) {
+        self.selection_errors.clear();
+        self.open_requested.clear();
+    }
+
     fn page_instance(tab: PortalTabId) -> (PortalTabId, Id) {
         (tab, Id::new("page-azure-account"))
     }
@@ -105,7 +118,7 @@ impl AzureAccountPicker {
         authentication: Option<AzureBearerAuthenticationSelection>,
         profiles: &AzureAccountProfiles,
         busy: bool,
-        demo_mode: &mut bool,
+        demo_mode: bool,
     ) -> Option<AzureAccountPickerAction> {
         use AzureAccountPickerAction::*;
 
@@ -118,14 +131,15 @@ impl AzureAccountPicker {
         });
         let alias = selected_account.map_or("Choose account", |account| account.alias.as_str());
         let selected_profile = authentication.and_then(|selection| profiles.get(selection));
-        let email = selected_profile.and_then(|profile| profile.display_email(*demo_mode));
+        let email = selected_profile.and_then(|profile| profile.display_email(demo_mode));
         let tenant = authentication.map(|selection| selection.tenant_id.to_string());
-        let response = Self::account_button(
+        let response = Self::compact_account(
             ui,
-            Self::display_alias(alias, *demo_mode),
+            Self::display_alias(alias, demo_mode),
             tenant.as_deref(),
             email,
             selected_profile,
+            true,
         );
         let popup_id = Popup::default_response_id(&response);
         let open_requested = self.open_requested.remove(&instance);
@@ -187,7 +201,7 @@ impl AzureAccountPicker {
                                             tenant_id,
                                             authentication,
                                             profiles,
-                                            *demo_mode,
+                                            demo_mode,
                                         )
                                     })
                                     .inner
@@ -211,20 +225,13 @@ impl AzureAccountPicker {
                             action = Some(Reload);
                         }
                     });
-                    if ui
-                        .toggle_value(demo_mode, "Demo mode")
-                        .on_hover_text("Redact email addresses in the account switcher")
-                        .changed()
-                    {
-                        ui.ctx().request_discard("account demo mode changed");
-                    }
                 });
             });
         if let Some(selection) = authentication {
             let email = selected_profile
-                .and_then(|profile| profile.display_email(*demo_mode))
+                .and_then(|profile| profile.display_email(demo_mode))
                 .map_or(String::new(), |email| format!("\n{email}"));
-            let alias = Self::display_alias(alias, *demo_mode);
+            let alias = Self::display_alias(alias, demo_mode);
             response.on_hover_text(format!(
                 "{alias}{email}\nTenant {}\n{}",
                 selection.tenant_id,
@@ -235,6 +242,35 @@ impl AzureAccountPicker {
             Popup::close_id(ui.ctx(), popup_id);
         }
         action
+    }
+
+    /// Draw a captured account selection using only local catalogue and profile data.
+    pub(crate) fn show_account_summary(
+        &self,
+        ui: &mut Ui,
+        selection: AzureBearerAuthenticationSelection,
+        profiles: &AzureAccountProfiles,
+        demo_mode: bool,
+    ) {
+        let alias = self
+            .catalogue
+            .as_ref()
+            .ok()
+            .and_then(|catalogue| catalogue.by_id(selection.account_id).ok())
+            .map_or_else(
+                || Cow::Owned(selection.account_id.to_string()),
+                |account| Cow::Borrowed(account.alias.as_str()),
+            );
+        let alias = Self::display_alias(&alias, demo_mode);
+        let profile = profiles.get(selection);
+        let email = profile.and_then(|profile| profile.display_email(demo_mode));
+        let tenant = selection.tenant_id.to_string();
+        let response = Self::compact_account(ui, alias, Some(&tenant), email, profile, false);
+        let email = email.map_or(String::new(), |email| format!("\n{email}"));
+        response.on_hover_text(format!(
+            "{alias}{email}\nTenant {tenant}\n{}",
+            source_label(Self::selected_source(selection))
+        ));
     }
 
     fn account_card(
@@ -397,15 +433,16 @@ impl AzureAccountPicker {
         }
     }
 
-    fn account_button(
+    fn compact_account(
         ui: &mut Ui,
         alias: &str,
         tenant: Option<&str>,
         email: Option<&str>,
         profile: Option<&AzureAccountProfile>,
+        interactive: bool,
     ) -> Response {
         const LEFT_INSET: f32 = 8.0;
-        const RIGHT_INSET: f32 = 49.0;
+        let right_inset = if interactive { 49.0 } else { 34.0 };
 
         let secondary_color = ui.visuals().weak_text_color();
         let tenant_text =
@@ -422,7 +459,7 @@ impl AzureAccountPicker {
                 .x
                 .ceil()
                 + LEFT_INSET
-                + RIGHT_INSET
+                + right_inset
                 + 1.0
         });
         let available = ui.available_width();
@@ -430,32 +467,39 @@ impl AzureAccountPicker {
             .clamp(56.0, 236.0)
             .max(tenant_width.min(available * 0.58))
             .min(available);
+        let sense = if interactive {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
         let (rect, response) =
-            ui.allocate_exact_size(Vec2::new(width, ACCOUNT_CONTROL_HEIGHT), Sense::click());
-        response.widget_info(|| {
-            WidgetInfo::labeled(
-                WidgetType::Button,
-                ui.is_enabled(),
-                format!("Choose account: {alias}"),
-            )
-        });
+            ui.allocate_exact_size(Vec2::new(width, ACCOUNT_CONTROL_HEIGHT), sense);
         let visuals = ui.style().interact(&response);
-        if response.hovered()
-            || response.has_focus()
-            || Popup::is_id_open(ui.ctx(), Popup::default_response_id(&response))
-        {
-            ui.painter().rect_filled(rect, 6, visuals.weak_bg_fill);
-        }
-        if response.has_focus() {
-            ui.painter()
-                .rect_stroke(rect, 6, visuals.fg_stroke, StrokeKind::Inside);
+        if interactive {
+            response.widget_info(|| {
+                WidgetInfo::labeled(
+                    WidgetType::Button,
+                    ui.is_enabled(),
+                    format!("Choose account: {alias}"),
+                )
+            });
+            if response.hovered()
+                || response.has_focus()
+                || Popup::is_id_open(ui.ctx(), Popup::default_response_id(&response))
+            {
+                ui.painter().rect_filled(rect, 6, visuals.weak_bg_fill);
+            }
+            if response.has_focus() {
+                ui.painter()
+                    .rect_stroke(rect, 6, visuals.fg_stroke, StrokeKind::Inside);
+            }
         }
 
         if width > 80.0 {
             let text_color = ui.visuals().text_color();
             let text_rect = Rect::from_min_max(
                 rect.min + Vec2::new(LEFT_INSET, 0.0),
-                rect.max - Vec2::new(RIGHT_INSET, 0.0),
+                rect.max - Vec2::new(right_inset, 0.0),
             );
             let painter = ui
                 .painter()
@@ -492,14 +536,18 @@ impl AzureAccountPicker {
                 top += height;
             }
         }
+        let avatar_inset = if interactive { 32.0 } else { 16.0 };
         Self::paint_avatar(
             ui,
             Rect::from_center_size(
-                rect.right_center() - Vec2::new(32.0, 0.0),
+                rect.right_center() - Vec2::new(avatar_inset, 0.0),
                 Vec2::splat(24.0),
             ),
             profile.and_then(|profile| profile.photo.as_ref()),
         );
+        if !interactive {
+            return response;
+        }
         let arrow_center = rect.right_center() - Vec2::new(12.0, 0.0);
         ui.painter().line_segment(
             [
@@ -540,7 +588,7 @@ impl MyApp {
                     self.azure.authentication,
                     &self.account_profiles,
                     self.account_operation.is_some(),
-                    &mut self.egui_config.demo_mode,
+                    self.egui_config.demo_mode,
                 )
             })
             .inner;
@@ -554,11 +602,12 @@ impl MyApp {
         ui: &mut Ui,
         heading: impl FnOnce(&mut Self, &mut Ui) -> R,
     ) -> R {
+        let (edited, saving) = self.work_item_tab_status(self.tabs.active_id());
         ui.allocate_ui_with_layout(
             Vec2::new(ui.available_width(), ACCOUNT_CONTROL_HEIGHT),
             Layout::right_to_left(Align::Center),
             |ui| {
-                self.show_page_account_picker(ui);
+                ui.add_enabled_ui(!edited && !saving, |ui| self.show_page_account_picker(ui));
                 ui.add_space(12.0);
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| heading(self, ui))
                     .inner
@@ -588,7 +637,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                AzureAccountPicker::account_button(ui, "admin", Some(TENANT), None, None);
+                AzureAccountPicker::compact_account(ui, "admin", Some(TENANT), None, None, true);
             },
         );
         output.textures_delta.clear();
@@ -611,7 +660,6 @@ mod tests {
         let requested = PortalTabId(1);
         picker.open(requested);
 
-        let mut demo_mode = false;
         let expected_instance = AzureAccountPicker::page_instance(requested);
         for instance in [
             AzureAccountPicker::page_instance(PortalTabId(2)),
@@ -625,7 +673,7 @@ mod tests {
                 },
                 |ui| {
                     ui.push_id(instance, |ui| {
-                        picker.show(ui, instance, None, &profiles, false, &mut demo_mode);
+                        picker.show(ui, instance, None, &profiles, false, false);
                     });
                 },
             );

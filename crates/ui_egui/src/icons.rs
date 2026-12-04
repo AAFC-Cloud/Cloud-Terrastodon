@@ -1,6 +1,7 @@
 use crate::app::MyApp;
 use crate::portal_azure_content::PortalAzureContent;
 use crate::portal_azure_devops_organization_view::PortalAzureDevOpsOrganizationView;
+use crate::portal_azure_devops_project_view::PortalAzureDevOpsProjectView;
 use crate::portal_page::PortalPage;
 use crate::portal_resource_scope::network_security_group_id;
 use crate::portal_scope_view::PortalScopeView;
@@ -95,6 +96,13 @@ pub(crate) fn portal_target_icon_in(
             portal_target_icon_in(azure, &resource.overview())
         }
         PortalTabTarget::AzureDevOpsProject { view, .. } => view.icon(),
+        PortalTabTarget::AzureDevOpsPipeline { view, .. } => view.icon(),
+        PortalTabTarget::AzureDevOpsPipelineRun(_) => {
+            PortalAzureDevOpsProjectView::Pipelines.icon()
+        }
+        PortalTabTarget::AzureDevOpsWorkItem { .. } => {
+            PortalAzureDevOpsProjectView::WorkItems.icon()
+        }
         PortalTabTarget::AzureDevOpsOrganization {
             view:
                 PortalAzureDevOpsOrganizationView::Projects
@@ -108,6 +116,8 @@ pub(crate) fn portal_target_icon_in(
         PortalTabTarget::HelixServer { view, .. } => view.icon(),
         PortalTabTarget::EntraGroupSection { section, .. } => section.icon(),
         PortalTabTarget::EntraUserSection { section, .. } => section.icon(),
+        PortalTabTarget::EntraAppRegistrationSection { section, .. } => section.icon(),
+        PortalTabTarget::EntraServicePrincipal(_) => i!("../assets/iam-service-principal.svg"),
         target => page_icon(target.page()),
     }
 }
@@ -133,6 +143,7 @@ pub fn page_icon(page: PortalPage) -> ImageSource<'static> {
         PortalPage::AzureDevOpsOrganizations => DEVOPS_ICON,
         PortalPage::HelixServers => HELIX_ICON,
         PortalPage::Accounts => i!("../assets/starting-points.svg"),
+        PortalPage::DemoMode => ACCESS_CONTROL_ICON,
         PortalPage::AzureTenants => svg_source(&AzureManagementGroupIcon),
         PortalPage::StartingPoints => i!("../assets/starting-points.svg"),
         PortalPage::SelectedItems => i!("../assets/selected-items.svg"),
@@ -147,6 +158,10 @@ pub fn page_icon(page: PortalPage) -> ImageSource<'static> {
         PortalPage::AgentChat => i!("../assets/agent-chat.svg"),
         PortalPage::AgentChatModels => i!("../assets/starting-points.svg"),
         PortalPage::AgentChatTools => ACCESS_CONTROL_ICON,
+        PortalPage::AgentChatPrompt => i!("../assets/logs.svg"),
+        PortalPage::Shell => i!("../assets/shell.svg"),
+        PortalPage::ShellVariables => i!("../assets/selected-items.svg"),
+        PortalPage::ShellCommands => i!("../assets/shell.svg"),
         PortalPage::AzureDevOpsAudit => DEVOPS_ICON,
         PortalPage::StorageAccountAudit => svg_source(&AzureStorageAccountIcon),
         PortalPage::Pim => i!("../assets/pim.svg"),

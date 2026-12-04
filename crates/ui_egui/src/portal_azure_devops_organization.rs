@@ -117,7 +117,8 @@ pub(crate) fn show_azure_devops_organization(
                 app.show_tracked_azure_devops_organizations_status(ui);
                 let tenant = app
                     .azure_devops_organization_picker
-                    .tracked_tenant(organization);
+                    .tracked_tenant(organization)
+                    .filter(|&tenant| app.demo_allows_tenant(tenant));
                 Grid::new("devops-organization-overview").show(ui, |ui| {
                     ui.label("Organization URL");
                     ui.hyperlink(organization.to_string());

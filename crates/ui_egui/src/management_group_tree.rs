@@ -85,7 +85,7 @@ pub(crate) fn show_management_group_tree(
                     .header(28.0, |mut header| {
                         for (column, heading) in headings.iter().enumerate() {
                             header.col(|ui| {
-                                sort.show_header(ui, heading, column, sort_id);
+                                sort.show_column_header(ui, heading, column, sort_id);
                             });
                         }
                     })

@@ -6,6 +6,7 @@ use eframe::egui::TextureHandle;
 pub(super) struct AgentChatEntry {
     pub label: &'static str,
     pub text: String,
+    pub estimated_text_tokens: Option<u64>,
     pub thumbnails: Vec<TextureHandle>,
     pub tool_result: Option<AgentChatToolResult>,
     pub pipeline_review: Option<AgentChatPipelineReview>,
@@ -16,6 +17,7 @@ impl AgentChatEntry {
         Self {
             label,
             text: text.into(),
+            estimated_text_tokens: None,
             thumbnails: Vec::new(),
             tool_result: None,
             pipeline_review: None,

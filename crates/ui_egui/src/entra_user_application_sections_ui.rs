@@ -6,6 +6,7 @@ use crate::icons::page_icon;
 use crate::portal_page::PortalPage;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
+use crate::reflected_table_sort::ReflectedTableSort;
 use cloud_terrastodon_azure::ConsentType;
 use cloud_terrastodon_azure::EntraAppRoleAssignment;
 use cloud_terrastodon_azure::EntraServicePrincipalObjectId;
@@ -226,42 +227,69 @@ fn show_granted_permissions(
         if permissions.is_empty() {
             ui.weak("No application permissions.");
         } else {
-            Grid::new(id.with("application-permissions"))
-                .striped(true)
-                .show(ui, |ui| {
-                    ui.strong("Resource API");
-                    ui.strong("App role");
-                    ui.end_row();
-                    for permission in permissions {
-                        ui.label(&permission.resource_display_name);
-                        let catalogue = data.role_catalogues.get(&permission.resource_id);
-                        match catalogue {
-                            Some(Loadable::Loading { .. }) => {
-                                ui.spinner();
-                            }
-                            Some(Loadable::Loaded { value, .. }) => {
-                                ui.label(assignment_role(permission, Some(value)));
-                            }
-                            Some(Loadable::Failed { .. }) => {
-                                ui.label(assignment_role(permission, None))
-                                    .on_hover_text("App role name unavailable");
-                            }
-                            _ if permission.app_role_id.is_nil() => {
-                                ui.label(assignment_role(permission, None));
-                            }
-                            _ => {
-                                if ui
-                                    .link(permission.app_role_id.to_string())
-                                    .on_hover_text("Look up app role name")
-                                    .clicked()
-                                {
-                                    lookup = Some(permission.resource_id);
-                                }
+            let table_id = id.with("application-permissions");
+            let sort_id = ui.make_persistent_id(table_id.with("sort"));
+            let mut sort = ui
+                .data(|data| data.get_temp::<ReflectedTableSort>(sort_id))
+                .unwrap_or(ReflectedTableSort::UNSORTED);
+            let mut permissions: Vec<_> = permissions
+                .iter()
+                .map(|permission| {
+                    (
+                        permission,
+                        data.role_catalogues.get(&permission.resource_id),
+                    )
+                })
+                .collect();
+            match sort.column {
+                0 => permissions.sort_by_cached_key(|(permission, _)| {
+                    sort.text_key(&permission.resource_display_name)
+                }),
+                1 => permissions.sort_by_cached_key(|(permission, catalogue)| {
+                    if matches!(catalogue, Some(Loadable::Loading { .. })) {
+                        return String::new();
+                    }
+                    let catalogue = catalogue.and_then(Loadable::as_loaded).map(AsRef::as_ref);
+                    sort.text_key(&assignment_role(permission, catalogue))
+                }),
+                _ => {}
+            }
+            if sort.descending {
+                permissions.reverse();
+            }
+            Grid::new(table_id).striped(true).show(ui, |ui| {
+                sort.show_header(ui, "Resource API", 0, sort_id);
+                sort.show_header(ui, "App role", 1, sort_id);
+                ui.end_row();
+                for (permission, catalogue) in permissions {
+                    ui.label(&permission.resource_display_name);
+                    match catalogue {
+                        Some(Loadable::Loading { .. }) => {
+                            ui.spinner();
+                        }
+                        Some(Loadable::Loaded { value, .. }) => {
+                            ui.label(assignment_role(permission, Some(value)));
+                        }
+                        Some(Loadable::Failed { .. }) => {
+                            ui.label(assignment_role(permission, None))
+                                .on_hover_text("App role name unavailable");
+                        }
+                        _ if permission.app_role_id.is_nil() => {
+                            ui.label(assignment_role(permission, None));
+                        }
+                        _ => {
+                            if ui
+                                .link(permission.app_role_id.to_string())
+                                .on_hover_text("Look up app role name")
+                                .clicked()
+                            {
+                                lookup = Some(permission.resource_id);
                             }
                         }
-                        ui.end_row();
                     }
-                });
+                    ui.end_row();
+                }
+            });
         }
     }
     ui.strong("Delegated permissions");
@@ -270,30 +298,45 @@ fn show_granted_permissions(
         .get(&assignment.resource_id)
         .and_then(|result| loaded(ui, result, "Could not load delegated permissions."))
     {
-        let mut permissions = permissions
+        let mut permissions: Vec<_> = permissions
             .iter()
             .filter(|grant| grant.applies_to_user(user_id))
-            .peekable();
-        if permissions.peek().is_none() {
+            .collect();
+        if permissions.is_empty() {
             ui.weak("No delegated permissions for this user.");
         } else {
-            Grid::new(id.with("delegated-permissions"))
-                .striped(true)
-                .show(ui, |ui| {
-                    ui.strong("Resource service principal ID");
-                    ui.strong("Consent");
-                    ui.strong("Scopes");
+            let table_id = id.with("delegated-permissions");
+            let sort_id = ui.make_persistent_id(table_id.with("sort"));
+            let mut sort = ui
+                .data(|data| data.get_temp::<ReflectedTableSort>(sort_id))
+                .unwrap_or(ReflectedTableSort::UNSORTED);
+            let consent_label = |consent: &ConsentType| match consent {
+                ConsentType::AllPrincipals => "Tenant-wide",
+                ConsentType::Principal => "This user",
+            };
+            match sort.column {
+                0 => permissions
+                    .sort_by_cached_key(|grant| sort.text_key(&grant.resource_id.to_string())),
+                1 => permissions
+                    .sort_by_cached_key(|grant| sort.text_key(consent_label(&grant.consent_type))),
+                2 => permissions.sort_by_cached_key(|grant| sort.text_key(&grant.scope)),
+                _ => {}
+            }
+            if sort.descending {
+                permissions.reverse();
+            }
+            Grid::new(table_id).striped(true).show(ui, |ui| {
+                sort.show_header(ui, "Resource service principal ID", 0, sort_id);
+                sort.show_header(ui, "Consent", 1, sort_id);
+                sort.show_header(ui, "Scopes", 2, sort_id);
+                ui.end_row();
+                for grant in permissions {
+                    ui.monospace(grant.resource_id.to_string());
+                    ui.label(consent_label(&grant.consent_type));
+                    ui.label(&grant.scope);
                     ui.end_row();
-                    for grant in permissions {
-                        ui.monospace(grant.resource_id.to_string());
-                        ui.label(match grant.consent_type {
-                            ConsentType::AllPrincipals => "Tenant-wide",
-                            ConsentType::Principal => "This user",
-                        });
-                        ui.label(&grant.scope);
-                        ui.end_row();
-                    }
-                });
+                }
+            });
         }
     }
     lookup

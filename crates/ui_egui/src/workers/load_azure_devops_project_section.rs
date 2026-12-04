@@ -1,5 +1,6 @@
 use crate::app::MyApp;
 use crate::azure_devops_project_data::AzureDevOpsProjectData;
+use crate::azure_devops_work_item_scope::AzureDevOpsWorkItemScope;
 use crate::portal_azure_content::PortalAzureContent;
 use crate::portal_azure_devops_project_view::PortalAzureDevOpsProjectView;
 use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
@@ -21,6 +22,26 @@ impl MyApp {
         }
         self.ready_azure_devops_authentication_in(content, organization)
             .is_some_and(|authentication| {
+                if view == PortalAzureDevOpsProjectView::WorkItems {
+                    let inventory = &content.azure_devops_projects;
+                    let key = (organization.clone(), authentication, project);
+                    let scope = inventory.work_item_scope(&key).clone();
+                    match scope {
+                        AzureDevOpsWorkItemScope::Recent => {}
+                        AzureDevOpsWorkItemScope::Team(_) => {
+                            return !matches!(
+                                inventory.backlog_levels.get(&(key, scope)),
+                                Some(Loadable::Loading { .. })
+                            );
+                        }
+                        AzureDevOpsWorkItemScope::Backlog(..) => {
+                            return !matches!(
+                                inventory.backlog_rows.get(&(key, scope)),
+                                Some(Loadable::Loading { .. })
+                            );
+                        }
+                    }
+                }
                 !matches!(
                     content.azure_devops_projects.section(
                         organization,
@@ -47,6 +68,18 @@ impl MyApp {
         let Some(authentication) = self.ready_azure_devops_authentication_for(organization) else {
             return;
         };
+        if view == PortalAzureDevOpsProjectView::WorkItems {
+            let key = (organization.clone(), authentication, project);
+            let scope = self
+                .azure
+                .azure_devops_projects
+                .work_item_scope(&key)
+                .clone();
+            if scope != AzureDevOpsWorkItemScope::Recent {
+                self.load_azure_devops_work_item_scope(&key, &scope, refresh);
+                return;
+            }
+        }
         if matches!(
             self.azure
                 .azure_devops_projects

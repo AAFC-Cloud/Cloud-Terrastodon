@@ -1,6 +1,8 @@
 use super::NOT_REPORTED;
 use super::property;
 use super::resource_link;
+use super::resource_target;
+use super::show_networking_table;
 use crate::portal_search::portal_search;
 use crate::portal_tab_open::PortalTabOpen;
 use cloud_terrastodon_azure::AzureStorageAccountIpRule;
@@ -118,21 +120,42 @@ fn show_virtual_network_rules(
     ScrollArea::horizontal()
         .id_salt("storage-virtual-network-scroll")
         .show(ui, |ui| {
-            Grid::new("storage-virtual-network-rules")
-                .spacing([24.0, 6.0])
-                .striped(true)
-                .show(ui, |ui| {
-                    for heading in [
-                        "Virtual network",
-                        "Subnet",
-                        "Rule state",
-                        "Action",
-                        "Resource group",
-                        "Subscription",
-                    ] {
-                        ui.strong(heading);
+            show_networking_table(
+                ui,
+                "storage-virtual-network-rules",
+                &[
+                    "Virtual network",
+                    "Subnet",
+                    "Rule state",
+                    "Action",
+                    "Resource group",
+                    "Subscription",
+                ],
+                rules,
+                |rule, sort| {
+                    let network = &rule.id.virtual_network_id;
+                    match sort.column {
+                        1 => sort.text_key(rule.id.subnet_name.as_str()),
+                        2 => sort.text_key(
+                            rule.state
+                                .as_ref()
+                                .map(String::from)
+                                .as_deref()
+                                .unwrap_or(NOT_REPORTED),
+                        ),
+                        3 => sort.text_key(
+                            rule.action
+                                .as_ref()
+                                .map(String::from)
+                                .as_deref()
+                                .unwrap_or(NOT_REPORTED),
+                        ),
+                        4 => sort.text_key(network.resource_group_id.resource_group_name.as_str()),
+                        5 => sort.text_key(&network.resource_group_id.subscription_id.to_string()),
+                        _ => sort.text_key(network.virtual_network_name.as_str()),
                     }
-                    ui.end_row();
+                },
+                |ui, rules| {
                     let mut destination = None;
                     for rule in rules {
                         let network = &rule.id.virtual_network_id;
@@ -153,8 +176,8 @@ fn show_virtual_network_rules(
                         ui.end_row();
                     }
                     destination
-                })
-                .inner
+                },
+            )
         })
         .inner
 }
@@ -172,13 +195,31 @@ fn show_resource_rules(
         return None;
     }
 
-    Grid::new("storage-resource-instance-rules")
-        .spacing([24.0, 6.0])
-        .striped(true)
-        .show(ui, |ui| {
-            ui.strong("Resource");
-            ui.strong("Tenant");
-            ui.end_row();
+    show_networking_table(
+        ui,
+        "storage-resource-instance-rules",
+        &["Resource", "Tenant"],
+        rules,
+        |rule, sort| {
+            if sort.column == 1 {
+                return sort.text_key(
+                    rule.tenant_id
+                        .map(|id| id.to_string())
+                        .as_deref()
+                        .unwrap_or(NOT_REPORTED),
+                );
+            }
+            let Some(resource) = &rule.resource_id else {
+                return sort.text_key(NOT_REPORTED);
+            };
+            let id = resource.expanded_form();
+            if let Some(target) = resource_target(resource, &id) {
+                sort.text_key(&target.title())
+            } else {
+                sort.text_key(&id)
+            }
+        },
+        |ui, rules| {
             let mut destination = None;
             for rule in rules {
                 if let Some(resource) = &rule.resource_id {
@@ -194,8 +235,8 @@ fn show_resource_rules(
                 ui.end_row();
             }
             destination
-        })
-        .inner
+        },
+    )
 }
 
 fn show_ip_rules(ui: &mut Ui, rules: &AzureStorageAccountNetworkRuleSet) {
@@ -262,16 +303,34 @@ fn show_ip_family(
         return;
     }
 
-    Grid::new(("storage-ip-rules", family))
-        .spacing([24.0, 6.0])
-        .striped(true)
-        .show(ui, |ui| {
-            ui.strong("Address or range");
-            ui.strong("Action");
-            if candidate.is_some() {
-                ui.strong("Match");
-            }
-            ui.end_row();
+    let columns = if candidate.is_some() {
+        &["Address or range", "Action", "Match"][..]
+    } else {
+        &["Address or range", "Action"][..]
+    };
+    show_networking_table(
+        ui,
+        ("storage-ip-rules", family),
+        columns,
+        rules,
+        |rule, sort| match sort.column {
+            1 => sort.text_key(
+                rule.action
+                    .as_ref()
+                    .map(String::from)
+                    .as_deref()
+                    .unwrap_or(NOT_REPORTED),
+            ),
+            2 => sort.text_key(
+                if candidate.is_some_and(|address| rule.value.contains(address)) {
+                    "Matches"
+                } else {
+                    "—"
+                },
+            ),
+            _ => sort.text_key(&rule.value.to_string()),
+        },
+        |ui, rules| {
             for rule in rules {
                 ui.label(rule.value.to_string());
                 let action = rule.action.as_ref().map(String::from);
@@ -285,5 +344,6 @@ fn show_ip_family(
                 }
                 ui.end_row();
             }
-        });
+        },
+    );
 }

@@ -43,6 +43,11 @@ pub enum PortalPage {
     AgentChat,
     AgentChatModels,
     AgentChatTools,
+    DemoMode,
+    Shell,
+    ShellVariables,
+    ShellCommands,
+    AgentChatPrompt,
 }
 
 impl PortalPage {
@@ -83,6 +88,11 @@ impl PortalPage {
             Self::AgentChat => "Agent Chat",
             Self::AgentChatModels => "Models",
             Self::AgentChatTools => "Tools",
+            Self::AgentChatPrompt => "System prompt",
+            Self::DemoMode => "Demo mode",
+            Self::Shell => "Shell",
+            Self::ShellVariables => "Variables",
+            Self::ShellCommands => "Commands",
         }
     }
 
@@ -100,7 +110,12 @@ impl PortalPage {
     pub(crate) fn is_about_section(self) -> bool {
         matches!(
             self,
-            Self::About | Self::Logs | Self::BackgroundWork | Self::Accounts | Self::AzureTenants
+            Self::About
+                | Self::Logs
+                | Self::BackgroundWork
+                | Self::Accounts
+                | Self::AzureTenants
+                | Self::DemoMode
         )
     }
 
@@ -121,7 +136,14 @@ impl PortalPage {
     pub(crate) fn is_agent_chat_section(self) -> bool {
         matches!(
             self,
-            Self::AgentChat | Self::AgentChatModels | Self::AgentChatTools
+            Self::AgentChat | Self::AgentChatModels | Self::AgentChatTools | Self::AgentChatPrompt
+        )
+    }
+
+    pub(crate) fn is_shell_section(self) -> bool {
+        matches!(
+            self,
+            Self::Shell | Self::ShellVariables | Self::ShellCommands
         )
     }
 

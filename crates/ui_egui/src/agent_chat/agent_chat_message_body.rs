@@ -1,4 +1,5 @@
-use super::agent_chat_terminal_style::AgentChatTerminalStyle;
+use crate::reflected_table_sort::ReflectedTableSort;
+use crate::terminal_text_style::TerminalTextStyle;
 use eframe::egui::Frame;
 use eframe::egui::Grid;
 use eframe::egui::Label;
@@ -10,7 +11,6 @@ use eframe::egui::Ui;
 use eframe::egui::epaint::text::VariationCoords;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::text::TextFormat;
-use std::iter;
 use teamy_tracing::gui::escape_display;
 
 pub(super) fn plain_message_text(text: &str) -> String {
@@ -27,16 +27,18 @@ pub(super) fn show_terminal_text(ui: &mut Ui, text: &str) {
         return;
     }
     Frame::new()
-        .fill(AgentChatTerminalStyle::BACKGROUND)
+        .fill(TerminalTextStyle::BACKGROUND)
         .corner_radius(5)
         .inner_margin(8.0)
         .show(ui, |ui| {
-            let mut style = AgentChatTerminalStyle::new(TextStyle::Monospace.resolve(ui.style()));
-            ui.add(Label::new(style.layout_job(text)).selectable(true).wrap());
+            let font = TextStyle::Monospace.resolve(ui.style());
+            let layout =
+                TerminalTextStyle::default().layout_job(text, &font, TerminalTextStyle::FOREGROUND);
+            ui.add(Label::new(layout).selectable(true).wrap());
         });
 }
 
-pub(super) fn show_markdown(ui: &mut Ui, text: &str) {
+pub(crate) fn show_markdown(ui: &mut Ui, text: &str) {
     let text = plain_message_text(&text.replace("\r\n", "\n"));
     let mut lines = text.lines().enumerate().peekable();
     while let Some((line_index, line)) = lines.next() {
@@ -86,7 +88,7 @@ pub(super) fn show_markdown(ui: &mut Ui, text: &str) {
                 rows.push(row);
                 lines.next();
             }
-            show_table(ui, line_index, &heading, &rows);
+            show_table(ui, line_index, &heading, &mut rows);
             continue;
         }
         if trimmed.len() >= 3
@@ -173,9 +175,23 @@ fn table_cells(line: &str) -> Option<Vec<&str>> {
     (delimiters > 0 && !cells.is_empty()).then_some(cells)
 }
 
-fn show_table(ui: &mut Ui, id: usize, heading: &[&str], rows: &[Vec<&str>]) {
+fn show_table(ui: &mut Ui, id: usize, heading: &[&str], rows: &mut [Vec<&str>]) {
     let columns = heading.len();
     let column_width = (ui.available_width() / columns as f32).clamp(92.0, 320.0);
+    let sort_id = ui.make_persistent_id(("markdown-table-sort", id));
+    let mut sort = ui
+        .data(|data| data.get_temp::<ReflectedTableSort>(sort_id))
+        .filter(|sort| sort.column < columns)
+        .unwrap_or(ReflectedTableSort::UNSORTED);
+    if sort.column < columns {
+        rows.sort_by_cached_key(|row| {
+            let text = row.get(sort.column).copied().unwrap_or_default();
+            sort.text_key(&inline_job(ui, text, false, None).text)
+        });
+        if sort.descending {
+            rows.reverse();
+        }
+    }
     ScrollArea::horizontal()
         .id_salt(("markdown-table-scroll", id))
         .show(ui, |ui| {
@@ -185,13 +201,15 @@ fn show_table(ui: &mut Ui, id: usize, heading: &[&str], rows: &[Vec<&str>]) {
                 .spacing([14.0, 5.0])
                 .striped(true)
                 .show(ui, |ui| {
-                    for (index, row) in iter::once(heading)
-                        .chain(rows.iter().map(Vec::as_slice))
-                        .enumerate()
-                    {
+                    for (column, &label) in heading.iter().enumerate() {
+                        let label = inline_job(ui, label, false, None).text;
+                        sort.show_header(ui, &label, column, sort_id);
+                    }
+                    ui.end_row();
+                    for row in rows {
                         for column in 0..columns {
                             let text = row.get(column).copied().unwrap_or_default();
-                            let job = inline_job(ui, text, index == 0, None);
+                            let job = inline_job(ui, text, false, None);
                             ui.add(Label::new(job).selectable(true).wrap());
                         }
                         ui.end_row();

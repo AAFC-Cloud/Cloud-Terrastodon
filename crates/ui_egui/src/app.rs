@@ -14,16 +14,22 @@ use crate::gui_work_cache::GuiWorkCache;
 use crate::local_path_preview::LocalPathPreview;
 use crate::portal_address::PortalAddress;
 use crate::portal_azure_content::PortalAzureContent;
+use crate::portal_demo_workspace::PortalDemoWorkspace;
 use crate::portal_helix_content::PortalHelixContent;
 use crate::portal_history::PortalHistory;
 use crate::portal_log_toast::PortalLogToast;
 use crate::portal_page::PortalPage;
+use crate::portal_shell_workspace::PortalShellWorkspace;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_tabs::PortalTabs;
+use crate::portal_work_item_leave::PortalWorkItemLeave;
 use cloud_terrastodon_auth::CloudTerrastodonAccountStore;
 use cloud_terrastodon_auth::CredentialAuthenticationProvider;
+use cloud_terrastodon_auth_types::AuthSource;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
+use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
+use cloud_terrastodon_auth_types::CloudTerrastodonAccountScope;
 use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
 use cloud_terrastodon_command::app_work::AppboundWorkFinishedMessage;
@@ -38,6 +44,8 @@ use eframe::egui::Context;
 use eframe::egui::Id;
 use eframe::egui::RawInput;
 use eframe::egui::Ui;
+use eyre::WrapErr;
+use eyre::ensure;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt::Debug;
@@ -64,6 +72,7 @@ pub struct MyApp {
     pub(crate) azure: PortalAzureContent,
     pub(crate) helix: PortalHelixContent,
     pub(crate) agent_chat: AgentChat,
+    pub(crate) shell: PortalShellWorkspace,
     // The displayed content is attached while invoking its existing page widgets.
     azure_tab: PortalTabId,
     azure_tabs: HashMap<PortalTabId, PortalAzureContent>,
@@ -84,7 +93,10 @@ pub struct MyApp {
     pub(crate) pending_log_jumps: HashMap<PortalTabId, usize>,
     pub(crate) tabs: PortalTabs,
     pub(crate) portal_address: Option<PortalAddress>,
+    pub(crate) work_item_leave: Option<PortalWorkItemLeave>,
     pub(crate) portal_history: PortalHistory,
+    demo_workspace: Option<Box<PortalDemoWorkspace>>,
+    demo_workspace_epoch: u64,
     pub navigation_expanded: bool,
     pub(crate) resource_navigation_expanded: bool,
     pub(crate) local_path_previews: HashMap<PathBuf, Loadable<LocalPathPreview>>,
@@ -117,10 +129,15 @@ impl MyApp {
         executor: &CloudTerrastodonExecutor,
     ) -> eyre::Result<Self> {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<AppboundWorkFinishedMessage<MyApp>>();
-        let mut account_picker = AzureAccountPicker::new(&account_store);
-        let authentication = match authentication {
-            Ok(selection) => selection,
-            Err(error) => {
+        let egui_config = EguiConfig::load().await?;
+        let demo_account = egui_config.demo_account;
+        let mut account_picker = AzureAccountPicker::new(&account_store, demo_account);
+        let authentication = match (demo_account, authentication) {
+            // Keep the regular selection parked as metadata while demo mode
+            // installs its own account. The regular catalogue revalidates it on return.
+            (Some(_), _) => egui_config.azure_authentication,
+            (None, Ok(selection)) => selection,
+            (None, Err(error)) => {
                 account_picker.set_selection_error(
                     PortalTabId(0),
                     Some(capture_gui_failure(
@@ -135,7 +152,6 @@ impl MyApp {
             account_store.clone(),
         ));
         let executor = executor.with_authentication(account_authentication.clone())?;
-        let egui_config = EguiConfig::load().await?;
         let mut tabs = PortalTabs::default();
         let mut open_dirs: Vec<_> = egui_config.open_dirs.keys().cloned().collect();
         open_dirs.sort();
@@ -145,7 +161,7 @@ impl MyApp {
         tabs.select(0);
         let mut log_toast_cursor = 0;
         log_capture.records_since(&mut log_toast_cursor);
-        Ok(Self {
+        let mut app = Self {
             executor,
             work_cache: GuiWorkCache::CallerOwned,
             azure_devops_organization_picker: AzureDevOpsOrganizationPicker::new(
@@ -158,6 +174,7 @@ impl MyApp {
             },
             helix: PortalHelixContent::default(),
             agent_chat: AgentChat::default(),
+            shell: PortalShellWorkspace::default(),
             azure_tab: tabs.active_id(),
             azure_tabs: HashMap::new(),
             next_account_generation: 1,
@@ -176,7 +193,10 @@ impl MyApp {
             pending_log_jumps: HashMap::new(),
             tabs,
             portal_address: None,
+            work_item_leave: None,
             portal_history: PortalHistory::default(),
+            demo_workspace: None,
+            demo_workspace_epoch: 0,
             navigation_expanded: false,
             resource_navigation_expanded: true,
             local_path_previews: Default::default(),
@@ -189,7 +209,138 @@ impl MyApp {
             work_tracker,
             shutdown_settings,
             app_info,
-        })
+        };
+        if let Some(account) = demo_account {
+            app.set_demo_account(Some(account))
+                .wrap_err("Starting the saved demo session. Use `ct egui demo-mode clear` to clear the saved selection")?;
+        }
+        Ok(app)
+    }
+
+    pub(crate) fn set_demo_account(
+        &mut self,
+        account: Option<CloudTerrastodonAccountId>,
+    ) -> eyre::Result<()> {
+        let previous_demo = self
+            .executor
+            .account_scope()
+            .map(|scope| scope.account_id());
+        if previous_demo == account {
+            self.egui_config.set_demo_account(account);
+            return Ok(());
+        }
+
+        // A worker owns the authority it was launched with, as well as any
+        // required completion work. Wait for those callbacks before swapping workspaces.
+        self.work_tracker.prune()?;
+        self.handle_messages();
+        ensure!(
+            self.work_tracker.is_empty()? && self.account_operation.is_none(),
+            "Finish or cancel background work before changing demo mode."
+        );
+        self.sync_azure_content();
+
+        if let Some(account) = account {
+            let catalogue = self
+                .account_store
+                .load_for_account(account)
+                .wrap_err("Loading the demo account")?;
+            let profile = catalogue
+                .by_id(account)
+                .wrap_err("The demo account is unavailable")?;
+            let scope = CloudTerrastodonAccountScope::from(profile);
+            let authentication = self
+                .azure
+                .authentication
+                .filter(|selection| {
+                    selection.account_id == account
+                        && scope.tenant_id() == Some(selection.tenant_id)
+                })
+                .or_else(|| profile.azure_bearer_selection(AuthSource::Auto).ok());
+            let executor = self
+                .demo_workspace
+                .as_ref()
+                .map_or(&self.executor, |workspace| &workspace.executor)
+                .with_authentication(self.account_authentication.clone())?
+                .with_account_scope(scope);
+            let mut tabs = PortalTabs::default();
+            tabs.navigate_current(PortalTabTarget::Page(PortalPage::DemoMode));
+            let workspace = PortalDemoWorkspace {
+                executor: std::mem::replace(&mut self.executor, executor),
+                tabs: std::mem::replace(&mut self.tabs, tabs),
+                history: std::mem::take(&mut self.portal_history),
+                chat: std::mem::replace(&mut self.agent_chat, AgentChat::for_demo_account(account)),
+                shell: std::mem::take(&mut self.shell),
+                azure: std::mem::replace(
+                    &mut self.azure,
+                    PortalAzureContent::new(authentication, self.next_account_generation),
+                ),
+                azure_tabs: std::mem::take(&mut self.azure_tabs),
+                organizations: std::mem::replace(
+                    &mut self.azure_devops_organization_picker,
+                    AzureDevOpsOrganizationPicker::new(None),
+                ),
+                helix: std::mem::take(&mut self.helix),
+            };
+            if self.demo_workspace.is_none() {
+                self.demo_workspace = Some(Box::new(workspace));
+            }
+            self.next_account_generation += 1;
+            self.demo_workspace_epoch += 1;
+        } else if let Some(executor) = self
+            .demo_workspace
+            .as_ref()
+            .map(|workspace| {
+                // Demo sign-in or reload may have replaced the parked provider.
+                workspace
+                    .executor
+                    .with_authentication(self.account_authentication.clone())
+            })
+            .transpose()?
+            && let Some(workspace) = self.demo_workspace.take()
+        {
+            self.executor = executor;
+            self.tabs = workspace.tabs;
+            self.portal_history = workspace.history;
+            self.agent_chat = workspace.chat;
+            self.shell = workspace.shell;
+            self.azure = workspace.azure;
+            self.azure_tabs = workspace.azure_tabs;
+            self.azure_devops_organization_picker = workspace.organizations;
+            self.helix = workspace.helix;
+        }
+
+        self.egui_config.set_demo_account(account);
+        self.azure_tab = self.tabs.active_id();
+        if account.is_none()
+            && let Some(previous_demo) = previous_demo
+        {
+            self.invalidate_azure_accounts(|content| {
+                content
+                    .authentication
+                    .is_some_and(|selection| selection.account_id == previous_demo)
+                    || content
+                        .devops_pat_accounts
+                        .values()
+                        .any(|&selected| selected == previous_demo)
+            });
+        }
+        self.azure_devops_license_updates.clear();
+        self.local_path_previews.clear();
+        self.pending_log_jumps.clear();
+        self.log_toasts.clear();
+        self.log_capture.records_since(&mut self.log_toast_cursor);
+        self.portal_address = None;
+        self.apply_demo_inventory()
+    }
+
+    pub(crate) fn restore_portal_history(&mut self, storage: Option<&dyn Storage>) {
+        let history = PortalHistory::restore(storage);
+        if let Some(workspace) = &mut self.demo_workspace {
+            workspace.history = history;
+        } else {
+            self.portal_history = history;
+        }
     }
     pub(crate) fn sync_azure_content(&mut self) {
         let tab = self.tabs.active_id();
@@ -273,13 +424,44 @@ impl MyApp {
     }
 
     pub fn navigate_tab(&mut self, target: PortalTabTarget) {
+        self.navigate_tab_with(target, |_, _| {});
+    }
+
+    pub(crate) fn navigate_tab_with(
+        &mut self,
+        target: PortalTabTarget,
+        configure: impl FnOnce(&mut Self, PortalTabId) + 'static,
+    ) -> bool {
         self.sync_azure_content();
+        let previous = self.tabs.active_id();
+        if self
+            .tabs
+            .tab(previous)
+            .is_some_and(|tab| tab.preview && tab.target() != &target)
+        {
+            self.confirm_work_item_leave([previous], move |app| {
+                if app.select_tab_for_navigation(previous) {
+                    app.navigate_tab_now(target, configure);
+                }
+            })
+        } else {
+            self.navigate_tab_now(target, configure);
+            true
+        }
+    }
+
+    fn navigate_tab_now(
+        &mut self,
+        target: PortalTabTarget,
+        configure: impl FnOnce(&mut Self, PortalTabId),
+    ) {
         let previous = self.tabs.active_id();
         let from_devops_list = matches!(
             self.tabs.active(),
             PortalTabTarget::Page(PortalPage::AzureDevOpsOrganizations)
         );
         if !self.tabs.open(target) {
+            configure(self, previous);
             return;
         }
         self.sync_azure_content();
@@ -296,19 +478,32 @@ impl MyApp {
             let organization = organization.as_ref().clone();
             self.seed_azure_devops_organization_account(self.tabs.active_id(), &organization);
         }
+        configure(self, self.tabs.active_id());
         self.record_portal_visit();
         self.retain_open_tab_data();
     }
 
     pub(crate) fn navigate_current_tab(&mut self, target: PortalTabTarget) {
-        if self.tabs.navigate_current(target) {
-            self.record_portal_visit();
-            self.azure.resource_search.clear();
-            self.retain_open_tab_data();
+        if self.tabs.active() != &target {
+            let tab = self.tabs.active_id();
+            self.confirm_work_item_leave([tab], move |app| {
+                if app.select_tab_for_navigation(tab) && app.tabs.navigate_current(target) {
+                    app.record_portal_visit();
+                    app.after_history_navigation();
+                }
+            });
         }
     }
 
     pub(crate) fn open_background_tab(&mut self, target: PortalTabTarget) -> PortalTabId {
+        self.open_background_tab_with(target, |_, _| {})
+    }
+
+    pub(crate) fn open_background_tab_with(
+        &mut self,
+        target: PortalTabTarget,
+        configure: impl FnOnce(&mut Self, PortalTabId),
+    ) -> PortalTabId {
         let source = self.tabs.active_id();
         let tab = self.tabs.open_background(target.clone());
         self.seed_tab_content(tab, source);
@@ -319,7 +514,8 @@ impl MyApp {
         {
             self.seed_azure_devops_organization_account(tab, organization);
         }
-        self.record_portal_visit_to(target);
+        configure(self, tab);
+        self.record_portal_visit_to(target, tab);
         tab
     }
 
@@ -389,11 +585,18 @@ impl MyApp {
 
 impl App for MyApp {
     fn save(&mut self, storage: &mut dyn Storage) {
-        self.portal_history.save(storage);
+        self.demo_workspace
+            .as_ref()
+            .map_or(&self.portal_history, |workspace| &workspace.history)
+            .save(storage);
     }
 
     fn raw_input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
         AgentChatAttachment::note_paste_shortcut(ctx, input);
+    }
+
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.guard_work_item_window_close(ctx);
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -414,7 +617,14 @@ impl App for MyApp {
                 "Could not inspect background work"
             );
         }
-        self.draw_app(ui);
+        if self.egui_config.demo_account.is_some() {
+            ui.push_id(("demo-workspace", self.demo_workspace_epoch), |ui| {
+                self.draw_app(ui)
+            });
+        } else {
+            self.draw_app(ui);
+        }
+        self.show_work_item_leave_prompt(ui);
         self.show_account_operation(ui.ctx());
         // Channel delivery does not wake eframe. Continue receiving results even
         // when the active page has no animated spinner or is showing other data.

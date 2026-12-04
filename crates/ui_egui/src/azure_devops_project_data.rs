@@ -1,9 +1,10 @@
+use crate::azure_devops_pipeline_row::AzureDevOpsPipelineRow;
+use crate::azure_devops_work_item_row::AzureDevOpsWorkItemRow;
 use crate::portal_azure_devops_project_view::PortalAzureDevOpsProjectView;
 use cloud_terrastodon_auth_types::AzureDevOpsAuthSelection;
 use cloud_terrastodon_azure_devops::AzureDevOpsAgentPoolEntitlement;
 use cloud_terrastodon_azure_devops::AzureDevOpsAgentPoolEntitlementListForProjectRequest;
 use cloud_terrastodon_azure_devops::AzureDevOpsBuildDefinitionListRequest;
-use cloud_terrastodon_azure_devops::AzureDevOpsBuildDefinitionReference;
 use cloud_terrastodon_azure_devops::AzureDevOpsGroup;
 use cloud_terrastodon_azure_devops::AzureDevOpsGroupsListRequest;
 use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
@@ -17,7 +18,6 @@ use cloud_terrastodon_azure_devops::AzureDevOpsTeam;
 use cloud_terrastodon_azure_devops::AzureDevOpsTeamsForProjectRequest;
 use cloud_terrastodon_azure_devops::AzureDevOpsTestPlan;
 use cloud_terrastodon_azure_devops::AzureDevOpsTestPlanListRequest;
-use cloud_terrastodon_azure_devops::AzureDevOpsWorkItem;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use eyre::Result;
@@ -29,12 +29,12 @@ use std::sync::Arc;
 #[derive(Debug)]
 pub(crate) enum AzureDevOpsProjectData {
     Repositories(Arc<Vec<AzureDevOpsRepo>>),
-    WorkItems(Arc<Vec<Arc<AzureDevOpsWorkItem>>>),
+    WorkItems(Vec<AzureDevOpsWorkItemRow>),
     Groups(Vec<Arc<AzureDevOpsGroup>>),
     Teams(Vec<Arc<AzureDevOpsTeam>>),
     ServiceConnections(Arc<Vec<AzureDevOpsServiceEndpoint>>),
     AgentPools(Vec<Arc<AzureDevOpsAgentPoolEntitlement>>),
-    Pipelines(Vec<Arc<AzureDevOpsBuildDefinitionReference>>),
+    Pipelines(Vec<AzureDevOpsPipelineRow>),
     TestPlans(Vec<Arc<AzureDevOpsTestPlan>>),
 }
 
@@ -70,7 +70,16 @@ impl AzureDevOpsProjectData {
             .execute(executor)
             .with_invalidation(refresh)
             .await
-            .map(Self::WorkItems),
+            .map(|items| {
+                Self::WorkItems(
+                    items
+                        .iter()
+                        .map(|item| {
+                            AzureDevOpsWorkItemRow::new(organization, project_id, Arc::clone(item))
+                        })
+                        .collect(),
+                )
+            }),
             PortalAzureDevOpsProjectView::Groups => AzureDevOpsGroupsListRequest {
                 org_url,
                 project: project_id.into(),
@@ -117,11 +126,21 @@ impl AzureDevOpsProjectData {
                 auth_selection,
                 name: None,
                 path: None,
+                include_latest_builds: true,
             }
             .execute(executor)
             .with_invalidation(refresh)
             .await
-            .map(Self::Pipelines),
+            .map(|definitions| {
+                Self::Pipelines(
+                    definitions
+                        .into_iter()
+                        .map(|definition| {
+                            AzureDevOpsPipelineRow::new(organization, project_id, definition)
+                        })
+                        .collect(),
+                )
+            }),
             PortalAzureDevOpsProjectView::TestPlans => AzureDevOpsTestPlanListRequest {
                 org_url,
                 project: project_id.into(),

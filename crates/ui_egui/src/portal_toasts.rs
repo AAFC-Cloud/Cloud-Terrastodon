@@ -44,16 +44,11 @@ impl MyApp {
             self.egui_config.demo_mode,
             now,
         ) {
-            let tab = match open {
-                PortalTabOpen::Current(target) => {
-                    self.navigate_tab(target);
-                    self.tabs.active_id()
+            open.open_with(self, move |app, tab| {
+                if let Some(record) = record {
+                    app.pending_log_jumps.insert(tab, record);
                 }
-                PortalTabOpen::Background(target) => self.open_background_tab(target),
-            };
-            if let Some(record) = record {
-                self.pending_log_jumps.insert(tab, record);
-            }
+            });
             ui.ctx().request_repaint();
         }
         // Capture is independent of the window and does not wake egui.

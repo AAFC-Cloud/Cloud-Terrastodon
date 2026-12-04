@@ -1,17 +1,21 @@
+use crate::portal_tab_open::PortalTabOpen;
 use crate::reflected_value::ReflectedValue;
 use eframe::egui::ImageSource;
 use eframe::egui::Ui;
 use egui_extras::Column;
+use facet::Field;
+use std::borrow::Cow;
 
 /// The display and navigation fields for a visible Facet table column.
 pub(crate) struct ReflectedTableColumn {
-    pub label: &'static str,
+    pub label: Cow<'static, str>,
     pub field: &'static str,
     pub link_field: Option<&'static str>,
     pub identifier_field: Option<&'static str>,
     pub activates_row: bool,
     pub secondary_text: Option<&'static str>,
     pub can_group: bool,
+    navigation: Option<fn(ReflectedValue<'_>) -> Option<PortalTabOpen>>,
     icon: Option<fn(&Ui, ReflectedValue<'_>) -> Option<ImageSource<'static>>>,
     width: Option<f32>,
 }
@@ -19,16 +23,33 @@ pub(crate) struct ReflectedTableColumn {
 impl ReflectedTableColumn {
     pub const fn new(label: &'static str, field: &'static str) -> Self {
         Self {
-            label,
+            label: Cow::Borrowed(label),
             field,
             link_field: None,
             identifier_field: None,
             activates_row: false,
             secondary_text: None,
             can_group: false,
+            navigation: None,
             icon: None,
             width: None,
         }
+    }
+
+    /// Show a record field under its reflected wire name.
+    pub fn from_field(field: &Field) -> Self {
+        let mut column = Self::new(field.name, field.name).groupable();
+        let name = field.effective_name();
+        let mut text = name.chars();
+        if let Some(first) = text.next() {
+            column.label = Cow::Owned(
+                first
+                    .to_uppercase()
+                    .chain(text.map(|character| if character == '_' { ' ' } else { character }))
+                    .collect(),
+            );
+        }
+        column
     }
 
     pub const fn with_width(mut self, width: f32) -> Self {
@@ -39,6 +60,24 @@ impl ReflectedTableColumn {
     pub const fn with_link(mut self, field: &'static str) -> Self {
         self.link_field = Some(field);
         self
+    }
+
+    /// Resolve links from the complete row when the displayed cell is a wire value.
+    pub const fn with_navigation(
+        mut self,
+        navigation: fn(ReflectedValue<'_>) -> Option<PortalTabOpen>,
+    ) -> Self {
+        self.navigation = Some(navigation);
+        self
+    }
+
+    pub fn navigation_open(&self, row: ReflectedValue<'_>) -> Option<PortalTabOpen> {
+        if let Some(navigation) = self.navigation {
+            return navigation(row);
+        }
+        row.column(self.link_field.unwrap_or(self.field))?
+            .navigation_target()
+            .map(PortalTabOpen::Current)
     }
 
     /// Show and copy a separate identifier without changing cell navigation.
@@ -67,7 +106,7 @@ impl ReflectedTableColumn {
     }
 
     /// Offer this field in the table's Group by menu.
-    /// A linked field supplies the group identity when one is available.
+    /// A separate identifier or linked field supplies the distinct group identity.
     pub const fn groupable(mut self) -> Self {
         self.can_group = true;
         self

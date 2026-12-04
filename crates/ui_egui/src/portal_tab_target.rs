@@ -1,7 +1,10 @@
+use crate::entra_application_registration_section::EntraApplicationRegistrationSection;
 use crate::entra_group_section::EntraGroupSection;
 use crate::entra_user_section::EntraUserSection;
 use crate::entra_user_subject::EntraUserSubject;
 use crate::portal_azure_devops_organization_view::PortalAzureDevOpsOrganizationView;
+use crate::portal_azure_devops_pipeline_run_target::PortalAzureDevOpsPipelineRunTarget;
+use crate::portal_azure_devops_pipeline_view::PortalAzureDevOpsPipelineView;
 use crate::portal_azure_devops_project_view::PortalAzureDevOpsProjectView;
 use crate::portal_helix_server_view::PortalHelixServerView;
 use crate::portal_page::PortalPage;
@@ -16,14 +19,17 @@ use cloud_terrastodon_azure::AzureStorageAccountId;
 use cloud_terrastodon_azure::AzureTenantId;
 use cloud_terrastodon_azure::EntraApplicationObjectId;
 use cloud_terrastodon_azure::EntraGroupId;
+use cloud_terrastodon_azure::EntraServicePrincipalObjectId;
 use cloud_terrastodon_azure::EntraUserId;
 use cloud_terrastodon_azure::ManagementGroupId;
 use cloud_terrastodon_azure::ResourceType;
 use cloud_terrastodon_azure::Scope;
 use cloud_terrastodon_azure::ScopeImpl;
 use cloud_terrastodon_azure::SubscriptionId;
+use cloud_terrastodon_azure_devops::AzureDevOpsBuildDefinitionId;
 use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_azure_devops::AzureDevOpsProjectId;
+use cloud_terrastodon_azure_devops::AzureDevOpsWorkItemId;
 use cloud_terrastodon_bmc_helix_types::BmcHelixServerName;
 use facet::Facet;
 use std::borrow::Cow;
@@ -75,6 +81,23 @@ pub enum PortalTabTarget {
         user: EntraUserSubject,
         section: EntraUserSection,
     },
+    EntraAppRegistrationSection {
+        id: EntraApplicationObjectId,
+        section: EntraApplicationRegistrationSection,
+    },
+    EntraServicePrincipal(EntraServicePrincipalObjectId),
+    AzureDevOpsPipeline {
+        organization: Box<AzureDevOpsOrganizationUrl>,
+        project: AzureDevOpsProjectId,
+        definition_id: AzureDevOpsBuildDefinitionId,
+        view: PortalAzureDevOpsPipelineView,
+    },
+    AzureDevOpsWorkItem {
+        organization: Box<AzureDevOpsOrganizationUrl>,
+        project: AzureDevOpsProjectId,
+        id: AzureDevOpsWorkItemId,
+    },
+    AzureDevOpsPipelineRun(Box<PortalAzureDevOpsPipelineRunTarget>),
 }
 
 impl PortalTabTarget {
@@ -135,6 +158,19 @@ impl PortalTabTarget {
                     Cow::Owned(format!("Project {project} · {}", view.label()))
                 }
             }
+            Self::AzureDevOpsPipeline {
+                definition_id,
+                view,
+                ..
+            } => {
+                if *view == PortalAzureDevOpsPipelineView::RunHistory {
+                    Cow::Owned(format!("Pipeline {definition_id}"))
+                } else {
+                    Cow::Owned(format!("Pipeline {definition_id} · {}", view.label()))
+                }
+            }
+            Self::AzureDevOpsWorkItem { id, .. } => Cow::Owned(format!("Work item {id}")),
+            Self::AzureDevOpsPipelineRun(run) => Cow::Owned(format!("Run {}", run.build_id)),
             Self::HelixServer { server, view } => match view {
                 PortalHelixServerView::Overview => Cow::Owned(server.to_string()),
                 PortalHelixServerView::WorkOrders => Cow::Owned(format!("{server} · Work orders")),
@@ -153,6 +189,10 @@ impl PortalTabTarget {
                 Cow::Owned(format!("Group {group_id} · {}", section.title()))
             }
             Self::EntraAppRegistration(id) => Cow::Owned(format!("App registration {id}")),
+            Self::EntraServicePrincipal(id) => Cow::Owned(format!("Enterprise application {id}")),
+            Self::EntraAppRegistrationSection { id, section } => {
+                Cow::Owned(format!("App registration {id} · {}", section.title()))
+            }
             Self::Resource(id) => {
                 let full = id.expanded_form();
                 Cow::Owned(
@@ -185,12 +225,17 @@ impl PortalTabTarget {
             Self::Resource(_) => PortalPage::Resources,
             Self::EntraUser(_) => PortalPage::EntraUsers,
             Self::EntraUserSection { user, .. } => user.page(),
+            Self::EntraServicePrincipal(_) => PortalPage::Entra,
             Self::AzureTenant(_) => PortalPage::AzureTenants,
             Self::EntraGroup(_) | Self::EntraGroupSection { .. } => PortalPage::EntraGroups,
-            Self::EntraAppRegistration(_) => PortalPage::EntraAppRegistrations,
-            Self::AzureDevOpsOrganization { .. } | Self::AzureDevOpsProject { .. } => {
-                PortalPage::AzureDevOpsOrganizations
+            Self::EntraAppRegistration(_) | Self::EntraAppRegistrationSection { .. } => {
+                PortalPage::EntraAppRegistrations
             }
+            Self::AzureDevOpsOrganization { .. }
+            | Self::AzureDevOpsProject { .. }
+            | Self::AzureDevOpsPipeline { .. }
+            | Self::AzureDevOpsPipelineRun(_)
+            | Self::AzureDevOpsWorkItem { .. } => PortalPage::AzureDevOpsOrganizations,
             Self::HelixServer { .. } => PortalPage::HelixServers,
             Self::ResourceOutput { resource, .. } => resource.inventory(),
             Self::LocalPath(_) => PortalPage::WorkDirs,

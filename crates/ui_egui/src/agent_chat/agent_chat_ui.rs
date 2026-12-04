@@ -1,43 +1,63 @@
-use super::agent_approval_policy::AgentApprovalPolicy;
-use super::agent_approval_rule::AgentApprovalRule;
-use super::agent_chat_model_catalogue::AgentChatModelCatalogue;
+use super::agent_chat::AgentChat;
+use super::agent_chat_attachment::AgentChatAttachment;
+use super::agent_chat_composer::attach_dropped_images;
+use super::agent_chat_composer::show_composer;
+use super::agent_chat_model_load::AgentChatModelLoad;
+use super::agent_chat_model_status::show_model_status;
+use super::agent_chat_prompt_ui::show_system_prompt;
+use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
 use super::agent_chat_thread::AgentChatThread;
-use super::agent_chat_tool_handler::AgentChatToolHandler;
+use super::agent_chat_thread_options::show_thread_options;
+use super::agent_chat_transcript::conversation_text;
+use super::agent_chat_transcript::show_entry;
+use super::agent_chat_transcript::show_message;
+use super::agent_chat_transcript_mode::AgentChatTranscriptMode;
+use super::agent_command_rule_description::describe_rule;
 use crate::app::MyApp;
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::format_token_count::format_token_count;
 use crate::icons::page_icon;
 use crate::inventory_table::show_inventory_table;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::reflected_table_sort::ReflectedTableSort;
 use crate::scope_navigation::navigation_tile;
 use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
 use cloud_terrastodon_ollama_types::OllamaModel;
 use cloud_terrastodon_ollama_types::OllamaModelCapability;
-use cloud_terrastodon_ollama_types::OllamaModelName;
+use cloud_terrastodon_shell::AgentApprovalRule;
+use cloud_terrastodon_shell::AgentApprovalTarget;
+use cloud_terrastodon_shell::AgentChatSettings;
 use cloud_terrastodon_shell::AgentShellCommand;
 use eframe::egui::Button;
 use eframe::egui::CentralPanel;
 use eframe::egui::Color32;
 use eframe::egui::ComboBox;
+use eframe::egui::DragValue;
+use eframe::egui::FontId;
 use eframe::egui::Frame;
+use eframe::egui::Grid;
 use eframe::egui::Image;
-use eframe::egui::Key;
 use eframe::egui::Label;
 use eframe::egui::Margin;
-use eframe::egui::Modifiers;
 use eframe::egui::Panel;
 use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
-use eframe::egui::Stroke;
-use eframe::egui::TextEdit;
-use eframe::egui::TextureHandle;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
+use eframe::egui::text::LayoutJob;
+use eframe::egui::text::TextFormat;
 use egui_extras::Column;
+use std::path::PathBuf;
 use teamy_tracing::gui::DiagnosticReportView;
 
 pub(crate) fn show_agent_chat(app: &mut MyApp, ui: &mut Ui, page: PortalPage) {
+    let dropped_images = if page == PortalPage::AgentChat {
+        AgentChatAttachment::take_dropped_images(ui.ctx(), ui.max_rect())
+    } else {
+        Vec::new()
+    };
     Frame::NONE
         .inner_margin(Margin::symmetric(16, 10))
         .show(ui, |ui| {
@@ -54,38 +74,50 @@ pub(crate) fn show_agent_chat(app: &mut MyApp, ui: &mut Ui, page: PortalPage) {
             app.navigate_current_tab(target);
             return;
         }
-        Some(PortalTabOpen::Background(target)) => {
-            app.open_background_tab(target);
+        Some(PortalTabOpen::Background(
+            target @ PortalTabTarget::Page(PortalPage::AgentChatPrompt),
+        )) => {
+            let thread = app.agent_chat.selected.get(&app.tabs.active_id()).copied();
+            app.open_background_tab_with(target, move |app, tab| {
+                if let Some(thread) = thread {
+                    app.agent_chat.selected.insert(tab, thread);
+                }
+            });
+        }
+        Some(open) => {
+            if open.apply(app) {
+                return;
+            }
         }
         None => {}
     }
 
     if matches!(page, PortalPage::AgentChat | PortalPage::AgentChatModels)
         && !app.agent_chat.models.was_requested()
-        && let Err(error) = app.agent_chat.models.load(
-            &app.executor,
-            &app.work_cache,
-            &app.work_tracker,
-            ui.ctx(),
-            false,
-        )
     {
-        app.agent_chat.models.error =
-            Some(capture_gui_failure(error, "Could not list Ollama models"));
+        app.load_agent_chat_models(ui.ctx(), AgentChatModelLoad::Initial);
     }
 
     match page {
-        PortalPage::AgentChat => show_threads(app, ui),
+        PortalPage::AgentChat => show_threads(app, ui, dropped_images),
         PortalPage::AgentChatModels => {
             CentralPanel::default()
                 .frame(Frame::NONE.inner_margin(Margin::symmetric(16, 12)))
-                .show(ui, |ui| show_models(ui, &app.agent_chat.models))
+                .show(ui, |ui| show_models(ui, app))
                 .inner
         }
         PortalPage::AgentChatTools => {
             CentralPanel::default()
                 .frame(Frame::NONE.inner_margin(Margin::symmetric(16, 12)))
-                .show(ui, |ui| show_tools(ui, &mut app.agent_chat.rules))
+                .show(ui, |ui| show_tools(ui, &mut app.agent_chat))
+                .inner
+        }
+        PortalPage::AgentChatPrompt => {
+            CentralPanel::default()
+                .frame(Frame::NONE.inner_margin(Margin::symmetric(16, 12)))
+                .show(ui, |ui| {
+                    show_system_prompt(ui, &mut app.agent_chat, app.tabs.active_id())
+                })
                 .inner
         }
         _ => {}
@@ -109,6 +141,7 @@ fn show_agent_chat_navigation(
                 (PortalPage::AgentChat, "Threads"),
                 (PortalPage::AgentChatModels, "Models"),
                 (PortalPage::AgentChatTools, "Tools"),
+                (PortalPage::AgentChatPrompt, "System prompt"),
             ]
             .into_iter()
             .filter_map(|(section, label)| {
@@ -126,15 +159,41 @@ fn show_agent_chat_navigation(
         .inner
 }
 
-fn show_threads(app: &mut MyApp, ui: &mut Ui) {
+fn show_threads(app: &mut MyApp, ui: &mut Ui, dropped_images: Vec<PathBuf>) {
     let tab = app.tabs.active_id();
+    let pending_id = ui.make_persistent_id(("agent-chat-pending-images", tab));
+    let mut pending_images = ui
+        .data_mut(|data| data.remove_temp::<Vec<PathBuf>>(pending_id))
+        .unwrap_or_default();
+    pending_images.extend(dropped_images);
     let mut selected = app.agent_chat.selected.get(&tab).copied();
+    let list_expansion_id = ui.make_persistent_id(("agent-chat-thread-list-expanded", tab));
+    let expanded = ui
+        .data(|data| data.get_temp::<bool>(list_expansion_id))
+        .unwrap_or(true);
+    let mut next_expansion = expanded;
+    let width = (ui.available_width() * 0.35).min(if expanded { 188.0 } else { 44.0 });
     Panel::left(ui.make_persistent_id("agent-chat-thread-list"))
-        .exact_size((ui.available_width() * 0.35).min(188.0))
+        .exact_size(width)
         .resizable(false)
-        .frame(Frame::NONE.inner_margin(Margin::symmetric(8, 10)))
+        .frame(Frame::NONE.inner_margin(Margin {
+            left: 8,
+            right: 8,
+            top: 0,
+            bottom: 10,
+        }))
         .show(ui, |ui| {
-            if ui.button("＋ New thread").clicked() {
+            sidebar_expansion_toggle(ui, &mut next_expansion, "thread list");
+            if !expanded {
+                return;
+            }
+            if ui
+                .add_sized(
+                    [ui.available_width(), 32.0],
+                    Button::new(("+", "New thread")).frame_when_inactive(false),
+                )
+                .clicked()
+            {
                 selected = None;
             }
             ui.add_space(8.0);
@@ -142,10 +201,7 @@ fn show_threads(app: &mut MyApp, ui: &mut Ui) {
                 .id_salt("thread-list")
                 .show(ui, |ui| {
                     for (index, thread) in app.agent_chat.threads.iter().enumerate().rev() {
-                        let needs_review = thread
-                            .turn
-                            .as_ref()
-                            .is_some_and(|turn| turn.review.is_some());
+                        let needs_review = thread.needs_review();
                         let label = if needs_review {
                             RichText::new(&thread.title).color(Color32::from_rgb(121, 77, 0))
                         } else {
@@ -169,6 +225,9 @@ fn show_threads(app: &mut MyApp, ui: &mut Ui) {
                     }
                 });
         });
+    if next_expansion != expanded {
+        ui.data_mut(|data| data.insert_temp(list_expansion_id, next_expansion));
+    }
 
     CentralPanel::default()
         .frame(Frame::NONE.inner_margin(Margin::symmetric(16, 12)))
@@ -177,96 +236,241 @@ fn show_threads(app: &mut MyApp, ui: &mut Ui) {
                 && app.agent_chat.threads.get(index).is_some()
             {
                 app.agent_chat.selected.insert(tab, index);
-                ui.push_id(("agent-chat-thread", index), |ui| {
-                    show_thread(app, ui, index)
-                });
+                attach_dropped_images(ui, &mut app.agent_chat.threads[index], pending_images);
+                let mut navigation = None;
+                let refinement = ui
+                    .push_id(("agent-chat-thread", index), |ui| {
+                        show_thread(app, ui, index, &mut navigation)
+                    })
+                    .inner;
+                if let Some(refinement) = refinement {
+                    app.open_agent_chat_rule_refinement(index, refinement, ui.ctx());
+                }
+                if let Some(navigation) = navigation {
+                    navigation.apply(app);
+                }
             } else {
                 app.agent_chat.selected.remove(&tab);
-                if let Some(thread) = show_new_thread(ui, &app.agent_chat.models) {
+                if let Some(mut thread) = show_new_thread(ui, app, &mut pending_images) {
+                    attach_dropped_images(ui, &mut thread, pending_images);
                     let index = app.agent_chat.threads.len();
                     app.agent_chat.threads.push(thread);
                     app.agent_chat.selected.insert(tab, index);
                     ui.ctx().request_repaint();
+                } else if !pending_images.is_empty() {
+                    ui.data_mut(|data| data.insert_temp(pending_id, pending_images));
                 }
             }
         });
 }
 
-fn show_new_thread(ui: &mut Ui, catalogue: &AgentChatModelCatalogue) -> Option<AgentChatThread> {
+fn show_new_thread(
+    ui: &mut Ui,
+    app: &mut MyApp,
+    pending_images: &mut Vec<PathBuf>,
+) -> Option<AgentChatThread> {
     ui.heading("New thread");
-    show_model_status(ui, catalogue);
-    let server = catalogue.server.as_ref()?;
-    if !catalogue.models.iter().any(can_start_chat) {
-        if !catalogue.is_loading() && catalogue.error.is_none() && !catalogue.models.is_empty() {
-            ui.label("No installed local model advertises chat support.");
-        }
-        return None;
+    let error_id = ui.make_persistent_id("create-thread-error");
+    if let Some(error) = ui.data(|data| data.get_temp::<String>(error_id)) {
+        ui.colored_label(ui.visuals().error_fg_color, error);
     }
-
-    let id = ui.make_persistent_id("agent-chat-new-model");
-    let mut selected = ui.data(|data| data.get_temp::<OllamaModelName>(id));
-    ComboBox::from_id_salt("new-thread-model")
-        .selected_text(
-            selected
-                .as_ref()
-                .map_or("Choose a model", OllamaModelName::as_str),
-        )
-        .width(ui.available_width().min(340.0))
-        .show_ui(ui, |ui| {
-            for model in catalogue
-                .models
-                .iter()
-                .filter(|model| can_start_chat(model))
+    show_model_status(ui, app);
+    let catalogue = &app.agent_chat.models;
+    let server = catalogue.server.as_ref()?;
+    if !pending_images.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            let count = pending_images.len();
+            let images = if count == 1 { "image" } else { "images" };
+            ui.label(format!("Choose a vision model to attach {count} {images}."));
+            if ui
+                .add(Button::new("Clear").frame_when_inactive(false))
+                .clicked()
             {
-                ui.selectable_value(
-                    &mut selected,
-                    Some(model.name.clone()),
-                    format!("{} · {}", model.name, capabilities(model)),
-                );
+                pending_images.clear();
             }
         });
-    if let Some(name) = &selected {
-        ui.data_mut(|data| data.insert_temp(id, name.clone()));
     }
-    let model = selected.and_then(|name| {
-        catalogue
-            .models
-            .iter()
-            .find(|model| model.name == name && can_start_chat(model))
-    });
-    if ui
-        .add_enabled(model.is_some(), Button::new("Start thread"))
-        .clicked()
-    {
-        return model.map(|model| AgentChatThread::new(server.clone(), model.clone()));
+    if catalogue.models.is_empty() {
+        return None;
     }
-    None
+    ui.add_space(10.0);
+    ScrollArea::vertical()
+        .id_salt("new-thread-models")
+        .show(ui, |ui| {
+            let gap = 10.0;
+            let width = ui.available_width();
+            let columns = ((width + gap) / (195.0 + gap)).floor().clamp(1.0, 4.0) as usize;
+            let card_width = ((width + gap) / columns as f32 - gap).min(300.0);
+            Grid::new("model-cards")
+                .num_columns(columns)
+                .spacing([gap, gap])
+                .show(ui, |ui| {
+                    let mut selected = None;
+                    for (index, model) in catalogue.models.iter().enumerate() {
+                        if show_model_card(ui, model, card_width, !pending_images.is_empty()) {
+                            match AgentChatThread::new(
+                                server.clone(),
+                                model.clone(),
+                                catalogue.loaded_context_length(&model.name),
+                                &app.agent_chat.approval_store().prompt_store(),
+                            ) {
+                                Ok(thread) => {
+                                    ui.data_mut(|data| data.remove::<String>(error_id));
+                                    selected = Some(thread);
+                                }
+                                Err(error) => {
+                                    let error = capture_gui_failure(
+                                        error,
+                                        "Could not create Agent Chat thread",
+                                    );
+                                    ui.data_mut(|data| {
+                                        data.insert_temp(error_id, format!("{:#}", error.report));
+                                    });
+                                    ui.ctx().request_repaint();
+                                }
+                            }
+                        }
+                        if (index + 1) % columns == 0 {
+                            ui.end_row();
+                        }
+                    }
+                    selected
+                })
+                .inner
+        })
+        .inner
 }
 
-fn show_thread(app: &mut MyApp, ui: &mut Ui, index: usize) {
-    let Some(thread) = app.agent_chat.threads.get_mut(index) else {
-        return;
+fn show_model_card(ui: &mut Ui, model: &OllamaModel, width: f32, needs_vision: bool) -> bool {
+    let unavailable = if model.remote_model.is_some() || model.remote_host.is_some() {
+        Some("Remote model")
+    } else if !model.capabilities.is_empty()
+        && !model
+            .capabilities
+            .contains(&OllamaModelCapability::Completion)
+    {
+        Some("Chat unavailable")
+    } else if needs_vision
+        && !model.capabilities.is_empty()
+        && !model.capabilities.contains(&OllamaModelCapability::Vision)
+    {
+        Some("Image input unavailable")
+    } else {
+        None
     };
-    ui.heading(&thread.title);
-    ui.weak(format!(
-        "{} · {}",
-        thread.model.name,
-        capabilities(&thread.model)
-    ));
+    let info = unavailable.map_or_else(|| capabilities(model), str::to_owned);
+    let mut text = LayoutJob::default();
+    text.wrap.max_width = (width - 24.0).max(1.0);
+    text.append(
+        model.name.as_str(),
+        0.0,
+        TextFormat::simple(FontId::proportional(16.0), ui.visuals().text_color()),
+    );
+    text.append(
+        &format!("\n{info}\n{:.1} GiB", model.size as f64 / 1_073_741_824.0),
+        0.0,
+        TextFormat::simple(FontId::proportional(12.0), ui.visuals().weak_text_color()),
+    );
+    let card = Button::new(text)
+        .min_size(Vec2::new(width, 82.0))
+        .corner_radius(8)
+        .stroke(ui.visuals().widgets.inactive.bg_stroke);
+    ui.add_enabled(unavailable.is_none(), card)
+        .on_hover_text(model.name.as_str())
+        .clicked()
+}
+
+fn show_thread(
+    app: &mut MyApp,
+    ui: &mut Ui,
+    index: usize,
+    navigation: &mut Option<PortalTabOpen>,
+) -> Option<AgentChatRuleRefinement> {
+    const SCROLLBAR_GUTTER: Margin = Margin {
+        right: 16,
+        ..Margin::ZERO
+    };
+
+    let thread = app.agent_chat.threads.get_mut(index)?;
+    ui.horizontal_wrapped(|ui| {
+        let width = ui.available_width();
+        ui.add_sized(
+            [(width - 232.0).max(100.0).min(width), 24.0],
+            Label::new(RichText::new(&thread.title).heading()).truncate(),
+        )
+        .on_hover_text(&thread.title);
+        show_thread_options(ui, thread);
+        let copy_mode = ui
+            .add_enabled_ui(
+                !thread.entries.is_empty() || !thread.preview.is_empty(),
+                |ui| {
+                    ui.menu_button("Copy conversation", |ui| {
+                        let mode = [
+                            (
+                                "Copy with tool results",
+                                "Includes private and oversized results as JSON",
+                                AgentChatTranscriptMode::Results,
+                            ),
+                            (
+                                "Copy with result shapes",
+                                "Includes field names and types",
+                                AgentChatTranscriptMode::Shapes,
+                            ),
+                            (
+                                "Copy with result summaries",
+                                "Includes tool result numbers and status",
+                                AgentChatTranscriptMode::Summaries,
+                            ),
+                        ]
+                        .into_iter()
+                        .find_map(|(label, tooltip, mode)| {
+                            ui.button(label)
+                                .on_hover_text(tooltip)
+                                .clicked()
+                                .then_some(mode)
+                        });
+                        if mode.is_some() {
+                            ui.close();
+                        }
+                        mode
+                    })
+                    .inner
+                    .flatten()
+                },
+            )
+            .inner;
+        if let Some(mode) = copy_mode {
+            match conversation_text(thread, mode, app.executor.cancellation()) {
+                Ok(text) => ui.ctx().copy_text(text),
+                Err(error) => thread.record_error(capture_gui_failure(
+                    error,
+                    "Could not copy Agent Chat conversation",
+                )),
+            }
+        }
+    });
+    show_thread_status(ui, thread);
     ui.add_space(6.0);
 
     let approval_pending = thread
         .turn
         .as_ref()
         .is_some_and(|turn| turn.review.is_some());
-    let composer_height: f32 = if approval_pending {
+    let result_review_pending = thread
+        .turn
+        .as_ref()
+        .and_then(|turn| turn.review.as_ref())
+        .is_some_and(|review| review.tool_result_index.is_some());
+    let composer_height: f32 = if result_review_pending {
+        372.0
+    } else if approval_pending {
         226.0
     } else if thread.turn.is_some() {
         46.0
     } else if thread.attachments.is_empty() {
-        122.0
+        147.0
     } else {
-        214.0
+        240.0
     };
     let send = Panel::bottom(ui.make_persistent_id("agent-chat-composer"))
         .exact_size(composer_height.min(ui.available_height() * 0.72))
@@ -275,226 +479,198 @@ fn show_thread(app: &mut MyApp, ui: &mut Ui, index: usize) {
         .show(ui, |ui| {
             ScrollArea::vertical()
                 .id_salt("agent-chat-composer-content")
+                .content_margin(SCROLLBAR_GUTTER)
                 .min_scrolled_height(0.0)
                 .auto_shrink([false, false])
-                .show(ui, |ui| show_composer(ui, thread))
+                .show(ui, |ui| {
+                    show_composer(ui, thread, app.executor.cancellation(), navigation)
+                })
                 .inner
         })
         .inner;
-    if send
-        && let Err(error) = thread.start(
-            &app.executor,
-            &app.work_cache,
-            &app.work_tracker,
-            ui.ctx(),
-            app.agent_chat.rules.clone(),
-        )
-    {
-        thread.error = Some(capture_gui_failure(
-            error,
-            "Could not start Agent Chat reply",
-        ));
+    if send {
+        thread.start_from_ui(&app.executor, &app.work_cache, &app.work_tracker, ui.ctx());
     }
 
     ScrollArea::vertical()
         .id_salt("agent-chat-transcript")
+        .content_margin(SCROLLBAR_GUTTER)
         .stick_to_bottom(true)
         .min_scrolled_height(0.0)
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            for entry in &thread.entries {
-                show_message(ui, entry.label, &entry.text);
-                if !entry.thumbnails.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        for (index, thumbnail) in entry.thumbnails.iter().enumerate() {
-                            show_thumbnail(ui, index, thumbnail);
-                        }
-                    });
-                }
+            let mut refinement = None;
+            for (index, entry) in thread.entries.iter_mut().enumerate() {
+                let clicked = ui
+                    .push_id(index, |ui| {
+                        show_entry(ui, entry, app.executor.cancellation(), navigation)
+                    })
+                    .inner;
+                refinement = refinement.or(clicked);
                 ui.add_space(12.0);
             }
             if !thread.preview.is_empty() {
-                show_message(ui, "Assistant", &thread.preview);
-            }
-            if let Some(error) = &thread.error {
-                ui.colored_label(
-                    ui.visuals().error_fg_color,
-                    "Agent Chat could not complete the action",
-                );
-                ui.collapsing("Error details", |ui| {
-                    DiagnosticReportView::new(error).show(ui)
+                ui.push_id(thread.entries.len(), |ui| {
+                    show_message(ui, "Assistant", &thread.preview, &[], None);
                 });
             }
-        });
+            refinement
+        })
+        .inner
 }
 
-fn show_composer(ui: &mut Ui, thread: &mut AgentChatThread) -> bool {
-    if let Some(turn) = &thread.turn {
-        if let Some(review) = &turn.review {
-            let decision = Frame::NONE
-                .fill(Color32::from_rgb(255, 249, 237))
-                .stroke(Stroke::new(1.0, Color32::from_rgb(217, 183, 120)))
-                .corner_radius(4)
-                .inner_margin(8)
-                .show(ui, |ui| review.show(ui))
-                .inner;
-            if let Some(approved) = decision {
-                thread.decide(approved);
-            }
-        }
-        let cancelled = thread
-            .turn
-            .as_ref()
-            .is_some_and(|turn| turn.cancellation.is_cancelled());
-        ui.horizontal(|ui| {
-            if thread
-                .turn
-                .as_ref()
-                .is_some_and(|turn| turn.review.is_none())
-            {
-                ui.spinner();
-                ui.label(if cancelled {
-                    "Stopping…"
-                } else {
-                    "Working…"
-                });
-            }
-            if ui.add_enabled(!cancelled, Button::new("Stop")).clicked() {
-                thread.cancel();
-            }
-        });
-        return false;
+fn show_thread_status(ui: &mut Ui, thread: &AgentChatThread) {
+    let usage = thread.context_usage();
+    let mut status = format!("{} · {}", thread.model.name, capabilities(&thread.model));
+    let detail = match (usage.last_used_tokens, usage.loaded_context_tokens) {
+        (Some(used), Some(capacity)) => Some((
+            format!(
+                "Runner context {} / {} tokens",
+                format_token_count(used),
+                format_token_count(capacity)
+            ),
+            "Prompt and generated tokens for the last response, out of the context Ollama allocated for the runner.",
+        )),
+        (None, Some(capacity)) => Some((
+            format!("Runner context {} tokens", format_token_count(capacity)),
+            "Context allocated by Ollama for the loaded model.",
+        )),
+        (Some(used), None) => Some((
+            format!("Last response {} tokens", format_token_count(used)),
+            "Prompt and generated tokens reported by Ollama for the last response.",
+        )),
+        (None, None) => None,
+    };
+    if let Some((context, _)) = &detail {
+        status.push_str(" · ");
+        status.push_str(context);
     }
-
-    let mut remove = None;
-    if !thread.attachments.is_empty() {
-        ui.horizontal_wrapped(|ui| {
-            for (index, attachment) in thread.attachments.iter().enumerate() {
-                ui.push_id(index, |ui| {
-                    ui.vertical(|ui| {
-                        show_thumbnail(ui, index, &attachment.thumbnail);
-                        if ui.small_button("Remove").clicked() {
-                            remove = Some(index);
-                        }
-                    });
-                });
-            }
-        });
-    }
-    if let Some(index) = remove {
-        thread.attachments.remove(index);
-    }
-    let draft_id = ui.make_persistent_id("agent-chat-draft");
-    let keyboard_send = ui.memory(|memory| memory.has_focus(draft_id))
-        && ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::Enter));
-    ui.add(
-        TextEdit::multiline(&mut thread.draft)
-            .id(draft_id)
-            .desired_rows(3)
-            .desired_width(f32::INFINITY)
-            .hint_text("Message the model"),
+    let response = ui.add(
+        Label::new(RichText::new(&status).weak())
+            .truncate()
+            .show_tooltip_when_elided(false),
     );
-    let can_send = !thread.draft.trim().is_empty() || !thread.attachments.is_empty();
-    ui.horizontal(|ui| {
-        let can_attach =
-            thread.supports_vision() && thread.attachments.len() < AgentChatThread::MAX_ATTACHMENTS;
-        if ui
-            .add_enabled(can_attach, Button::new("Paste image"))
-            .clicked()
-            && let Err(error) = thread.paste_image(ui.ctx())
-        {
-            thread.error = Some(capture_gui_failure(
-                error,
-                "Could not paste Agent Chat image",
-            ));
-        }
-        let send = ui
-            .add_enabled(can_send, Button::new("Send"))
-            .on_hover_text("Ctrl+Enter or Command+Enter to send")
-            .clicked();
-        send || (keyboard_send && can_send)
-    })
-    .inner
+    let tooltip = match detail {
+        Some((_, explanation)) => format!("{status}\n{explanation}"),
+        None => status,
+    };
+    response.on_hover_text(tooltip);
 }
 
-fn show_message(ui: &mut Ui, label: &str, text: &str) {
-    let heading = RichText::new(label).strong();
-    ui.label(match label {
-        "You" => heading.color(Color32::from_rgb(0, 94, 162)),
-        "Tool" => heading.color(Color32::from_rgb(121, 77, 0)),
-        _ => heading,
-    });
-    ui.add(Label::new(text).wrap().selectable(true));
-}
-
-fn show_thumbnail(ui: &mut Ui, index: usize, thumbnail: &TextureHandle) {
-    ui.vertical(|ui| {
-        ui.add(Image::new(thumbnail));
-        ui.label(RichText::new(format!("Image {}", index + 1)).small());
-    });
-}
-
-fn show_model_status(ui: &mut Ui, catalogue: &AgentChatModelCatalogue) {
-    if catalogue.is_loading() {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label("Loading installed models…");
-        });
-    } else if let Some(error) = &catalogue.error {
-        ui.colored_label(
-            ui.visuals().error_fg_color,
-            "Could not load installed models",
-        );
-        ui.collapsing("Error details", |ui| {
-            DiagnosticReportView::new(error).show(ui)
-        });
-    } else if catalogue.models.is_empty() {
-        ui.label("No models installed on this Ollama server.");
-    }
-}
-
-fn show_models(ui: &mut Ui, catalogue: &AgentChatModelCatalogue) {
+fn show_models(ui: &mut Ui, app: &mut MyApp) {
     ui.heading("Installed models");
-    if let Some(server) = &catalogue.server {
+    if let Some(server) = &app.agent_chat.models.server {
         ui.weak(server.to_string());
     }
-    show_model_status(ui, catalogue);
+    show_model_status(ui, app);
+    if let Err(error) = app.agent_chat.models.load_contexts(
+        &app.executor,
+        &app.work_cache,
+        &app.work_tracker,
+        ui.ctx(),
+    ) {
+        tracing::debug!(%error, "Could not start reading Ollama model context metadata");
+    }
+    let catalogue = &app.agent_chat.models;
     if catalogue.models.is_empty() {
         return;
     }
     ui.add_space(8.0);
+    let sort_id = ui.make_persistent_id(("agent-installed-models", "sort"));
+    let mut sort = ui
+        .data(|data| data.get_temp::<ReflectedTableSort>(sort_id))
+        .unwrap_or(ReflectedTableSort::UNSORTED);
+    let mut models: Vec<_> = catalogue.models.iter().collect();
+    let size_label = |model: &OllamaModel| format!("{:.1} MiB", model.size as f64 / 1_048_576.0);
+    let runner_context = |model: &OllamaModel| {
+        catalogue
+            .loaded_context_length(&model.name)
+            .or_else(|| catalogue.configured_context_length(model))
+    };
+    let context_key =
+        |length: Option<u64>| sort.text_key(&length.map(format_token_count).unwrap_or_default());
+    match sort.column {
+        0 => models.sort_by_cached_key(|model| sort.text_key(model.name.as_str())),
+        1 if sort.from_right => {
+            models.sort_by_cached_key(|model| sort.text_key(&size_label(model)));
+        }
+        1 => models.sort_by_key(|model| model.size),
+        2 if sort.from_right => {
+            models.sort_by_cached_key(|model| context_key(catalogue.model_maximum_context(model)));
+        }
+        2 => models.sort_by_key(|model| catalogue.model_maximum_context(model)),
+        3 if sort.from_right => {
+            models.sort_by_cached_key(|model| context_key(runner_context(model)));
+        }
+        3 => models.sort_by_key(|model| runner_context(model)),
+        4 => models.sort_by_cached_key(|model| sort.text_key(&capabilities_label(model))),
+        _ => {}
+    }
+    if sort.descending {
+        models.reverse();
+    }
     show_inventory_table(ui, |table| {
         table
+            .id_salt("agent-installed-models")
             .column(Column::initial(180.0).clip(true))
             .column(Column::initial(112.0).clip(true))
+            .column(Column::initial(115.0).clip(true))
+            .column(Column::initial(145.0).clip(true))
             .column(Column::remainder().clip(true))
             .header(28.0, |mut header| {
-                for label in ["Model", "Size", "Capabilities"] {
-                    header.col(|ui| {
-                        ui.strong(label);
-                    });
+                for (column, label) in
+                    ["Model", "Size", "Model maximum", "Runner context", "Capabilities"]
+                        .into_iter()
+                        .enumerate()
+                {
+                    header.col(|ui| sort.show_column_header(ui, label, column, sort_id));
                 }
             })
             .body(|body| {
-                body.rows(28.0, catalogue.models.len(), |mut row| {
-                    let model = &catalogue.models[row.index()];
+                body.rows(28.0, models.len(), |mut row| {
+                    let model = models[row.index()];
                     row.col(|ui| {
                         ui.add(Label::new(model.name.as_str()).truncate());
                     });
                     row.col(|ui| {
-                        ui.label(format!("{:.1} MiB", model.size as f64 / 1_048_576.0));
+                        ui.label(size_label(model));
                     });
                     row.col(|ui| {
-                        let mut description = capabilities(model);
-                        if model.remote_model.is_some() || model.remote_host.is_some() {
-                            description.push_str(" · Remote");
+                        if let Some(maximum) = catalogue.model_maximum_context(model) {
+                            ui.label(format_token_count(maximum))
+                                .on_hover_text("Maximum token context advertised by the model");
+                        } else {
+                            ui.weak("—").on_hover_text("Model maximum unavailable");
                         }
+                    });
+                    row.col(|ui| {
+                        if let Some(loaded) = catalogue.loaded_context_length(&model.name) {
+                            ui.label(format_token_count(loaded))
+                                .on_hover_text("Runner context last reported by Ollama");
+                        } else if let Some(configured) = catalogue.configured_context_length(model) {
+                            ui.add(Label::new(format!("{} configured", format_token_count(configured))).truncate())
+                                .on_hover_text("Saved Modelfile num_ctx. Actual allocation becomes available when the model runs.");
+                        } else {
+                            ui.weak("—")
+                                .on_hover_text("No loaded context or saved Modelfile override reported by Ollama");
+                        }
+                    });
+                    row.col(|ui| {
+                        let description = capabilities_label(model);
                         ui.add(Label::new(&description).truncate())
                             .on_hover_text(description);
                     });
                 });
             });
     });
+}
+
+fn capabilities_label(model: &OllamaModel) -> String {
+    let mut description = capabilities(model);
+    if model.remote_model.is_some() || model.remote_host.is_some() {
+        description.push_str(" · Remote");
+    }
+    description
 }
 
 fn capabilities(model: &OllamaModel) -> String {
@@ -509,18 +685,38 @@ fn capabilities(model: &OllamaModel) -> String {
         .join(", ")
 }
 
-fn can_start_chat(model: &OllamaModel) -> bool {
-    model.remote_model.is_none()
-        && model.remote_host.is_none()
-        && (model.capabilities.is_empty()
-            || model
-                .capabilities
-                .contains(&OllamaModelCapability::Completion))
-}
-
-fn show_tools(ui: &mut Ui, rules: &mut AgentApprovalPolicy) {
+fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
+    if chat.rules.is_none() && chat.rules_error.is_none() {
+        chat.reload_approvals();
+    }
+    if let Some(error) = &chat.rules_error {
+        ui.collapsing("Approval preferences error", |ui| {
+            DiagnosticReportView::new(error).show(ui)
+        });
+    }
+    let Some(rules) = &chat.rules else {
+        return;
+    };
+    ui.weak("Commands use the latest saved rules. Other changes apply to new turns.");
+    ui.add_space(8.0);
+    let apply_limits = show_result_limits(
+        ui,
+        rules.settings,
+        &mut chat.max_result_bytes_edit,
+        &mut chat.unknown_context_bytes_edit,
+    );
+    ui.add_space(12.0);
     ui.heading("Approvals");
-    ui.weak("Changes apply to future turns in this window.");
+    let mut force_approval = rules.settings.force_approval;
+    let approval_changed = ui
+        .checkbox(&mut force_approval, "Require approval")
+        .on_hover_text("Ask before operations set to Always allow. Denied operations stay blocked.")
+        .changed();
+    let mut read_only = rules.settings.read_only;
+    let read_only_changed = ui
+        .checkbox(&mut read_only, "Read-only shell")
+        .on_hover_text("Allow reads and transformations. Applies to new turns.")
+        .changed();
     ui.add_space(8.0);
     let commands = match AgentShellCommand::catalogue() {
         Ok(commands) => commands,
@@ -529,58 +725,230 @@ fn show_tools(ui: &mut Ui, rules: &mut AgentApprovalPolicy) {
             return;
         }
     };
+    let gates = [
+        (
+            AgentApprovalTarget::ShellTool,
+            AgentApprovalTarget::SHELL_TOOL_NAME.to_owned(),
+            "Ollama tool",
+            "Parse and validate a proposed shell pipeline.",
+            false,
+        ),
+        (
+            AgentApprovalTarget::ToolResult,
+            "Share tool result".to_owned(),
+            "Disclosure",
+            "Send the result to the model when it fits the context budget.",
+            false,
+        ),
+    ];
+    let approvals: Vec<_> = gates
+        .into_iter()
+        .chain(commands.iter().map(|command| {
+            (
+                AgentApprovalTarget::Command(command.name.clone()),
+                command.display_name(),
+                if command.writes_approval_rules() {
+                    "Rule change"
+                } else {
+                    "Command fallback"
+                },
+                command.description.as_str(),
+                command.writes_approval_rules(),
+            )
+        }))
+        .map(|(target, operation, gate, description, writes_rules)| {
+            let configured = rules.configured_rule(&target);
+            let current = if writes_rules && configured == AgentApprovalRule::Allow {
+                AgentApprovalRule::Ask
+            } else {
+                configured
+            };
+            (target, operation, gate, description, writes_rules, current)
+        })
+        .collect();
+    let saved_rules = rules.command_rules();
+    let sort_id = ui.make_persistent_id(("agent-approvals", "sort"));
+    let mut sort = ui
+        .data(|data| data.get_temp::<ReflectedTableSort>(sort_id))
+        .unwrap_or(ReflectedTableSort::UNSORTED);
+    // Sort the combined view while keeping policy rules in their evaluation order.
+    let mut order: Vec<_> = (0..approvals.len() + saved_rules.len()).collect();
+    if sort != ReflectedTableSort::UNSORTED {
+        order.sort_by_cached_key(|&index| {
+            if let Some((_, operation, gate, _, _, current)) = approvals.get(index) {
+                let text = match sort.column {
+                    0 => operation.as_str(),
+                    1 => *gate,
+                    _ => current.label(),
+                };
+                sort.text_key(text)
+            } else {
+                let rule = &saved_rules[index - approvals.len()];
+                match sort.column {
+                    0 => sort.text_key(rule.command()),
+                    1 => sort.text_key("Saved rule"),
+                    _ => sort.text_key(&describe_rule(rule)),
+                }
+            }
+        });
+        if sort.descending {
+            order.reverse();
+        }
+    }
+    let mut changed = None;
     show_inventory_table(ui, |table| {
         table
+            .id_salt("agent-approvals")
             .column(Column::initial(180.0).clip(true))
             .column(Column::initial(135.0).clip(true))
             .column(Column::remainder().clip(true))
             .header(28.0, |mut header| {
-                for label in ["Operation", "Gate", "Decision"] {
-                    header.col(|ui| {
-                        ui.strong(label);
-                    });
+                for (column, label) in ["Operation", "Gate", "Decision"].into_iter().enumerate() {
+                    header.col(|ui| sort.show_column_header(ui, label, column, sort_id));
                 }
             })
             .body(|mut body| {
-                for command in std::iter::once(None).chain(commands.iter().map(Some)) {
-                    let (operation, gate, rule) = match command {
-                        None => (
-                            AgentChatToolHandler::NAME.to_owned(),
-                            "Ollama tool",
-                            Some(&mut rules.shell_tool),
-                        ),
-                        Some(command) => (
-                            command.display_name(),
-                            "Parsed command",
-                            rules.command_mut(command),
-                        ),
-                    };
-                    body.row(34.0, |mut row| {
-                        row.col(|ui| {
-                            let row = ui
-                                .add(Label::new(RichText::new(&operation).monospace()).truncate());
-                            if let Some(command) = command {
-                                row.on_hover_text(&command.description);
-                            }
-                        });
-                        row.col(|ui| {
-                            ui.label(gate);
-                        });
-                        row.col(|ui| {
-                            if let Some(rule) = rule {
-                                ComboBox::from_id_salt(&operation)
+                for index in order {
+                    if let Some((target, operation, gate, description, writes_rules, current)) =
+                        approvals.get(index)
+                    {
+                        let mut rule = *current;
+                        body.row(34.0, |mut row| {
+                            row.col(|ui| {
+                                ui.add(Label::new(RichText::new(operation).monospace()).truncate())
+                                    .on_hover_text(*description);
+                            });
+                            row.col(|ui| {
+                                ui.label(*gate);
+                            });
+                            row.col(|ui| {
+                                ComboBox::from_id_salt(operation)
                                     .selected_text(rule.label())
                                     .show_ui(ui, |ui| {
-                                        for choice in AgentApprovalRule::ALL {
-                                            ui.selectable_value(rule, choice, choice.label());
+                                        for choice in
+                                            AgentApprovalRule::ALL.into_iter().filter(|choice| {
+                                                !*writes_rules
+                                                    || *choice != AgentApprovalRule::Allow
+                                            })
+                                        {
+                                            ui.selectable_value(&mut rule, choice, choice.label());
                                         }
                                     });
-                            } else {
-                                ui.label("Always ask");
-                            }
+                            });
                         });
-                    });
+                        if rule != *current {
+                            changed = Some((target.clone(), rule));
+                        }
+                    } else {
+                        let rule = &saved_rules[index - approvals.len()];
+                        body.row(34.0, |mut row| {
+                            row.col(|ui| {
+                                ui.add(
+                                    Label::new(RichText::new(rule.command()).monospace())
+                                        .truncate(),
+                                )
+                                .on_hover_text(rule.command());
+                            });
+                            row.col(|ui| {
+                                ui.label("Saved rule");
+                            });
+                            row.col(|ui| {
+                                let description = describe_rule(rule);
+                                ui.add(Label::new(description.as_str()).truncate())
+                                    .on_hover_text(description);
+                            });
+                        });
+                    }
                 }
             });
     });
+    if apply_limits || approval_changed || read_only_changed {
+        let store = chat.approval_store();
+        match store.update_settings(|settings| {
+            if apply_limits {
+                if let Some(bytes) = chat.max_result_bytes_edit {
+                    settings.max_result_bytes = bytes;
+                }
+                if let Some(bytes) = chat.unknown_context_bytes_edit {
+                    settings.unknown_context_bytes = bytes;
+                }
+            }
+            if approval_changed {
+                settings.force_approval = force_approval;
+            }
+            if read_only_changed {
+                settings.read_only = read_only;
+            }
+        }) {
+            Ok(policy) => {
+                if apply_limits {
+                    chat.max_result_bytes_edit = None;
+                    chat.unknown_context_bytes_edit = None;
+                }
+                chat.rules = Some(policy);
+                chat.rules_error = None;
+            }
+            Err(error) => {
+                chat.rules_error = Some(capture_gui_failure(
+                    error,
+                    "Could not save Agent Chat settings",
+                ));
+            }
+        }
+    }
+    if let Some((target, rule)) = changed {
+        match chat.approval_store().set(&target, rule) {
+            Ok(policy) => {
+                chat.rules = Some(policy);
+                chat.rules_error = None;
+            }
+            Err(error) => {
+                chat.rules_error =
+                    Some(capture_gui_failure(error, "Could not save agent approval"));
+            }
+        }
+    }
+}
+
+fn show_result_limits(
+    ui: &mut Ui,
+    settings: AgentChatSettings,
+    max_result_bytes_edit: &mut Option<usize>,
+    unknown_context_bytes_edit: &mut Option<usize>,
+) -> bool {
+    ui.heading("Tool result limits");
+    Grid::new("agent-tool-result-limits")
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label("Maximum per result");
+            let mut bytes = max_result_bytes_edit.unwrap_or(settings.max_result_bytes);
+            if ui
+                .add(DragValue::new(&mut bytes).speed(64).suffix(" bytes"))
+                .on_hover_text("Maximum serialized JSON size for one tool result. Zero disables sharing.")
+                .changed()
+            {
+                *max_result_bytes_edit = (bytes != settings.max_result_bytes).then_some(bytes);
+            }
+            ui.end_row();
+
+            ui.label("Fallback when context is unknown");
+            let mut bytes = unknown_context_bytes_edit.unwrap_or(settings.unknown_context_bytes);
+            if ui
+                .add(DragValue::new(&mut bytes).speed(64).suffix(" bytes"))
+                .on_hover_text(
+                    "Total JSON bytes available between model replies when the active context window is unknown.",
+                )
+                .changed()
+            {
+                *unknown_context_bytes_edit =
+                    (bytes != settings.unknown_context_bytes).then_some(bytes);
+            }
+            ui.end_row();
+        });
+    ui.weak("The model's remaining context can further reduce the limit.");
+    ui.add_enabled(
+        max_result_bytes_edit.is_some() || unknown_context_bytes_edit.is_some(),
+        Button::new("Apply limits"),
+    )
+    .clicked()
 }

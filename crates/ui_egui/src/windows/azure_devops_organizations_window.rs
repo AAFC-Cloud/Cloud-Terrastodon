@@ -21,6 +21,7 @@ pub(crate) fn azure_devops_organizations_ui(app: &mut MyApp, ui: &mut Ui) {
     let organizations = app.azure_devops_organization_picker.known_organizations(
         app.azure.azure_devops_organization.as_ref(),
         app.account_picker.catalogue.as_ref().ok(),
+        app.executor.account_scope(),
     );
     let id = "azure_devops_organizations";
     if organizations.is_empty() {

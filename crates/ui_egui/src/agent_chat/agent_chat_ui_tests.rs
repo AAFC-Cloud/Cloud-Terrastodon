@@ -1,0 +1,265 @@
+use super::agent_chat_attachment::AgentChatAttachment;
+use super::agent_chat_composer::show_composer;
+use super::agent_chat_entry::AgentChatEntry;
+use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
+use super::agent_chat_thread::AgentChatThread;
+use super::agent_chat_tool_result::AgentChatToolResult;
+use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
+use super::agent_chat_transcript::conversation_text;
+use super::agent_chat_transcript_mode::AgentChatTranscriptMode;
+use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_cache::WorkCache;
+use cloud_terrastodon_ollama_types::OllamaModel;
+use cloud_terrastodon_ollama_types::OllamaServerUrl;
+use cloud_terrastodon_shell::AgentApprovalPolicy;
+use cloud_terrastodon_shell::AgentChatThreadTitleStore;
+use cloud_terrastodon_shell::AgentPromptStore;
+use eframe::egui::Context;
+use eframe::egui::Event;
+use eframe::egui::Key;
+use eframe::egui::Modifiers;
+use eframe::egui::RawInput;
+use eframe::egui::TextEdit;
+use teamy_cancellation::CancellationToken;
+use teamy_tracing::DiagnosticReport;
+
+fn thread() -> (WorkCache, AgentChatThread) {
+    let model: OllamaModel = facet_json::from_str(
+        r#"{"name":"test:latest","model":"test:latest","modified_at":"2026-01-01T00:00:00Z","size":1024,"digest":"test"}"#,
+    )
+    .unwrap();
+    let cache = WorkCache::temporary().unwrap();
+    let store = AgentChatThreadTitleStore::new(cache.root().join("chat-titles"));
+    let thread = AgentChatThread::new_in_store(
+        OllamaServerUrl::local().unwrap(),
+        model,
+        None,
+        &store,
+        &AgentPromptStore::new(cache.root().join("agent-chat")),
+    )
+    .unwrap();
+    (cache, thread)
+}
+
+#[test]
+fn refinement_starts_with_generated_help_and_its_own_draft() -> eyre::Result<()> {
+    let (cache, mut source) = thread();
+    source.draft = "Original draft".into();
+    source
+        .entries
+        .push(AgentChatEntry::new("You", "Original message"));
+    let prompt_store = AgentPromptStore::new(cache.root().join("agent-chat"));
+    let updated_prompt = "Follow the new instructions.\nKeep multiline text.";
+    prompt_store.save(updated_prompt)?;
+    let invocation = "echo '```'";
+    let refinement = CancellationToken::new().with_scope(|scope| {
+        source.refinement_thread(
+            AgentChatRuleRefinement {
+                command: "echo".into(),
+                invocation: invocation.into(),
+            },
+            &scope,
+            &prompt_store,
+        )
+    })?;
+
+    assert_eq!(refinement.model.name, source.model.name);
+    assert_eq!(refinement.title, "Refine permissions · echo");
+    assert!(refinement.entries.is_empty());
+    assert!(!source.system_prompt_preview(None).contains(updated_prompt));
+    assert!(
+        refinement
+            .system_prompt_preview(None)
+            .starts_with(updated_prompt)
+    );
+    assert!(
+        refinement
+            .draft
+            .contains(&format!("````\n{invocation}\n````"))
+    );
+    assert!(
+        refinement
+            .draft
+            .contains(r#"agent rule test -- "echo '```'""#)
+    );
+    assert!(
+        refinement
+            .draft
+            .contains("Generated output from `agent rule help list`")
+    );
+    assert!(refinement.draft.contains("--exact-arguments"));
+    assert!(refinement.draft.contains("--action"));
+    assert_eq!(source.draft, "Original draft");
+    assert_eq!(source.entries[0].text, "Original message");
+    Ok(())
+}
+
+#[test]
+fn composer_preserves_shift_enter_and_sends_on_enter() {
+    let context = Context::default();
+    let (_cache, mut thread) = thread();
+    let frame = |thread: &mut AgentChatThread, events, focus| {
+        let mut send = false;
+        let mut output = context.run_ui(
+            RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                if focus {
+                    let id = ui.make_persistent_id("agent-chat-draft");
+                    ui.memory_mut(|memory| memory.request_focus(id));
+                }
+                send = CancellationToken::new()
+                    .with_scope(|scope| eyre::Ok(show_composer(ui, thread, &scope, &mut None)))
+                    .unwrap();
+            },
+        );
+        output.textures_delta.clear();
+        send
+    };
+    let enter = |modifiers| Event::Key {
+        key: Key::Enter,
+        physical_key: Some(Key::Enter),
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    assert!(!frame(&mut thread, vec![], true));
+    assert!(!frame(
+        &mut thread,
+        vec![Event::Text("first line".into()), enter(Modifiers::SHIFT)],
+        false,
+    ));
+    assert!(frame(
+        &mut thread,
+        vec![Event::Text("second line".into()), enter(Modifiers::NONE)],
+        false,
+    ));
+    assert_eq!(thread.draft, "first line\nsecond line");
+}
+
+#[test]
+fn image_paste_is_routed_once_when_winit_forwards_only_the_key_release() {
+    let context = Context::default();
+    let mut draft = String::new();
+    let mut frame = |events, request_focus| {
+        let input = RawInput {
+            events,
+            ..Default::default()
+        };
+        AgentChatAttachment::note_paste_shortcut(&context, &input);
+        let mut paste = false;
+        let mut output = context.run_ui(input, |ui| {
+            let edit = ui.add(TextEdit::singleline(&mut draft));
+            if request_focus {
+                edit.request_focus();
+            }
+            paste = AgentChatAttachment::take_paste_shortcut(ui, edit.id);
+            assert!(!AgentChatAttachment::take_paste_shortcut(ui, edit.id));
+        });
+        output.textures_delta.clear();
+        paste
+    };
+    let v = |pressed| Event::Key {
+        key: Key::V,
+        physical_key: Some(Key::V),
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    assert!(!frame(vec![], true));
+    assert!(!frame(vec![v(true), Event::Text("v".into())], false));
+    assert!(!frame(vec![v(false)], false));
+    assert!(frame(vec![v(false)], false));
+    assert_eq!(draft, "v");
+}
+
+#[test]
+fn transcript_export_preserves_errors_and_strips_terminal_formatting() -> eyre::Result<()> {
+    let (_cache, mut thread) = thread();
+    thread.entries.push(AgentChatEntry::new(
+        "Tool",
+        "\x1b[31mCommand rejected\x1b[0m",
+    ));
+    thread.record_error(DiagnosticReport::new(eyre::eyre!(
+        "prompt exceeds model context"
+    )));
+    thread.preview = "Partial **reply**".into();
+
+    let export = CancellationToken::new().with_scope(|scope| {
+        conversation_text(&thread, AgentChatTranscriptMode::Summaries, &scope)
+    })?;
+    assert!(export.starts_with("## Tool\n\nCommand rejected\n\n## Error\n\n"));
+    assert!(export.contains("prompt exceeds model context"));
+    assert!(export.ends_with("## Assistant\n\nPartial **reply**"));
+    assert!(!export.contains('\x1b'));
+    Ok(())
+}
+
+#[test]
+fn transcript_export_includes_full_private_results_only_when_selected() -> eyre::Result<()> {
+    let (_cache, mut thread) = thread();
+    thread
+        .entries
+        .push(AgentChatEntry::tool_result(AgentChatToolResult {
+            index: 3,
+            status: AgentChatToolResultStatus::TooLarge {
+                allowance_bytes: 2048,
+            },
+            estimated_response_tokens: None,
+            output: CliOutput::facet(["a".repeat(32 * 1024), "last row".to_owned()]),
+        }));
+
+    CancellationToken::new().with_scope(|scope| {
+        let summary = conversation_text(&thread, AgentChatTranscriptMode::Summaries, &scope)?;
+        assert!(summary.contains("Tool result #3 · Too large to share"));
+        assert!(!summary.contains("last row"));
+
+        let shapes = conversation_text(&thread, AgentChatTranscriptMode::Shapes, &scope)?;
+        assert!(shapes.contains("\"name\": \"item\""));
+        assert!(shapes.contains("\"type_name\": \"String\""));
+        assert!(!shapes.contains("last row"));
+
+        let full = conversation_text(&thread, AgentChatTranscriptMode::Results, &scope)?;
+        let data = full
+            .split_once("\n\n```json\n")
+            .and_then(|(_, json)| json.strip_suffix("\n```"))
+            .unwrap();
+        let rows: Vec<String> = facet_json::from_str(data)?;
+        assert_eq!(rows[0].len(), 32 * 1024);
+        assert_eq!(rows[1], "last row");
+        Ok(())
+    })
+}
+
+#[test]
+fn prompt_advertises_only_eligible_titles_and_tracks_cli_renames() -> eyre::Result<()> {
+    let (cache, mut thread) = thread();
+    let id = thread.id();
+    let prompt = thread.system_prompt_preview(None);
+    assert!(prompt.contains(&format!(
+        r#"agent thread rename {id} "Short descriptive title""#
+    )));
+    assert!(!prompt.contains("{thread_id}"));
+
+    let mut policy = AgentApprovalPolicy::default();
+    policy.settings.read_only = true;
+    let read_only = thread.system_prompt_preview(Some(&policy));
+    assert!(read_only.contains(&id.to_string()));
+    assert!(!read_only.contains("agent thread rename"));
+
+    let cli = AgentChatThreadTitleStore::new(cache.root().join("chat-titles"));
+    cli.rename(id, &"New from CLI".parse()?)?;
+    thread.refresh_title()?;
+    assert_eq!(thread.title, "New from CLI");
+    assert!(
+        !thread
+            .system_prompt_preview(None)
+            .contains("agent thread rename")
+    );
+    thread.rename("Manual title".into())?;
+    assert!(cli.name_automatically(id, &"Too late".parse()?).is_err());
+    assert_eq!(thread.title, "Manual title");
+    Ok(())
+}

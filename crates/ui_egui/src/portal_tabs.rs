@@ -474,23 +474,27 @@ impl PortalTabs {
         Some(target)
     }
 
-    pub fn close_others(&mut self, id: PortalTabId) -> Vec<PortalTabTarget> {
+    pub fn other_closable_tabs(&self, id: PortalTabId) -> Vec<PortalTabId> {
         let Some(pane) = self.tab(id).map(|tab| tab.pane) else {
             return Vec::new();
         };
-        self.close_matching(|_, tab| tab.pane == pane && tab.id != id && !tab.pinned)
+        self.tabs
+            .iter()
+            .filter(|tab| tab.pane == pane && tab.id != id && !tab.pinned)
+            .map(|tab| tab.id)
+            .collect()
     }
 
-    pub fn close_below(&mut self, id: PortalTabId) -> Vec<PortalTabTarget> {
+    pub fn closable_tabs_below(&self, id: PortalTabId) -> Vec<PortalTabId> {
         let Some(index) = self.index_of(id) else {
             return Vec::new();
         };
         let pane = self.tabs[index].pane;
-        self.close_matching(|position, tab| tab.pane == pane && position > index && !tab.pinned)
-    }
-
-    pub fn close_group(&mut self, id: PortalTabGroupId) -> Vec<PortalTabTarget> {
-        self.close_matching(|_, tab| tab.group == Some(id))
+        self.tabs[index + 1..]
+            .iter()
+            .filter(|tab| tab.pane == pane && !tab.pinned)
+            .map(|tab| tab.id)
+            .collect()
     }
 
     pub fn can_reopen_closed(&self) -> bool {
@@ -724,16 +728,13 @@ impl PortalTabs {
         }
     }
 
-    fn close_matching(
-        &mut self,
-        matches: impl Fn(usize, &PortalTab) -> bool,
-    ) -> Vec<PortalTabTarget> {
+    pub fn close_tabs(&mut self, tabs: &[PortalTabId]) -> Vec<PortalTabTarget> {
         let indices: Vec<_> = self
             .tabs
             .iter()
             .enumerate()
             .rev()
-            .filter_map(|(index, tab)| matches(index, tab).then_some(index))
+            .filter_map(|(index, tab)| tabs.contains(&tab.id).then_some(index))
             .collect();
         indices
             .into_iter()
@@ -1006,7 +1007,7 @@ mod tests {
         assert_eq!(tabs.group_members(group), [home, about]);
         assert_eq!(tabs.group_range(group).unwrap().len(), 2);
         assert!(tabs.tab(resources).unwrap().group.is_none());
-        assert_eq!(tabs.close_group(group).len(), 2);
+        assert_eq!(tabs.close_tabs(&tabs.group_members(group)).len(), 2);
         assert_eq!(tabs.active_id(), resources);
         assert!(!tabs.is_split());
     }
@@ -1125,7 +1126,7 @@ mod tests {
         let subscriptions_id = tabs.active_id();
 
         assert_eq!(
-            tabs.close_below(logs_id),
+            tabs.close_tabs(&tabs.closable_tabs_below(logs_id)),
             [subscriptions, resources.clone()]
         );
         assert!(tabs.reopen_closed());
@@ -1136,7 +1137,10 @@ mod tests {
         assert_eq!(tabs.active(), &resources);
         assert!(tabs.reopen_closed());
         assert_eq!(tabs.active_id(), subscriptions_id);
-        assert_eq!(tabs.close_others(subscriptions_id), [resources, logs]);
+        assert_eq!(
+            tabs.close_tabs(&tabs.other_closable_tabs(subscriptions_id)),
+            [resources, logs]
+        );
         assert_eq!(tabs.tabs[0].id, home);
     }
 

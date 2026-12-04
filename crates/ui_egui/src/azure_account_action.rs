@@ -11,6 +11,7 @@ use cloud_terrastodon_auth_types::CloudTerrastodonCredentialSource;
 use cloud_terrastodon_bmc_helix_types::BmcHelixServerUrl;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
+use eyre::ensure;
 
 /// Account work submitted from a UI form. Secret submissions own the entered value.
 pub(crate) enum AzureAccountAction {
@@ -110,6 +111,34 @@ impl AzureAccountAction {
         prompt: &(dyn Fn(AccountSignInPrompt) + Send + Sync),
     ) -> Result<Option<CloudTerrastodonAccountId>> {
         let cancellation = executor.cancellation();
+        if let Some(scope) = executor.account_scope() {
+            let admitted = match &self {
+                Self::Reload => true,
+                Self::Add { .. } | Self::Rename { .. } => false,
+                // Legacy import reads credentials from shared sign-in state.
+                Self::ImportLegacy { .. } => false,
+                Self::ClearHelixDefault(server) => store
+                    .load()?
+                    .resolve_bmc_helix(server, None)
+                    .is_ok_and(|profile| profile.id == scope.account_id()),
+                Self::RegisterCredential { account_id, .. }
+                | Self::Prefer { account_id, .. }
+                | Self::SetDefault(account_id)
+                | Self::ClearDefault(account_id)
+                | Self::Login { account_id, .. }
+                | Self::SavePersonalAccessToken { account_id, .. }
+                | Self::SignInToHelix { account_id, .. }
+                | Self::SignOutOfHelix { account_id, .. }
+                | Self::SetHelixDefault { account_id, .. }
+                | Self::Reauthenticate { account_id, .. }
+                | Self::Logout { account_id, .. }
+                | Self::Remove(account_id) => *account_id == scope.account_id(),
+            };
+            ensure!(
+                admitted,
+                "This account operation is outside the demo account's scope."
+            );
+        }
         match self {
             Self::Reload => {}
             Self::Add {

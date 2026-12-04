@@ -1,28 +1,34 @@
+use super::agent_chat_pipeline_permission::AgentChatPipelinePermission;
+use super::agent_chat_pipeline_review_action::AgentChatPipelineReviewAction;
 use super::agent_chat_pipeline_stage::AgentChatPipelineStage;
 use super::agent_chat_review_decision::AgentChatReviewDecision;
 use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
-use cloud_terrastodon_shell::AgentCommandRule;
+use cloud_terrastodon_azure_cli::AzureShellIdentity;
 use cloud_terrastodon_shell::AgentShellStageEvaluation;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::Layout;
 use eframe::egui::Ui;
 use std::fmt::Write;
-use tokio::sync::oneshot::Sender;
+use tokio::sync::mpsc::UnboundedSender;
 
 /// A parsed pipeline and its approval record, kept together in the transcript.
 pub(super) struct AgentChatPipelineReview {
     stages: Vec<AgentChatPipelineStage>,
-    answer: Option<Sender<AgentChatReviewDecision<Vec<AgentCommandRule>>>>,
+    actions: Option<UnboundedSender<AgentChatPipelineReviewAction>>,
+    refreshing: bool,
     cancelled: bool,
     denied: bool,
     saved: bool,
+    offer_read_scopes: bool,
+    read_grants_added: bool,
 }
 
 impl AgentChatPipelineReview {
     pub(super) fn new(
         stages: Vec<AgentShellStageEvaluation>,
-        answer: Option<Sender<AgentChatReviewDecision<Vec<AgentCommandRule>>>>,
+        actions: Option<UnboundedSender<AgentChatPipelineReviewAction>>,
+        offer_read_scopes: bool,
     ) -> Self {
         let stages: Vec<_> = stages
             .into_iter()
@@ -31,29 +37,82 @@ impl AgentChatPipelineReview {
         Self {
             denied: stages.iter().any(AgentChatPipelineStage::denied_by_rule),
             stages,
-            answer,
+            actions,
+            refreshing: false,
             cancelled: false,
             saved: false,
+            offer_read_scopes,
+            read_grants_added: false,
         }
     }
 
     pub(super) fn is_pending(&self) -> bool {
-        self.answer.is_some()
+        self.actions.is_some()
     }
 
     #[cfg(test)]
-    pub(super) fn take_answer(
+    pub(super) fn take_actions(
         &mut self,
-    ) -> Option<Sender<AgentChatReviewDecision<Vec<AgentCommandRule>>>> {
-        self.answer.take()
+    ) -> Option<UnboundedSender<AgentChatPipelineReviewAction>> {
+        self.actions.take()
     }
 
     pub(super) fn cancel(&mut self) {
-        self.cancelled |= self.answer.take().is_some();
+        self.cancelled |= self.actions.take().is_some();
+        self.refreshing = false;
+    }
+
+    pub(super) fn retry(&mut self) {
+        if let Some(actions) = &self.actions
+            && !self.refreshing
+        {
+            if actions.send(AgentChatPipelineReviewAction::Retry).is_ok() {
+                self.refreshing = true;
+            } else {
+                self.cancel();
+            }
+        }
+    }
+
+    pub(super) fn apply_refreshed_rules(&mut self, stages: Vec<AgentShellStageEvaluation>) {
+        if !self.refreshing {
+            return;
+        }
+        // The worker reevaluates the same prepared pipeline in its original order.
+        debug_assert_eq!(self.stages.len(), stages.len());
+        for (stage, refreshed) in self.stages.iter_mut().zip(stages) {
+            stage.update_evaluation(refreshed.evaluation);
+        }
+        self.denied |= self
+            .stages
+            .iter()
+            .any(AgentChatPipelineStage::denied_by_rule);
+        self.refreshing = false;
+        self.finish_if_decided();
     }
 
     pub(super) fn mark_rules_saved(&mut self) {
         self.saved = true;
+    }
+
+    pub(super) fn mark_read_grants_added(&mut self) {
+        let scopes = self.requested_read_scopes();
+        for stage in &mut self.stages {
+            stage.mark_read_permitted(&scopes);
+        }
+        self.read_grants_added = true;
+    }
+
+    fn requested_read_scopes(&self) -> Vec<AzureShellIdentity> {
+        self.stages
+            .iter()
+            .filter_map(|stage| match stage.decision() {
+                Some(AgentChatReviewDecision::Approve(Some(
+                    AgentChatPipelinePermission::GrantReadScope,
+                ))) => stage.read_scope().cloned(),
+                _ => None,
+            })
+            .collect()
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, command: &str) -> Option<AgentChatRuleRefinement> {
@@ -66,15 +125,36 @@ impl AgentChatPipelineReview {
                 {
                     ui.ctx().copy_text(command.to_owned());
                 }
+                if self.refreshing {
+                    ui.weak("Checking rules…");
+                } else if self.is_pending()
+                    && ui
+                        .button("Retry")
+                        .on_hover_text("Re-evaluate the pipeline using the current saved rules")
+                        .clicked()
+                {
+                    self.retry();
+                }
             });
         });
-        let pending = self.is_pending();
+        let pending = self.is_pending() && !self.refreshing;
         let mut refinement = None;
         for (index, stage) in self.stages.iter_mut().enumerate() {
-            let status = stage.status(self.saved, self.cancelled, self.denied);
+            let status = stage.status(
+                self.saved,
+                self.read_grants_added,
+                self.cancelled,
+                self.denied,
+            );
             let request = ui
                 .push_id(index, |ui| {
-                    stage.show(ui, index != 0, pending && !self.denied, status)
+                    stage.show(
+                        ui,
+                        index != 0,
+                        pending && !self.denied,
+                        self.offer_read_scopes,
+                        status,
+                    )
                 })
                 .inner;
             refinement = refinement.or(request);
@@ -96,14 +176,19 @@ impl AgentChatPipelineReview {
                 transcript,
                 "{prefix}{} [{}]",
                 stage.invocation(),
-                stage.status(self.saved, self.cancelled, self.denied),
+                stage.status(
+                    self.saved,
+                    self.read_grants_added,
+                    self.cancelled,
+                    self.denied
+                ),
             );
             stage.write_rules(transcript);
         }
     }
 
     fn finish_if_decided(&mut self) {
-        if self.answer.is_none() {
+        if !self.is_pending() || self.refreshing {
             return;
         }
         let decision = if self
@@ -114,25 +199,33 @@ impl AgentChatPipelineReview {
             AgentChatReviewDecision::DenyAndStop
         } else if self.denied {
             AgentChatReviewDecision::DenyAndContinue
-        } else if self
-            .stages
-            .iter()
-            .any(AgentChatPipelineStage::needs_decision)
-        {
-            return;
         } else {
+            let scopes = self.requested_read_scopes();
+            if self.stages.iter().any(|stage| {
+                stage.needs_decision()
+                    && !stage
+                        .read_scope()
+                        .is_some_and(|scope| scopes.contains(scope))
+            }) {
+                return;
+            }
             AgentChatReviewDecision::Approve(
                 self.stages
                     .iter()
-                    .filter_map(|stage| match stage.decision() {
-                        Some(AgentChatReviewDecision::Approve(Some(rule))) => Some(rule.clone()),
+                    .enumerate()
+                    .filter_map(|(index, stage)| match stage.decision() {
+                        Some(AgentChatReviewDecision::Approve(Some(permission))) => {
+                            Some((index, permission.clone()))
+                        }
                         _ => None,
                     })
                     .collect(),
             )
         };
-        if let Some(answer) = self.answer.take() {
-            self.cancelled = answer.send(decision).is_err();
+        if let Some(actions) = self.actions.take() {
+            self.cancelled = actions
+                .send(AgentChatPipelineReviewAction::Decide(decision))
+                .is_err();
         }
     }
 }
@@ -141,8 +234,7 @@ impl AgentChatPipelineReview {
 mod tests {
     use super::*;
     use cloud_terrastodon_shell::AgentApprovalPolicy;
-    use cloud_terrastodon_shell::AgentShellCommand;
-    use cloud_terrastodon_shell::AgentShellStage;
+    use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
     use eframe::egui::Context;
     use eframe::egui::Event;
     use eframe::egui::Pos2;
@@ -152,47 +244,24 @@ mod tests {
     use eframe::egui::accesskit::Action;
     use eframe::egui::accesskit::ActionRequest;
     use eframe::egui::accesskit::TreeId;
-    use std::collections::BTreeMap;
-    use tokio::sync::oneshot;
+    use tokio::sync::mpsc;
 
     #[test]
     fn inline_approval_can_start_refinement_and_save_an_exact_rule() -> eyre::Result<()> {
         let policy = AgentApprovalPolicy::default();
-        let evaluated_stage = |name: &str, invocation: &str, arguments| {
-            let command = AgentShellCommand::resolve(name)?;
-            let evaluation = policy.evaluate_command(command, &arguments);
-            eyre::Ok(AgentShellStageEvaluation {
-                stage: AgentShellStage {
-                    command: command.name.clone(),
-                    invocation: invocation.to_owned(),
-                    arguments,
-                    will_execute: true,
-                    resolved_identity: None,
-                    notes: Vec::new(),
-                    rule_change: None,
-                },
-                evaluation,
-            })
-        };
-        let arguments = BTreeMap::from([
-            (String::from("account"), String::from("personal")),
-            (String::from("tenant"), String::from("personal")),
-        ]);
         let azure = "az resource-group list --account personal --tenant personal";
-        let command = format!("account list | {azure} | select alias");
-        let (answer, mut decision) = oneshot::channel();
-        let mut review = AgentChatPipelineReview::new(
-            vec![
-                evaluated_stage("account list", "account list", BTreeMap::new())?,
-                evaluated_stage("az resource-group list", azure, arguments)?,
-                evaluated_stage("select", "select alias", BTreeMap::new())?,
-            ],
-            Some(answer),
-        );
+        let command = format!("account list | {azure} | select name");
+        let evaluated_stages = || {
+            command
+                .parse::<CloudTerrastodonShellExpression>()?
+                .approval_evaluations(&policy)
+        };
+        let (actions, mut decision) = mpsc::unbounded_channel();
+        let mut review = AgentChatPipelineReview::new(evaluated_stages()?, Some(actions), true);
 
         let context = Context::default();
         context.enable_accesskit();
-        let mut draw = |events| {
+        let draw = |review: &mut AgentChatPipelineReview, events| {
             let mut refinement = None;
             let mut frame = context.run_ui(
                 RawInput {
@@ -205,8 +274,8 @@ mod tests {
             frame.textures_delta.clear();
             (frame, refinement)
         };
-        let mut click = |label| {
-            let (frame, _) = draw(Vec::new());
+        let click = |review: &mut AgentChatPipelineReview, label| {
+            let (frame, _) = draw(review, Vec::new());
             let tree = frame.platform_output.accesskit_update.unwrap();
             let (target, _) = tree
                 .nodes
@@ -218,29 +287,44 @@ mod tests {
                     a.total_cmp(&b)
                 })
                 .unwrap_or_else(|| panic!("approval control {label:?} is missing"));
-            draw(vec![Event::AccessKitActionRequest(ActionRequest {
-                action: Action::Click,
-                target_tree: TreeId::ROOT,
-                target_node: *target,
-                data: None,
-            })])
+            draw(
+                review,
+                vec![Event::AccessKitActionRequest(ActionRequest {
+                    action: Action::Click,
+                    target_tree: TreeId::ROOT,
+                    target_node: *target,
+                    data: None,
+                })],
+            )
             .1
         };
-        click("Permit once");
-        let refinement = click("Refine permissions in new chat").unwrap();
+        click(&mut review, "Permit once");
+        let refinement = click(&mut review, "Refine permissions in new chat").unwrap();
         assert_eq!(refinement.command, "azure resource-group list");
         assert_eq!(refinement.invocation, azure);
         assert_eq!(
             decision.try_recv().err(),
-            Some(oneshot::error::TryRecvError::Empty)
+            Some(mpsc::error::TryRecvError::Empty)
         );
-        click("Permit always with these arguments");
-        let AgentChatReviewDecision::Approve(rules) = decision.try_recv()? else {
+        click(&mut review, "Retry");
+        assert!(matches!(
+            decision.try_recv()?,
+            AgentChatPipelineReviewAction::Retry
+        ));
+        review.apply_refreshed_rules(evaluated_stages()?);
+        click(&mut review, "Permit always with these arguments");
+        let AgentChatPipelineReviewAction::Decide(AgentChatReviewDecision::Approve(rules)) =
+            decision.try_recv()?
+        else {
             panic!("expected authorization for both pending stages");
         };
         assert_eq!(rules.len(), 1);
+        let (index, AgentChatPipelinePermission::SaveRule(rule)) = &rules[0] else {
+            panic!("expected a saved command rule");
+        };
+        assert_eq!(*index, 1);
         assert_eq!(
-            rules[0].exact_arguments().unwrap(),
+            rule.exact_arguments().unwrap(),
             ["--account", "personal", "--tenant", "personal"],
         );
         Ok(())

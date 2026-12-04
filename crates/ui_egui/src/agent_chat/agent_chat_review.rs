@@ -1,6 +1,7 @@
 use super::agent_chat_terminal_style::AgentChatTerminalStyle;
 use super::agent_chat_tool_result::AgentChatToolResult;
 use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
+use crate::portal_tab_open::PortalTabOpen;
 use eframe::egui::Button;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
@@ -22,6 +23,7 @@ impl AgentChatReview {
         ui: &mut Ui,
         result: Option<&AgentChatToolResult>,
         scope: &CancellationScope,
+        navigation: &mut Option<PortalTabOpen>,
     ) -> Option<AgentChatReviewDecision> {
         ui.strong(self.title);
         let disclosure = self.tool_result_index.is_some();
@@ -66,7 +68,7 @@ impl AgentChatReview {
         if decision.is_none()
             && let Some(result) = result
         {
-            result.show_preview(ui, scope, false);
+            result.show_preview(ui, scope, false, navigation);
         }
         decision
     }

@@ -171,6 +171,7 @@ impl PortalAzureDevOpsProjectView {
                     no_cache: false,
                     name: None,
                     path: None,
+                    include_latest_builds: true,
                 },
             ),
             Self::TestPlans => format_shell_command(

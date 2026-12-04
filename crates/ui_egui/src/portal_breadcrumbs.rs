@@ -2,6 +2,7 @@ use crate::app::MyApp;
 use crate::icons::page_icon;
 use crate::icons::portal_target_icon;
 use crate::portal_azure_devops_organization_view::PortalAzureDevOpsOrganizationView;
+use crate::portal_azure_devops_pipeline_view::PortalAzureDevOpsPipelineView;
 use crate::portal_azure_devops_project_view::PortalAzureDevOpsProjectView;
 use crate::portal_helix_server_view::PortalHelixServerView;
 use crate::portal_page::PortalPage;
@@ -59,8 +60,7 @@ impl MyApp {
             })
             .inner;
         match destination {
-            Some((position, PortalTabOpen::Current(_))) if self.tabs.go_to(position) => {
-                self.after_history_navigation();
+            Some((position, PortalTabOpen::Current(_))) if self.jump_portal_history(position) => {
                 ui.ctx().request_repaint();
                 true
             }
@@ -114,6 +114,9 @@ impl MyApp {
                                 PortalTabTarget::EntraUserSection { section, .. } => {
                                     Cow::Borrowed(section.title())
                                 }
+                                PortalTabTarget::EntraAppRegistrationSection {
+                                    section, ..
+                                } => Cow::Borrowed(section.title()),
                                 PortalTabTarget::AzureDevOpsOrganization {
                                     view: PortalAzureDevOpsOrganizationView::Projects,
                                     ..
@@ -132,6 +135,11 @@ impl MyApp {
                                 } => Cow::Borrowed("Tickets"),
                                 PortalTabTarget::AzureDevOpsProject { view, .. }
                                     if *view != PortalAzureDevOpsProjectView::Overview =>
+                                {
+                                    Cow::Borrowed(view.label())
+                                }
+                                PortalTabTarget::AzureDevOpsPipeline { view, .. }
+                                    if *view != PortalAzureDevOpsPipelineView::RunHistory =>
                                 {
                                     Cow::Borrowed(view.label())
                                 }

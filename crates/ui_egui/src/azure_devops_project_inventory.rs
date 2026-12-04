@@ -1,9 +1,14 @@
 use crate::azure_devops_project_data::AzureDevOpsProjectData;
+use crate::azure_devops_work_item_row::AzureDevOpsWorkItemRow;
+use crate::azure_devops_work_item_scope::AzureDevOpsWorkItemScope;
 use crate::portal_azure_devops_project_view::PortalAzureDevOpsProjectView;
 use cloud_terrastodon_auth_types::AzureDevOpsAuthSelection;
+use cloud_terrastodon_azure_devops::AzureDevOpsBacklogLevel;
 use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_azure_devops::AzureDevOpsProject;
 use cloud_terrastodon_azure_devops::AzureDevOpsProjectId;
+use cloud_terrastodon_azure_devops::AzureDevOpsWorkItem;
+use cloud_terrastodon_azure_devops::AzureDevOpsWorkItemId;
 use cloud_terrastodon_command::app_work::Loadable;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,6 +22,13 @@ type ProjectSectionResponses = HashMap<
     ),
     Loadable<AzureDevOpsProjectData>,
 >;
+pub(crate) type ProjectKey = (
+    AzureDevOpsOrganizationUrl,
+    AzureDevOpsAuthSelection,
+    AzureDevOpsProjectId,
+);
+pub(crate) type BacklogLevels = Loadable<Arc<Vec<Arc<AzureDevOpsBacklogLevel>>>>;
+pub(crate) type WorkItemRows = Loadable<Arc<Vec<AzureDevOpsWorkItemRow>>>;
 
 /// Retains project lists and section results for the credential used to load them.
 #[derive(Default)]
@@ -24,6 +36,10 @@ pub(crate) struct AzureDevOpsProjectInventory {
     responses:
         HashMap<AzureDevOpsOrganizationUrl, HashMap<AzureDevOpsAuthSelection, ProjectsResponse>>,
     sections: HashMap<AzureDevOpsOrganizationUrl, ProjectSectionResponses>,
+    work_item_scopes: HashMap<ProjectKey, AzureDevOpsWorkItemScope>,
+    pub(crate) backlog_levels: HashMap<(ProjectKey, AzureDevOpsWorkItemScope), BacklogLevels>,
+    pub(crate) backlog_rows: HashMap<(ProjectKey, AzureDevOpsWorkItemScope), WorkItemRows>,
+    pub(crate) ancestor_rows: HashMap<(ProjectKey, Vec<AzureDevOpsWorkItemId>), WorkItemRows>,
 }
 
 impl AzureDevOpsProjectInventory {
@@ -60,6 +76,25 @@ impl AzureDevOpsProjectInventory {
                 .values()
                 .flat_map(HashMap::values)
                 .any(|response| matches!(response, Loadable::Loading { .. }))
+            || self
+                .backlog_levels
+                .values()
+                .any(|response| matches!(response, Loadable::Loading { .. }))
+            || self
+                .backlog_rows
+                .values()
+                .chain(self.ancestor_rows.values())
+                .any(|response| matches!(response, Loadable::Loading { .. }))
+    }
+
+    pub fn work_item_scope(&self, key: &ProjectKey) -> &AzureDevOpsWorkItemScope {
+        self.work_item_scopes
+            .get(key)
+            .unwrap_or(&AzureDevOpsWorkItemScope::Recent)
+    }
+
+    pub fn select_work_item_scope(&mut self, key: ProjectKey, scope: AzureDevOpsWorkItemScope) {
+        self.work_item_scopes.insert(key, scope);
     }
 
     pub fn section(
@@ -87,6 +122,57 @@ impl AzureDevOpsProjectInventory {
             .entry(organization)
             .or_default()
             .insert((authentication, project, view), response);
+    }
+
+    pub fn reconcile_work_item_update(
+        &mut self,
+        organization: &AzureDevOpsOrganizationUrl,
+        authentication: AzureDevOpsAuthSelection,
+        project: AzureDevOpsProjectId,
+        updated: &Arc<AzureDevOpsWorkItem>,
+    ) {
+        if let Some(AzureDevOpsProjectData::WorkItems(items)) = self
+            .sections
+            .get_mut(organization)
+            .and_then(|sections| {
+                sections.get_mut(&(
+                    authentication,
+                    project,
+                    PortalAzureDevOpsProjectView::WorkItems,
+                ))
+            })
+            .and_then(Loadable::as_loaded_mut)
+        {
+            if let Some(index) = Self::superseded_row(items, updated) {
+                items[index].item = Arc::clone(updated);
+            }
+        }
+        let shared_rows = self
+            .backlog_rows
+            .iter_mut()
+            .map(|((key, _), rows)| (key, rows))
+            .chain(
+                self.ancestor_rows
+                    .iter_mut()
+                    .map(|((key, _), rows)| (key, rows)),
+            );
+        for ((requested_org, requested_auth, requested_project), rows) in shared_rows {
+            if (requested_org, *requested_auth, *requested_project)
+                == (organization, authentication, project)
+                && let Some(rows) = rows.as_loaded_mut()
+                && let Some(index) = Self::superseded_row(rows, updated)
+            {
+                Arc::make_mut(rows)[index].item = Arc::clone(updated);
+            }
+        }
+    }
+
+    fn superseded_row(
+        rows: &[AzureDevOpsWorkItemRow],
+        updated: &AzureDevOpsWorkItem,
+    ) -> Option<usize> {
+        rows.iter()
+            .position(|row| row.item.id == updated.id && row.item.rev < updated.rev)
     }
 
     pub fn loaded(

@@ -69,6 +69,21 @@ impl AzureTenantManagementAction {
         work_cache: &GuiWorkCache,
     ) -> eyre::Result<AzureTenantManagementUpdate> {
         let cancellation = executor.cancellation();
+        if let Some(scope) = executor.account_scope() {
+            let admitted = match &self {
+                Self::Reload => true,
+                Self::Details { tenant, selected } => {
+                    scope.tenant_id() == Some(*tenant)
+                        && selected
+                            .is_none_or(|selection| selection.account_id == scope.account_id())
+                }
+                _ => false,
+            };
+            ensure!(
+                admitted,
+                "This tenant operation is outside the demo account's scope."
+            );
+        }
         match self {
             Self::Reload => {}
             Self::Track(tenant) => {
@@ -136,7 +151,8 @@ impl AzureTenantManagementAction {
                 return Ok(AzureTenantManagementUpdate::Details(details));
             }
         }
-        let catalogue = AzureTrackedTenantCatalogue::load(cancellation).await?;
+        let catalogue =
+            AzureTrackedTenantCatalogue::load(cancellation, executor.account_scope()).await?;
         Ok(AzureTenantManagementUpdate::Catalogue(catalogue))
     }
 }

@@ -7,4 +7,5 @@ pub(crate) struct ReflectedTableRows {
     pub sort: ReflectedTableSort,
     pub indices: Vec<(Id, usize)>,
     pub headings: Vec<ReflectedTableGroupHeading>,
+    pub shown: usize,
 }

@@ -57,6 +57,11 @@ pub struct AzureTenantManager {
 }
 
 impl AzureTenantManager {
+    /// Drop the results and outstanding reply for the previous visibility scope.
+    pub(crate) fn reset_catalogue(&mut self) {
+        *self = Self::default();
+    }
+
     /// Clear directory results tied to the previous account or session.
     pub fn account_selection_changed(&mut self) {
         self.details.clear();
@@ -146,9 +151,10 @@ impl AzureTenantManager {
     ) -> Option<PortalTabOpen> {
         self.load_catalogue_if_needed(tracker, executor, work_cache, ui.ctx());
         self.show_status(ui, None);
-        if let Some(action) = ui
-            .add_enabled_ui(self.pending.is_none(), |ui| self.show_toolbar(ui))
-            .inner
+        if executor.account_scope().is_none()
+            && let Some(action) = ui
+                .add_enabled_ui(self.pending.is_none(), |ui| self.show_toolbar(ui))
+                .inner
         {
             self.start(action, tracker, executor, work_cache, ui.ctx());
         }
@@ -169,6 +175,13 @@ impl AzureTenantManager {
         authentication: Option<AzureBearerAuthenticationSelection>,
         accounts: Option<&CloudTerrastodonAccountCatalogue>,
     ) -> Option<AzureAccountAction> {
+        if executor
+            .account_scope()
+            .is_some_and(|scope| scope.tenant_id() != Some(tenant))
+        {
+            ui.label("This tenant is unavailable in demo mode.");
+            return None;
+        }
         self.load_catalogue_if_needed(tracker, executor, work_cache, ui.ctx());
         let (tenant_action, account_action) = ScrollArea::vertical()
             .id_salt(("tenant-management", tenant))
@@ -180,7 +193,13 @@ impl AzureTenantManager {
                 });
                 self.show_status(ui, Some((tenant, authentication)));
                 ui.add_enabled_ui(self.pending.is_none(), |ui| {
-                    self.show_tenant_panel(ui, tenant, authentication, accounts)
+                    self.show_tenant_panel(
+                        ui,
+                        tenant,
+                        authentication,
+                        accounts,
+                        executor.account_scope().is_some(),
+                    )
                 })
                 .inner
             })
@@ -227,6 +246,7 @@ impl AzureTenantManager {
         tenant: AzureTenantId,
         authentication: Option<AzureBearerAuthenticationSelection>,
         accounts: Option<&CloudTerrastodonAccountCatalogue>,
+        restricted: bool,
     ) -> (
         Option<AzureTenantManagementAction>,
         Option<AzureAccountAction>,
@@ -245,13 +265,33 @@ impl AzureTenantManager {
         if is_default {
             ui.label("Default tenant");
         }
-        let account_action =
-            accounts.and_then(|accounts| show_default_account(ui, tenant, accounts));
+        let account_action = if restricted {
+            if let Some(account) = accounts.and_then(|accounts| default_account(accounts, tenant)) {
+                ui.label(format!("Default account · {}", account.alias));
+            }
+            None
+        } else {
+            accounts.and_then(|accounts| show_default_account(ui, tenant, accounts))
+        };
         if let Some(name) = self.directory_name(tenant, authentication) {
             ui.horizontal(|ui| {
                 ui.label("Directory name");
                 ui.label(name);
             });
+        }
+        if restricted {
+            let load = ui.button("Load directory details").clicked();
+            ui.heading("Aliases");
+            for alias in aliases {
+                ui.label(alias.as_str());
+            }
+            return (
+                load.then_some(AzureTenantManagementAction::Details {
+                    tenant,
+                    selected: authentication,
+                }),
+                None,
+            );
         }
         (
             self.show_tenant_actions(ui, tenant, is_default, authentication, aliases),

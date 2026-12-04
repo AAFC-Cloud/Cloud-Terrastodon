@@ -1,10 +1,30 @@
+use super::agent_chat_pipeline_review::AgentChatPipelineReview;
 use super::agent_chat_review::AgentChatReview;
+use super::agent_chat_tool_result::AgentChatToolResult;
+use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
+use cloud_terrastodon_shell::AgentShellStageEvaluation;
 use teamy_tracing::DiagnosticReport;
 
 /// Messages from the background job of one chat turn to its thread UI.
 pub(super) enum AgentChatTurnEvent {
     Delta(String),
-    Tool(String),
+    ContextUsed(u64),
+    Tool {
+        message: String,
+        estimated_response_tokens: Option<u64>,
+    },
+    ToolCommand(String),
+    PipelineReview(AgentChatPipelineReview),
+    PipelineReviewRefreshed(Vec<AgentShellStageEvaluation>),
+    PipelineRulesSaved,
+    PipelineReadGrantsAdded,
+    ToolResult(AgentChatToolResult),
+    ToolResultStatus {
+        index: usize,
+        status: AgentChatToolResultStatus,
+        estimated_response_tokens: Option<u64>,
+    },
     Review(AgentChatReview),
+    StoppedByDenial,
     Finished(Result<String, DiagnosticReport>),
 }

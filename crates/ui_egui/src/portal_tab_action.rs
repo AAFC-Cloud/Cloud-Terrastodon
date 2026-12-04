@@ -56,7 +56,6 @@ pub(crate) enum PortalTabAction {
 impl MyApp {
     pub(crate) fn apply_portal_tab_action(&mut self, ui: &mut Ui, action: PortalTabAction) {
         self.sync_azure_content();
-        let mut closed = Vec::new();
         match action {
             PortalTabAction::Open => {
                 self.tabs.open_new_tab();
@@ -120,17 +119,17 @@ impl MyApp {
                 self.seed_tab_content(self.tabs.active_id(), tab);
             }
             PortalTabAction::Close(tab) => {
-                if let Some(target) = self
-                    .tabs
-                    .index_of(tab)
-                    .and_then(|index| self.tabs.close(index))
-                {
-                    closed.push(target);
-                }
+                self.close_portal_tabs(vec![tab]);
             }
-            PortalTabAction::CloseOthers(tab) => closed = self.tabs.close_others(tab),
-            PortalTabAction::CloseBelow(tab) => closed = self.tabs.close_below(tab),
-            PortalTabAction::CloseGroup(group) => closed = self.tabs.close_group(group),
+            PortalTabAction::CloseOthers(tab) => {
+                self.close_portal_tabs(self.tabs.other_closable_tabs(tab))
+            }
+            PortalTabAction::CloseBelow(tab) => {
+                self.close_portal_tabs(self.tabs.closable_tabs_below(tab))
+            }
+            PortalTabAction::CloseGroup(group) => {
+                self.close_portal_tabs(self.tabs.group_members(group))
+            }
             PortalTabAction::Reopen => {
                 if self.tabs.reopen_closed()
                     && let PortalTabTarget::LocalPath(path) = self.tabs.active()
@@ -182,23 +181,30 @@ impl MyApp {
             PortalTabAction::SetGroupColor(group, color) => self.tabs.set_group_color(group, color),
         }
         self.sync_azure_content();
-        if !closed.is_empty() {
+        ui.ctx().request_repaint();
+    }
+
+    fn close_portal_tabs(&mut self, tabs: Vec<PortalTabId>) {
+        self.confirm_work_item_leave(tabs.clone(), move |app| {
+            let closed = app.tabs.close_tabs(&tabs);
+            if closed.is_empty() {
+                return;
+            }
             for target in closed {
-                if self.tabs.contains(&target) {
+                if app.tabs.contains(&target) {
                     continue;
                 }
                 match target {
                     PortalTabTarget::LocalPath(path) => {
-                        self.egui_config.open_dirs.remove(&path);
+                        app.egui_config.open_dirs.remove(&path);
                     }
                     PortalTabTarget::Page(PortalPage::Accounts) => {
-                        self.account_manager = Default::default();
+                        app.account_manager = Default::default();
                     }
                     _ => {}
                 }
             }
-            self.retain_open_tab_data();
-        }
-        ui.ctx().request_repaint();
+            app.retain_open_tab_data();
+        });
     }
 }
