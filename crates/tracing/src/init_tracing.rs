@@ -38,7 +38,7 @@ fn tracy_log_filter() -> Result<EnvFilter> {
 }
 
 /// Install independently filtered human output, optional JSON file output,
-/// and optional application-owned Debug-through-Error history.
+/// and optional application-owned Debug-through-Error history with shell trace messages.
 ///
 /// The supplied history is not replayed to stderr. Keep its owner alive until
 /// all viewers and admitted jobs have finished; subscriber layers hold it weakly.
@@ -101,7 +101,11 @@ fn build_subscriber(
     // probe sends every event admitted by this layer's filter to the history buffer.
     let capture_layer = capture.as_ref().map(|buffer| {
         CaptureLayer::new(buffer, Arc::new(|| true), |_| {}).with_filter(
-            tracing_subscriber::filter::LevelFilter::DEBUG.and(filter_fn(exclude_tracy_frame_mark)),
+            tracing_subscriber::filter::LevelFilter::DEBUG
+                .or(filter_fn(|metadata| {
+                    metadata.target() == "cloud_terrastodon_shell::message"
+                }))
+                .and(filter_fn(exclude_tracy_frame_mark)),
         )
     });
     // Queue human output while an interactive view owns the terminal. Otherwise,
@@ -161,7 +165,39 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::sync::atomic::Ordering;
     use teamy_tracing::DiagnosticReport;
+    use teamy_tracing::capture::LogLevel;
     use teamy_tracing::capture::LogValue;
+
+    #[test]
+    fn shell_trace_messages_keep_their_cell_span_in_history() {
+        let history = LogBuffer::new();
+        let subscriber = build_subscriber(
+            EnvFilter::new("info"),
+            None,
+            None,
+            None,
+            None,
+            Some(history.clone()),
+            Arc::new(|_| {}),
+        )
+        .unwrap();
+        tracing::subscriber::with_default(subscriber, || {
+            let span = tracing::info_span!("shell_cell", cell_id = 1_u64, run_id = 2_u64);
+            let _entered = span.enter();
+            tracing::trace!("regular tracing noise");
+            tracing::trace!(target: "cloud_terrastodon_shell::message", "shell trace");
+        });
+        let records = history.records_since(&mut 0);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].level, LogLevel::Trace);
+        assert_eq!(records[0].message.as_ref(), "shell trace");
+        assert!(records[0].spans.iter().any(|span| {
+            span.name.as_ref() == "shell_cell"
+                && span.fields.iter().any(|(name, value)| {
+                    name == "run_id" && matches!(value, LogValue::Text(text) if text == "2")
+                })
+        }));
+    }
 
     #[test]
     fn history_and_terminal_replay_have_independent_filters_and_retention() {
