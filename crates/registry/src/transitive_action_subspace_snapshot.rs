@@ -54,8 +54,13 @@ impl TransitiveActionSubspaceSnapshot {
         self.covers_at(actual, &actual.operation)
     }
 
-    /// Admit a direct child execution against this approved parent snapshot.
-    pub fn admit_child(&self, operation: &str, actual: Option<&Self>) -> Result<(), String> {
+    /// Admit a direct child execution against this approved parent snapshot and
+    /// return the matching approved child subtree for nested grandchildren.
+    pub fn resolve_admitted_child(
+        &self,
+        operation: &str,
+        actual: Option<&Self>,
+    ) -> Result<&Self, String> {
         let path = format!("{} → {operation}", self.operation);
         let mut candidates = self
             .children
@@ -67,7 +72,23 @@ impl TransitiveActionSubspaceSnapshot {
         let Some(actual) = actual.filter(|actual| actual.operation == operation) else {
             return Err(format!("Missing invocation contract for {path}"));
         };
-        Self::admit_candidate(first, candidates, actual, &path)
+        let first_result = first.covers_at(actual, &path);
+        if first_result.is_ok() {
+            return Ok(first);
+        }
+        for candidate in candidates {
+            if candidate.covers_at(actual, &path).is_ok() {
+                return Ok(candidate);
+            }
+        }
+        Err(first_result.err().unwrap_or_else(|| {
+            format!("Unapproved child call {path}")
+        }))
+    }
+
+    /// Admit a direct child execution against this approved parent snapshot.
+    pub fn admit_child(&self, operation: &str, actual: Option<&Self>) -> Result<(), String> {
+        self.resolve_admitted_child(operation, actual).map(|_| ())
     }
 
     fn admit_candidate<'a>(

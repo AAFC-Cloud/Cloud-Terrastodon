@@ -3,8 +3,11 @@ use crate::CloudTerrastodonExecutor;
 use crate::ExecutableRequest;
 use crate::ExecutionEvent;
 use crate::ExecutionFuture;
+use crate::ExecutionOrigin;
+use crate::InvocationDenied;
 use crate::ObservedRequestExecution;
 use crate::Operation;
+use crate::start_canonicalizing_arguments;
 use cloud_terrastodon_cache::CacheKey;
 use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_registry::canonical_operation_name;
@@ -115,27 +118,73 @@ where
                 let result = executor
                     .cancellable_scope(move |child| async move {
                         request.validate_arguments()?;
-                        let child = match approved_root {
-                            Some(operation) => child.admit_approved_root(&operation, &request)?,
-                            None => child.admit_invocation(&request)?,
+                        let (child, execution_timeout) = if child.requires_invocation_admission() {
+                            let operation = request.operation_name();
+                            if child.origin() == ExecutionOrigin::Agent {
+                                request.with_reflected_arguments(|arguments| {
+                                    if let Some(arguments) = arguments {
+                                        child.check_agent_arguments(arguments)?;
+                                    }
+                                    Ok::<(), InvocationDenied>(())
+                                })?;
+                            }
+                            let plan = request.invocation_plan();
+                            let canonicalized = if child.has_authorization_policies() {
+                                let canonicalization =
+                                    request.with_reflected_arguments(|arguments| {
+                                        arguments
+                                            .map(|peek| start_canonicalizing_arguments(peek, &child))
+                                    });
+                                match canonicalization {
+                                    Some(future) => Some(future.await.map_err(|error| {
+                                        InvocationDenied::new(format!(
+                                            "Failed to canonicalize arguments for `{operation}`: {error:#}"
+                                        ))
+                                    })?),
+                                    None => None,
+                                }
+                            } else {
+                                None
+                            };
+                            let (child, timeout) = child
+                                .admit_invocation_with_metadata(
+                                    operation.clone(),
+                                    plan,
+                                    canonicalized,
+                                    approved_root.as_deref(),
+                                )
+                                .await?;
+                            (child, timeout.map(|duration| (duration, operation)))
+                        } else {
+                            (child, None)
                         };
                         let child = request.bind_authentication(child)?;
-                        child
-                            .with_account_cancellation(move |child| async move {
-                                if observe_admission {
-                                    child.report_event(ExecutionEvent::Admitted);
-                                }
-                                if let Some(invalidate) = invalidation {
-                                    debug!(
-                                        request = request_type,
-                                        "Invalidating request cache before execution"
-                                    );
-                                    invalidate(&request, &child).await?;
-                                    child.cancellation().bail_if_cancelled()?;
-                                }
-                                request.run(child).await
-                            })
-                            .await
+                        let run_body = move |child: CloudTerrastodonExecutor| async move {
+                            child
+                                .with_account_cancellation(move |child| async move {
+                                    if observe_admission {
+                                        child.report_event(ExecutionEvent::Admitted);
+                                    }
+                                    if let Some(invalidate) = invalidation {
+                                        debug!(
+                                            request = request_type,
+                                            "Invalidating request cache before execution"
+                                        );
+                                        invalidate(&request, &child).await?;
+                                        child.cancellation().bail_if_cancelled()?;
+                                    }
+                                    request.run(child).await
+                                })
+                                .await
+                        };
+                        match execution_timeout {
+                            Some((timeout, operation)) => {
+                                child
+                                    .with_execution_timeout(timeout, operation, run_body)
+                                    .await
+                            }
+                            None => run_body(child).await,
+                        }
                     })
                     .await;
                 debug!(

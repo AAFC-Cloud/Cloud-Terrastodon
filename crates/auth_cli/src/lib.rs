@@ -4,6 +4,7 @@ mod account_add_browser_cli;
 mod account_list_cli;
 mod account_login_azure_cli;
 mod agent_account_sign_in;
+mod azure_argument_canonicalizers;
 mod azure_authentication_cli;
 mod azure_devops_authentication_cli;
 

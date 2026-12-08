@@ -20,6 +20,7 @@ use cloud_terrastodon_auth_types::BmcHelixAuthorization;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountArgument;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountNamespace;
+use cloud_terrastodon_auth_types::CloudTerrastodonAccountProfile;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountService;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountSession;
 use cloud_terrastodon_auth_types::CloudTerrastodonCredentialSource;
@@ -723,6 +724,33 @@ impl AuthenticationProvider for CredentialAuthenticationProvider {
             })?
             .resolve_gitea(instance, account)?
             .id)
+    }
+
+    fn lookup_account_metadata(
+        &self,
+        selector: &CloudTerrastodonAccountArgument,
+    ) -> Result<Option<CloudTerrastodonAccountProfile>> {
+        let Some(store) = self.store.as_ref() else {
+            return Ok(None);
+        };
+        let catalogue = store.load()?;
+        let found = match selector {
+            CloudTerrastodonAccountArgument::Id(account_id) => catalogue
+                .accounts
+                .into_iter()
+                .find(|profile| profile.id == *account_id),
+            CloudTerrastodonAccountArgument::Alias(alias) => {
+                let mut matches = catalogue
+                    .accounts
+                    .into_iter()
+                    .filter(|profile| profile.alias == *alias);
+                match (matches.next(), matches.next()) {
+                    (Some(profile), None) => Some(profile),
+                    _ => None,
+                }
+            }
+        };
+        Ok(found)
     }
     fn validate_target(&self, selection: &AuthenticationSelection, target: &Url) -> Result<()> {
         self.admit(selection)?;

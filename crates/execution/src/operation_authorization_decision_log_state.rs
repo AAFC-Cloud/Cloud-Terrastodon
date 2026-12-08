@@ -1,0 +1,50 @@
+use crate::OperationAuthorizationDecisionLogEntry;
+use crate::OperationAuthorizationDecisionResponse;
+use crate::OperationAuthorizationPermitDetails;
+use std::collections::HashMap;
+use std::collections::HashSet;
+use uuid::Uuid;
+
+/// Indexed in-memory state materialized from an append-only
+/// [`crate::OperationAuthorizationDecisionLog`].
+#[derive(Debug, Default)]
+pub(crate) struct OperationAuthorizationDecisionLogState {
+    pub entries: Vec<OperationAuthorizationDecisionLogEntry>,
+    pub decisions_by_operation: HashMap<String, Vec<OperationAuthorizationDecisionResponse>>,
+    pub permits_by_id: HashMap<Uuid, OperationAuthorizationPermitDetails>,
+    pub permit_uses: HashMap<Uuid, u64>,
+    pub revoked_permits: HashSet<Uuid>,
+}
+
+impl OperationAuthorizationDecisionLogState {
+    /// Fold one append-only log entry into the indexed state.
+    pub(crate) fn apply_entry(&mut self, entry: OperationAuthorizationDecisionLogEntry) {
+        match &entry {
+            OperationAuthorizationDecisionLogEntry::DecisionRecorded(response) => {
+                self.decisions_by_operation
+                    .entry(response.operation().to_owned())
+                    .or_default()
+                    .push(response.clone());
+                if let OperationAuthorizationDecisionResponse::Permit(permit) = response {
+                    self.permits_by_id
+                        .insert(permit.permit_id, (**permit).clone());
+                }
+            }
+            OperationAuthorizationDecisionLogEntry::PermitUsed { permit_id, .. } => {
+                let count = self.permit_uses.entry(*permit_id).or_insert(0);
+                *count = count.saturating_add(1);
+            }
+            OperationAuthorizationDecisionLogEntry::PermitRevoked { permit_id, .. } => {
+                self.revoked_permits.insert(*permit_id);
+            }
+        }
+        self.entries.push(entry);
+    }
+
+    /// Return whether `permit_id` refers to a known permit whose scope persists to disk.
+    pub(crate) fn is_permit_persistent(&self, permit_id: Uuid) -> bool {
+        self.permits_by_id
+            .get(&permit_id)
+            .is_some_and(|permit| permit.scope.is_persistent())
+    }
+}

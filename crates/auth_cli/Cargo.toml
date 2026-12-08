@@ -22,9 +22,14 @@ cloud_terrastodon_execution.workspace = true
 cloud_terrastodon_registry.workspace = true
 eyre.workspace = true
 facet.workspace = true
+facet-value.workspace = true
 figue.workspace = true
 linkme.workspace = true
 teamy-cancellation.workspace = true
+
+[dev-dependencies]
+cloud_terrastodon_cache.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

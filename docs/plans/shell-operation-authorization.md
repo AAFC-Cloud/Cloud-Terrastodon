@@ -266,7 +266,22 @@ cargo test -p cloud_terrastodon_azure -p cloud_terrastodon_azure_cli -p cloud_te
 
 ### Phase 2: Local Facet canonicalization, async executor interdiction, and event-sourced authorization
 
-#### [ ] 2.1 Implement local Facet canonicalization and per-argument presentation contracts
+#### [x] 2.1 Implement local Facet canonicalization and per-argument presentation contracts
+
+**Completion notes (2026-12-08):**
+- Added non-secret local metadata lookup hooks to `AuthenticationProvider` (`crates/execution/src/authentication_provider.rs`), `CloudTerrastodonExecutor` (`crates/execution/src/cloud_terrastodon_executor.rs`, enforcing demo-mode `account_scope` isolation), and `CredentialAuthenticationProvider` (`crates/auth/src/credential_authentication_provider.rs`): `lookup_account_metadata`, `resolve_local_tenant_alias`, and `lookup_local_tenant_aliases`.
+- Added local Facet canonicalization and presentation types (one type per file, `Facet`-deriving, `register_thing!`) in `crates/execution/src/`:
+  - `argument_presentation_choice.rs` (`ArgumentPresentationChoice`)
+  - `presented_argument_slot.rs` (`PresentedArgumentSlot`)
+  - `presented_operation_arguments.rs` (`PresentedOperationArguments`)
+  - `canonical_operation_arguments.rs` (`CanonicalOperationArguments` backed by `facet_value::Value`)
+  - `canonicalized_argument.rs` (`CanonicalizedArgument`)
+  - `canonicalized_operation_arguments.rs` (`CanonicalizedOperationArguments`)
+  - `argument_canonicalizer.rs` (`ArgumentCanonicalizer`, `register_argument_canonicalizer!`, synchronous-walk + async-resolve `start_canonicalizing_arguments` walker handling flattened structs, enums, options, pointers, lists, sets, maps, and proxies without holding `Peek` across `.await`, plus built-in registrations for `CloudTerrastodonAccountArgument` and `AzureDevOpsOrganizationUrl`)
+- Registered local-only canonicalizers and presenters in `crates/auth_cli/src/azure_argument_canonicalizers.rs` for `AzureTenantArgument<'static>`, `AzureAuthenticationArgs`, and `AzureDevOpsAuthenticationArgs` (preserving omitted `None` selectors as `Value::NULL`, resolving aliases via local metadata only, and emitting alias + GUID dropdown choices preferring aliases for display).
+- **Verified offline:**
+  - `cargo test -p cloud_terrastodon_execution --lib --offline`: 22 passed (including account alias/GUID equivalence, DevOps cloud/server URL normalization, and nested walker round-trip).
+  - `cargo test -p cloud_terrastodon_auth_cli --lib --offline`: 4 passed (verifying `--tenant personal --account personal` canonicalizes structurally equal to `--tenant <guid> --account <guid>`, rejects unrelated GUIDs, emits nested/flattened alias+GUID slots, isolates demo-mode `account_scope`, and keeps omitted selectors `null`).
 
 **Work:**
 - Define `ArgumentCanonicalizer` / `ArgumentPresenter` contract types in `crates/execution` (or `crates/registry` for the context-free presentation types) registered via `ContractRegistration` against selector `Thing`s.
@@ -289,7 +304,32 @@ cargo test -p cloud_terrastodon_execution -p cloud_terrastodon_auth_cli
 
 ---
 
-#### [ ] 2.2 Implement `OperationAuthorizationDecisionRequest` / `Response`, event-sourced log, and async executor interdiction
+#### [x] 2.2 Implement `OperationAuthorizationDecisionRequest` / `Response`, event-sourced log, and async executor interdiction
+
+**Completion notes (2026-12-08):**
+- Added serializable `Facet` authorization domain types and event-sourced log (one type per file, `jiff` 1 timestamps/spans, `std::time::Duration` timeouts, `register_thing!`) in `crates/execution/src/`:
+  - `optional_jiff_span_proxy.rs` (`OptionalJiffSpanProxy`, ISO 8601 `Option<jiff::Span>` proxy rejecting negative spans)
+  - `operation_authorization_scope.rs` (`OperationAuthorizationScope`: `Global`, `Thread`, `Turn`, `ToolCall`)
+  - `operation_authorization_scope_context.rs` (`OperationAuthorizationScopeContext`)
+  - `operation_authorization_argument_match.rs` (`OperationAuthorizationArgumentMatch`: `AnyArguments`, `StructurallyEquivalent`)
+  - `operation_authorization_permit_details.rs` (`OperationAuthorizationPermitDetails` with UTC `expires_at`, `is_expired_at`, `covers_snapshot`, `matches_identity`)
+  - `operation_authorization_deny_details.rs` (`OperationAuthorizationDenyDetails`)
+  - `operation_authorization_stale_permit.rs` (`OperationAuthorizationStalePermit` with drift notice formatting)
+  - `operation_authorization_ask_details.rs` (`OperationAuthorizationAskDetails`)
+  - `operation_authorization_decision_request.rs` (`OperationAuthorizationDecisionRequest`)
+  - `operation_authorization_decision_response.rs` (`OperationAuthorizationDecisionResponse`)
+  - `operation_authorization_decision.rs` (`OperationAuthorizationDecision`: `Abstain`, `Permit`, `Deny`, `Ask`)
+  - `operation_authorization_policy.rs` (async `OperationAuthorizationPolicy` trait)
+  - `read_only_authorization_policy.rs` (`ReadOnlyAuthorizationPolicy`)
+  - `operation_authorization_decision_log_entry.rs` (`OperationAuthorizationDecisionLogEntry`: `DecisionRecorded`, `PermitUsed`, `PermitRevoked`)
+  - `operation_authorization_decision_log_state.rs` (indexed state)
+  - `operation_authorization_decision_log.rs` (`OperationAuthorizationDecisionLog`: append-only indexed log with NDJSON persistence for `Global`/`Thread` scopes and memory-only `Turn`/`ToolCall` scopes, atomic `max_uses` tracking, expiry/revocation/deny precedence, post-upgrade subspace drift detection, and `OperationAuthorizationPolicy` impl)
+- Retired legacy synchronous `InvocationPolicy` (`crates/execution/src/invocation_policy.rs`) and wired monotonic async `OperationAuthorizationPolicy` stacking, `with_read_only_policy()`, `with_scope_context()`, `with_execution_timeout()` (wired into `teamy-cancellation` child scopes), and multi-level approved-subtree narrowing (`TransitiveActionSubspaceSnapshot::resolve_admitted_child`) in `crates/execution/src/cloud_terrastodon_executor.rs` and `crates/execution/src/request_execution.rs`.
+- Updated `crates/execution/tests/typed_error_tests.rs` and `crates/entrypoint/src/cli/mod.rs`, and added `crates/execution/tests/operation_authorization_tests.rs` verifying read-only subshell attenuation, monotonic narrowing, `teamy-cancellation` execution timeouts, `max_uses` budgets, grant expiry, 3-level nested child snapshot reuse & undeclared-child blocking, post-upgrade subspace drift fail-closed diagnostics, and persisted NDJSON reload.
+- **Verified offline:**
+  - `cargo clippy -p cloud_terrastodon_execution -p cloud_terrastodon_auth_cli --all-targets --offline`: 0 warnings.
+  - `cargo test -p cloud_terrastodon_execution --lib --test typed_error_tests --test operation_authorization_tests --offline`: 32 passed (22 unit + 5 `operation_authorization_tests` + 5 `typed_error_tests`).
+  - `cargo test -p cloud_terrastodon_auth_cli -p cloud_terrastodon_entrypoint --lib --offline -- --skip async_request_outputs_have_fake_response_generators`: 4/4 `auth_cli` + 89/89 `entrypoint` passed (including `all_contract_registrations_resolve_a_registered_thing` and `group_list_operation_dispatches_from_terminal_and_shell`).
 
 **Work:**
 - Define typed authorization domain types (one type per file, `Facet`-deriving, `jiff` timestamps/spans, `std::time::Duration` execution timeout):

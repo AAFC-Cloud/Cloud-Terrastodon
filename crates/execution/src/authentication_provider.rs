@@ -9,9 +9,11 @@ use cloud_terrastodon_auth_types::AzureCredentialResource;
 use cloud_terrastodon_auth_types::AzureDevOpsAuthSelection;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountArgument;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
+use cloud_terrastodon_auth_types::CloudTerrastodonAccountProfile;
 use cloud_terrastodon_auth_types::CloudTerrastodonCredentialSource;
 use cloud_terrastodon_auth_types::ContainerRegistryBearerChallenge;
 use cloud_terrastodon_azure_devops_types::AzureDevOpsOrganizationUrl;
+use cloud_terrastodon_azure_types::AzureTenantAlias;
 use cloud_terrastodon_azure_types::AzureTenantId;
 use cloud_terrastodon_bmc_helix_types::BmcHelixServerId;
 use cloud_terrastodon_cache::AuthPartition;
@@ -101,6 +103,33 @@ pub trait AuthenticationProvider: Send + Sync {
         _account: Option<&str>,
     ) -> Result<CloudTerrastodonAccountId> {
         eyre::bail!("this authentication provider does not resolve Gitea accounts");
+    }
+
+    /// Inspect local non-secret account profile metadata for canonicalization and UI presentation.
+    /// Never reads credentials or makes network calls.
+    fn lookup_account_metadata(
+        &self,
+        _selector: &CloudTerrastodonAccountArgument,
+    ) -> Result<Option<CloudTerrastodonAccountProfile>> {
+        Ok(None)
+    }
+
+    /// Resolve a local Azure tenant alias to its GUID from injected or local metadata.
+    /// Never makes network calls; returning `None` allows callers to fall back to tracked tenants.
+    fn resolve_local_tenant_alias(
+        &self,
+        _alias: &AzureTenantAlias,
+    ) -> Result<Option<AzureTenantId>> {
+        Ok(None)
+    }
+
+    /// List known local aliases for a tenant GUID for UI presentation dropdowns.
+    /// Never makes network calls.
+    fn lookup_local_tenant_aliases(
+        &self,
+        _tenant_id: AzureTenantId,
+    ) -> Result<Vec<AzureTenantAlias>> {
+        Ok(Vec::new())
     }
     /// Cancellation signals for this execution's retained account leases. They
     /// cancel optional work while linked deferrals retain required completion.

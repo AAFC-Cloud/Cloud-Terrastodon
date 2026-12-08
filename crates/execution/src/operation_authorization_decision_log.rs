@@ -1,0 +1,975 @@
+use crate::ExecutionFuture;
+use crate::OperationAuthorizationAskDetails;
+use crate::OperationAuthorizationDecision;
+use crate::OperationAuthorizationDecisionLogEntry;
+use crate::OperationAuthorizationDecisionRequest;
+use crate::OperationAuthorizationDecisionResponse;
+use crate::OperationAuthorizationPermitDetails;
+use crate::OperationAuthorizationPolicy;
+use crate::OperationAuthorizationStalePermit;
+use crate::operation_authorization_decision_log_state::OperationAuthorizationDecisionLogState;
+use eyre::Context;
+use eyre::Result;
+use eyre::eyre;
+use jiff::Timestamp;
+use std::fs;
+use std::fs::File;
+use std::fs::OpenOptions;
+use std::io::BufRead;
+use std::io::BufReader;
+use std::io::ErrorKind;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use uuid::Uuid;
+
+/// Event-sourced, append-only authorization decision log with in-memory indexes
+/// and optional NDJSON persistence for [`crate::OperationAuthorizationScope::Global`]
+/// and [`crate::OperationAuthorizationScope::Thread`] entries.
+#[derive(Debug, Clone)]
+pub struct OperationAuthorizationDecisionLog {
+    // Private fields keep the in-memory index and optional NDJSON backing file
+    // serialized behind a single lock so disk order matches memory state.
+    state: Arc<Mutex<OperationAuthorizationDecisionLogState>>,
+    path: Option<PathBuf>,
+}
+
+impl OperationAuthorizationDecisionLog {
+    /// Construct an empty, memory-only decision log.
+    pub fn in_memory() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(OperationAuthorizationDecisionLogState::default())),
+            path: None,
+        }
+    }
+
+    /// Open a decision log backed by an NDJSON file at `path`.
+    ///
+    /// If the file does not yet exist, starts empty and creates parent
+    /// directories lazily when the first persistent entry is written. Blank
+    /// lines are ignored; malformed lines or I/O errors fail fast with context.
+    pub fn open(path: PathBuf) -> Result<Self> {
+        let mut state = OperationAuthorizationDecisionLogState::default();
+        match File::open(&path) {
+            Ok(file) => {
+                let reader = BufReader::new(file);
+                for (index, line) in reader.lines().enumerate() {
+                    let line_number = index + 1;
+                    let line = line.wrap_err_with(|| {
+                        format!(
+                            "reading line {line_number} of operation authorization decision log `{}`",
+                            path.display()
+                        )
+                    })?;
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let entry: OperationAuthorizationDecisionLogEntry =
+                        facet_json::from_str(trimmed).wrap_err_with(|| {
+                            format!(
+                                "parsing line {line_number} of operation authorization decision log `{}`",
+                                path.display()
+                            )
+                        })?;
+                    state.apply_entry(entry);
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).wrap_err_with(|| {
+                    format!(
+                        "opening operation authorization decision log `{}`",
+                        path.display()
+                    )
+                });
+            }
+        }
+
+        Ok(Self {
+            state: Arc::new(Mutex::new(state)),
+            path: Some(path),
+        })
+    }
+
+    /// Record a new permit or denial decision.
+    ///
+    /// Persists the entry to disk only when a backing file is configured and
+    /// `response.is_persistent()` is true.
+    pub fn record_decision(&self, response: OperationAuthorizationDecisionResponse) -> Result<()> {
+        let persist = response.is_persistent();
+        let mut state = self.lock_state()?;
+        self.append_entry_locked(
+            &mut state,
+            OperationAuthorizationDecisionLogEntry::DecisionRecorded(response),
+            persist,
+        )
+    }
+
+    /// Record one execution use of `permit_id` and return its updated usage count.
+    ///
+    /// Persists the usage event when a backing file is configured and the
+    /// referenced permit has a persistent scope.
+    pub fn record_use(
+        &self,
+        permit_id: Uuid,
+        operation: impl Into<String>,
+        used_at: Timestamp,
+    ) -> Result<u64> {
+        let mut state = self.lock_state()?;
+        let persist = state.is_permit_persistent(permit_id);
+        self.append_entry_locked(
+            &mut state,
+            OperationAuthorizationDecisionLogEntry::PermitUsed {
+                permit_id,
+                used_at,
+                operation: operation.into(),
+            },
+            persist,
+        )?;
+        Ok(state.permit_uses.get(&permit_id).copied().unwrap_or(0))
+    }
+
+    /// Revoke `permit_id` so it can no longer authorize subsequent requests.
+    ///
+    /// Persists the revocation event when a backing file is configured and the
+    /// referenced permit has a persistent scope.
+    pub fn revoke_permit(
+        &self,
+        permit_id: Uuid,
+        revoked_at: Timestamp,
+        reason: Option<String>,
+    ) -> Result<()> {
+        let mut state = self.lock_state()?;
+        let persist = state.is_permit_persistent(permit_id);
+        self.append_entry_locked(
+            &mut state,
+            OperationAuthorizationDecisionLogEntry::PermitRevoked {
+                permit_id,
+                revoked_at,
+                reason,
+            },
+            persist,
+        )
+    }
+
+    /// Return the total recorded usage count for `permit_id`.
+    pub fn usage_count(&self, permit_id: Uuid) -> Result<u64> {
+        let state = self.lock_state()?;
+        Ok(state.permit_uses.get(&permit_id).copied().unwrap_or(0))
+    }
+
+    /// Return all recorded decisions for `operation` in chronological order.
+    pub fn history_for_operation(
+        &self,
+        operation: &str,
+    ) -> Result<Vec<OperationAuthorizationDecisionResponse>> {
+        let state = self.lock_state()?;
+        Ok(state
+            .decisions_by_operation
+            .get(operation)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// Return the most recent `granted_at` timestamp among permits matching
+    /// `request`, including expired, exhausted, revoked, or drifted permits.
+    pub fn last_granted_at(
+        &self,
+        request: &OperationAuthorizationDecisionRequest,
+    ) -> Result<Option<Timestamp>> {
+        let state = self.lock_state()?;
+        Ok(Self::last_granted_at_locked(&state, request))
+    }
+
+    /// Evaluate `request` against recorded decisions at instant `now`.
+    ///
+    /// Explicit denials matching scope take precedence over permits and parent
+    /// permits. Nested child calls carrying `parent_permit` abstain when no
+    /// denial matches. Matching active permits must prove transitive subspace
+    /// coverage against `request.subspace_snapshot`; on approval, one usage is
+    /// atomically recorded before returning [`OperationAuthorizationDecision::Permit`].
+    pub fn evaluate_at(
+        &self,
+        request: &OperationAuthorizationDecisionRequest,
+        now: Timestamp,
+    ) -> Result<OperationAuthorizationDecision> {
+        let mut state = self.lock_state()?;
+
+        if let Some(decisions) = state.decisions_by_operation.get(&request.operation) {
+            for decision in decisions.iter().rev() {
+                if let OperationAuthorizationDecisionResponse::Deny(deny) = decision
+                    && deny.scope.matches(&request.scope_context)
+                {
+                    return Ok(OperationAuthorizationDecision::Deny(deny.clone()));
+                }
+            }
+        }
+
+        if request.parent_permit.is_some() {
+            return Ok(OperationAuthorizationDecision::Abstain);
+        }
+
+        let mut granted_permit: Option<OperationAuthorizationPermitDetails> = None;
+        let mut stale_permit: Option<OperationAuthorizationStalePermit> = None;
+        let mut inactive_reason: Option<String> = None;
+
+        if let Some(decisions) = state.decisions_by_operation.get(&request.operation) {
+            for decision in decisions.iter().rev() {
+                let OperationAuthorizationDecisionResponse::Permit(permit) = decision else {
+                    continue;
+                };
+                if !permit.matches_identity(request) {
+                    continue;
+                }
+                if state.revoked_permits.contains(&permit.permit_id) {
+                    if inactive_reason.is_none() {
+                        inactive_reason =
+                            Some(format!("Previous permit `{}` was revoked", permit.permit_id));
+                    }
+                    continue;
+                }
+                if let Some(expiry) = permit.expires_at()?
+                    && now >= expiry
+                {
+                    if inactive_reason.is_none() {
+                        inactive_reason = Some(format!(
+                            "Previous permit `{}` expired at {expiry}",
+                            permit.permit_id
+                        ));
+                    }
+                    continue;
+                }
+                let uses = state
+                    .permit_uses
+                    .get(&permit.permit_id)
+                    .copied()
+                    .unwrap_or(0);
+                if let Some(limit) = permit.max_uses
+                    && uses >= limit
+                {
+                    if inactive_reason.is_none() {
+                        inactive_reason = Some(format!(
+                            "Previous permit `{}` reached its maximum of {limit} use(s)",
+                            permit.permit_id
+                        ));
+                    }
+                    continue;
+                }
+
+                match &request.subspace_snapshot {
+                    Some(actual) => match permit.covers_snapshot(actual) {
+                        Ok(()) => {
+                            granted_permit = Some((**permit).clone());
+                            break;
+                        }
+                        Err(drift) => {
+                            if stale_permit.is_none() {
+                                stale_permit = Some(OperationAuthorizationStalePermit {
+                                    permit_id: permit.permit_id,
+                                    granted_at: permit.granted_at,
+                                    drift_diagnostic: drift,
+                                });
+                            }
+                        }
+                    },
+                    None => {
+                        if inactive_reason.is_none() {
+                            inactive_reason = Some(
+                                "Cannot verify permit coverage because no transitive action subspace snapshot was provided"
+                                    .to_owned(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(granted) = granted_permit {
+            let persist = granted.scope.is_persistent();
+            self.append_entry_locked(
+                &mut state,
+                OperationAuthorizationDecisionLogEntry::PermitUsed {
+                    permit_id: granted.permit_id,
+                    used_at: now,
+                    operation: request.operation.clone(),
+                },
+                persist,
+            )?;
+            return Ok(OperationAuthorizationDecision::permit(granted));
+        }
+
+        let last_granted_at = Self::last_granted_at_locked(&state, request);
+        let reason = if stale_permit.is_some() {
+            None
+        } else {
+            inactive_reason
+        };
+
+        Ok(OperationAuthorizationDecision::Ask(
+            OperationAuthorizationAskDetails {
+                reason,
+                stale_permit,
+                last_granted_at,
+            },
+        ))
+    }
+
+    fn lock_state(&self) -> Result<MutexGuard<'_, OperationAuthorizationDecisionLogState>> {
+        self.state
+            .lock()
+            .map_err(|_| eyre!("operation authorization decision log lock was poisoned"))
+    }
+
+    fn last_granted_at_locked(
+        state: &OperationAuthorizationDecisionLogState,
+        request: &OperationAuthorizationDecisionRequest,
+    ) -> Option<Timestamp> {
+        state
+            .decisions_by_operation
+            .get(&request.operation)?
+            .iter()
+            .filter_map(|decision| match decision {
+                OperationAuthorizationDecisionResponse::Permit(permit)
+                    if permit.matches_identity(request) =>
+                {
+                    Some(permit.granted_at)
+                }
+                _ => None,
+            })
+            .max()
+    }
+
+    fn append_entry_locked(
+        &self,
+        state: &mut OperationAuthorizationDecisionLogState,
+        entry: OperationAuthorizationDecisionLogEntry,
+        persist: bool,
+    ) -> Result<()> {
+        if persist && let Some(path) = &self.path {
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                fs::create_dir_all(parent).wrap_err_with(|| {
+                    format!(
+                        "creating parent directory `{}` for operation authorization decision log",
+                        parent.display()
+                    )
+                })?;
+            }
+            let encoded = facet_json::to_string(&entry)
+                .wrap_err("encoding operation authorization decision log entry as JSON")?;
+            let mut file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .wrap_err_with(|| {
+                    format!(
+                        "opening operation authorization decision log `{}` for append",
+                        path.display()
+                    )
+                })?;
+            file.write_all(encoded.as_bytes()).wrap_err_with(|| {
+                format!(
+                    "writing entry to operation authorization decision log `{}`",
+                    path.display()
+                )
+            })?;
+            file.write_all(b"\n").wrap_err_with(|| {
+                format!(
+                    "writing newline to operation authorization decision log `{}`",
+                    path.display()
+                )
+            })?;
+            file.flush().wrap_err_with(|| {
+                format!(
+                    "flushing operation authorization decision log `{}`",
+                    path.display()
+                )
+            })?;
+        }
+        state.apply_entry(entry);
+        Ok(())
+    }
+}
+
+impl OperationAuthorizationPolicy for OperationAuthorizationDecisionLog {
+    fn evaluate<'a>(
+        &'a self,
+        request: &'a OperationAuthorizationDecisionRequest,
+    ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
+        Box::pin(async move { self.evaluate_at(request, Timestamp::now()) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OperationAuthorizationDecisionLog;
+    use crate::CanonicalOperationArguments;
+    use crate::ExecutionOrigin;
+    use crate::OperationAuthorizationArgumentMatch;
+    use crate::OperationAuthorizationDecision;
+    use crate::OperationAuthorizationDecisionLogEntry;
+    use crate::OperationAuthorizationDecisionRequest;
+    use crate::OperationAuthorizationDecisionResponse;
+    use crate::OperationAuthorizationDenyDetails;
+    use crate::OperationAuthorizationPermitDetails;
+    use crate::OperationAuthorizationPolicy;
+    use crate::OperationAuthorizationScope;
+    use crate::OperationAuthorizationScopeContext;
+    use cloud_terrastodon_registry::Effect;
+    use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
+    use eyre::Result;
+    use facet_value::value;
+    use jiff::Span;
+    use jiff::Timestamp;
+    use jiff::ToSpan;
+    use jiff::tz::TimeZone;
+    use std::fs;
+    use std::time::Duration;
+    use tempfile::tempdir;
+    use uuid::Uuid;
+
+    fn read_snapshot(operation: &str) -> TransitiveActionSubspaceSnapshot {
+        TransitiveActionSubspaceSnapshot {
+            operation: operation.to_owned(),
+            subspace: "default".to_owned(),
+            direct_effects: vec![Effect::Read],
+            children: Vec::new(),
+        }
+    }
+
+    fn base_time() -> Result<Timestamp> {
+        Ok("2026-04-01T12:00:00Z".parse()?)
+    }
+
+    fn sample_permit(
+        operation: &str,
+        granted_at: Timestamp,
+        scope: OperationAuthorizationScope,
+        snapshot: TransitiveActionSubspaceSnapshot,
+    ) -> OperationAuthorizationPermitDetails {
+        OperationAuthorizationPermitDetails {
+            permit_id: Uuid::new_v4(),
+            operation: operation.to_owned(),
+            granted_at,
+            grant_timespan: None,
+            execution_timeout: None,
+            max_uses: None,
+            scope,
+            argument_match: OperationAuthorizationArgumentMatch::AnyArguments,
+            approved_subspace_snapshot: snapshot,
+            rule_id: None,
+            note: None,
+        }
+    }
+
+    fn sample_request(
+        operation: &str,
+        snapshot: Option<TransitiveActionSubspaceSnapshot>,
+        scope_context: OperationAuthorizationScopeContext,
+    ) -> OperationAuthorizationDecisionRequest {
+        OperationAuthorizationDecisionRequest {
+            operation: operation.to_owned(),
+            canonical_arguments: Some(CanonicalOperationArguments {
+                value: value!({ "resource": "demo" }),
+            }),
+            presented_arguments: None,
+            subspace_snapshot: snapshot,
+            origin: ExecutionOrigin::Agent,
+            scope_context,
+            parent_permit: None,
+        }
+    }
+
+    #[test]
+    fn round_trips_decision_response_and_log_entries_with_facet_json() -> Result<()> {
+        let granted_at = base_time()?;
+        let mut permit = sample_permit(
+            "example::Deploy",
+            granted_at,
+            OperationAuthorizationScope::Thread("thread-42".to_owned()),
+            TransitiveActionSubspaceSnapshot {
+                operation: "example::Deploy".to_owned(),
+                subspace: "apply".to_owned(),
+                direct_effects: vec![Effect::Read, Effect::Write],
+                children: vec![read_snapshot("example::Verify")],
+            },
+        );
+        permit.grant_timespan = Some(8.hours());
+        permit.execution_timeout = Some(Duration::from_secs(30));
+        permit.max_uses = Some(3);
+        permit.argument_match = OperationAuthorizationArgumentMatch::StructurallyEquivalent(
+            CanonicalOperationArguments {
+                value: value!({ "env": "staging", "replicas": 2 }),
+            },
+        );
+        permit.rule_id = Some("rule-1".to_owned());
+        permit.note = Some("approved for staging rollout".to_owned());
+
+        let response = OperationAuthorizationDecisionResponse::permit(permit.clone());
+        let response_json = facet_json::to_string(&response)?;
+        let decoded_response: OperationAuthorizationDecisionResponse =
+            facet_json::from_str(&response_json)?;
+        assert_eq!(decoded_response, response);
+
+        let entries = [
+            OperationAuthorizationDecisionLogEntry::DecisionRecorded(response),
+            OperationAuthorizationDecisionLogEntry::PermitUsed {
+                permit_id: permit.permit_id,
+                used_at: granted_at,
+                operation: permit.operation.clone(),
+            },
+            OperationAuthorizationDecisionLogEntry::PermitRevoked {
+                permit_id: permit.permit_id,
+                revoked_at: granted_at,
+                reason: Some("no longer needed".to_owned()),
+            },
+        ];
+        for entry in entries {
+            let encoded = facet_json::to_string(&entry)?;
+            let decoded: OperationAuthorizationDecisionLogEntry = facet_json::from_str(&encoded)?;
+            assert_eq!(decoded, entry);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn persists_global_and_thread_decisions_only() -> Result<()> {
+        let dir = tempdir()?;
+        let path = dir.path().join("nested").join("decisions.ndjson");
+        let now = base_time()?;
+        let log = OperationAuthorizationDecisionLog::open(path.clone())?;
+
+        let global_permit = sample_permit(
+            "example::GlobalOp",
+            now,
+            OperationAuthorizationScope::Global,
+            read_snapshot("example::GlobalOp"),
+        );
+        let thread_permit = sample_permit(
+            "example::ThreadOp",
+            now,
+            OperationAuthorizationScope::Thread("thread-1".to_owned()),
+            read_snapshot("example::ThreadOp"),
+        );
+        let turn_permit = sample_permit(
+            "example::TurnOp",
+            now,
+            OperationAuthorizationScope::Turn("turn-1".to_owned()),
+            read_snapshot("example::TurnOp"),
+        );
+        let tool_call_permit = sample_permit(
+            "example::ToolCallOp",
+            now,
+            OperationAuthorizationScope::ToolCall("call-1".to_owned()),
+            read_snapshot("example::ToolCallOp"),
+        );
+
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(
+            global_permit.clone(),
+        ))?;
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(
+            thread_permit.clone(),
+        ))?;
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(
+            turn_permit.clone(),
+        ))?;
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(
+            tool_call_permit.clone(),
+        ))?;
+
+        let context = OperationAuthorizationScopeContext::default()
+            .with_thread_id("thread-1")
+            .with_turn_id("turn-1")
+            .with_tool_call_id("call-1");
+
+        // All four permits work in memory before reload.
+        assert!(matches!(
+            log.evaluate_at(
+                &sample_request(
+                    "example::TurnOp",
+                    Some(read_snapshot("example::TurnOp")),
+                    context.clone(),
+                ),
+                now,
+            )?,
+            OperationAuthorizationDecision::Permit(_)
+        ));
+        assert!(matches!(
+            log.evaluate_at(
+                &sample_request(
+                    "example::ToolCallOp",
+                    Some(read_snapshot("example::ToolCallOp")),
+                    context.clone(),
+                ),
+                now,
+            )?,
+            OperationAuthorizationDecision::Permit(_)
+        ));
+        assert_eq!(log.usage_count(turn_permit.permit_id)?, 1);
+        assert_eq!(log.usage_count(tool_call_permit.permit_id)?, 1);
+
+        // Consume one use of the global permit so its PermitUsed event also persists.
+        assert!(matches!(
+            log.evaluate_at(
+                &sample_request(
+                    "example::GlobalOp",
+                    Some(read_snapshot("example::GlobalOp")),
+                    context.clone(),
+                ),
+                now,
+            )?,
+            OperationAuthorizationDecision::Permit(_)
+        ));
+
+        // Reload from disk: Global and Thread survive, Turn and ToolCall do not.
+        let reloaded = OperationAuthorizationDecisionLog::open(path)?;
+        assert_eq!(reloaded.history_for_operation("example::GlobalOp")?.len(), 1);
+        assert_eq!(reloaded.history_for_operation("example::ThreadOp")?.len(), 1);
+        assert!(reloaded.history_for_operation("example::TurnOp")?.is_empty());
+        assert!(
+            reloaded
+                .history_for_operation("example::ToolCallOp")?
+                .is_empty()
+        );
+        assert_eq!(reloaded.usage_count(global_permit.permit_id)?, 1);
+        assert_eq!(reloaded.usage_count(turn_permit.permit_id)?, 0);
+
+        assert!(matches!(
+            reloaded.evaluate_at(
+                &sample_request(
+                    "example::ThreadOp",
+                    Some(read_snapshot("example::ThreadOp")),
+                    context.clone(),
+                ),
+                now,
+            )?,
+            OperationAuthorizationDecision::Permit(_)
+        ));
+        assert!(matches!(
+            reloaded.evaluate_at(
+                &sample_request(
+                    "example::TurnOp",
+                    Some(read_snapshot("example::TurnOp")),
+                    context.clone(),
+                ),
+                now,
+            )?,
+            OperationAuthorizationDecision::Ask(_)
+        ));
+        assert!(matches!(
+            reloaded.evaluate_at(
+                &sample_request(
+                    "example::ToolCallOp",
+                    Some(read_snapshot("example::ToolCallOp")),
+                    context,
+                ),
+                now,
+            )?,
+            OperationAuthorizationDecision::Ask(_)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn enforces_max_uses_and_asks_after_exhaustion() -> Result<()> {
+        let log = OperationAuthorizationDecisionLog::in_memory();
+        let now = base_time()?;
+        let snapshot = read_snapshot("example::OnceOp");
+        let mut permit = sample_permit(
+            "example::OnceOp",
+            now,
+            OperationAuthorizationScope::Global,
+            snapshot.clone(),
+        );
+        permit.max_uses = Some(1);
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(
+            permit.clone(),
+        ))?;
+
+        let request = sample_request(
+            "example::OnceOp",
+            Some(snapshot),
+            OperationAuthorizationScopeContext::default(),
+        );
+
+        let first = log.evaluate_at(&request, now)?;
+        assert_eq!(first, OperationAuthorizationDecision::permit(permit.clone()));
+        assert_eq!(log.usage_count(permit.permit_id)?, 1);
+
+        match log.evaluate_at(&request, now)? {
+            OperationAuthorizationDecision::Ask(ask) => {
+                assert_eq!(ask.last_granted_at, Some(now));
+                assert!(ask.stale_permit.is_none());
+                assert!(ask.reason.as_deref().is_some_and(|r| r.contains("1")));
+            }
+            other => panic!("expected Ask after exhausting max_uses, got {other:?}"),
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn enforces_grant_timespan_expiration_with_last_granted_at() -> Result<()> {
+        let log = OperationAuthorizationDecisionLog::in_memory();
+        let granted_at = base_time()?;
+        let snapshot = read_snapshot("example::TimedOp");
+        let mut permit = sample_permit(
+            "example::TimedOp",
+            granted_at,
+            OperationAuthorizationScope::Global,
+            snapshot.clone(),
+        );
+        permit.grant_timespan = Some(8.hours());
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(
+            permit.clone(),
+        ))?;
+
+        let request = sample_request(
+            "example::TimedOp",
+            Some(snapshot),
+            OperationAuthorizationScopeContext::default(),
+        );
+
+        let before_expiry = granted_at
+            .to_zoned_datetime(TimeZone::UTC)
+            .checked_add(Span::new().hours(7).minutes(59))?
+            .timestamp();
+        assert!(matches!(
+            log.evaluate_at(&request, before_expiry)?,
+            OperationAuthorizationDecision::Permit(_)
+        ));
+
+        let at_expiry = granted_at
+            .to_zoned_datetime(TimeZone::UTC)
+            .checked_add(8.hours())?
+            .timestamp();
+        match log.evaluate_at(&request, at_expiry)? {
+            OperationAuthorizationDecision::Ask(ask) => {
+                assert_eq!(ask.last_granted_at, Some(granted_at));
+                assert!(ask.stale_permit.is_none());
+                assert!(ask.reason.as_deref().is_some_and(|r| r.contains("expired")));
+            }
+            other => panic!("expected Ask at expiration boundary, got {other:?}"),
+        }
+
+        // Also verify calendar spans (such as 7 days).
+        let mut weekly = sample_permit(
+            "example::WeeklyOp",
+            granted_at,
+            OperationAuthorizationScope::Global,
+            read_snapshot("example::WeeklyOp"),
+        );
+        weekly.grant_timespan = Some(7.days());
+        let expected_weekly_expiry: Timestamp = "2026-04-08T12:00:00Z".parse()?;
+        assert_eq!(weekly.expires_at()?, Some(expected_weekly_expiry));
+        assert!(!weekly.is_expired_at(before_expiry)?);
+        assert!(weekly.is_expired_at(expected_weekly_expiry)?);
+        Ok(())
+    }
+
+    #[test]
+    fn fails_closed_into_stale_permit_ask_on_subspace_drift() -> Result<()> {
+        let log = OperationAuthorizationDecisionLog::in_memory();
+        let granted_at = base_time()?;
+        let original_snapshot = read_snapshot("example::UpgradedOp");
+        let permit = sample_permit(
+            "example::UpgradedOp",
+            granted_at,
+            OperationAuthorizationScope::Global,
+            original_snapshot,
+        );
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(
+            permit.clone(),
+        ))?;
+
+        // Case 1: operation gains Effect::Write.
+        let escalated_snapshot = TransitiveActionSubspaceSnapshot {
+            operation: "example::UpgradedOp".to_owned(),
+            subspace: "default".to_owned(),
+            direct_effects: vec![Effect::Read, Effect::Write],
+            children: Vec::new(),
+        };
+        let escalated_request = sample_request(
+            "example::UpgradedOp",
+            Some(escalated_snapshot),
+            OperationAuthorizationScopeContext::default(),
+        );
+        match log.evaluate_at(&escalated_request, granted_at)? {
+            OperationAuthorizationDecision::Ask(ask) => {
+                assert_eq!(ask.last_granted_at, Some(granted_at));
+                let stale = ask.stale_permit.as_ref().expect("expected stale_permit");
+                assert_eq!(stale.permit_id, permit.permit_id);
+                assert_eq!(stale.granted_at, granted_at);
+                assert!(stale.drift_diagnostic.contains("Write"));
+                assert!(
+                    ask.format_diagnostic("example::UpgradedOp")
+                        .contains(&granted_at.to_string())
+                );
+            }
+            other => panic!("expected Ask with stale_permit on effect escalation, got {other:?}"),
+        }
+
+        // Case 2: operation gains a new child call.
+        let new_child_snapshot = TransitiveActionSubspaceSnapshot {
+            operation: "example::UpgradedOp".to_owned(),
+            subspace: "default".to_owned(),
+            direct_effects: vec![Effect::Read],
+            children: vec![read_snapshot("example::NewChild")],
+        };
+        let child_request = sample_request(
+            "example::UpgradedOp",
+            Some(new_child_snapshot),
+            OperationAuthorizationScopeContext::default(),
+        );
+        match log.evaluate_at(&child_request, granted_at)? {
+            OperationAuthorizationDecision::Ask(ask) => {
+                let stale = ask.stale_permit.as_ref().expect("expected stale_permit");
+                assert_eq!(stale.permit_id, permit.permit_id);
+                assert!(stale.drift_diagnostic.contains("example::NewChild"));
+            }
+            other => panic!("expected Ask with stale_permit on added child, got {other:?}"),
+        }
+
+        // Case 3: missing snapshot fails closed.
+        let missing_snapshot_request = sample_request(
+            "example::UpgradedOp",
+            None,
+            OperationAuthorizationScopeContext::default(),
+        );
+        assert!(matches!(
+            log.evaluate_at(&missing_snapshot_request, granted_at)?,
+            OperationAuthorizationDecision::Ask(_)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn deny_takes_precedence_over_earlier_permit_and_parent_permit() -> Result<()> {
+        let log = OperationAuthorizationDecisionLog::in_memory();
+        let now = base_time()?;
+        let snapshot = read_snapshot("example::SensitiveOp");
+        let permit = sample_permit(
+            "example::SensitiveOp",
+            now,
+            OperationAuthorizationScope::Global,
+            snapshot.clone(),
+        );
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(
+            permit.clone(),
+        ))?;
+
+        let deny = OperationAuthorizationDenyDetails {
+            decided_at: now,
+            operation: "example::SensitiveOp".to_owned(),
+            reason: "blocked by operator".to_owned(),
+            scope: OperationAuthorizationScope::Thread("thread-9".to_owned()),
+            rule_id: Some("operator-deny".to_owned()),
+        };
+        log.record_decision(OperationAuthorizationDecisionResponse::Deny(deny.clone()))?;
+
+        let thread_context = OperationAuthorizationScopeContext::default().with_thread_id("thread-9");
+        let request = sample_request(
+            "example::SensitiveOp",
+            Some(snapshot.clone()),
+            thread_context.clone(),
+        );
+        assert_eq!(
+            log.evaluate_at(&request, now)?,
+            OperationAuthorizationDecision::Deny(deny.clone())
+        );
+
+        // Even with a parent_permit, an explicit Deny still wins.
+        let mut child_request = sample_request(
+            "example::SensitiveOp",
+            Some(snapshot),
+            thread_context,
+        );
+        child_request.parent_permit = Some(Box::new(permit));
+        assert_eq!(
+            log.evaluate_at(&child_request, now)?,
+            OperationAuthorizationDecision::Deny(deny)
+        );
+
+        // Without a matching Deny, a nested child carrying parent_permit abstains.
+        let other_thread_child = OperationAuthorizationDecisionRequest {
+            scope_context: OperationAuthorizationScopeContext::default()
+                .with_thread_id("thread-other"),
+            ..child_request
+        };
+        assert_eq!(
+            log.evaluate_at(&other_thread_child, now)?,
+            OperationAuthorizationDecision::Abstain
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn revoke_permit_invalidates_active_permit_across_reload() -> Result<()> {
+        let dir = tempdir()?;
+        let path = dir.path().join("decisions.ndjson");
+        let now = base_time()?;
+        let log = OperationAuthorizationDecisionLog::open(path.clone())?;
+        let snapshot = read_snapshot("example::RevocableOp");
+        let permit = sample_permit(
+            "example::RevocableOp",
+            now,
+            OperationAuthorizationScope::Global,
+            snapshot.clone(),
+        );
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(
+            permit.clone(),
+        ))?;
+
+        let request = sample_request(
+            "example::RevocableOp",
+            Some(snapshot),
+            OperationAuthorizationScopeContext::default(),
+        );
+        assert!(matches!(
+            log.evaluate_at(&request, now)?,
+            OperationAuthorizationDecision::Permit(_)
+        ));
+
+        log.revoke_permit(
+            permit.permit_id,
+            now,
+            Some("credentials rotated".to_owned()),
+        )?;
+
+        assert!(matches!(
+            log.evaluate_at(&request, now)?,
+            OperationAuthorizationDecision::Ask(_)
+        ));
+
+        let reloaded = OperationAuthorizationDecisionLog::open(path)?;
+        match reloaded.evaluate_at(&request, now)? {
+            OperationAuthorizationDecision::Ask(ask) => {
+                assert_eq!(ask.last_granted_at, Some(now));
+                assert!(ask.reason.as_deref().is_some_and(|r| r.contains("revoked")));
+            }
+            other => panic!("expected Ask after reloading revoked permit, got {other:?}"),
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rejects_malformed_ndjson_and_supports_async_policy_trait() -> Result<()> {
+        let dir = tempdir()?;
+        let bad_path = dir.path().join("corrupt.ndjson");
+        fs::write(&bad_path, "\n{not valid json\n")?;
+        assert!(OperationAuthorizationDecisionLog::open(bad_path).is_err());
+
+        let log = OperationAuthorizationDecisionLog::in_memory();
+        let request = sample_request(
+            "example::UnknownOp",
+            Some(read_snapshot("example::UnknownOp")),
+            OperationAuthorizationScopeContext::default(),
+        );
+        let decision = log.evaluate(&request).await?;
+        assert!(matches!(decision, OperationAuthorizationDecision::Ask(_)));
+        Ok(())
+    }
+}

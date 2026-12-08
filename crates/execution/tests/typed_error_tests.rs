@@ -9,10 +9,15 @@ use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::InvocationDenied;
 use cloud_terrastodon_execution::InvocationPlan;
-use cloud_terrastodon_execution::InvocationPolicy;
+use cloud_terrastodon_execution::OperationAuthorizationDecision;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
+use cloud_terrastodon_execution::OperationAuthorizationDenyDetails;
+use cloud_terrastodon_execution::OperationAuthorizationPolicy;
+use cloud_terrastodon_execution::OperationAuthorizationScope;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_registry::Effect;
 use eyre::Result;
+use jiff::Timestamp;
 use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
@@ -170,21 +175,34 @@ async fn invocation_policy_rejects_unapproved_reflected_target_before_authentica
 -> Result<()> {
     struct AllowedProjects(Vec<AzureDevOpsProjectArgument<'static>>);
 
-    impl InvocationPolicy for AllowedProjects {
-        fn check(
-            &self,
-            arguments: Option<Peek<'_, '_>>,
-            _plan: Option<&InvocationPlan>,
-        ) -> Result<(), InvocationDenied> {
-            let target = arguments.and_then(|value| {
-                value.get::<AzureDevOpsProjectArgument<'_>>().ok()
-            });
-            if target.is_some_and(|project| self.0.iter().any(|allowed| allowed == project)) {
-                return Ok(());
-            }
-            Err(InvocationDenied::new(
-                "Unapproved Azure DevOps project".to_owned(),
-            ))
+    impl OperationAuthorizationPolicy for AllowedProjects {
+        fn evaluate<'a>(
+            &'a self,
+            request: &'a OperationAuthorizationDecisionRequest,
+        ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
+            Box::pin(async move {
+                let target = request
+                    .canonical_arguments
+                    .as_ref()
+                    .and_then(|args| args.as_value().as_string())
+                    .map(|value| value.as_str());
+                if target.is_some_and(|project| {
+                    self.0
+                        .iter()
+                        .any(|allowed| allowed.to_string() == project)
+                }) {
+                    return Ok(OperationAuthorizationDecision::Abstain);
+                }
+                Ok(OperationAuthorizationDecision::Deny(
+                    OperationAuthorizationDenyDetails {
+                        decided_at: Timestamp::now(),
+                        operation: request.operation.clone(),
+                        reason: "Unapproved Azure DevOps project".to_owned(),
+                        scope: OperationAuthorizationScope::Global,
+                        rule_id: Some("test:allowed-projects".to_owned()),
+                    },
+                ))
+            })
         }
     }
 
@@ -199,7 +217,7 @@ async fn invocation_policy_rejects_unapproved_reflected_target_before_authentica
                 Arc::new(AnonymousAuthenticationProvider),
                 scope,
             )
-            .with_invocation_policy(Arc::new(AllowedProjects(allowed)));
+            .with_authorization_policy(Arc::new(AllowedProjects(allowed)));
             let calls = AtomicUsize::new(0);
             for target in [None, Some("Unapproved".parse()?)] {
                 let error = ProbeRequest {

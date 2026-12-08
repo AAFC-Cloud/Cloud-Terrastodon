@@ -23,13 +23,17 @@ cloud_terrastodon_cache.workspace = true
 cloud_terrastodon_registry.workspace = true
 eyre.workspace = true
 facet.workspace = true
+facet-json.workspace = true
 facet-reflect.workspace = true
+facet-value.workspace = true
 futures.workspace = true
+jiff.workspace = true
 teamy-cancellation = { workspace = true, features = ["inheritance"] }
 tracing.workspace = true
 tokio.workspace = true
 tempfile.workspace = true
 url.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 # Enable test support in the source tree without requiring a published self dependency.

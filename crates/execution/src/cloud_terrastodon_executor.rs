@@ -1,5 +1,6 @@
 use crate::AgentArgumentRule;
 use crate::AuthenticationProvider;
+use crate::CanonicalizedOperationArguments;
 use crate::CollectionProgress;
 use crate::ExecutableRequest;
 use crate::ExecutionEvent;
@@ -7,9 +8,16 @@ use crate::ExecutionFuture;
 use crate::ExecutionOrigin;
 use crate::InvocationDenied;
 use crate::InvocationPlan;
-use crate::InvocationPolicy;
 use crate::OperationAuthentication;
+use crate::OperationAuthorizationAskDetails;
+use crate::OperationAuthorizationDecision;
+use crate::OperationAuthorizationDecisionRequest;
+use crate::OperationAuthorizationPermitDetails;
+use crate::OperationAuthorizationPolicy;
+use crate::OperationAuthorizationScopeContext;
+use crate::OperationAuthorizationStalePermit;
 use crate::Peek;
+use crate::ReadOnlyAuthorizationPolicy;
 use crate::RequestExecution;
 use crate::approved_invocation::ApprovedInvocation;
 use crate::execution_mode::ExecutionMode;
@@ -24,11 +32,13 @@ use cloud_terrastodon_auth_types::AzureDevOpsAuthSelection;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountArgument;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountNamespace;
+use cloud_terrastodon_auth_types::CloudTerrastodonAccountProfile;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountScope;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountService;
 use cloud_terrastodon_auth_types::CloudTerrastodonCredentialSource;
 use cloud_terrastodon_auth_types::ContainerRegistryBearerChallenge;
 use cloud_terrastodon_azure_devops_types::AzureDevOpsOrganizationUrl;
+use cloud_terrastodon_azure_types::AzureTenantAlias;
 use cloud_terrastodon_azure_types::AzureTenantId;
 use cloud_terrastodon_bmc_helix_types::BmcHelixServerId;
 use cloud_terrastodon_cache::ArtifactEntry;
@@ -45,6 +55,7 @@ use cloud_terrastodon_cache::WorkOutput;
 use cloud_terrastodon_cache::WorkReuse;
 use eyre::Result;
 use eyre::ensure;
+use jiff::Timestamp;
 use std::future::Future;
 use std::future::IntoFuture;
 use std::panic::Location;
@@ -80,8 +91,10 @@ pub struct CloudTerrastodonExecutor {
     mode: ExecutionMode,
     origin: ExecutionOrigin,
     agent_default_rules: AgentDefaultRules,
+    scope_context: OperationAuthorizationScopeContext,
     approved_invocation: Option<ApprovedInvocation>,
-    invocation_policy: Option<Arc<dyn InvocationPolicy>>,
+    active_permits: Vec<Arc<OperationAuthorizationPermitDetails>>,
+    authorization_policies: Vec<Arc<dyn OperationAuthorizationPolicy>>,
     observer: Option<UnboundedSender<ExecutionEvent>>,
 }
 
@@ -255,6 +268,51 @@ impl CloudTerrastodonExecutor {
         Ok(account_id)
     }
 
+    /// Inspect non-secret local account metadata without reading credentials or making network calls.
+    /// Demo mode restricts visibility to the scoped account alone.
+    pub fn lookup_account_metadata(
+        &self,
+        selector: &CloudTerrastodonAccountArgument,
+    ) -> Result<Option<CloudTerrastodonAccountProfile>> {
+        if let Some(scope) = self.account_scope() {
+            if scope.validate_argument(selector).is_err() {
+                return Ok(None);
+            }
+            let scoped = CloudTerrastodonAccountArgument::Id(scope.account_id());
+            let profile = self
+                .scoped_provider_result(self.authentication.lookup_account_metadata(&scoped))?;
+            return Ok(profile.filter(|entry| entry.id == scope.account_id()));
+        }
+        self.authentication.lookup_account_metadata(selector)
+    }
+
+    /// Resolve a local Azure tenant alias to its GUID using provider-supplied local metadata.
+    /// Demo mode restricts matches to the scoped tenant.
+    pub fn resolve_local_tenant_alias(
+        &self,
+        alias: &AzureTenantAlias,
+    ) -> Result<Option<AzureTenantId>> {
+        let resolved = self.authentication.resolve_local_tenant_alias(alias)?;
+        if let Some(scope) = self.account_scope() {
+            return Ok(resolved.filter(|tenant_id| scope.tenant_id() == Some(*tenant_id)));
+        }
+        Ok(resolved)
+    }
+
+    /// List local aliases for an Azure tenant GUID using provider-supplied local metadata.
+    /// Demo mode restricts visibility to the scoped tenant.
+    pub fn lookup_local_tenant_aliases(
+        &self,
+        tenant_id: AzureTenantId,
+    ) -> Result<Vec<AzureTenantAlias>> {
+        if let Some(scope) = self.account_scope()
+            && scope.tenant_id() != Some(tenant_id)
+        {
+            return Ok(Vec::new());
+        }
+        self.authentication.lookup_local_tenant_aliases(tenant_id)
+    }
+
     /// Pass only the scoped account ID to the provider, including for an omitted
     /// selector. This avoids discovery through configured defaults or alias collisions.
     fn scoped_account_selector(&self, account: Option<&str>) -> Result<Option<String>> {
@@ -308,8 +366,10 @@ impl CloudTerrastodonExecutor {
             mode: ExecutionMode::Normal(None),
             origin: ExecutionOrigin::User,
             agent_default_rules: AgentDefaultRules::default(),
+            scope_context: OperationAuthorizationScopeContext::default(),
             approved_invocation: None,
-            invocation_policy: None,
+            active_permits: Vec::new(),
+            authorization_policies: Vec::new(),
             observer: None,
         }
     }
@@ -327,6 +387,19 @@ impl CloudTerrastodonExecutor {
         self.origin
     }
 
+    /// Bind the hierarchical authorization scope context (`thread_id`, `turn_id`, `tool_call_id`).
+    pub fn with_scope_context(&self, scope_context: OperationAuthorizationScopeContext) -> Self {
+        Self {
+            scope_context,
+            ..self.clone()
+        }
+    }
+
+    /// Inspect the active hierarchical authorization scope context.
+    pub fn scope_context(&self) -> &OperationAuthorizationScopeContext {
+        &self.scope_context
+    }
+
     /// Apply the human's saved default rules to this agent turn and its descendants.
     pub fn with_agent_default_rules(&self, rules: AgentDefaultRules) -> Self {
         Self {
@@ -339,12 +412,57 @@ impl CloudTerrastodonExecutor {
         self.agent_default_rules
     }
 
-    /// Apply call policy at admission for this executor and its descendants.
-    pub fn with_invocation_policy(&self, policy: Arc<dyn InvocationPolicy>) -> Self {
+    /// Append an async authorization policy layer to this executor and its descendants.
+    ///
+    /// Policy stacking is strictly monotonic: adding a layer can only narrow
+    /// permissions (intersection of every active layer) and can never override
+    /// a parent layer's denial or widen an existing restriction.
+    pub fn with_authorization_policy(&self, policy: Arc<dyn OperationAuthorizationPolicy>) -> Self {
+        let mut authorization_policies = self.authorization_policies.clone();
+        authorization_policies.push(policy);
         Self {
-            invocation_policy: Some(policy),
+            authorization_policies,
             ..self.clone()
         }
+    }
+
+    /// Attach a monotonic read-only subshell policy layer that denies any
+    /// operation whose transitive action subspace contains non-read effects or
+    /// lacks a declared subspace snapshot.
+    pub fn with_read_only_policy(&self) -> Self {
+        self.with_authorization_policy(Arc::new(ReadOnlyAuthorizationPolicy))
+    }
+
+    /// Inspect the active top-level permits currently governing nested child calls.
+    pub fn active_permits(&self) -> &[Arc<OperationAuthorizationPermitDetails>] {
+        &self.active_permits
+    }
+
+    /// Bound `factory` by an authorized execution timeout wired into a child
+    /// `teamy-cancellation` scope so runaway executions abort cooperatively
+    /// with a diagnostic identifying the operation and permit timeout.
+    pub async fn with_execution_timeout<C, F, T, E>(
+        &self,
+        timeout: Duration,
+        operation: String,
+        factory: C,
+    ) -> Result<T, E>
+    where
+        C: FnOnce(Self) -> F,
+        F: IntoFuture<Output = Result<T, E>>,
+        E: From<CancellationError>,
+    {
+        let (token, work) = self.cancellable_child_scope(factory);
+        let timer_token = token.clone();
+        let timer = tokio::spawn(async move {
+            tokio::time::sleep(timeout).await;
+            timer_token.request_cancel(format!(
+                "operation `{operation}` exceeded authorized execution timeout of {timeout:?}"
+            ));
+        });
+        let result = work.await;
+        timer.abort();
+        result
     }
 
     /// Apply shipped argument rules before a command resolves configured defaults.
@@ -370,71 +488,146 @@ impl CloudTerrastodonExecutor {
         })
     }
 
-    pub(crate) fn admit_invocation<R: ExecutableRequest>(
-        self,
-        request: &R,
-    ) -> Result<Self, R::Error> {
-        let operation = request.operation_name();
-        let plan = if self.approved_invocation.is_some() || self.invocation_policy.is_some() {
-            request.invocation_plan()
-        } else {
-            None
-        };
-        if let Some(parent) = &self.approved_invocation {
-            parent.plan().admit_child(&operation, plan.as_ref())?;
-        }
-        self.check_invocation(request, plan.as_ref())?;
-        if self.approved_invocation.is_none() {
-            return Ok(self);
-        }
-        Ok(Self {
-            approved_invocation: plan.map(|plan| ApprovedInvocation::Admitted(Arc::new(plan))),
-            ..self
-        })
+    pub(crate) fn requires_invocation_admission(&self) -> bool {
+        self.origin != ExecutionOrigin::User
+            || self.approved_invocation.is_some()
+            || !self.active_permits.is_empty()
+            || !self.authorization_policies.is_empty()
     }
 
-    pub(crate) fn admit_approved_root<R: ExecutableRequest>(
+    pub(crate) fn has_authorization_policies(&self) -> bool {
+        !self.authorization_policies.is_empty()
+    }
+
+    pub(crate) async fn admit_invocation_with_metadata(
         mut self,
-        operation: &str,
-        request: &R,
-    ) -> Result<Self, InvocationDenied> {
-        match &self.approved_invocation {
-            None => {}
-            Some(ApprovedInvocation::HostRoot(plan)) if plan.operation() == operation => {
-                self.approved_invocation = Some(ApprovedInvocation::Admitted(plan.clone()));
-            }
-            Some(approved) => {
-                return Err(InvocationDenied::new(format!(
-                    "Approved {} cannot enter root {operation}",
-                    approved.plan().operation(),
-                )));
-            }
-        }
-        let plan = self
-            .invocation_policy
-            .as_ref()
-            .and_then(|_| request.invocation_plan());
-        self.check_invocation(request, plan.as_ref())?;
-        Ok(self)
-    }
+        operation: String,
+        plan: Option<InvocationPlan>,
+        canonicalized: Option<CanonicalizedOperationArguments>,
+        approved_root: Option<&str>,
+    ) -> Result<(Self, Option<Duration>), InvocationDenied> {
+        let snapshot = plan.as_ref().map(InvocationPlan::to_snapshot);
 
-    fn check_invocation<R: ExecutableRequest>(
-        &self,
-        request: &R,
-        plan: Option<&InvocationPlan>,
-    ) -> Result<(), InvocationDenied> {
-        if self.origin == ExecutionOrigin::User && self.invocation_policy.is_none() {
-            return Ok(());
+        // Enforce host-approved root / child plan bounds when attached.
+        if let Some(root_operation) = approved_root {
+            match &self.approved_invocation {
+                None => {}
+                Some(ApprovedInvocation::HostRoot(approved_plan))
+                    if approved_plan.operation() == root_operation =>
+                {
+                    self.approved_invocation =
+                        Some(ApprovedInvocation::Admitted(approved_plan.clone()));
+                }
+                Some(approved) => {
+                    return Err(InvocationDenied::new(format!(
+                        "Approved {} cannot enter root {root_operation}",
+                        approved.plan().operation(),
+                    )));
+                }
+            }
+        } else if let Some(parent) = &self.approved_invocation {
+            parent.plan().admit_child(&operation, plan.as_ref())?;
+            self.approved_invocation = plan
+                .as_ref()
+                .map(|child_plan| ApprovedInvocation::Admitted(Arc::new(child_plan.clone())));
         }
-        request.with_reflected_arguments(|arguments| {
-            if let Some(arguments) = arguments {
-                self.check_agent_arguments(arguments)?;
+
+        // Enforce every active parent permit's snapshotted transitive subspace tree
+        // and narrow each parent permit to its matched approved child subtree so
+        // grandchildren remain bounded by the original snapshot.
+        let mut narrowed_parent_permits = Vec::with_capacity(self.active_permits.len());
+        for parent_permit in &self.active_permits {
+            let matched_child = parent_permit
+                .approved_subspace_snapshot
+                .resolve_admitted_child(&operation, snapshot.as_ref())
+                .map_err(InvocationDenied::new)?;
+            let mut narrowed = (**parent_permit).clone();
+            narrowed.approved_subspace_snapshot = matched_child.clone();
+            narrowed_parent_permits.push(Arc::new(narrowed));
+        }
+
+        let mut execution_timeout: Option<Duration> = None;
+        let mut newly_granted_permits: Vec<Arc<OperationAuthorizationPermitDetails>> = Vec::new();
+
+        if !self.authorization_policies.is_empty() {
+            let decision_request = OperationAuthorizationDecisionRequest {
+                operation: operation.clone(),
+                canonical_arguments: canonicalized.as_ref().map(|args| args.canonical.clone()),
+                presented_arguments: canonicalized.as_ref().map(|args| args.presented.clone()),
+                subspace_snapshot: snapshot.clone(),
+                origin: self.origin,
+                scope_context: self.scope_context.clone(),
+                parent_permit: self
+                    .active_permits
+                    .first()
+                    .map(|permit| Box::new((**permit).clone())),
+            };
+
+            let now = Timestamp::now();
+            let mut pending_asks: Vec<OperationAuthorizationAskDetails> = Vec::new();
+
+            for policy in &self.authorization_policies {
+                let decision = policy
+                    .evaluate(&decision_request)
+                    .await
+                    .map_err(|error| {
+                        InvocationDenied::new(format!(
+                            "Authorization policy evaluation failed for `{operation}`: {error:#}"
+                        ))
+                    })?;
+                match decision {
+                    OperationAuthorizationDecision::Abstain => {}
+                    OperationAuthorizationDecision::Deny(deny) => {
+                        return Err(InvocationDenied::new(deny.format_diagnostic()));
+                    }
+                    OperationAuthorizationDecision::Ask(ask) => {
+                        pending_asks.push(ask);
+                    }
+                    OperationAuthorizationDecision::Permit(permit) => {
+                        if permit.is_expired_at(now).map_err(|error| {
+                            InvocationDenied::new(format!(
+                                "Failed to verify permit expiration for `{operation}`: {error:#}"
+                            ))
+                        })? {
+                            return Err(InvocationDenied::new(format!(
+                                "Authorization permit `{}` for `{operation}` has expired",
+                                permit.permit_id
+                            )));
+                        }
+                        if let Some(actual) = snapshot.as_ref() {
+                            if let Err(drift) = permit.covers_snapshot(actual) {
+                                let stale = OperationAuthorizationStalePermit {
+                                    permit_id: permit.permit_id,
+                                    granted_at: permit.granted_at,
+                                    drift_diagnostic: drift,
+                                };
+                                return Err(InvocationDenied::new(stale.format_notice()));
+                            }
+                        } else if permit.operation != operation {
+                            return Err(InvocationDenied::new(format!(
+                                "Authorization permit for `{}` cannot authorize `{operation}`",
+                                permit.operation
+                            )));
+                        }
+                        if let Some(timeout) = permit.execution_timeout {
+                            execution_timeout = Some(match execution_timeout {
+                                Some(current) => current.min(timeout),
+                                None => timeout,
+                            });
+                        }
+                        newly_granted_permits.push(Arc::from(permit));
+                    }
+                }
             }
-            if let Some(policy) = &self.invocation_policy {
-                policy.check(arguments, plan)?;
+
+            if let Some(ask) = pending_asks.into_iter().next() {
+                return Err(InvocationDenied::new(ask.format_diagnostic(&operation)));
             }
-            Ok(())
-        })
+        }
+
+        narrowed_parent_permits.extend(newly_granted_permits);
+        self.active_permits = narrowed_parent_permits;
+        Ok((self, execution_timeout))
     }
 
     /// Restrict this invocation and its descendants to a single account.

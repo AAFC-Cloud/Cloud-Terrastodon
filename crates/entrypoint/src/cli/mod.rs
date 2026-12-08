@@ -178,10 +178,14 @@ mod tests {
         use cloud_terrastodon_cache::AuthPartition;
         use cloud_terrastodon_execution::AuthenticationProvider;
         use cloud_terrastodon_execution::ExecutionFuture;
-        use cloud_terrastodon_execution::InvocationDenied;
-        use cloud_terrastodon_execution::InvocationPlan;
-        use cloud_terrastodon_execution::InvocationPolicy;
-        use cloud_terrastodon_execution::Peek;
+        use cloud_terrastodon_execution::OperationAuthorizationDecision;
+        use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
+        use cloud_terrastodon_execution::OperationAuthorizationDenyDetails;
+        use cloud_terrastodon_execution::OperationAuthorizationPolicy;
+        use cloud_terrastodon_execution::OperationAuthorizationScope;
+        use cloud_terrastodon_registry::canonical_operation_name;
+        use facet::Facet;
+        use jiff::Timestamp;
 
         struct OfflineGroupAccount(AzureDevOpsAuthSelection);
 
@@ -215,22 +219,42 @@ mod tests {
 
         struct DenyInventory;
 
-        impl InvocationPolicy for DenyInventory {
-            fn check(
-                &self,
-                arguments: Option<Peek<'_, '_>>,
-                plan: Option<&InvocationPlan>,
-            ) -> Result<(), InvocationDenied> {
-                if let Some(request) = arguments.and_then(|arguments| {
-                    arguments.get::<AzureDevOpsProjectsListRequest<'_>>().ok()
-                }) {
-                    assert_eq!(request.org_url.name(), "example");
-                    assert!(plan.expect("child invocation plan").is_read_only());
-                    return Err(InvocationDenied::new(
-                        "inventory denied by reflected call policy".into(),
-                    ));
-                }
-                Ok(())
+        impl OperationAuthorizationPolicy for DenyInventory {
+            fn evaluate<'a>(
+                &'a self,
+                request: &'a OperationAuthorizationDecisionRequest,
+            ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
+                Box::pin(async move {
+                    if request.operation
+                        == canonical_operation_name(AzureDevOpsProjectsListRequest::<'static>::SHAPE)
+                    {
+                        let org_url = request
+                            .canonical_arguments
+                            .as_ref()
+                            .and_then(|args| args.as_value().as_object())
+                            .and_then(|object| object.get("org_url"))
+                            .and_then(|value| value.as_string())
+                            .map(|value| value.as_str());
+                        assert_eq!(org_url, Some("https://dev.azure.com/example"));
+                        assert!(
+                            request
+                                .subspace_snapshot
+                                .as_ref()
+                                .expect("child invocation snapshot")
+                                .is_read_only()
+                        );
+                        return Ok(OperationAuthorizationDecision::Deny(
+                            OperationAuthorizationDenyDetails {
+                                decided_at: Timestamp::now(),
+                                operation: request.operation.clone(),
+                                reason: "inventory denied by reflected call policy".to_owned(),
+                                scope: OperationAuthorizationScope::Global,
+                                rule_id: Some("test:deny-inventory".to_owned()),
+                            },
+                        ));
+                    }
+                    Ok(OperationAuthorizationDecision::Abstain)
+                })
             }
         }
 
@@ -268,7 +292,7 @@ mod tests {
                         "{error:#}"
                     );
                 }
-                let guarded = executor.with_invocation_policy(Arc::new(DenyInventory));
+                let guarded = executor.with_authorization_policy(Arc::new(DenyInventory));
                 let expression: CloudTerrastodonShellExpression = command.parse()?;
                 let denied = expression
                     .prepare(&guarded)
