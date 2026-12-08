@@ -1,11 +1,17 @@
 use crate::AccountCommand;
 use crate::AgentApprovalStore;
 use crate::AgentArgs;
-use crate::AgentCommandRule;
 use crate::AgentShellCommand;
+use crate::DenyCommand;
 use crate::EchoCommand;
 use crate::HelpCommand;
+use crate::IfCommand;
+use crate::PermitCommand;
+use crate::RequestCommand;
+use crate::RuleEvaluationContext;
+use crate::ShellRuleExpression;
 use crate::ShellToolResults;
+use crate::ShellVariables;
 use crate::TimeCommand;
 use crate::as_command::AsCommand;
 use crate::count_command::CountCommand;
@@ -40,7 +46,12 @@ use crate::where_command::WhereCommand;
 use crate::where_variant_command::WhereVariantCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
+use cloud_terrastodon_execution::OperationAuthorizationDenyDetails;
+use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
 use eyre::Result;
+use eyre::bail;
 use facet::Facet;
 use tracing::Level;
 
@@ -65,6 +76,8 @@ pub enum ShellCommand {
     Count(CountCommand),
     /// Emit a debug log and keep the previous result.
     Debug(DebugCommand),
+    /// Emit an authorization denial inside rule evaluation.
+    Deny(DenyCommand),
     /// Return the supplied text, or pass through the previous result when no text is given.
     Echo(EchoCommand),
     /// Emit an error log and keep the previous result.
@@ -83,6 +96,8 @@ pub enum ShellCommand {
     From(FromCommand),
     /// Show available commands, their arguments, or a short list of command paths.
     Help(HelpCommand),
+    /// Conditionally evaluate one braced shell expression branch based on a condition.
+    If(IfCommand),
     /// Emit an informational log and keep the previous result.
     Info(InfoCommand),
     /// Compare the previous result with a JSON value.
@@ -102,6 +117,10 @@ pub enum ShellCommand {
     Lines(LinesCommand),
     /// Associate each input item with the result of a braced expression, or select fields by name.
     Map(MapCommand),
+    /// Emit an authorization permit inside rule evaluation.
+    Permit(PermitCommand),
+    /// Return the active authorization decision request inside rule evaluation.
+    Request(RequestCommand),
     /// Reverse the order of the previous command's rows.
     #[facet(figue::alias = "rev")]
     Reverse(ReverseCommand),
@@ -157,8 +176,17 @@ impl ShellCommandArgs {
         match self.command.as_mut()? {
             ShellCommand::Account(args) => args.static_source_shape(),
             ShellCommand::Agent(args) => args.static_source_shape(),
+            ShellCommand::Deny(_) => Some(ShellPipelineShape::reflected(
+                OperationAuthorizationDenyDetails::SHAPE,
+            )),
             ShellCommand::Echo(args) => Some(args.static_source_shape()),
             ShellCommand::Help(args) => args.static_output_shape(),
+            ShellCommand::Permit(_) => Some(ShellPipelineShape::reflected(
+                OperationAuthorizationPermitDetails::SHAPE,
+            )),
+            ShellCommand::Request(_) => Some(ShellPipelineShape::reflected(
+                OperationAuthorizationDecisionRequest::SHAPE,
+            )),
             ShellCommand::Time(args) => Some(args.static_source_shape()),
             _ => None,
         }
@@ -169,7 +197,7 @@ impl ShellCommandArgs {
         executor: &CloudTerrastodonExecutor,
         tool_results: Option<&ShellToolResults>,
         approval_notes: &mut Vec<&'static str>,
-        rule_change: &mut Option<AgentCommandRule>,
+        rule_change: &mut Option<ShellRuleExpression>,
     ) -> Result<(&'static AgentShellCommand, String, bool)> {
         match self
             .command
@@ -184,6 +212,7 @@ impl ShellCommandArgs {
             ShellCommand::As(args) => args.prepare(),
             ShellCommand::Count(args) => args.prepare(),
             ShellCommand::Debug(args) => args.log.prepare(args),
+            ShellCommand::Deny(args) => args.prepare(),
             ShellCommand::Echo(args) => args.prepare(),
             ShellCommand::Error(args) => args.log.prepare(args),
             ShellCommand::Extend(args) => {
@@ -197,17 +226,20 @@ impl ShellCommandArgs {
             ShellCommand::ForEach(args) => args.prepare(executor),
             ShellCommand::From(args) => args.prepare(),
             ShellCommand::Help(args) => args.prepare(),
+            ShellCommand::If(args) => args.prepare(),
             ShellCommand::Info(args) => args.log.prepare(args),
             ShellCommand::Is(args) => args.prepare(),
             ShellCommand::Last(args) => args.prepare(),
             ShellCommand::Limit(args) => args.prepare(),
             ShellCommand::Lines(args) => args.prepare(),
             ShellCommand::Map(args) => args.prepare(executor),
+            ShellCommand::Permit(args) => args.prepare(),
+            ShellCommand::Request(args) => args.prepare(),
             ShellCommand::Reverse(args) => args.prepare(),
             ShellCommand::Select(args) => args.prepare(executor),
             ShellCommand::SetDiff(args) => args.prepare(),
             ShellCommand::Shape(_) => {
-                eyre::bail!("shape must be resolved during pipeline planning");
+                bail!("shape must be resolved during pipeline planning");
             }
             ShellCommand::Sort(args) => args.prepare(),
             ShellCommand::Time(args) => args.prepare(),
@@ -252,6 +284,9 @@ impl ShellCommandArgs {
                 args.log
                     .invoke(input, Level::DEBUG, executor.cancellation())
             }
+            ShellCommand::Deny(_) => {
+                bail!("deny requires the rule-evaluation context");
+            }
             ShellCommand::Echo(args) => args.invoke(input),
             ShellCommand::Error(args) => {
                 args.log
@@ -267,6 +302,32 @@ impl ShellCommandArgs {
             ShellCommand::ForEach(args) => args.invoke(input, executor, variables).await,
             ShellCommand::From(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Help(args) => args.invoke(executor.cancellation()),
+            ShellCommand::If(args) => {
+                let (condition, then_branch, else_branch) = args.parse_branches()?;
+                let condition_output = Box::pin(
+                    condition
+                        .with_input(input.as_ref().map(CliOutput::clone_value))
+                        .invoke_nested(executor, tool_results, rule_store, workspace.reborrow()),
+                )
+                .await?;
+                let chosen = if IfCommand::is_truthy(&condition_output)? {
+                    then_branch
+                } else {
+                    else_branch
+                };
+                match chosen {
+                    Some(branch) => {
+                        Box::pin(branch.with_input(input).invoke_nested(
+                            executor,
+                            tool_results,
+                            rule_store,
+                            workspace.reborrow(),
+                        ))
+                        .await
+                    }
+                    None => Ok(input.unwrap_or_else(CliOutput::none)),
+                }
+            }
             ShellCommand::Info(args) => {
                 args.log.invoke(input, Level::INFO, executor.cancellation())
             }
@@ -275,6 +336,12 @@ impl ShellCommandArgs {
             ShellCommand::Limit(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Lines(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Map(args) => args.invoke(input, executor, variables).await,
+            ShellCommand::Permit(_) => {
+                bail!("permit requires the rule-evaluation context");
+            }
+            ShellCommand::Request(_) => {
+                bail!("request requires the rule-evaluation context");
+            }
             ShellCommand::Reverse(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Select(args) => {
                 args.invoke_in(input, executor, variables, ShellRowOperation::Map)
@@ -282,7 +349,7 @@ impl ShellCommandArgs {
             }
             ShellCommand::SetDiff(args) => args.invoke(input, variables, executor.cancellation()),
             ShellCommand::Shape(_) => {
-                eyre::bail!("shape must be resolved during pipeline planning");
+                bail!("shape must be resolved during pipeline planning");
             }
             ShellCommand::Sort(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Time(args) => args.invoke(),
@@ -305,5 +372,102 @@ impl ShellCommandArgs {
             }
             ShellCommand::WhereVariant(args) => args.invoke(input, executor.cancellation()),
         }
+    }
+
+    /// Invoke one pure or rule-local command inside the isolated rule-evaluation subshell.
+    pub(crate) fn invoke_in_rule_evaluation<'a>(
+        self,
+        executor: &'a CloudTerrastodonExecutor,
+        input: Option<CliOutput>,
+        variables: &'a mut ShellVariables,
+        rule_eval: &'a RuleEvaluationContext,
+    ) -> ExecutionFuture<'a, CliOutput> {
+        Box::pin(async move {
+            let cancellation = executor.cancellation();
+            match self
+                .command
+                .ok_or_else(|| eyre::eyre!("missing shell command"))?
+            {
+                ShellCommand::Request(args) => Ok(args.invoke_in_rule_context(rule_eval)),
+                ShellCommand::Permit(args) => args.invoke_in_rule_context(rule_eval),
+                ShellCommand::Deny(args) => args.invoke_in_rule_context(rule_eval),
+                ShellCommand::If(args) => {
+                    let (condition, then_branch, else_branch) = args.parse_branches()?;
+                    let condition_output = condition
+                        .with_input(input.as_ref().map(CliOutput::clone_value))
+                        .invoke_in_rule_evaluation_with_executor(executor, variables, rule_eval)
+                        .await?;
+                    if rule_eval.has_decision() {
+                        return Ok(condition_output);
+                    }
+                    let chosen = if IfCommand::is_truthy(&condition_output)? {
+                        then_branch
+                    } else {
+                        else_branch
+                    };
+                    match chosen {
+                        Some(branch) => {
+                            branch
+                                .with_input(input)
+                                .invoke_in_rule_evaluation_with_executor(
+                                    executor, variables, rule_eval,
+                                )
+                                .await
+                        }
+                        None => Ok(input.unwrap_or_else(CliOutput::none)),
+                    }
+                }
+                ShellCommand::Variable(args) => {
+                    args.invoke(input, &mut ShellVariableAccess::Writable(variables))
+                }
+                ShellCommand::As(args) => args.invoke(input),
+                ShellCommand::Count(args) => args.invoke(input, cancellation),
+                ShellCommand::Echo(args) => args.invoke(input),
+                ShellCommand::Extend(args) => {
+                    ShellRowOperation::Extend
+                        .invoke(input, args.program()?, executor, Some(variables), None)
+                        .await
+                }
+                ShellCommand::Field(args) => args.invoke(input, cancellation),
+                ShellCommand::Flatten(args) => args.invoke(input, cancellation),
+                ShellCommand::From(args) => args.invoke(input, cancellation),
+                ShellCommand::Help(args) => args.invoke(cancellation),
+                ShellCommand::Is(args) => args.invoke(input, cancellation),
+                ShellCommand::Last(args) => args.invoke(input, cancellation),
+                ShellCommand::Limit(args) => args.invoke(input, cancellation),
+                ShellCommand::Lines(args) => args.invoke(input, cancellation),
+                ShellCommand::Map(args) => args.invoke(input, executor, Some(variables)).await,
+                ShellCommand::Reverse(args) => args.invoke(input, cancellation),
+                ShellCommand::Select(args) => {
+                    args.invoke_in(input, executor, Some(variables), ShellRowOperation::Map)
+                        .await
+                }
+                ShellCommand::Sort(args) => args.invoke(input, cancellation),
+                ShellCommand::Unique(args) => args.invoke(input, cancellation),
+                ShellCommand::Value(args) => args.invoke(),
+                ShellCommand::Where(args) => {
+                    ShellRowOperation::Filter
+                        .invoke(input, args.program()?, executor, Some(variables), None)
+                        .await
+                }
+                ShellCommand::WhereVariant(args) => args.invoke(input, cancellation),
+                ShellCommand::Shape(_) => {
+                    bail!("shape must be resolved during pipeline planning");
+                }
+                ShellCommand::Account(_)
+                | ShellCommand::Agent(_)
+                | ShellCommand::Debug(_)
+                | ShellCommand::Error(_)
+                | ShellCommand::ForEach(_)
+                | ShellCommand::Info(_)
+                | ShellCommand::SetDiff(_)
+                | ShellCommand::Time(_)
+                | ShellCommand::ToolResult(_)
+                | ShellCommand::Trace(_)
+                | ShellCommand::Warn(_) => {
+                    bail!("this shell command is unavailable in the rule-evaluation context");
+                }
+            }
+        })
     }
 }

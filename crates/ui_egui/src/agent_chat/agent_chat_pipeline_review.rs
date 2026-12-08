@@ -323,10 +323,9 @@ mod tests {
             panic!("expected a saved command rule");
         };
         assert_eq!(*index, 1);
-        assert_eq!(
-            rule.exact_arguments().unwrap(),
-            ["--account", "personal", "--tenant", "personal"],
-        );
+        assert!(rule.as_str().contains("AzureResourceGroupListArgs"));
+        assert!(rule.as_str().contains("personal"));
+        assert!(rule.as_str().contains("permit --equivalent-args"));
         Ok(())
     }
 }

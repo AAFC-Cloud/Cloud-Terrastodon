@@ -76,6 +76,7 @@ mod tests {
     ) -> OperationAuthorizationDecisionRequest {
         OperationAuthorizationDecisionRequest {
             operation: "example::ModifyWidget".to_owned(),
+            argument_shapes: Vec::new(),
             canonical_arguments: None,
             presented_arguments: None,
             subspace_snapshot: snapshot,

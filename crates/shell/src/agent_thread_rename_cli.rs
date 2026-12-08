@@ -1,6 +1,8 @@
 use crate::AgentChatThreadId;
 use crate::AgentChatThreadTitle;
 use crate::AgentChatThreadTitleStore;
+use crate::ShellCommandContextRequirement;
+use crate::ShellContextKind;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use eyre::Result;
@@ -38,4 +40,14 @@ impl AgentThreadRenameArgs {
     }
 }
 
+cloud_terrastodon_registry::register_thing!(AgentThreadRenameArgs);
 cloud_terrastodon_registry::register_agent_command!(AgentThreadRenameArgs, ask_by_default: false, effects = [Write]);
+crate::register_shell_command_context!(
+    AgentThreadRenameArgs,
+    ShellCommandContextRequirement::new::<AgentThreadRenameArgs>()
+        .with_required_contexts(&[
+            ShellContextKind::ShellWorkspace,
+            ShellContextKind::AgentChatThread,
+        ])
+        .with_renames_chat_thread(true),
+);

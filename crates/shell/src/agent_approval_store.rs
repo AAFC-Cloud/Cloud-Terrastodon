@@ -2,14 +2,12 @@ use crate::AgentApprovalPolicy;
 use crate::AgentApprovalRule;
 use crate::AgentApprovalTarget;
 use crate::AgentChatSettings;
-use crate::AgentCommandRule;
 use crate::AgentPromptStore;
-use crate::AgentRuleAddArgs;
 use crate::AgentRuleId;
 use crate::AgentRuleRecord;
+use crate::ShellRuleExpression;
 use crate::agent_rule_catalog::AgentRuleCatalog;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
-use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_pathing::AppDir;
 use eyre::Result;
 use eyre::WrapErr;
@@ -21,7 +19,10 @@ use std::io::Write;
 use std::path::PathBuf;
 use tempfile::NamedTempFile;
 
-/// Stores Agent Chat approval rules in the user's local configuration.
+/// Stores Agent Chat approval settings and active `ct` shell rules in local configuration.
+///
+/// Historical decisions and usage counts live separately in
+/// [`cloud_terrastodon_execution::OperationAuthorizationDecisionLog`].
 #[derive(Debug, Clone)]
 pub struct AgentApprovalStore {
     directory: PathBuf,
@@ -57,6 +58,11 @@ impl AgentApprovalStore {
         AgentPromptStore::new(self.directory.clone())
     }
 
+    /// Backing path for the event-sourced authorization decision log in this configuration scope.
+    pub fn decision_log_path(&self) -> PathBuf {
+        self.directory.join("decision-log.ndjson")
+    }
+
     /// Load the last complete policy, or use built-in defaults for a new installation.
     pub fn load(&self) -> Result<AgentApprovalPolicy> {
         if let Some(_lock) = self.lock_for_read()? {
@@ -86,23 +92,98 @@ impl AgentApprovalStore {
 
     fn load_unlocked(&self) -> Result<AgentApprovalPolicy> {
         let path = self.directory.join("approvals.json");
+        let mut legacy_descriptions = Vec::new();
         let mut policy = match fs::read(&path) {
-            Ok(bytes) => facet_json::from_slice(&bytes)
-                .wrap_err_with(|| format!("Decoding Agent Chat approvals at {}", path.display())),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(AgentApprovalPolicy::default()),
-            Err(error) => Err(error)
-                .wrap_err_with(|| format!("Reading Agent Chat approvals at {}", path.display())),
-        }?;
-        let legacy = if policy.catalog.is_none() {
-            self.load_legacy_rules()?
-        } else {
-            Vec::new()
+            Ok(bytes) => match facet_json::from_slice::<AgentApprovalPolicy>(&bytes) {
+                Ok(policy) => policy,
+                Err(_) => {
+                    // Gracefully recover pre-revamp approvals.json files that contained
+                    // legacy `default_rules` or `AgentCommandRule` catalog shapes.
+                    let (recovered, recovered_legacy) = Self::recover_legacy_approvals(&bytes)
+                        .wrap_err_with(|| {
+                            format!("Decoding Agent Chat approvals at {}", path.display())
+                        })?;
+                    legacy_descriptions.extend(recovered_legacy);
+                    recovered
+                }
+            },
+            Err(error) if error.kind() == ErrorKind::NotFound => AgentApprovalPolicy::default(),
+            Err(error) => {
+                return Err(error)
+                    .wrap_err_with(|| format!("Reading Agent Chat approvals at {}", path.display()));
+            }
         };
-        policy.reconcile_rules(legacy)?;
+        if policy.catalog.is_none() {
+            legacy_descriptions.extend(self.load_legacy_command_lines()?);
+        }
+        policy.reconcile_rules(legacy_descriptions)?;
         Ok(policy)
     }
 
-    fn load_legacy_rules(&self) -> Result<Vec<AgentCommandRule>> {
+    fn recover_legacy_approvals(bytes: &[u8]) -> Result<(AgentApprovalPolicy, Vec<String>)> {
+        let value: facet_value::Value = facet_json::from_slice(bytes)?;
+        let Some(object) = value.as_object() else {
+            return Ok((AgentApprovalPolicy::default(), Vec::new()));
+        };
+        let mut policy = AgentApprovalPolicy::default();
+        if let Some(rules_obj) = object.get("rules").and_then(|v| v.as_object()) {
+            for (name, action) in rules_obj.iter() {
+                if let Ok(target) = name.as_str().parse::<AgentApprovalTarget>()
+                    && let Ok(action_json) = facet_json::to_string(action)
+                    && let Ok(rule) = facet_json::from_str::<AgentApprovalRule>(&action_json)
+                {
+                    policy.set(&target, rule);
+                }
+            }
+        }
+        if let Some(settings_obj) = object.get("settings").and_then(|v| v.as_object()) {
+            if let Some(val) = settings_obj
+                .get("max_result_bytes")
+                .and_then(|v| v.as_number())
+                .and_then(|n| n.to_u64())
+            {
+                policy.settings.max_result_bytes = val as usize;
+            }
+            if let Some(val) = settings_obj
+                .get("unknown_context_bytes")
+                .and_then(|v| v.as_number())
+                .and_then(|n| n.to_u64())
+            {
+                policy.settings.unknown_context_bytes = val as usize;
+            }
+            if let Some(val) = settings_obj.get("force_approval").and_then(|v| v.as_bool()) {
+                policy.settings.force_approval = val;
+            }
+            if let Some(val) = settings_obj.get("read_only").and_then(|v| v.as_bool()) {
+                policy.settings.read_only = val;
+            }
+        }
+        let mut legacy = Vec::new();
+        if let Some(records) = object
+            .get("catalog")
+            .and_then(|v| v.as_object())
+            .and_then(|catalog| catalog.get("records"))
+            .and_then(|v| v.as_array())
+        {
+            for record in records.iter() {
+                let id = record
+                    .as_object()
+                    .and_then(|o| o.get("id"))
+                    .and_then(|v| v.as_string())
+                    .map(|s| s.as_str())
+                    .unwrap_or_default();
+                if id.starts_with("built-in:") {
+                    continue;
+                }
+                if let Ok(encoded) = facet_json::to_string(record) {
+                    legacy.push(format!("{id}: {encoded}"));
+                }
+            }
+        }
+        Ok((policy, legacy))
+    }
+
+    fn load_legacy_command_lines(&self) -> Result<Vec<String>> {
         let path = self.directory.join(Self::COMMAND_RULES_FILE);
         let contents = match fs::read_to_string(&path) {
             Ok(contents) => contents,
@@ -114,21 +195,12 @@ impl AgentApprovalStore {
             }
         };
         let mut rules = Vec::new();
-        for (index, line) in contents.lines().enumerate() {
+        for line in contents.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            let rule = AgentRuleAddArgs::from_rule_line(line)
-                .and_then(AgentRuleAddArgs::into_saved_rule)
-                .wrap_err_with(|| {
-                    format!(
-                        "Reading Agent Chat command rule on line {} of {}",
-                        index + 1,
-                        path.display()
-                    )
-                })?;
-            rules.push(rule);
+            rules.push(line.to_owned());
         }
         Ok(rules)
     }
@@ -148,37 +220,31 @@ impl AgentApprovalStore {
         .map(|(policy, ())| policy)
     }
 
-    /// Save a user rule or revision for review.
-    pub fn propose_command_rule(
+    /// Save a user `ct` shell rule proposal (or revision) awaiting human review.
+    pub fn propose_shell_rule(
         &self,
         id: Option<&AgentRuleId>,
-        rule: AgentCommandRule,
+        expression: ShellRuleExpression,
+        description: Option<String>,
     ) -> Result<AgentRuleRecord> {
-        self.propose_command_rule_as(id, rule, ExecutionOrigin::User)
+        self.update(|policy| {
+            Self::catalog_mut(policy)?.save_shell_rule(id, expression, description, false)
+        })
+        .map(|(_, record)| record)
     }
 
-    pub(crate) fn propose_command_rule_as(
+    /// Publish `ct` shell rules the human explicitly chose to enable during pipeline review.
+    pub fn enable_shell_rules(
         &self,
-        id: Option<&AgentRuleId>,
-        rule: AgentCommandRule,
-        origin: ExecutionOrigin,
-    ) -> Result<AgentRuleRecord> {
-        self.update(|policy| Self::catalog_mut(policy)?.save_command(id, rule, false, origin))
-            .map(|(_, record)| record)
-    }
-
-    /// Publish rules the human explicitly chose to enable during pipeline review.
-    pub fn enable_command_rules(
-        &self,
-        rules: Vec<AgentCommandRule>,
+        rules: Vec<ShellRuleExpression>,
     ) -> Result<AgentApprovalPolicy> {
         if rules.is_empty() {
             return self.load();
         }
         self.update(|policy| {
             let catalog = Self::catalog_mut(policy)?;
-            for rule in rules {
-                catalog.save_command(None, rule, true, ExecutionOrigin::User)?;
+            for expression in rules {
+                catalog.save_shell_rule(None, expression, None, true)?;
             }
             Ok(())
         })
@@ -260,89 +326,50 @@ impl AgentApprovalStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AgentRuleDefinition;
     use crate::AgentRuleState;
     use crate::CloudTerrastodonShellExpression;
-    use std::collections::BTreeMap;
 
     #[test]
-    fn migrates_legacy_cli_rules_and_settings_together_across_reloads() -> Result<()> {
+    fn loads_legacy_command_rules_gracefully_with_diagnostics_and_migrates_built_ins() -> Result<()>
+    {
         let directory = tempfile::tempdir()?;
-        let first = AgentApprovalStore::new(directory.path().to_path_buf());
-        let second = AgentApprovalStore::new(directory.path().to_path_buf());
-        let personal = AgentCommandRule::new(
-            "az rg list",
-            BTreeMap::from([
-                (
-                    "account".to_owned(),
-                    r#"a value with \ | ' " quotes"#.to_owned(),
-                ),
-                ("tenant".to_owned(), "personal".to_owned()),
-            ]),
-            AgentApprovalRule::Allow,
-        )?;
-        let echo = AgentCommandRule::new("echo", BTreeMap::new(), AgentApprovalRule::Allow)?;
-        let exact_echo = r#"echo "a | \"quote\"" """#
-            .parse::<CloudTerrastodonShellExpression>()?
-            .single_stage()?
-            .exact_permit_rule()?;
-        let echo_no_arguments = "echo"
-            .parse::<CloudTerrastodonShellExpression>()?
-            .single_stage()?
-            .exact_permit_rule()?;
-        let lines = [&personal, &echo, &exact_echo, &echo_no_arguments]
-            .into_iter()
-            .map(AgentRuleAddArgs::rule_line)
-            .collect::<Result<Vec<_>>>()?;
         let rules_file = directory
             .path()
             .join(AgentApprovalStore::COMMAND_RULES_FILE);
         fs::write(
             &rules_file,
-            lines
-                .join("\n")
-                .replace("--action allow", "--action permit"),
+            "rule add --command echo --exact-arguments hello --action deny\n",
         )?;
-        let mut legacy = AgentApprovalPolicy::default();
-        legacy.settings.default_rules.azure_explicit_identity = false;
-        fs::write(
-            directory.path().join("approvals.json"),
-            facet_json::to_string_pretty(&legacy)?,
-        )?;
-        second.update_settings(|settings| settings.force_approval = true)?;
-        let reopened = first.load()?;
-        assert_eq!(
-            reopened.command_rules(),
-            &[
-                personal.clone(),
-                echo,
-                exact_echo.clone(),
-                echo_no_arguments.clone()
-            ],
-        );
-        assert!(reopened.settings.force_approval);
-        assert!(!reopened.settings.default_rules.azure_explicit_identity);
-        assert!(
-            reopened
-                .settings
-                .default_rules
-                .azure_devops_explicit_identity
-        );
-        assert!(
-            reopened
-                .rule_records()
-                .iter()
-                .all(|record| record.current.state != AgentRuleState::DisabledAwaitingReview)
-        );
+        let legacy_json = r#"{
+            "rules": { "echo": "ask" },
+            "settings": {
+                "force_approval": true,
+                "default_rules": {
+                    "azure_explicit_identity": true,
+                    "azure_devops_explicit_identity": true
+                }
+            }
+        }"#;
+        fs::write(directory.path().join("approvals.json"), legacy_json)?;
 
-        let deny_echo = AgentCommandRule::new("echo", BTreeMap::new(), AgentApprovalRule::Deny)?;
-        second.enable_command_rules(vec![deny_echo.clone()])?;
-        // Once the catalog is saved, the legacy file is an archive.
-        fs::write(&rules_file, "# legacy archive")?;
+        let store = AgentApprovalStore::new(directory.path().to_path_buf());
+        let loaded = store.load()?;
+        assert!(loaded.settings.force_approval);
+        assert_eq!(loaded.shell_rules().len(), 2);
+
+        let legacy_records: Vec<_> = loaded
+            .rule_records()
+            .iter()
+            .filter(|record| matches!(record.current.definition, AgentRuleDefinition::Legacy { .. }))
+            .collect();
+        assert_eq!(legacy_records.len(), 1);
         assert_eq!(
-            first.load()?.command_rules(),
-            &[personal, deny_echo, exact_echo, echo_no_arguments],
+            legacy_records[0].current.state,
+            AgentRuleState::DisabledAwaitingReview
         );
-        assert!(first.load()?.settings.force_approval);
+        assert!(legacy_records[0].current.diagnostic.is_some());
+        assert!(legacy_records[0].active().is_none());
         Ok(())
     }
 
@@ -376,8 +403,11 @@ mod tests {
         second.review_rule(&"built-in:azure-explicit-identity".parse()?, 1, false)?;
         let latest = first.load()?;
         assert_eq!(latest.settings.max_result_bytes, 8000);
-        assert!(!latest.settings.default_rules.azure_explicit_identity);
-        assert!(latest.settings.default_rules.azure_devops_explicit_identity);
+        assert_eq!(latest.shell_rules().len(), 1);
+        assert_eq!(
+            latest.shell_rules()[0].id.as_str(),
+            ShellRuleExpression::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_ID
+        );
         assert_eq!(latest.configured_rule(&target), AgentApprovalRule::Allow);
         assert_eq!(latest.rule(&target), AgentApprovalRule::Ask);
         assert_eq!(
@@ -390,37 +420,52 @@ mod tests {
     }
 
     #[test]
-    fn pending_revisions_preserve_the_last_reviewed_permission() -> Result<()> {
+    fn pending_revisions_preserve_the_last_reviewed_shell_rule() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let store = AgentApprovalStore::new(directory.path().to_path_buf());
         let id: AgentRuleId = "custom-echo".parse()?;
-        let deny = AgentCommandRule::new("echo", BTreeMap::new(), AgentApprovalRule::Deny)?;
-        let allow = AgentCommandRule::new("echo", BTreeMap::new(), AgentApprovalRule::Allow)?;
-        let command = crate::AgentShellCommand::resolve("echo")?;
-        let proposal = store.propose_command_rule(Some(&id), deny.clone())?;
+        let echo_stage: CloudTerrastodonShellExpression = "echo hi".parse()?;
+        let echo_op = echo_stage.single_stage()?.operation_name.clone();
+        let deny = ShellRuleExpression::for_operation_decision(
+            &echo_op,
+            None,
+            AgentApprovalRule::Deny,
+        )?;
+        let allow = ShellRuleExpression::for_operation_decision(
+            &echo_op,
+            None,
+            AgentApprovalRule::Allow,
+        )?;
+
+        let proposal = store.propose_shell_rule(Some(&id), deny.clone(), None)?;
         assert_eq!(
             proposal.current.state,
             AgentRuleState::DisabledAwaitingReview
         );
-        assert!(store.load()?.command_rules().is_empty());
+        assert_eq!(store.load()?.shell_rules().len(), 2);
 
         store.review_rule(&id, proposal.current.revision, true)?;
+        let loaded = store.load()?;
         assert_eq!(
-            store
-                .load()?
-                .evaluate_command(command, &BTreeMap::new())
-                .effective_rule,
+            echo_stage.single_stage()?.evaluate(&loaded)?.evaluation.effective_rule,
             AgentApprovalRule::Deny
         );
 
-        let replacement = store.propose_command_rule(Some(&id), allow.clone())?;
+        let replacement = store.propose_shell_rule(Some(&id), allow.clone(), None)?;
         assert_eq!(replacement.id, id);
         assert!(replacement.current.revision > proposal.current.revision);
         assert_eq!(
             replacement.current.state,
             AgentRuleState::DisabledAwaitingReview
         );
-        assert_eq!(store.load()?.command_rules(), [deny]);
+        assert_eq!(
+            echo_stage
+                .single_stage()?
+                .evaluate(&store.load()?)?
+                .evaluation
+                .effective_rule,
+            AgentApprovalRule::Deny
+        );
         assert!(
             store
                 .review_rule(&id, proposal.current.revision, false)
@@ -429,7 +474,7 @@ mod tests {
 
         store.review_rule(&id, replacement.current.revision, false)?;
         let policy = store.load()?;
-        assert!(policy.command_rules().is_empty());
+        assert_eq!(policy.shell_rules().len(), 2);
         let record = policy
             .rule_records()
             .iter()
@@ -437,99 +482,15 @@ mod tests {
             .unwrap();
         assert_eq!(record.current.state, AgentRuleState::Disabled);
         assert!(record.previous.is_none());
+
         let reserved = "built-in:azure-explicit-identity".parse()?;
         assert!(
             store
-                .propose_command_rule(Some(&reserved), allow)
+                .propose_shell_rule(Some(&reserved), allow, None)
                 .unwrap_err()
                 .to_string()
                 .contains("reserved built-in: prefix")
         );
-        Ok(())
-    }
-
-    #[test]
-    fn unresolved_saved_rules_survive_reload_and_can_be_retargeted_for_review() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        fs::write(
-            directory
-                .path()
-                .join(AgentApprovalStore::COMMAND_RULES_FILE),
-            concat!(
-                "rule add --command 'removed command' --action deny\n",
-                "rule add --command echo --arg retired --arg-value yes --action deny\n",
-                "rule add --command echo --exact-arguments '--retired yes' --action deny\n",
-                "rule add --command echo --exact-arguments hello --action deny\n",
-            ),
-        )?;
-        let store = AgentApprovalStore::new(directory.path().to_path_buf());
-        store.update_settings(|settings| settings.force_approval = false)?;
-        let policy = store.load()?;
-        let unresolved: Vec<_> = policy
-            .rule_records()
-            .iter()
-            .filter(|record| record.current.diagnostic.is_some())
-            .collect();
-        assert_eq!(unresolved.len(), 3);
-        assert!(
-            unresolved
-                .iter()
-                .all(|record| record.current.state == AgentRuleState::Enabled
-                    && record.active().is_none())
-        );
-        assert!(
-            unresolved[0]
-                .current
-                .diagnostic
-                .as_ref()
-                .unwrap()
-                .contains("removed command")
-        );
-        assert!(
-            unresolved[1]
-                .current
-                .diagnostic
-                .as_ref()
-                .unwrap()
-                .contains("--retired")
-        );
-        assert!(
-            unresolved[2]
-                .current
-                .diagnostic
-                .as_ref()
-                .unwrap()
-                .contains("--retired")
-        );
-        let stage: CloudTerrastodonShellExpression = "echo hello".parse()?;
-        assert_eq!(
-            stage.approval_evaluations(&policy)?[0]
-                .evaluation
-                .effective_rule,
-            AgentApprovalRule::Deny
-        );
-
-        let id = &unresolved[0].id;
-        assert!(
-            store
-                .review_rule(id, unresolved[0].current.revision, true)
-                .is_err()
-        );
-        let replacement = AgentCommandRule::new("time", BTreeMap::new(), AgentApprovalRule::Deny)?;
-        assert!(
-            store
-                .propose_command_rule_as(Some(id), replacement.clone(), ExecutionOrigin::Agent)
-                .is_err()
-        );
-        let proposed = store.propose_command_rule(Some(id), replacement)?;
-        assert_eq!(&proposed.id, id);
-        assert_eq!(
-            proposed.current.state,
-            AgentRuleState::DisabledAwaitingReview
-        );
-        assert!(proposed.active().is_none());
-        let reviewed = store.review_rule(id, proposed.current.revision, true)?;
-        assert_eq!(reviewed.command_rules().len(), 2);
         Ok(())
     }
 }

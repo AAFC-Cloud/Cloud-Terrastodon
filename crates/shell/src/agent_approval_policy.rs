@@ -1,34 +1,40 @@
 use crate::AgentApprovalEntry;
 use crate::AgentApprovalRule;
 use crate::AgentApprovalTarget;
-use crate::AgentBuiltInRule;
 use crate::AgentChatSettings;
-use crate::AgentCommandRule;
 use crate::AgentCommandRuleEvaluation;
-use crate::AgentRuleDefinition;
 use crate::AgentRuleRecord;
 use crate::AgentShellCommand;
 use crate::AgentShellStage;
+use crate::ShellRuleEngine;
+use crate::ShellRuleEntry;
+use crate::ShellRuleExpression;
 use crate::agent_rule_catalog::AgentRuleCatalog;
-use cloud_terrastodon_auth_types::AgentDefaultRules;
+use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_execution::OperationAuthorizationDecision;
+use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use eyre::Result;
 use eyre::eyre;
 use facet::Facet;
+use jiff::Timestamp;
 use std::collections::BTreeMap;
+use teamy_cancellation::CancellationToken;
 
-/// Approval overrides shared by the CLI and GUI. Active turns take a snapshot.
+/// Approval overrides and active `ct` shell rules shared by the CLI and GUI.
+/// Active turns take a snapshot; decision history lives separately in
+/// [`cloud_terrastodon_execution::OperationAuthorizationDecisionLog`].
 #[derive(Debug, Clone, Default, Eq, PartialEq, Facet)]
 pub struct AgentApprovalPolicy {
     #[facet(default)]
     rules: BTreeMap<String, AgentApprovalRule>,
     #[facet(default)]
     pub settings: AgentChatSettings,
-    /// Missing in a legacy policy. The store migrates the fixed baseline once.
+    /// Missing in a fresh policy; populated with shipped `built-in:` shell rules on reconciliation.
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub(crate) catalog: Option<AgentRuleCatalog>,
-    // Rebuilt from the enabled revisions so invocation matching has typed arguments.
+    // Cached active `ct` shell rules rebuilt from enabled catalog revisions.
     #[facet(skip)]
-    command_rules: Vec<AgentCommandRule>,
+    active_shell_rules: Vec<ShellRuleEntry>,
 }
 
 impl AgentApprovalPolicy {
@@ -55,15 +61,30 @@ impl AgentApprovalPolicy {
         self.rules.insert(target.name().to_owned(), rule);
     }
 
-    pub fn command_rules(&self) -> &[AgentCommandRule] {
-        &self.command_rules
+    /// Active `ct` shell rules (shipped built-ins + enabled user rules).
+    pub fn shell_rules(&self) -> &[ShellRuleEntry] {
+        &self.active_shell_rules
     }
 
     pub fn rule_records(&self) -> &[AgentRuleRecord] {
         self.catalog.as_ref().map_or(&[], AgentRuleCatalog::records)
     }
 
-    pub(crate) fn reconcile_rules(&mut self, legacy: Vec<AgentCommandRule>) -> Result<()> {
+    /// Construct an executable [`ShellRuleEngine`] from all active rules in this policy.
+    /// When the catalog has not been reconciled yet (e.g. `AgentApprovalPolicy::default()`),
+    /// falls back to the shipped `built-in:` `ct` shell rules plus any in-memory rules.
+    pub fn shell_rule_engine(&self) -> Result<ShellRuleEngine> {
+        if self.catalog.is_some() {
+            return Ok(ShellRuleEngine::new(self.active_shell_rules.clone()));
+        }
+        let mut rules = ShellRuleEngine::with_shipped_built_ins()?
+            .rules()
+            .to_vec();
+        rules.extend(self.active_shell_rules.iter().cloned());
+        Ok(ShellRuleEngine::new(rules))
+    }
+
+    pub(crate) fn reconcile_rules(&mut self, legacy_lines: Vec<String>) -> Result<()> {
         // A former canonical name can become an alias when a command moves.
         let aliases = self
             .rules
@@ -80,13 +101,10 @@ impl AgentApprovalPolicy {
         }
         let catalog = match &mut self.catalog {
             Some(catalog) => catalog,
-            slot @ None => slot.insert(AgentRuleCatalog::migrate(
-                legacy,
-                self.settings.default_rules,
-            )?),
+            slot @ None => slot.insert(AgentRuleCatalog::migrate(legacy_lines)?),
         };
         catalog.validate()?;
-        catalog.reconcile_shipped(AgentBuiltInRule::SHIPPED)?;
+        catalog.reconcile_shipped(ShellRuleExpression::shipped_built_ins()?)?;
         self.refresh_rules();
         Ok(())
     }
@@ -95,86 +113,78 @@ impl AgentApprovalPolicy {
         let Some(catalog) = &self.catalog else {
             return;
         };
-        self.command_rules.clear();
-        let mut defaults = AgentDefaultRules {
-            azure_explicit_identity: false,
-            azure_devops_explicit_identity: false,
-        };
-        for revision in catalog.records().iter().filter_map(AgentRuleRecord::active) {
-            match &revision.definition {
-                AgentRuleDefinition::Command(rule) => self.command_rules.push(rule.clone()),
-                AgentRuleDefinition::BuiltIn(rule) => rule.enable(&mut defaults),
-            }
-        }
-        self.settings.default_rules = defaults;
+        self.active_shell_rules = catalog.active_shell_rules();
     }
 
     #[cfg(test)]
-    pub(crate) fn add_command_rule(&mut self, rule: AgentCommandRule) {
-        if let Some(previous) = self
-            .command_rules
-            .iter_mut()
-            .find(|previous| previous.matches_pattern(&rule))
-        {
-            *previous = rule;
+    pub(crate) fn add_shell_rule(&mut self, id: &str, expression: ShellRuleExpression) -> Result<()> {
+        let id: crate::AgentRuleId = id.parse()?;
+        if let Some(existing) = self.active_shell_rules.iter_mut().find(|entry| entry.id == id) {
+            existing.expression = expression;
         } else {
-            self.command_rules.push(rule);
+            self.active_shell_rules.push(ShellRuleEntry { id, expression });
         }
+        Ok(())
     }
 
-    /// Explain named conditions when only a command and its named arguments are known.
-    pub fn evaluate_command(
+    /// Evaluate a parsed stage against active `ct` shell rules and command defaults.
+    pub(crate) fn evaluate_stage(
         &self,
         command: &AgentShellCommand,
-        arguments: &BTreeMap<String, String>,
-    ) -> AgentCommandRuleEvaluation {
-        self.evaluate_invocation(command, arguments, None)
-    }
-
-    /// A matching deny takes precedence. Otherwise exact invocations rank first,
-    /// followed by the most specific named conditions, with an ask winning ties.
-    pub(crate) fn evaluate_invocation(
-        &self,
-        command: &AgentShellCommand,
-        arguments: &BTreeMap<String, String>,
-        stage: Option<&AgentShellStage>,
-    ) -> AgentCommandRuleEvaluation {
+        stage: &AgentShellStage,
+    ) -> Result<AgentCommandRuleEvaluation> {
         let fallback_rule = self
             .rules
             .get(command.name.as_str())
             .copied()
             .unwrap_or_else(|| AgentApprovalTarget::command_default(command));
-        let (matched_rules, near_matches): (Vec<_>, Vec<_>) = self
-            .command_rules
-            .iter()
-            .filter(|rule| rule.command() == command.name)
-            .cloned()
-            .partition(|rule| rule.matches_arguments(command, arguments, stage));
-        let configured_rule = if fallback_rule == AgentApprovalRule::Deny
-            || matched_rules
-                .iter()
-                .any(|rule| rule.action() == AgentApprovalRule::Deny)
-        {
-            AgentApprovalRule::Deny
-        } else {
-            matched_rules
-                .iter()
-                .max_by_key(|rule| {
-                    (
-                        rule.exact_arguments().is_some(),
-                        rule.arguments().len(),
-                        rule.action() == AgentApprovalRule::Ask,
-                    )
-                })
-                .map_or(fallback_rule, AgentCommandRule::action)
+        if fallback_rule == AgentApprovalRule::Deny {
+            return Ok(AgentCommandRuleEvaluation {
+                fallback_rule,
+                configured_rule: AgentApprovalRule::Deny,
+                effective_rule: self.effective_command_rule(command, AgentApprovalRule::Deny),
+                matched_rule_ids: Vec::new(),
+                decision_reason: Some(format!("{} is denied by command gate", command.name)),
+            });
+        }
+
+        let engine = self.shell_rule_engine()?;
+        let request = stage.to_decision_request(
+            ExecutionOrigin::Agent,
+            OperationAuthorizationScopeContext::default(),
+        );
+        let now = Timestamp::now();
+        let decision = futures::executor::block_on(
+            CancellationToken::new()
+                .with_async_scope(|scope| async move { engine.evaluate_at(&request, now, &scope).await }),
+        )?;
+
+        let (configured_rule, matched_rule_ids, decision_reason) = match decision {
+            OperationAuthorizationDecision::Deny(deny) => (
+                AgentApprovalRule::Deny,
+                deny.rule_id.into_iter().collect(),
+                Some(deny.reason),
+            ),
+            OperationAuthorizationDecision::Permit(permit) => (
+                AgentApprovalRule::Allow,
+                permit.rule_id.into_iter().collect(),
+                permit.note,
+            ),
+            OperationAuthorizationDecision::Ask(ask) => (
+                AgentApprovalRule::Ask,
+                Vec::new(),
+                ask.reason,
+            ),
+            OperationAuthorizationDecision::Abstain => (fallback_rule, Vec::new(), None),
         };
-        AgentCommandRuleEvaluation {
+
+        Ok(AgentCommandRuleEvaluation {
             fallback_rule,
             configured_rule,
             effective_rule: self.effective_command_rule(command, configured_rule),
-            matched_rules,
-            near_matches,
-        }
+            matched_rule_ids,
+            decision_reason,
+        })
     }
 
     fn effective_command_rule(
@@ -222,7 +232,7 @@ mod tests {
             "account login azure personal --source azure-cli --reauthenticate".parse()?;
         let stage = expression.single_stage()?;
         let mut policy = AgentApprovalPolicy::default();
-        policy.add_command_rule(stage.exact_permit_rule()?);
+        policy.add_shell_rule("permit-login", stage.exact_permit_rule()?)?;
         let evaluation = stage.evaluate(&policy)?.evaluation;
         assert_eq!(evaluation.configured_rule, AgentApprovalRule::Allow);
         assert_eq!(evaluation.effective_rule, AgentApprovalRule::Ask);
@@ -236,7 +246,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_permits_include_positionals_and_reject_additional_arguments() -> Result<()> {
+    fn exact_shell_rules_match_structurally_equivalent_typed_values() -> Result<()> {
         let mut policy = AgentApprovalPolicy::default();
         policy.set(&"echo".parse()?, AgentApprovalRule::Ask);
         for (original, equivalent, different) in [
@@ -253,28 +263,29 @@ mod tests {
         ] {
             let expression: CloudTerrastodonShellExpression = original.parse()?;
             let permit = expression.single_stage()?.exact_permit_rule()?;
-            policy.add_command_rule(permit.clone());
+            let mut policy = policy.clone();
+            policy.add_shell_rule("exact-permit", permit)?;
 
             let expression: CloudTerrastodonShellExpression = equivalent.parse()?;
             let evaluation = &expression.single_stage()?.evaluate(&policy)?.evaluation;
             assert_eq!(evaluation.effective_rule, AgentApprovalRule::Allow);
-            assert_eq!(evaluation.matched_rules, [permit.clone()]);
+            assert_eq!(evaluation.matched_rule_ids, ["exact-permit"]);
 
             let expression: CloudTerrastodonShellExpression = different.parse()?;
             let evaluation = &expression.single_stage()?.evaluate(&policy)?.evaluation;
             assert_eq!(evaluation.effective_rule, AgentApprovalRule::Ask);
-            assert_eq!(evaluation.near_matches, [permit]);
+            assert!(evaluation.matched_rule_ids.is_empty());
         }
         Ok(())
     }
 
     #[test]
-    fn exact_rules_preserve_positional_order_and_use_typed_values() -> Result<()> {
+    fn exact_shell_rules_preserve_positional_order_and_use_typed_values() -> Result<()> {
         let mut policy = AgentApprovalPolicy::default();
         policy.set(&"select".parse()?, AgentApprovalRule::Ask);
         let original: CloudTerrastodonShellExpression =
             "select --throttle-limit 02 --no-parallel name location".parse()?;
-        policy.add_command_rule(original.single_stage()?.exact_permit_rule()?);
+        policy.add_shell_rule("exact-select", original.single_stage()?.exact_permit_rule()?)?;
         for (command, expected) in [
             (
                 "select --no-parallel --throttle-limit=2 name location",
@@ -300,46 +311,58 @@ mod tests {
     }
 
     #[test]
-    fn evaluates_conjunctions_and_explains_rules_for_the_same_command() -> Result<()> {
-        let command = AgentShellCommand::resolve("azure resource-group list")?;
-        let personal = BTreeMap::from([
-            ("account".to_owned(), "personal".to_owned()),
-            ("tenant".to_owned(), "personal".to_owned()),
-        ]);
+    fn built_in_explicit_identity_rules_deny_omitted_azure_selectors_and_deny_overrides_permit()
+    -> Result<()> {
         let mut policy = AgentApprovalPolicy::default();
-        let permit =
-            AgentCommandRule::new(&command.name, personal.clone(), AgentApprovalRule::Allow)?;
-        policy.add_command_rule(permit.clone());
-        let other = AgentCommandRule::new("echo", BTreeMap::new(), AgentApprovalRule::Deny)?;
-        policy.add_command_rule(other);
+        let missing_tenant: CloudTerrastodonShellExpression =
+            "az rg list --account personal".parse()?;
+        let eval = missing_tenant.single_stage()?.evaluate(&policy)?.evaluation;
+        assert_eq!(eval.effective_rule, AgentApprovalRule::Deny);
+        assert_eq!(
+            eval.matched_rule_ids,
+            [ShellRuleExpression::BUILT_IN_AZURE_EXPLICIT_IDENTITY_ID]
+        );
+        assert!(
+            eval.decision_reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("--tenant"))
+        );
 
-        let mut different_tenant = personal.clone();
-        different_tenant.insert("tenant".to_owned(), "work".to_owned());
-        let evaluation = policy.evaluate_command(command, &different_tenant);
-        assert_eq!(evaluation.effective_rule, AgentApprovalRule::Ask);
-        assert!(evaluation.matched_rules.is_empty());
-        assert_eq!(evaluation.near_matches, [permit.clone()]);
-
-        let ask = AgentCommandRule::new(&command.name, BTreeMap::new(), AgentApprovalRule::Ask)?;
-        policy.add_command_rule(ask.clone());
-        let evaluation = policy.evaluate_command(command, &personal);
-        assert_eq!(evaluation.effective_rule, AgentApprovalRule::Allow);
-        assert_eq!(evaluation.matched_rules, [permit.clone(), ask]);
-        assert!(evaluation.near_matches.is_empty());
+        let complete: CloudTerrastodonShellExpression =
+            "az rg list --tenant personal --account personal".parse()?;
+        let permit = complete.single_stage()?.exact_permit_rule()?;
+        policy.add_shell_rule("permit-personal", permit)?;
+        assert_eq!(
+            complete
+                .single_stage()?
+                .evaluate(&policy)?
+                .evaluation
+                .effective_rule,
+            AgentApprovalRule::Allow
+        );
 
         policy.settings.force_approval = true;
-        let evaluation = policy.evaluate_command(command, &personal);
-        assert_eq!(evaluation.configured_rule, AgentApprovalRule::Allow);
-        assert_eq!(evaluation.effective_rule, AgentApprovalRule::Ask);
+        assert_eq!(
+            complete
+                .single_stage()?
+                .evaluate(&policy)?
+                .evaluation
+                .effective_rule,
+            AgentApprovalRule::Ask
+        );
 
-        let deny = AgentCommandRule::new(
-            &command.name,
-            BTreeMap::from([("tenant".to_owned(), "personal".to_owned())]),
+        let deny = ShellRuleExpression::for_operation_decision(
+            &complete.single_stage()?.operation_name,
+            None,
             AgentApprovalRule::Deny,
         )?;
-        policy.add_command_rule(deny);
+        policy.add_shell_rule("deny-rg", deny)?;
         assert_eq!(
-            policy.evaluate_command(command, &personal).effective_rule,
+            complete
+                .single_stage()?
+                .evaluate(&policy)?
+                .evaluation
+                .effective_rule,
             AgentApprovalRule::Deny
         );
         Ok(())

@@ -507,7 +507,7 @@ pub(crate) mod tests {
                 let run = async |pipeline: &str| {
                     format!("var show {name} | {pipeline}")
                         .parse::<CloudTerrastodonShellExpression>()?
-                        .prepare_read_only(&executor, None)
+                        .prepare_notebook_with_variables(&executor, Some(&variables), true)
                         .await?
                         .invoke_with_variables(&executor, &variables)
                         .await

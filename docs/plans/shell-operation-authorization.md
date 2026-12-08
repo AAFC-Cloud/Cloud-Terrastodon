@@ -360,7 +360,16 @@ cargo test -p cloud_terrastodon_entrypoint group_list_operation_dispatches_from_
 
 ### Phase 3: Context-dependent command visibility and `ct` shell rule engine
 
-#### [ ] 3.1 Introduce `CloudTerrastodonShellContext` and required-context command visibility contracts
+#### [x] 3.1 Introduce `CloudTerrastodonShellContext` and required-context command visibility contracts
+
+**Completion notes (2026-12-08):**
+- Added context visibility types and `ContractRegistration` contracts (one type per file) in `crates/shell/src/`:
+  - `shell_context_kind.rs` (`ShellContextKind`: `ShellWorkspace`, `AgentChatThread`, `RuleRefinement`, `RuleEvaluation`, `InteractiveTerminal`, `EguiWindow`)
+  - `cloud_terrastodon_shell_context.rs` (`CloudTerrastodonShellContext` with `terminal()`, `notebook()`, `agent_chat(has_thread, rule_refinement)`, `rule_evaluation()`, `supports()`, `allows_shape()`, `require_shape()`)
+  - `shell_command_context_requirement.rs` (`ShellCommandContextRequirement` + `register_shell_command_context!`)
+- Attached `register_shell_command_context!` contracts to `for-each`, `set-diff`, `variable show`, `variable set`, `debug`/`error`/`info`/`trace`/`warn`, `agent rule {add,list,test}`, `agent thread rename`, `account login azure`, `if`, `request`, `permit`, and `deny`.
+- Replaced all hardcoded command-shape allow/deny lists in `crates/shell/src/agent_shell_command.rs` with `ShellCommandContextRequirement` queries, exposed `AgentShellCommand::catalogue_for_context(&CloudTerrastodonShellContext)`, wired `AgentChatToolHandler::definitions()` to context-filtered enumeration, and enforced `require_context` uniformly in `CloudTerrastodonShellExpression::prepare_in`.
+- **Verified offline:** `cloud_terrastodon_shell --lib` (100/100 passed, including `context_enumeration_filters_agent_chat_notebook_terminal_and_rule_evaluation`, `context_contracts_drive_policy_predicates_and_diagnostics`, and `rule_evaluation_only_commands_are_rejected_outside_rule_evaluation`).
 
 **Work:**
 - Define `ShellCommandContextRequirement` / `CloudTerrastodonShellContext` (e.g., `ShellWorkspace`, `AgentChatThread`, `RuleRefinement`, `RuleEvaluation(OperationAuthorizationDecisionRequest)`, future `EguiWindow`) and attach visibility/context contracts to commands via `ContractRegistration`.
@@ -376,7 +385,30 @@ cargo test -p cloud_terrastodon_shell agent_shell_command
 
 ---
 
-#### [ ] 3.2 Build the constrained `ct` shell rule-evaluation subshell (`permit`, `deny`, `if`, `;`) and migrate built-in rules
+#### [x] 3.2 Build the constrained `ct` shell rule-evaluation subshell (`permit`, `deny`, `if`, `;`) and migrate built-in rules
+
+**Completion notes (2026-12-08):**
+- Extended `ShellToken` / `ShellTokenStream` / `CloudTerrastodonShellExpression` / `CloudTerrastodonPreparedShellExpression` with semicolon statement chaining (`;`) and `IfCommand` (`if { cond } { then } [{ else }]`) control flow.
+- Added typed `Operation`-based rule-evaluation commands and subshell engine (one type per file) in `crates/shell/src/`:
+  - `rule_decision_scope_arg.rs` (`RuleDecisionScopeArg`)
+  - `rule_evaluation_context.rs` (`RuleEvaluationContext`: isolated `$request`-seeded workspace + single terminal decision enforcement)
+  - `request_command.rs` (`RequestCommand` `Operation`, gated on `RuleEvaluation`)
+  - `permit_command.rs` (`PermitCommand` `Operation` with `--timespan`, `--timeout`, `--max-uses`, `--scope`, `--any-args`, `--equivalent-args`, `--message`, gated on `RuleEvaluation`)
+  - `deny_command.rs` (`DenyCommand` `Operation` with `--reason`, `--scope`, gated on `RuleEvaluation`)
+  - `if_command.rs` (`IfCommand`)
+  - `shell_rule_expression.rs` (`ShellRuleExpression` validated `#[facet(proxy = String)]` with recursive static validation across statements, untaken `if` branches, and pure row programs; ships `built-in:azure-explicit-identity` and `built-in:azure-devops-explicit-identity`)
+  - `shell_rule_entry.rs` (`ShellRuleEntry`)
+  - `shell_rule_engine.rs` (`ShellRuleEngine` implementing async `OperationAuthorizationPolicy` with deny-overrides-permit semantics and optional `OperationAuthorizationDecisionLog` fallback)
+- Added `argument_shapes: Vec<String>` and `collect_argument_shapes` to `crates/execution` (`OperationAuthorizationDecisionRequest`, `argument_canonicalizer.rs`) plus `CloudTerrastodonExecutor::evaluate_authorization_request` and `has_authorization_policies`.
+- Refactored `AgentRuleCatalog` / `AgentRuleRecord` / `AgentRuleDefinition::{BuiltInShell, Shell, Legacy}` / `AgentApprovalStore` / `AgentApprovalPolicy` / `AgentShellStage` / `ShellStageCommand` onto `ShellRuleExpression` and `ShellRuleEngine`, preserving graceful legacy rule loading (`AgentRuleDefinition::Legacy` with diagnostics) and `PipelinePlanner` pre-flight (`| shape`, `| select`).
+- Retired `AgentDefaultRules` (`crates/auth_types/src/agent_default_rules.rs`), `AgentArgumentRule` (`crates/execution/src/agent_argument_rule.rs`), `AgentBuiltInRule` (`crates/shell/src/agent_built_in_rule.rs`), `AgentCommandRule` (`crates/shell/src/agent_command_rule.rs`), `AgentInvocationArguments` (`crates/shell/src/agent_invocation_arguments.rs`), and `agent_command_rule_description.rs` in `crates/ui_egui`.
+- Updated downstream callers and tests in `crates/ui_egui` and `crates/entrypoint`.
+- **Verified offline:**
+  - `cargo clippy -p cloud_terrastodon_auth_types -p cloud_terrastodon_execution -p cloud_terrastodon_auth_cli -p cloud_terrastodon_shell -p cloud_terrastodon_ui_egui -p cloud_terrastodon_entrypoint --all-targets --offline`: 0 warnings on all touched files.
+  - `cargo test -p cloud_terrastodon_execution --lib --offline`: 22/22 passed.
+  - `cargo test -p cloud_terrastodon_shell --lib --offline`: 100/100 passed.
+  - `cargo test -p cloud_terrastodon_ui_egui --lib --offline`: 212/212 passed.
+  - `cargo test -p cloud_terrastodon_entrypoint --lib --offline -- --skip async_request_outputs_have_fake_response_generators`: 89/89 passed.
 
 **Work:**
 - Extend `CloudTerrastodonShellExpression` with semicolon statement chaining (`;`) and a strongly typed `if` control-flow command/construct needed for multi-step rule expressions (e.g., `request | shape list --transitive | var set all-shapes; ...`).

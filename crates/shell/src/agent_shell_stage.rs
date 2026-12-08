@@ -1,15 +1,17 @@
 use crate::AgentApprovalPolicy;
 use crate::AgentApprovalRule;
-use crate::AgentCommandRule;
-use crate::AgentInvocationArguments;
 use crate::AgentShellCommand;
 use crate::AgentShellStageEvaluation;
-use crate::shell_token::ShellToken;
-use crate::shell_token_stream::ShellTokenStream;
+use crate::ShellRuleExpression;
+use cloud_terrastodon_execution::CanonicalOperationArguments;
+use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::InvocationPlan;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
+use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
+use cloud_terrastodon_execution::PresentedOperationArguments;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
 use eyre::Result;
-use eyre::bail;
 use eyre::ensure;
 use facet::Facet;
 use std::collections::BTreeMap;
@@ -18,13 +20,19 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, Eq, PartialEq, Facet)]
 pub struct AgentShellStage {
     pub command: String,
+    /// Canonical Facet type name of the operation backing this stage.
+    pub operation_name: String,
     pub invocation: String,
     pub arguments: BTreeMap<String, String>,
-    #[facet(skip)]
-    pub explicit_arguments: Option<AgentInvocationArguments>,
-    /// The arguments pinned to the identity selected during preparation.
-    #[facet(skip)]
-    pub pinned_arguments: Option<(Vec<String>, Option<AgentInvocationArguments>)>,
+    /// Transitive canonical Facet type names reachable from this stage's argument shape.
+    #[facet(default)]
+    pub argument_shapes: Vec<String>,
+    /// Canonical structural representation of this stage's parsed/resolved arguments.
+    #[facet(skip, opaque, default)]
+    pub canonical_arguments: Option<CanonicalOperationArguments>,
+    /// Human presentation metadata (alias/GUID choices) produced during canonicalization.
+    #[facet(skip, opaque, default)]
+    pub presented_arguments: Option<PresentedOperationArguments>,
     /// Type inspection can use a stage's output shape without invoking it.
     pub will_execute: bool,
     #[facet(skip, opaque, default)]
@@ -36,7 +44,7 @@ pub struct AgentShellStage {
     #[facet(default)]
     pub needs_pipeline_input: bool,
     #[facet(default, skip_serializing_if = Option::is_none)]
-    pub rule_change: Option<AgentCommandRule>,
+    pub rule_change: Option<ShellRuleExpression>,
 }
 
 impl AgentShellStage {
@@ -102,21 +110,53 @@ impl AgentShellStage {
         Ok(())
     }
 
-    /// Permit this command when its explicitly supplied argument values match exactly.
-    pub fn exact_permit_rule(&self) -> Result<AgentCommandRule> {
-        self.exact_rule(AgentApprovalRule::Allow)
+    /// Build the typed authorization decision request representing this stage.
+    pub fn to_decision_request(
+        &self,
+        origin: ExecutionOrigin,
+        scope_context: OperationAuthorizationScopeContext,
+    ) -> OperationAuthorizationDecisionRequest {
+        let subspace_snapshot = self
+            .invocation_plan
+            .as_ref()
+            .map(InvocationPlan::to_snapshot)
+            .or_else(|| {
+                let direct_effects = AgentShellCommand::resolve(&self.command)
+                    .ok()
+                    .map(|command| command.registration.effects().collect())
+                    .unwrap_or_default();
+                Some(TransitiveActionSubspaceSnapshot {
+                    operation: self.operation_name.clone(),
+                    subspace: "default".to_owned(),
+                    direct_effects,
+                    children: Vec::new(),
+                })
+            });
+        OperationAuthorizationDecisionRequest {
+            operation: self.operation_name.clone(),
+            argument_shapes: self.argument_shapes.clone(),
+            canonical_arguments: self.canonical_arguments.clone(),
+            presented_arguments: self.presented_arguments.clone(),
+            subspace_snapshot,
+            origin,
+            scope_context,
+            parent_permit: None,
+        }
     }
 
-    pub(crate) fn exact_rule(&self, action: AgentApprovalRule) -> Result<AgentCommandRule> {
-        let command = AgentShellCommand::resolve(&self.command)?;
-        let (tokens, arguments) = match &self.pinned_arguments {
-            Some((tokens, arguments)) => (tokens.clone(), arguments.clone()),
-            None => (
-                self.invocation_arguments(command)?,
-                self.explicit_arguments.clone(),
-            ),
-        };
-        AgentCommandRule::new_exact(command, tokens, arguments, action)
+    /// Permit this command when its canonical argument values match structurally.
+    pub fn exact_permit_rule(&self) -> Result<ShellRuleExpression> {
+        self.exact_shell_rule(AgentApprovalRule::Allow)
+    }
+
+    /// Build a `ct` shell authorization rule matching this stage's operation and
+    /// canonical arguments with the requested decision action.
+    pub fn exact_shell_rule(&self, action: AgentApprovalRule) -> Result<ShellRuleExpression> {
+        ShellRuleExpression::for_operation_decision(
+            &self.operation_name,
+            self.canonical_arguments.as_ref(),
+            action,
+        )
     }
 
     pub(crate) fn pin_exact_arguments_from(&mut self, stage: &Self) -> Result<()> {
@@ -124,75 +164,17 @@ impl AgentShellStage {
             self.command == stage.command,
             "resolved arguments changed the shell command"
         );
-        let command = AgentShellCommand::resolve(&self.command)?;
-        self.pinned_arguments = Some((
-            stage.invocation_arguments(command)?,
-            stage.explicit_arguments.clone(),
-        ));
+        self.arguments = stage.arguments.clone();
+        self.canonical_arguments = stage.canonical_arguments.clone();
+        self.presented_arguments = stage.presented_arguments.clone();
         Ok(())
-    }
-
-    pub(crate) fn matches_exact_arguments(
-        &self,
-        command: &AgentShellCommand,
-        expected_tokens: &[String],
-        expected_arguments: Option<&AgentInvocationArguments>,
-    ) -> bool {
-        let pinned_arguments = self.pinned_arguments.as_ref();
-        let pinned_values = pinned_arguments.and_then(|(_, values)| values.as_ref());
-        if let Some(expected) = expected_arguments
-            && (self.explicit_arguments.is_some() || pinned_values.is_some())
-        {
-            return self.explicit_arguments.as_ref() == Some(expected)
-                || pinned_values == Some(expected);
-        }
-        pinned_arguments.is_some_and(|(tokens, _)| tokens == expected_tokens)
-            || self
-                .invocation_arguments(command)
-                .is_ok_and(|tokens| tokens == expected_tokens)
     }
 
     pub fn evaluate(&self, policy: &AgentApprovalPolicy) -> Result<AgentShellStageEvaluation> {
         let command = AgentShellCommand::resolve(&self.command)?;
         Ok(AgentShellStageEvaluation {
-            evaluation: policy.evaluate_invocation(command, &self.arguments, Some(self)),
+            evaluation: policy.evaluate_stage(command, self)?,
             stage: self.clone(),
         })
-    }
-
-    fn invocation_arguments(&self, command: &AgentShellCommand) -> Result<Vec<String>> {
-        let mut tokens = ShellTokenStream::new(&self.invocation)
-            .map(|token| match token? {
-                ShellToken::Literal(argument) | ShellToken::Array(argument) => Ok(argument),
-                ShellToken::Splat(reference) => {
-                    bail!("splat @{reference} requires a row block");
-                }
-                ShellToken::Block(body) => Ok(format!("{{{body}}}")),
-                ShellToken::Pipe => {
-                    bail!("an agent shell stage must contain one command");
-                }
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let command_length = std::iter::once(&command.name)
-            .chain(&command.aliases)
-            .filter_map(|name| {
-                let words = name.split_whitespace();
-                let length = words.clone().count();
-                tokens
-                    .get(..length)?
-                    .iter()
-                    .map(String::as_str)
-                    .eq(words)
-                    .then_some(length)
-            })
-            .max()
-            .ok_or_else(|| {
-                eyre::eyre!(
-                    "invocation {:?} does not match {}",
-                    self.invocation,
-                    command.name
-                )
-            })?;
-        Ok(tokens.split_off(command_length))
     }
 }

@@ -1,6 +1,8 @@
 use crate::AgentApprovalStore;
 use crate::AgentShellStageEvaluation;
 use crate::CloudTerrastodonShellExpression;
+use crate::ShellCommandContextRequirement;
+use crate::ShellContextKind;
 use crate::shell_token_stream::ShellTokenStream;
 use cloud_terrastodon_app::CliOutput;
 use eyre::Result;
@@ -42,4 +44,14 @@ impl AgentRuleTestArgs {
     }
 }
 
+cloud_terrastodon_registry::register_thing!(AgentRuleTestArgs);
 cloud_terrastodon_registry::register_agent_command!(AgentRuleTestArgs, ask_by_default: false, effects = [Read]);
+crate::register_shell_command_context!(
+    AgentRuleTestArgs,
+    ShellCommandContextRequirement::new::<AgentRuleTestArgs>()
+        .with_required_contexts(&[
+            ShellContextKind::ShellWorkspace,
+            ShellContextKind::RuleRefinement,
+        ])
+        .with_rule_management(true),
+);

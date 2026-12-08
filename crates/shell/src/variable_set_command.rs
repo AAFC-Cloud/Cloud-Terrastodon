@@ -1,4 +1,6 @@
 use crate::AgentShellCommand;
+use crate::ShellCommandContextRequirement;
+use crate::ShellContextKind;
 use crate::ShellVariables;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
@@ -67,8 +69,19 @@ impl VariableSetCommand {
     }
 }
 
+cloud_terrastodon_registry::register_thing!(VariableSetCommand);
 cloud_terrastodon_registry::register_agent_command!(
     VariableSetCommand,
     ask_by_default: true,
     effects = [Write],
+);
+crate::register_shell_command_context!(
+    VariableSetCommand,
+    ShellCommandContextRequirement::new::<VariableSetCommand>()
+        .with_required_contexts(&[
+            ShellContextKind::ShellWorkspace,
+            ShellContextKind::RuleEvaluation,
+        ])
+        .with_local_rule_evaluation(true)
+        .with_notebook_local_write(true),
 );

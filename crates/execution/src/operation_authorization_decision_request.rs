@@ -12,6 +12,8 @@ use facet::Facet;
 pub struct OperationAuthorizationDecisionRequest {
     pub operation: String,
     #[facet(default)]
+    pub argument_shapes: Vec<String>,
+    #[facet(default)]
     pub canonical_arguments: Option<CanonicalOperationArguments>,
     #[facet(default)]
     pub presented_arguments: Option<PresentedOperationArguments>,

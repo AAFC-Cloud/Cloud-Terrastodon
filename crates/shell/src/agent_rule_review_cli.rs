@@ -80,7 +80,13 @@ mod tests {
             .into_result()?
             .get();
             proposal.invoke_with_store(&scope, &store, ExecutionOrigin::User)?;
-            assert!(store.load()?.command_rules().is_empty());
+            assert!(
+                !store
+                    .load()?
+                    .shell_rules()
+                    .iter()
+                    .any(|rule| rule.id.as_str() == "limit-echo")
+            );
 
             let review = || {
                 figue::from_slice::<AgentArgs>(&[
@@ -102,7 +108,12 @@ mod tests {
             assert!(error.to_string().contains("requires the user"));
             review()?.invoke_with_store(&scope, &store, ExecutionOrigin::User)?;
             let policy = store.load()?;
-            assert_eq!(policy.command_rules().len(), 1);
+            assert!(
+                policy
+                    .shell_rules()
+                    .iter()
+                    .any(|rule| rule.id.as_str() == "limit-echo")
+            );
             let reviewed = policy
                 .rule_records()
                 .iter()

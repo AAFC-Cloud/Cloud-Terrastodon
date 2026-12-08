@@ -124,13 +124,13 @@ impl ShellCliSource {
         let leaf = parsed
             .value
             .ok_or_else(|| eyre!("Figue selected a different command from the shell route"))?;
-        let (arguments, explicit_arguments) = command
-            .explicit_arguments(cli, Some(leaf.as_ref().peek()), &route.path)
+        let arguments = command
+            .explicit_arguments(cli, &route.path)
             .ok_or_else(|| eyre!("Figue selected a different command from the shell route"))?;
         let approval = command.stage(
             invocation,
             arguments,
-            explicit_arguments,
+            Some(leaf.as_ref().peek()),
             leaf.invocation_plan(),
         );
         Ok(ShellPipelineStage {

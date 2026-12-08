@@ -1,4 +1,5 @@
 use crate::AgentShellCommand;
+use crate::ShellCommandContextRequirement;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_cli::AccountLoginAzureArgs;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
@@ -37,3 +38,9 @@ impl AccountLoginCommand {
         }
     }
 }
+
+crate::register_shell_command_context!(
+    AccountLoginAzureArgs,
+    ShellCommandContextRequirement::new::<AccountLoginAzureArgs>()
+        .with_requires_interactive_approval(true),
+);

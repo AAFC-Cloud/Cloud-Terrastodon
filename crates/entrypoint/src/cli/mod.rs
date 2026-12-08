@@ -142,8 +142,8 @@ mod tests {
             ])
             .into_result()?
             .get()
-            .into_rule()?;
-            let saved = store.propose_command_rule(None, rule)?;
+            .into_shell_rule()?;
+            let saved = store.propose_shell_rule(None, rule, None)?;
             store.review_rule(&saved.id, saved.current.revision, true)?;
             let policy = store.load()?;
             let command = AgentShellCommand::resolve(alias)?;
@@ -509,12 +509,13 @@ mod tests {
                     panic!("expected one Azure shell stage")
                 };
                 assert_eq!(stage.command, "azure resource-group list");
-                let (tokens, _) = stage
-                    .pinned_arguments
+                let canonical = stage
+                    .canonical_arguments
                     .as_ref()
-                    .expect("expected a pinned agent identity");
-                assert!(tokens.contains(&account.id.to_string()));
-                assert!(tokens.contains(&tenant_id.to_string()));
+                    .expect("expected pinned canonical agent arguments")
+                    .to_json_string()?;
+                assert!(canonical.contains(&account.id.to_string()));
+                assert!(canonical.contains(&tenant_id.to_string()));
                 Ok(())
             })
             .await

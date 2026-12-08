@@ -1,4 +1,3 @@
-use super::agent_command_rule_description::describe_rule;
 use crate::inventory_table::show_inventory_table;
 use cloud_terrastodon_shell::AgentRuleDefinition;
 use cloud_terrastodon_shell::AgentRuleRecord;
@@ -98,10 +97,5 @@ pub(super) fn show_rule_reviews<'a>(
 }
 
 fn describe_definition(definition: &AgentRuleDefinition) -> String {
-    match definition {
-        AgentRuleDefinition::BuiltIn(rule) => rule.description().to_owned(),
-        AgentRuleDefinition::Command(rule) => {
-            escape_display(&format!("{} · {}", rule.command(), describe_rule(rule),))
-        }
-    }
+    escape_display(&definition.summary())
 }

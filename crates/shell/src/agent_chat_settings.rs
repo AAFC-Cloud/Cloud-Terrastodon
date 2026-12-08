@@ -1,5 +1,4 @@
 use crate::AgentApprovalRule;
-use cloud_terrastodon_auth_types::AgentDefaultRules;
 use facet::Facet;
 
 const DEFAULT_MAX_RESULT_BYTES: usize = 16 * 1024;
@@ -20,9 +19,6 @@ pub struct AgentChatSettings {
     /// Permit shell reads and transformations only.
     #[facet(default)]
     pub read_only: bool,
-    /// Independently configurable argument rules shipped with Agent Chat.
-    #[facet(default)]
-    pub default_rules: AgentDefaultRules,
 }
 
 impl Default for AgentChatSettings {
@@ -32,7 +28,6 @@ impl Default for AgentChatSettings {
             unknown_context_bytes: DEFAULT_UNKNOWN_CONTEXT_BYTES,
             force_approval: false,
             read_only: false,
-            default_rules: AgentDefaultRules::default(),
         }
     }
 }

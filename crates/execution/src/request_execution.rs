@@ -3,10 +3,10 @@ use crate::CloudTerrastodonExecutor;
 use crate::ExecutableRequest;
 use crate::ExecutionEvent;
 use crate::ExecutionFuture;
-use crate::ExecutionOrigin;
 use crate::InvocationDenied;
 use crate::ObservedRequestExecution;
 use crate::Operation;
+use crate::collect_argument_shapes;
 use crate::start_canonicalizing_arguments;
 use cloud_terrastodon_cache::CacheKey;
 use cloud_terrastodon_cache::HasCacheKey;
@@ -120,15 +120,16 @@ where
                         request.validate_arguments()?;
                         let (child, execution_timeout) = if child.requires_invocation_admission() {
                             let operation = request.operation_name();
-                            if child.origin() == ExecutionOrigin::Agent {
-                                request.with_reflected_arguments(|arguments| {
-                                    if let Some(arguments) = arguments {
-                                        child.check_agent_arguments(arguments)?;
-                                    }
-                                    Ok::<(), InvocationDenied>(())
-                                })?;
-                            }
                             let plan = request.invocation_plan();
+                            let argument_shapes = if child.has_authorization_policies() {
+                                request.with_reflected_arguments(|arguments| {
+                                    arguments
+                                        .map(|peek| collect_argument_shapes(peek.shape()))
+                                        .unwrap_or_default()
+                                })
+                            } else {
+                                Vec::new()
+                            };
                             let canonicalized = if child.has_authorization_policies() {
                                 let canonicalization =
                                     request.with_reflected_arguments(|arguments| {
@@ -149,6 +150,7 @@ where
                             let (child, timeout) = child
                                 .admit_invocation_with_metadata(
                                     operation.clone(),
+                                    argument_shapes,
                                     plan,
                                     canonicalized,
                                     approved_root.as_deref(),

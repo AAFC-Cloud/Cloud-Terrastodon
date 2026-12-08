@@ -1,5 +1,7 @@
 use crate::AgentShellCommand;
 use crate::CloudTerrastodonShellExpression;
+use crate::ShellCommandContextRequirement;
+use crate::ShellContextKind;
 use crate::ShellVariables;
 use crate::shell_for_each_outcome::ShellForEachOutcome;
 use crate::shell_token::ShellToken;
@@ -123,6 +125,7 @@ impl ForEachCommand {
             CloudTerrastodonShellExpression::from_tokens(template.iter().map(|token| {
                 Ok(match token {
                     ShellToken::Pipe => ShellToken::Pipe,
+                    ShellToken::Semicolon => ShellToken::Semicolon,
                     ShellToken::Block(body) => ShellToken::Block(body.clone()),
                     ShellToken::Array(body) => ShellToken::Array(body.clone()),
                     ShellToken::Splat(reference) => ShellToken::Splat(reference.clone()),
@@ -143,8 +146,14 @@ impl ForEachCommand {
     }
 }
 
+cloud_terrastodon_registry::register_thing!(ForEachCommand);
 cloud_terrastodon_registry::register_agent_command!(
     ForEachCommand,
     ask_by_default: true,
     effects = [Read],
+);
+crate::register_shell_command_context!(
+    ForEachCommand,
+    ShellCommandContextRequirement::new::<ForEachCommand>()
+        .with_required_contexts(&[ShellContextKind::ShellWorkspace]),
 );

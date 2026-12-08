@@ -1,10 +1,10 @@
 use crate::AgentApprovalStore;
-use crate::AgentCommandRule;
 use crate::AgentRuleAddArgs;
 use crate::AgentRuleListArgs;
 use crate::AgentRuleReviewArgs;
 use crate::AgentRuleTestArgs;
 use crate::AgentShellCommand;
+use crate::ShellRuleExpression;
 use crate::shell_pipeline_shape::ShellPipelineShape;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::ExecutionOrigin;
@@ -58,7 +58,7 @@ impl AgentRuleArgs {
 
     pub(crate) fn prepare(
         &self,
-        rule_change: &mut Option<AgentCommandRule>,
+        rule_change: &mut Option<ShellRuleExpression>,
     ) -> Result<&'static AgentShellCommand> {
         match &self.command {
             AgentRuleCommand::List(args) => AgentShellCommand::for_args(args),

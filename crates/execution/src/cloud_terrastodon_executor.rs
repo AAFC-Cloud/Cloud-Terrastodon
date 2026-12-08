@@ -1,4 +1,3 @@
-use crate::AgentArgumentRule;
 use crate::AuthenticationProvider;
 use crate::CanonicalizedOperationArguments;
 use crate::CollectionProgress;
@@ -16,13 +15,11 @@ use crate::OperationAuthorizationPermitDetails;
 use crate::OperationAuthorizationPolicy;
 use crate::OperationAuthorizationScopeContext;
 use crate::OperationAuthorizationStalePermit;
-use crate::Peek;
 use crate::ReadOnlyAuthorizationPolicy;
 use crate::RequestExecution;
 use crate::approved_invocation::ApprovedInvocation;
 use crate::execution_mode::ExecutionMode;
 use crate::scoped_join;
-use cloud_terrastodon_auth_types::AgentDefaultRules;
 use cloud_terrastodon_auth_types::AuthSource;
 use cloud_terrastodon_auth_types::AuthenticationSelection;
 use cloud_terrastodon_auth_types::Authorization;
@@ -90,7 +87,6 @@ pub struct CloudTerrastodonExecutor {
     cancellation: CancellationScope,
     mode: ExecutionMode,
     origin: ExecutionOrigin,
-    agent_default_rules: AgentDefaultRules,
     scope_context: OperationAuthorizationScopeContext,
     approved_invocation: Option<ApprovedInvocation>,
     active_permits: Vec<Arc<OperationAuthorizationPermitDetails>>,
@@ -365,7 +361,6 @@ impl CloudTerrastodonExecutor {
             cancellation,
             mode: ExecutionMode::Normal(None),
             origin: ExecutionOrigin::User,
-            agent_default_rules: AgentDefaultRules::default(),
             scope_context: OperationAuthorizationScopeContext::default(),
             approved_invocation: None,
             active_permits: Vec::new(),
@@ -398,18 +393,6 @@ impl CloudTerrastodonExecutor {
     /// Inspect the active hierarchical authorization scope context.
     pub fn scope_context(&self) -> &OperationAuthorizationScopeContext {
         &self.scope_context
-    }
-
-    /// Apply the human's saved default rules to this agent turn and its descendants.
-    pub fn with_agent_default_rules(&self, rules: AgentDefaultRules) -> Self {
-        Self {
-            agent_default_rules: rules,
-            ..self.clone()
-        }
-    }
-
-    pub fn agent_default_rules(&self) -> AgentDefaultRules {
-        self.agent_default_rules
     }
 
     /// Append an async authorization policy layer to this executor and its descendants.
@@ -465,13 +448,72 @@ impl CloudTerrastodonExecutor {
         result
     }
 
-    /// Apply shipped argument rules before a command resolves configured defaults.
-    pub fn check_agent_arguments(&self, arguments: Peek<'_, '_>) -> Result<(), InvocationDenied> {
-        if self.origin == ExecutionOrigin::Agent {
-            AgentArgumentRule::evaluate(self.agent_default_rules, arguments)
-                .map_err(|error| InvocationDenied::new(format!("{error:#}")))?;
+    /// Evaluate all attached authorization policy layers for `decision_request`
+    /// without mutating executor state. Useful at pre-approval preparation
+    /// boundaries before identity selectors resolve configured defaults.
+    pub async fn evaluate_authorization_request(
+        &self,
+        decision_request: &OperationAuthorizationDecisionRequest,
+    ) -> Result<(), InvocationDenied> {
+        if self.authorization_policies.is_empty() {
+            return Ok(());
+        }
+        let now = Timestamp::now();
+        let mut pending_asks: Vec<OperationAuthorizationAskDetails> = Vec::new();
+        for policy in &self.authorization_policies {
+            let decision = policy
+                .evaluate(decision_request)
+                .await
+                .map_err(|error| {
+                    InvocationDenied::new(format!(
+                        "Authorization policy evaluation failed for `{}`: {error:#}",
+                        decision_request.operation
+                    ))
+                })?;
+            match decision {
+                OperationAuthorizationDecision::Abstain => {}
+                OperationAuthorizationDecision::Deny(deny) => {
+                    return Err(InvocationDenied::new(deny.format_diagnostic()));
+                }
+                OperationAuthorizationDecision::Ask(ask) => {
+                    pending_asks.push(ask);
+                }
+                OperationAuthorizationDecision::Permit(permit) => {
+                    if permit.is_expired_at(now).map_err(|error| {
+                        InvocationDenied::new(format!(
+                            "Failed to verify permit expiration for `{}`: {error:#}",
+                            decision_request.operation
+                        ))
+                    })? {
+                        return Err(InvocationDenied::new(format!(
+                            "Authorization permit `{}` for `{}` has expired",
+                            permit.permit_id, decision_request.operation
+                        )));
+                    }
+                    if let Some(actual) = decision_request.subspace_snapshot.as_ref()
+                        && let Err(drift) = permit.covers_snapshot(actual)
+                    {
+                        let stale = OperationAuthorizationStalePermit {
+                            permit_id: permit.permit_id,
+                            granted_at: permit.granted_at,
+                            drift_diagnostic: drift,
+                        };
+                        return Err(InvocationDenied::new(stale.format_notice()));
+                    }
+                }
+            }
+        }
+        if let Some(ask) = pending_asks.into_iter().next() {
+            return Err(InvocationDenied::new(
+                ask.format_diagnostic(&decision_request.operation),
+            ));
         }
         Ok(())
+    }
+
+    /// Return whether any async authorization policy layers are attached to this executor.
+    pub fn has_authorization_policies(&self) -> bool {
+        !self.authorization_policies.is_empty()
     }
 
     /// Bind an approved command plan at the dispatch boundary. Descendants
@@ -489,19 +531,15 @@ impl CloudTerrastodonExecutor {
     }
 
     pub(crate) fn requires_invocation_admission(&self) -> bool {
-        self.origin != ExecutionOrigin::User
-            || self.approved_invocation.is_some()
+        self.approved_invocation.is_some()
             || !self.active_permits.is_empty()
             || !self.authorization_policies.is_empty()
-    }
-
-    pub(crate) fn has_authorization_policies(&self) -> bool {
-        !self.authorization_policies.is_empty()
     }
 
     pub(crate) async fn admit_invocation_with_metadata(
         mut self,
         operation: String,
+        argument_shapes: Vec<String>,
         plan: Option<InvocationPlan>,
         canonicalized: Option<CanonicalizedOperationArguments>,
         approved_root: Option<&str>,
@@ -552,6 +590,7 @@ impl CloudTerrastodonExecutor {
         if !self.authorization_policies.is_empty() {
             let decision_request = OperationAuthorizationDecisionRequest {
                 operation: operation.clone(),
+                argument_shapes,
                 canonical_arguments: canonicalized.as_ref().map(|args| args.canonical.clone()),
                 presented_arguments: canonicalized.as_ref().map(|args| args.presented.clone()),
                 subspace_snapshot: snapshot.clone(),

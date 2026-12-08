@@ -1,8 +1,9 @@
-/// One shell argument, row splat, structured literal, or pipeline separator.
+/// One shell argument, row splat, structured literal, pipeline, or statement separator.
 pub(crate) enum ShellToken {
     Literal(String),
     Splat(String),
     Block(String),
     Array(String),
     Pipe,
+    Semicolon,
 }

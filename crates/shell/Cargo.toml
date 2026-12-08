@@ -18,6 +18,7 @@ cloud_terrastodon_azure.workspace = true
 cloud_terrastodon_azure_cli.workspace = true
 cloud_terrastodon_azure_devops_cli.workspace = true
 cloud_terrastodon_azure_devops_types.workspace = true
+cloud_terrastodon_cache.workspace = true
 cloud_terrastodon_execution.workspace = true
 cloud_terrastodon_pathing.workspace = true
 cloud_terrastodon_registry.workspace = true
@@ -27,6 +28,8 @@ facet-json.workspace = true
 facet-reflect.workspace = true
 facet-value.workspace = true
 figue.workspace = true
+futures.workspace = true
+humantime.workspace = true
 jiff.workspace = true
 linkme.workspace = true
 strip-ansi-escapes.workspace = true
@@ -36,7 +39,6 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-cloud_terrastodon_cache.workspace = true
 tokio.workspace = true
 
 [lints]

@@ -2,15 +2,14 @@ use super::agent_chat_pipeline_permission::AgentChatPipelinePermission;
 use super::agent_chat_review_decision::AgentChatReviewDecision;
 use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
 use super::agent_chat_terminal_style::AgentChatTerminalStyle;
-use super::agent_command_rule_description::describe_rule;
 use crate::capture_gui_failure::capture_gui_failure;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
 use cloud_terrastodon_shell::AgentApprovalRule;
-use cloud_terrastodon_shell::AgentCommandRule;
 use cloud_terrastodon_shell::AgentCommandRuleEvaluation;
 use cloud_terrastodon_shell::AgentShellCommand;
 use cloud_terrastodon_shell::AgentShellStage;
 use cloud_terrastodon_shell::AgentShellStageEvaluation;
+use cloud_terrastodon_shell::ShellRuleExpression;
 use eframe::egui::Align;
 use eframe::egui::CollapsingHeader;
 use eframe::egui::Layout;
@@ -18,7 +17,6 @@ use eframe::egui::RichText;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
 use eyre::Result;
-use std::collections::BTreeMap;
 use std::fmt::Write;
 use teamy_tracing::DiagnosticReport;
 use teamy_tracing::gui::escape_display;
@@ -168,11 +166,7 @@ impl AgentChatPipelineStage {
             },
         );
         if let Some(rule) = &self.stage.rule_change {
-            ui.label(escape_display(&format!(
-                "Propose rule for {} · {}",
-                rule.command(),
-                describe_rule(rule)
-            )));
+            ui.label(escape_display(&format!("Propose rule · {}", rule.as_str())));
         }
         let refinement = can_decide
             .then(|| {
@@ -189,23 +183,25 @@ impl AgentChatPipelineStage {
         for note in &self.stage.notes {
             ui.weak(note);
         }
+        if let Some(reason) = &self.evaluation.decision_reason {
+            ui.weak(escape_display(reason));
+        }
         if let Some(AgentChatReviewDecision::Approve(Some(
             AgentChatPipelinePermission::SaveRule(rule),
         ))) = &self.decision
         {
-            ui.weak(escape_display(&describe_rule(rule)));
+            ui.weak(escape_display(rule.as_str()));
         }
-        if !self.evaluation.matched_rules.is_empty() || !self.evaluation.near_matches.is_empty() {
+        if !self.evaluation.matched_rule_ids.is_empty() {
             CollapsingHeader::new(format!(
-                "{} matching · {} near-matching rules",
-                self.evaluation.matched_rules.len(),
-                self.evaluation.near_matches.len(),
+                "{} matching rule(s)",
+                self.evaluation.matched_rule_ids.len(),
             ))
             .show(ui, |ui| {
-                for (label, rule) in self.rules() {
+                for rule_id in &self.evaluation.matched_rule_ids {
                     ui.horizontal_wrapped(|ui| {
-                        ui.strong(label);
-                        ui.label(escape_display(&describe_rule(rule)));
+                        ui.strong("Matched");
+                        ui.label(escape_display(rule_id));
                     });
                 }
             });
@@ -217,28 +213,18 @@ impl AgentChatPipelineStage {
         if let Some(identity) = &self.stage.resolved_scope {
             let _ = writeln!(transcript, "  {identity}");
         }
-        for (label, rule) in self.rules() {
-            let _ = writeln!(transcript, "  {label} · {}", describe_rule(rule));
+        for rule_id in &self.evaluation.matched_rule_ids {
+            let _ = writeln!(transcript, "  Matched · {rule_id}");
+        }
+        if let Some(reason) = &self.evaluation.decision_reason {
+            let _ = writeln!(transcript, "  Reason · {reason}");
         }
         if let Some(AgentChatReviewDecision::Approve(Some(
             AgentChatPipelinePermission::SaveRule(rule),
         ))) = &self.decision
         {
-            let _ = writeln!(transcript, "  Chosen rule · {}", describe_rule(rule));
+            let _ = writeln!(transcript, "  Chosen rule · {}", rule.as_str());
         }
-    }
-
-    fn rules(&self) -> impl Iterator<Item = (&'static str, &AgentCommandRule)> {
-        self.evaluation
-            .matched_rules
-            .iter()
-            .map(|rule| ("Matched", rule))
-            .chain(
-                self.evaluation
-                    .near_matches
-                    .iter()
-                    .map(|rule| ("Near match", rule)),
-            )
     }
 
     fn show_status(&self, ui: &mut Ui, status: &str, pending: bool) {
@@ -283,9 +269,9 @@ impl AgentChatPipelineStage {
                 self.permit_always(self.stage.exact_permit_rule());
             }
             if ui.button("Permit always with any arguments").clicked() {
-                self.permit_always(AgentCommandRule::new(
-                    &self.stage.command,
-                    BTreeMap::new(),
+                self.permit_always(ShellRuleExpression::for_operation_decision(
+                    &self.stage.operation_name,
+                    None,
                     AgentApprovalRule::Allow,
                 ));
             }
@@ -310,7 +296,7 @@ impl AgentChatPipelineStage {
             .is_ok_and(AgentShellCommand::requires_interactive_approval)
     }
 
-    fn permit_always(&mut self, rule: Result<AgentCommandRule>) {
+    fn permit_always(&mut self, rule: Result<ShellRuleExpression>) {
         match rule {
             Ok(rule) => {
                 self.decision = Some(AgentChatReviewDecision::Approve(Some(

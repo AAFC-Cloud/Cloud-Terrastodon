@@ -1,0 +1,321 @@
+use crate::AgentApprovalRule;
+use crate::AgentShellCommand;
+use crate::CloudTerrastodonShellContext;
+use crate::CloudTerrastodonShellExpression;
+use crate::DenyCommand;
+use crate::IfCommand;
+use crate::MapCommand;
+use crate::PermitCommand;
+use crate::SelectCommand;
+use crate::ShellVariables;
+use crate::extend_command::ExtendCommand;
+use crate::from_json_command::FromJsonCommand;
+use crate::is_command::IsCommand;
+use crate::shell_pipeline_stage::ShellPipelineStage;
+use crate::shell_row_operation::ShellRowOperation;
+use crate::shell_row_program::ShellRowProgram;
+use crate::shell_token_stream::ShellTokenStream;
+use crate::value_command::ValueCommand;
+use crate::variable_set_command::VariableSetCommand;
+use crate::where_command::WhereCommand;
+use cloud_terrastodon_execution::CanonicalOperationArguments;
+use eyre::Report;
+use eyre::Result;
+use eyre::WrapErr;
+use eyre::bail;
+use eyre::ensure;
+use facet::Facet;
+use facet_value::Value;
+use std::fmt;
+use std::str::FromStr;
+
+/// A statically validated `ct` shell expression evaluated as an authorization rule.
+///
+/// The raw source string is kept private so every constructed or deserialized
+/// value passes syntax parsing and rule-evaluation static validation.
+#[derive(Debug, Clone, Eq, PartialEq, Hash, Facet)]
+#[facet(proxy = String)]
+pub struct ShellRuleExpression(String);
+
+impl ShellRuleExpression {
+    /// Stable rule ID for the shipped Azure explicit-identity rule.
+    pub const BUILT_IN_AZURE_EXPLICIT_IDENTITY_ID: &str = "built-in:azure-explicit-identity";
+
+    /// Human-readable description for the shipped Azure explicit-identity rule.
+    pub const BUILT_IN_AZURE_EXPLICIT_IDENTITY_DESCRIPTION: &str =
+        "Require an explicit Azure account and tenant.";
+
+    /// Shipped `ct` shell rule requiring explicit `--tenant` and `--account` on agent Azure commands.
+    pub const BUILT_IN_AZURE_EXPLICIT_IDENTITY_EXPRESSION: &str = concat!(
+        r#"if { $request.origin | is '"agent"' } { "#,
+        r#"if { $request.argument_shapes | where { $_ == "cloud_terrastodon_auth_cli::azure_authentication_cli::AzureAuthenticationArgs" } | count | is 1 } { "#,
+        r#"if { $request.canonical_arguments | is null } { "#,
+        r#"deny --reason "agent Azure commands require an explicit --tenant and --account" "#,
+        r#"} { "#,
+        r#"if { $request.canonical_arguments | from json | select value | select tenant | is null } { "#,
+        r#"deny --reason "agent Azure commands require an explicit --tenant" "#,
+        r#"}; "#,
+        r#"if { $request.canonical_arguments | from json | select value | select account | is null } { "#,
+        r#"deny --reason "agent Azure commands require an explicit --account" "#,
+        r#"} "#,
+        r#"} "#,
+        r#"} "#,
+        r#"}"#,
+    );
+
+    /// Stable rule ID for the shipped Azure DevOps explicit-identity rule.
+    pub const BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_ID: &str =
+        "built-in:azure-devops-explicit-identity";
+
+    /// Human-readable description for the shipped Azure DevOps explicit-identity rule.
+    pub const BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_DESCRIPTION: &str =
+        "Require an explicit Azure DevOps account and a tenant or PAT selection.";
+
+    /// Shipped `ct` shell rule requiring explicit `--account` and `--tenant` or `--auth-source pat`
+    /// on agent Azure DevOps commands.
+    pub const BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_EXPRESSION: &str = concat!(
+        r#"if { $request.origin | is '"agent"' } { "#,
+        r#"if { $request.argument_shapes | where { $_ == "cloud_terrastodon_auth_cli::azure_devops_authentication_cli::AzureDevOpsAuthenticationArgs" } | count | is 1 } { "#,
+        r#"if { $request.canonical_arguments | is null } { "#,
+        r#"deny --reason "agent Azure DevOps commands require an explicit --account and a --tenant or --auth-source pat" "#,
+        r#"} { "#,
+        r#"if { $request.canonical_arguments | from json | select value | select account | is null } { "#,
+        r#"deny --reason "agent Azure DevOps commands require an explicit --account" "#,
+        r#"}; "#,
+        r#"if { $request.canonical_arguments | from json | select value | select tenant | is null } { "#,
+        r#"if { $request.canonical_arguments | from json | select value | select auth_source | is '"pat"' } {} { "#,
+        r#"deny --reason "agent Azure DevOps commands require an explicit --tenant or --auth-source pat" "#,
+        r#"} "#,
+        r#"} "#,
+        r#"} "#,
+        r#"} "#,
+        r#"}"#,
+    );
+
+    /// Borrow the validated `ct` shell rule expression source.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Return the shipped built-in authorization rules as `(id, revision, description, expression)`.
+    pub fn shipped_built_ins() -> Result<Vec<(&'static str, u32, &'static str, Self)>> {
+        Ok(vec![
+            (
+                Self::BUILT_IN_AZURE_EXPLICIT_IDENTITY_ID,
+                1,
+                Self::BUILT_IN_AZURE_EXPLICIT_IDENTITY_DESCRIPTION,
+                Self::BUILT_IN_AZURE_EXPLICIT_IDENTITY_EXPRESSION
+                    .parse()
+                    .wrap_err("validating built-in:azure-explicit-identity expression")?,
+            ),
+            (
+                Self::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_ID,
+                1,
+                Self::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_DESCRIPTION,
+                Self::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_EXPRESSION
+                    .parse()
+                    .wrap_err("validating built-in:azure-devops-explicit-identity expression")?,
+            ),
+        ])
+    }
+
+    /// Construct a validated `ct` shell rule expression matching `operation` and optional
+    /// structurally equivalent `canonical_arguments` with the requested `action`.
+    pub fn for_operation_decision(
+        operation: &str,
+        canonical_arguments: Option<&CanonicalOperationArguments>,
+        action: AgentApprovalRule,
+    ) -> Result<Self> {
+        let operation = operation.trim();
+        ensure!(!operation.is_empty(), "operation name cannot be empty");
+
+        let operation_json = facet_json::to_string(&operation)
+            .wrap_err("encoding operation name for shell rule expression")?;
+        let operation_arg = ShellTokenStream::quote_argument(&operation_json);
+
+        let decision_body = match action {
+            AgentApprovalRule::Allow => {
+                if canonical_arguments.is_some() {
+                    "permit --equivalent-args".to_owned()
+                } else {
+                    "permit --any-args".to_owned()
+                }
+            }
+            AgentApprovalRule::Deny => {
+                let reason = format!("Denied by rule for {operation}");
+                let reason_arg = ShellTokenStream::quote_argument(&reason);
+                format!("deny --reason {reason_arg}")
+            }
+            AgentApprovalRule::Ask => String::new(),
+        };
+
+        let inner_branch = match canonical_arguments {
+            Some(expected) => {
+                let expected_json = facet_json::to_string(expected)
+                    .wrap_err("encoding canonical arguments for shell rule expression")?;
+                let expected_arg = ShellTokenStream::quote_argument(&expected_json);
+                if decision_body.is_empty() {
+                    format!("if {{ $request.canonical_arguments | is {expected_arg} }} {{}}")
+                } else {
+                    format!(
+                        "if {{ $request.canonical_arguments | is {expected_arg} }} {{ {decision_body} }}"
+                    )
+                }
+            }
+            None => decision_body,
+        };
+
+        let source = if inner_branch.is_empty() {
+            format!("if {{ $request.operation | is {operation_arg} }} {{}}")
+        } else {
+            format!("if {{ $request.operation | is {operation_arg} }} {{ {inner_branch} }}")
+        };
+
+        source.parse()
+    }
+}
+
+/// Statically verify that a single parsed shell stage is admissible inside the
+/// isolated rule-evaluation subshell, including recursive branch validation for `if`.
+pub(crate) fn validate_stage_for_rule_evaluation(stage: &ShellPipelineStage) -> Result<()> {
+    let Some(args) = stage.args.planning_arguments()? else {
+        bail!(
+            "shell stage {} (`{}`) is unavailable in the rule-evaluation context",
+            stage.position,
+            stage.command_path
+        );
+    };
+    let command = AgentShellCommand::for_shape(args.shape())?;
+    command
+        .require_context(&CloudTerrastodonShellContext::rule_evaluation())
+        .wrap_err_with(|| {
+            format!(
+                "shell stage {} (`{}`)",
+                stage.position, stage.command_path
+            )
+        })?;
+
+    if let Ok(permit) = args.get::<PermitCommand>() {
+        permit.validate_flags().wrap_err_with(|| {
+            format!(
+                "validating shell stage {} (`{}`)",
+                stage.position, stage.command_path
+            )
+        })?;
+    } else if let Ok(deny) = args.get::<DenyCommand>() {
+        deny.validate_flags().wrap_err_with(|| {
+            format!(
+                "validating shell stage {} (`{}`)",
+                stage.position, stage.command_path
+            )
+        })?;
+    } else if let Ok(if_command) = args.get::<IfCommand>() {
+        let (condition, then_branch, else_branch) = if_command.parse_branches().wrap_err_with(
+            || {
+                format!(
+                    "parsing branches for shell stage {} (`{}`)",
+                    stage.position, stage.command_path
+                )
+            },
+        )?;
+        condition
+            .validate_for_rule_evaluation()
+            .wrap_err("validating if condition for rule evaluation")?;
+        if let Some(then_branch) = then_branch {
+            then_branch
+                .validate_for_rule_evaluation()
+                .wrap_err("validating if then-branch for rule evaluation")?;
+        }
+        if let Some(else_branch) = else_branch {
+            else_branch
+                .validate_for_rule_evaluation()
+                .wrap_err("validating if else-branch for rule evaluation")?;
+        }
+    } else if let Ok(is_command) = args.get::<IsCommand>() {
+        is_command.prepare()?;
+    } else if let Ok(where_command) = args.get::<WhereCommand>() {
+        let program = where_command.program()?;
+        ShellRowOperation::Filter.validate(&program)?;
+        require_pure_row_program(&program, &command.name)?;
+    } else if let Ok(select_command) = args.get::<SelectCommand>() {
+        if let Some(program) = select_command.row_program()? {
+            require_pure_row_program(&program, &command.name)?;
+        } else {
+            select_command.selection_text()?;
+        }
+    } else if let Ok(map_command) = args.get::<MapCommand>() {
+        map_command.row_operation()?;
+        if let Some(program) = map_command.selection.row_program()? {
+            require_pure_row_program(&program, &command.name)?;
+        } else {
+            map_command.selection.selection_text()?;
+        }
+    } else if let Ok(extend_command) = args.get::<ExtendCommand>() {
+        let program = extend_command.program()?;
+        ShellRowOperation::Extend.validate(&program)?;
+        require_pure_row_program(&program, &command.name)?;
+    } else if let Ok(from_json) = args.get::<FromJsonCommand>() {
+        from_json.prepare()?;
+    } else if let Ok(value_command) = args.get::<ValueCommand>() {
+        value_command.prepare()?;
+    } else if let Ok(variable_set) = args.get::<VariableSetCommand>() {
+        ShellVariables::validate_name(&variable_set.name)?;
+        if let Some(json) = &variable_set.json {
+            facet_json::from_str::<Value>(json).wrap_err("reading the variable's JSON value")?;
+        }
+    }
+
+    Ok(())
+}
+
+fn require_pure_row_program(program: &ShellRowProgram, command_name: &str) -> Result<()> {
+    let uses_commands = match program {
+        ShellRowProgram::Expression(expression) => expression.uses_commands(),
+        ShellRowProgram::Record(fields) => fields
+            .iter()
+            .any(|(_, expression)| expression.uses_commands()),
+    };
+    ensure!(
+        !uses_commands,
+        "{command_name} inside a rule expression cannot invoke nested commands"
+    );
+    Ok(())
+}
+
+impl FromStr for ShellRuleExpression {
+    type Err = Report;
+
+    fn from_str(value: &str) -> Result<Self> {
+        let trimmed = value.trim();
+        ensure!(!trimmed.is_empty(), "shell rule expression cannot be empty");
+        let expression: CloudTerrastodonShellExpression = trimmed
+            .parse()
+            .wrap_err("parsing shell rule expression")?;
+        expression
+            .validate_for_rule_evaluation()
+            .wrap_err("validating shell rule expression for rule evaluation")?;
+        Ok(Self(trimmed.to_owned()))
+    }
+}
+
+impl fmt::Display for ShellRuleExpression {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl TryFrom<String> for ShellRuleExpression {
+    type Error = Report;
+
+    fn try_from(value: String) -> Result<Self> {
+        value.parse()
+    }
+}
+
+impl From<&ShellRuleExpression> for String {
+    fn from(value: &ShellRuleExpression) -> Self {
+        value.0.clone()
+    }
+}
+
+cloud_terrastodon_registry::register_thing!(ShellRuleExpression);

@@ -1,10 +1,11 @@
 use crate::AgentApprovalStore;
-use crate::AgentCommandRule;
 use crate::AgentShellStage;
 use crate::CloudTerrastodonShellExpression;
 use crate::PipelineInput;
 use crate::ShellCommand;
 use crate::ShellCommandArgs;
+use crate::ShellRuleEngine;
+use crate::ShellRuleExpression;
 use crate::ShellToolResults;
 use crate::shell_pipeline_shape::ShellPipelineShape;
 use crate::shell_variable_access::ShellVariableAccess;
@@ -14,13 +15,17 @@ use cloud_terrastodon_app::CliPipelineInput;
 use cloud_terrastodon_app::RegisteredCliLeaf;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_execution::InvocationDenied;
 use cloud_terrastodon_execution::InvocationPlan;
+use cloud_terrastodon_execution::OperationAuthorizationDecision;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use cloud_terrastodon_execution::start_canonicalizing_arguments;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
 use facet_reflect::Peek;
 use figue::ToArgs;
+use jiff::Timestamp;
 use std::ffi::OsString;
 
 /// The executable command selected for a parsed shell stage.
@@ -102,9 +107,36 @@ impl ShellStageCommand {
         executor: &CloudTerrastodonExecutor,
         tool_results: Option<&ShellToolResults>,
     ) -> Result<bool> {
-        if let Some(arguments) = self.planning_arguments()? {
-            executor.check_agent_arguments(arguments)?;
+        let canonicalized = {
+            let future = self
+                .planning_arguments()?
+                .map(|arguments| start_canonicalizing_arguments(arguments, executor));
+            match future {
+                Some(future) => Some(future.await?),
+                None => None,
+            }
+        };
+        if let Some(canonicalized) = canonicalized {
+            stage.canonical_arguments = Some(canonicalized.canonical);
+            stage.presented_arguments = Some(canonicalized.presented);
         }
+
+        let decision_request =
+            stage.to_decision_request(executor.origin(), executor.scope_context().clone());
+        if executor.has_authorization_policies() {
+            executor
+                .evaluate_authorization_request(&decision_request)
+                .await?;
+        } else if executor.origin() == ExecutionOrigin::Agent {
+            let built_in_engine = ShellRuleEngine::with_shipped_built_ins()?;
+            if let OperationAuthorizationDecision::Deny(deny) = built_in_engine
+                .evaluate_at(&decision_request, Timestamp::now(), executor.cancellation())
+                .await?
+            {
+                return Err(InvocationDenied::new(deny.reason).into());
+            }
+        }
+
         let mut notes = Vec::new();
         let mut rule_change = None;
         let mut scope = None;
@@ -122,7 +154,21 @@ impl ShellStageCommand {
         stage.rule_change = rule_change;
         stage.notes.extend(notes.into_iter().map(str::to_owned));
         if scope.is_some() && executor.origin() == ExecutionOrigin::Agent {
-            stage.pin_exact_arguments_from(&self.bound_stage(stage, position)?)?;
+            let mut bound = self.bound_stage(stage, position)?;
+            let pinned_canonicalized = {
+                let future = self
+                    .planning_arguments()?
+                    .map(|arguments| start_canonicalizing_arguments(arguments, executor));
+                match future {
+                    Some(future) => Some(future.await?),
+                    None => None,
+                }
+            };
+            if let Some(canonicalized) = pinned_canonicalized {
+                bound.canonical_arguments = Some(canonicalized.canonical);
+                bound.presented_arguments = Some(canonicalized.presented);
+            }
+            stage.pin_exact_arguments_from(&bound)?;
         }
         stage.resolved_scope = scope;
         Ok(uses_cache)
@@ -179,7 +225,7 @@ impl ShellStageCommand {
         executor: &CloudTerrastodonExecutor,
         tool_results: Option<&ShellToolResults>,
         approval_notes: &mut Vec<&'static str>,
-        rule_change: &mut Option<AgentCommandRule>,
+        rule_change: &mut Option<ShellRuleExpression>,
         identity: &mut Option<ResolvedAuthenticationScope>,
     ) -> Result<bool> {
         match self {

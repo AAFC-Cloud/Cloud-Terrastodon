@@ -22,4 +22,12 @@ impl ShellVariableAccess<'_> {
             Self::Unavailable | Self::ReadOnly(_) => None,
         }
     }
+
+    pub(crate) fn reborrow(&mut self) -> ShellVariableAccess<'_> {
+        match self {
+            Self::Unavailable => ShellVariableAccess::Unavailable,
+            Self::ReadOnly(variables) => ShellVariableAccess::ReadOnly(variables),
+            Self::Writable(variables) => ShellVariableAccess::Writable(variables),
+        }
+    }
 }

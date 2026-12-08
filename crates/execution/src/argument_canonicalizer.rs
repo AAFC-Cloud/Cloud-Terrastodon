@@ -9,6 +9,7 @@ use crate::PresentedOperationArguments;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountArgument;
 use cloud_terrastodon_azure_devops_types::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_registry::Thing;
+use cloud_terrastodon_registry::canonical_operation_name;
 use cloud_terrastodon_registry::describe_shape;
 use cloud_terrastodon_registry::registered_contracts;
 use eyre::Result;
@@ -20,6 +21,8 @@ use facet::Facet;
 use facet::Field;
 use facet::Shape;
 use facet::StructKind;
+use facet::Type;
+use facet::UserType;
 use facet::Variant;
 use facet_reflect::HasFields;
 use facet_reflect::Peek;
@@ -29,12 +32,66 @@ use facet_value::VArray;
 use facet_value::VObject;
 use facet_value::Value;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::LazyLock;
 
 /// Local-only argument canonicalizer entrypoint attached to a registered `Thing`.
 ///
+/// Collect the transitive canonical Facet type names reachable from an
+/// operation's argument `Shape` (including flattened and nested fields).
+pub fn collect_argument_shapes(root: &'static Shape) -> Vec<String> {
+    fn visit(
+        shape: &'static Shape,
+        visited: &mut HashSet<*const Shape>,
+        names: &mut BTreeSet<String>,
+    ) {
+        if !visited.insert(shape as *const Shape) {
+            return;
+        }
+        names.insert(canonical_operation_name(shape));
+        match shape.def {
+            Def::Option(option) => visit(option.t(), visited, names),
+            Def::Pointer(pointer) => {
+                if let Some(pointee) = pointer.pointee() {
+                    visit(pointee, visited, names);
+                }
+            }
+            Def::List(list) => visit(list.t(), visited, names),
+            Def::Array(array) => visit(array.t(), visited, names),
+            Def::Slice(slice) => visit(slice.t(), visited, names),
+            Def::Set(set) => visit(set.t(), visited, names),
+            Def::Map(map) => {
+                visit(map.k(), visited, names);
+                visit(map.v(), visited, names);
+            }
+            _ => {}
+        }
+        match shape.ty {
+            Type::User(UserType::Struct(record)) => {
+                for field in record.fields {
+                    visit(field.shape(), visited, names);
+                }
+            }
+            Type::User(UserType::Enum(enumeration)) => {
+                for variant in enumeration.variants {
+                    for field in variant.data.fields {
+                        visit(field.shape(), visited, names);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut visited = HashSet::new();
+    let mut names = BTreeSet::new();
+    visit(root, &mut visited, &mut names);
+    names.into_iter().collect()
+}
+
 /// Implementations inspect `Peek<'_, '_>` synchronously and return a future that
 /// resolves only local metadata (never acquiring credentials or making network calls).
 pub type ArgumentCanonicalizeFn = for<'mem, 'facet, 'a> fn(

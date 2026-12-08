@@ -1,11 +1,11 @@
 use crate::AgentApprovalStore;
 use crate::AgentChatThreadId;
-use crate::AgentCommandRule;
 use crate::AgentPromptArgs;
 use crate::AgentRuleArgs;
 use crate::AgentRuleCommand;
 use crate::AgentShellCommand;
 use crate::AgentThreadArgs;
+use crate::ShellRuleExpression;
 use crate::shell_pipeline_shape::ShellPipelineShape;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::ExecutionOrigin;
@@ -63,7 +63,7 @@ impl AgentArgs {
 
     pub(crate) fn prepare(
         &self,
-        rule_change: &mut Option<AgentCommandRule>,
+        rule_change: &mut Option<ShellRuleExpression>,
     ) -> Result<&'static AgentShellCommand> {
         match &self.command {
             AgentCommand::Prompt(args) => args.prepare(),

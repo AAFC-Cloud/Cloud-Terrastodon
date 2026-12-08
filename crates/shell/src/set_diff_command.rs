@@ -1,4 +1,6 @@
 use crate::AgentShellCommand;
+use crate::ShellCommandContextRequirement;
+use crate::ShellContextKind;
 use crate::ShellVariables;
 use crate::shell_row_value_expression::ShellRowValueExpression;
 use crate::shell_scalar_list::shell_list_values;
@@ -132,10 +134,16 @@ impl SetDiffCommand {
     }
 }
 
+cloud_terrastodon_registry::register_thing!(SetDiffCommand);
 cloud_terrastodon_registry::register_agent_command!(
     SetDiffCommand,
     ask_by_default: false,
     effects = [Read],
+);
+crate::register_shell_command_context!(
+    SetDiffCommand,
+    ShellCommandContextRequirement::new::<SetDiffCommand>()
+        .with_required_contexts(&[ShellContextKind::ShellWorkspace]),
 );
 
 #[cfg(test)]

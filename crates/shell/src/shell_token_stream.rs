@@ -24,11 +24,11 @@ impl<'a> ShellTokenStream<'a> {
             .map_or("", |&(index, _)| &self.source[index..])
     }
 
-    /// Read source text up to the next pipeline boundary without consuming the pipe.
+    /// Read source text up to the next pipeline or statement boundary without consuming it.
     pub(crate) fn take_stage_source(&mut self) -> Result<&'a str> {
         let tail = self.remainder();
         let end = Self::new(tail)
-            .scan_until_top_level(&['|'])?
+            .scan_until_top_level(&['|', ';'])?
             .map_or(tail.len(), |(index, _)| index);
         let boundary = self.source.len() - tail.len() + end;
         while self
@@ -43,7 +43,7 @@ impl<'a> ShellTokenStream<'a> {
         if !argument.is_empty()
             && !argument.starts_with("@$")
             && !argument.starts_with(['{', '['])
-            && !argument.contains(|c: char| c.is_whitespace() || matches!(c, '|' | '\'' | '"'))
+            && !argument.contains(|c: char| c.is_whitespace() || matches!(c, '|' | ';' | '\'' | '"'))
         {
             return argument.to_owned();
         }
@@ -133,6 +133,9 @@ impl Iterator for ShellTokenStream<'_> {
         if self.characters.next_if(|(_, c)| *c == '|').is_some() {
             return Some(Ok(ShellToken::Pipe));
         }
+        if self.characters.next_if(|(_, c)| *c == ';').is_some() {
+            return Some(Ok(ShellToken::Semicolon));
+        }
         if let Some((index, _)) = self.characters.next_if(|(_, c)| *c == '{') {
             return Some(self.read_block(index + 1));
         }
@@ -145,7 +148,7 @@ impl Iterator for ShellTokenStream<'_> {
         let mut literal = String::new();
         while let Some((_, character)) = self
             .characters
-            .next_if(|(_, c)| !c.is_whitespace() && *c != '|')
+            .next_if(|(_, c)| !c.is_whitespace() && !matches!(*c, '|' | ';'))
         {
             if matches!(character, '\'' | '"') {
                 if let Err(error) = self.read_quoted(character, |c| literal.push(c)) {

@@ -1,12 +1,10 @@
-use crate::AgentBuiltInRule;
-use crate::AgentCommandRule;
 use crate::AgentRuleDefinition;
 use crate::AgentRuleId;
 use crate::AgentRuleRecord;
 use crate::AgentRuleRevision;
 use crate::AgentRuleState;
-use cloud_terrastodon_auth_types::AgentDefaultRules;
-use cloud_terrastodon_execution::ExecutionOrigin;
+use crate::ShellRuleEntry;
+use crate::ShellRuleExpression;
 use eyre::Result;
 use eyre::WrapErr;
 use eyre::ensure;
@@ -14,96 +12,45 @@ use eyre::eyre;
 use facet::Facet;
 use std::collections::HashSet;
 
-/// Owns rule IDs, revision history, and decisions saved in the approval store.
-#[derive(Debug, Clone, Eq, PartialEq, Facet)]
+/// Owns active `ct` shell rule IDs, revision history, and review states saved in the approval store.
+#[derive(Debug, Clone, Default, Eq, PartialEq, Facet)]
 pub(crate) struct AgentRuleCatalog {
     records: Vec<AgentRuleRecord>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn new_and_revised_built_ins_wait_for_review() -> Result<()> {
-        let mut catalog = AgentRuleCatalog {
-            records: Vec::new(),
-        };
-        catalog.reconcile_shipped(AgentBuiltInRule::SHIPPED)?;
-        assert!(
-            catalog
-                .records()
-                .iter()
-                .all(|record| record.active().is_none())
-        );
-        let rule = AgentBuiltInRule::AzureExplicitIdentity;
-        let id = rule.id().parse()?;
-        catalog.review(&id, 1, true)?;
-        catalog.reconcile_shipped([(rule, 2)])?;
-        let record = catalog
-            .records()
-            .iter()
-            .find(|record| record.id == id)
-            .unwrap();
-        assert_eq!(record.current.state, AgentRuleState::DisabledAwaitingReview);
-        assert_eq!(record.active().unwrap().revision, 1);
-        assert!(catalog.review(&id, 1, false).is_err());
-        catalog.review(&id, 2, true)?;
-        catalog.reconcile_shipped([(rule, 2)])?;
-        let record = catalog
-            .records()
-            .iter()
-            .find(|record| record.id == id)
-            .unwrap();
-        assert_eq!(record.active().unwrap().revision, 2);
-        assert!(record.previous.is_none());
-        Ok(())
-    }
-}
-
 impl AgentRuleCatalog {
-    pub(crate) fn migrate(
-        legacy: Vec<AgentCommandRule>,
-        defaults: AgentDefaultRules,
-    ) -> Result<Self> {
+    /// Build a fresh catalog with shipped `built-in:` `ct` shell rules enabled and
+    /// any pre-revamp legacy rule lines preserved as non-executing `Legacy` review items.
+    pub(crate) fn migrate(legacy_lines: Vec<String>) -> Result<Self> {
         let mut catalog = Self {
             records: Vec::new(),
         };
-        for rule in AgentBuiltInRule::BASELINE {
+        for (id, revision, description, expression) in ShellRuleExpression::shipped_built_ins()? {
             catalog.records.push(AgentRuleRecord {
-                id: rule.id().parse()?,
+                id: id.parse()?,
                 current: AgentRuleRevision {
-                    revision: 1,
-                    definition: AgentRuleDefinition::BuiltIn(rule),
-                    state: if rule.enabled(defaults) {
-                        AgentRuleState::Enabled
-                    } else {
-                        AgentRuleState::Disabled
+                    revision,
+                    definition: AgentRuleDefinition::BuiltInShell {
+                        description: description.to_owned(),
+                        expression,
                     },
+                    state: AgentRuleState::Enabled,
                     diagnostic: None,
                 },
                 previous: None,
             });
         }
-        let mut unique: Vec<AgentCommandRule> = Vec::new();
-        for rule in legacy {
-            if let Some(previous) = unique
-                .iter_mut()
-                .find(|previous| previous.matches_pattern(&rule))
-            {
-                *previous = rule;
-            } else {
-                unique.push(rule);
-            }
-        }
-        for (index, rule) in unique.into_iter().enumerate() {
+        for (index, line) in legacy_lines.into_iter().enumerate() {
             catalog.records.push(AgentRuleRecord {
                 id: format!("legacy-command-{}", index + 1).parse()?,
                 current: AgentRuleRevision {
                     revision: 1,
-                    definition: AgentRuleDefinition::Command(rule),
-                    state: AgentRuleState::Enabled,
-                    diagnostic: None,
+                    definition: AgentRuleDefinition::Legacy { description: line },
+                    state: AgentRuleState::DisabledAwaitingReview,
+                    diagnostic: Some(
+                        "Legacy command rule format from before ct shell rules; rewrite as a shell rule or keep disabled."
+                            .to_owned(),
+                    ),
                 },
                 previous: None,
             });
@@ -113,6 +60,32 @@ impl AgentRuleCatalog {
 
     pub(crate) fn records(&self) -> &[AgentRuleRecord] {
         &self.records
+    }
+
+    /// Collect all active, diagnostic-free `ct` shell rules in evaluation order
+    /// (shipped `built-in:` rules first, then user rules).
+    pub(crate) fn active_shell_rules(&self) -> Vec<ShellRuleEntry> {
+        let mut built_ins = Vec::new();
+        let mut user_rules = Vec::new();
+        for record in &self.records {
+            let Some(active) = record.active() else {
+                continue;
+            };
+            let Some(expression) = active.definition.shell_expression() else {
+                continue;
+            };
+            let entry = ShellRuleEntry {
+                id: record.id.clone(),
+                expression: expression.clone(),
+            };
+            if record.id.as_str().starts_with("built-in:") {
+                built_ins.push(entry);
+            } else {
+                user_rules.push(entry);
+            }
+        }
+        built_ins.extend(user_rules);
+        built_ins
     }
 
     pub(crate) fn validate(&mut self) -> Result<()> {
@@ -132,11 +105,14 @@ impl AgentRuleCatalog {
 
     pub(crate) fn reconcile_shipped(
         &mut self,
-        shipped: impl IntoIterator<Item = (AgentBuiltInRule, u32)>,
+        shipped: impl IntoIterator<Item = (&'static str, u32, &'static str, ShellRuleExpression)>,
     ) -> Result<()> {
-        for (rule, revision) in shipped {
-            let id: AgentRuleId = rule.id().parse()?;
-            let definition = AgentRuleDefinition::BuiltIn(rule);
+        for (id_str, revision, description, expression) in shipped {
+            let id: AgentRuleId = id_str.parse()?;
+            let definition = AgentRuleDefinition::BuiltInShell {
+                description: description.to_owned(),
+                expression,
+            };
             if let Some(existing) = self.records.iter_mut().find(|record| record.id == id) {
                 if revision > existing.current.revision {
                     existing.replace(revision, definition);
@@ -162,51 +138,48 @@ impl AgentRuleCatalog {
         Ok(())
     }
 
-    /// Save a proposal. An explicit human enable action can review it in the same transaction.
-    pub(crate) fn save_command(
+    /// Save a user `ct` shell rule proposal (or enable immediately when explicitly approved by the human).
+    pub(crate) fn save_shell_rule(
         &mut self,
         id: Option<&AgentRuleId>,
-        rule: AgentCommandRule,
+        expression: ShellRuleExpression,
+        description: Option<String>,
         enable: bool,
-        origin: ExecutionOrigin,
     ) -> Result<AgentRuleRecord> {
         if let Some(id) = id {
             id.require_user_id()?;
         }
-        let mut matching = self.records.iter_mut().filter(|record| {
-            if let Some(id) = id {
-                return &record.id == id;
-            }
-            [&record.current, record.active().unwrap_or(&record.current)]
-                .into_iter()
-                .any(|revision| matches!(&revision.definition, AgentRuleDefinition::Command(previous) if previous.matches_pattern(&rule)))
-        });
-        let existing = matching.next();
-        ensure!(
-            matching.next().is_none(),
-            "several rules match these arguments; specify the rule ID"
-        );
+        let definition = AgentRuleDefinition::Shell {
+            description,
+            expression: expression.clone(),
+        };
+        let existing = if let Some(id) = id {
+            self.records.iter_mut().find(|record| &record.id == id)
+        } else {
+            self.records.iter_mut().find(|record| {
+                record.current.definition.shell_expression() == Some(&expression)
+                    && !record.id.as_str().starts_with("built-in:")
+            })
+        };
+
         if let Some(existing) = existing {
-            let AgentRuleDefinition::Command(previous) = &existing.current.definition else {
-                return Err(eyre!("rule {} is a built-in", existing.id));
-            };
             ensure!(
-                previous.command() == rule.command()
-                    || (origin == ExecutionOrigin::User && existing.current.diagnostic.is_some()),
-                "rule {} belongs to a different command",
-                existing.id,
+                !existing.id.as_str().starts_with("built-in:"),
+                "rule {} is a built-in",
+                existing.id
             );
-            if !previous.matches_pattern(&rule) || previous.action() != rule.action() {
+            if existing.current.definition != definition {
                 let revision = existing.current.revision.checked_add(1).ok_or_else(|| {
                     eyre!("rule {} has exhausted its revision numbers", existing.id)
                 })?;
-                existing.replace(revision, AgentRuleDefinition::Command(rule));
+                existing.replace(revision, definition);
             }
             if enable {
                 existing.review(existing.current.revision, true)?;
             }
             return Ok(existing.clone());
         }
+
         let id = id.cloned().unwrap_or_else(AgentRuleId::generated);
         ensure!(
             self.records.iter().all(|record| record.id != id),
@@ -216,7 +189,7 @@ impl AgentRuleCatalog {
             id,
             current: AgentRuleRevision {
                 revision: 1,
-                definition: AgentRuleDefinition::Command(rule),
+                definition,
                 state: if enable {
                     AgentRuleState::Enabled
                 } else {
@@ -236,5 +209,50 @@ impl AgentRuleCatalog {
             .find(|record| &record.id == id)
             .ok_or_else(|| eyre!("unknown rule ID {id}"))?
             .review(revision, enabled)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_and_revised_built_ins_wait_for_review() -> Result<()> {
+        let mut catalog = AgentRuleCatalog::default();
+        let shipped = ShellRuleExpression::shipped_built_ins()?;
+        catalog.reconcile_shipped(shipped.clone())?;
+        assert!(
+            catalog
+                .records()
+                .iter()
+                .all(|record| record.active().is_none())
+        );
+
+        let (id_str, _, desc, expr) = &shipped[0];
+        let id: AgentRuleId = id_str.parse()?;
+        catalog.review(&id, 1, true)?;
+        let revised_expr: ShellRuleExpression =
+            r#"if { $request.origin | is '"agent"' } { deny --reason "v2" }"#.parse()?;
+        catalog.reconcile_shipped([(*id_str, 2, *desc, revised_expr.clone())])?;
+        let record = catalog
+            .records()
+            .iter()
+            .find(|record| record.id == id)
+            .unwrap();
+        assert_eq!(record.current.state, AgentRuleState::DisabledAwaitingReview);
+        assert_eq!(record.active().unwrap().revision, 1);
+        assert!(catalog.review(&id, 1, false).is_err());
+
+        catalog.review(&id, 2, true)?;
+        catalog.reconcile_shipped([(*id_str, 2, *desc, revised_expr)])?;
+        let record = catalog
+            .records()
+            .iter()
+            .find(|record| record.id == id)
+            .unwrap();
+        assert_eq!(record.active().unwrap().revision, 2);
+        assert!(record.previous.is_none());
+        let _ = expr;
+        Ok(())
     }
 }

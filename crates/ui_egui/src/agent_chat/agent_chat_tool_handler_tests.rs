@@ -26,11 +26,14 @@ use cloud_terrastodon_shell::AgentApprovalPolicy;
 use cloud_terrastodon_shell::AgentApprovalRule;
 use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::AgentApprovalTarget;
-use cloud_terrastodon_shell::AgentCommandRule;
 use cloud_terrastodon_shell::AgentRuleDefinition;
 use cloud_terrastodon_shell::AgentRuleRecord;
 use cloud_terrastodon_shell::AgentRuleState;
+use cloud_terrastodon_shell::AgentShellCommand;
 use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
+use cloud_terrastodon_shell::ShellRuleEngine;
+use cloud_terrastodon_shell::ShellRuleEntry;
+use cloud_terrastodon_shell::ShellRuleExpression;
 use cloud_terrastodon_shell::ShellVariables;
 use eframe::egui::Context;
 use eyre::Result;
@@ -672,9 +675,12 @@ async fn shared_azure_schema_requires_both_selectors_for_agents() -> Result<()> 
                 };
                 assert!(format!("{error:#}").contains(reason));
             }
-            let mut rules = executor.agent_default_rules();
-            rules.azure_explicit_identity = false;
-            let executor = executor.with_agent_default_rules(rules);
+            let devops_only = ShellRuleEngine::new(vec![ShellRuleEntry {
+                id: ShellRuleExpression::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_ID.parse()?,
+                expression: ShellRuleExpression::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_EXPRESSION
+                    .parse()?,
+            }]);
+            let executor = executor.with_authorization_policy(Arc::new(devops_only));
             // An explicit disabled source exercises argument admission without
             // reading the machine's default account or acquiring credentials.
             for (command, reason) in [
@@ -940,7 +946,12 @@ async fn a_permit_saved_in_chat_applies_to_the_next_tool_call() -> Result<()> {
                 ctx: Context::default(),
             };
             let call = shell_call("echo hello")?;
-            let rule = AgentCommandRule::new("echo", Default::default(), AgentApprovalRule::Allow)?;
+            let echo_operation = AgentShellCommand::resolve("echo")?.canonical_operation_name();
+            let rule = ShellRuleExpression::for_operation_decision(
+                &echo_operation,
+                None,
+                AgentApprovalRule::Allow,
+            )?;
             let (output, ()) = timeout(Duration::from_secs(5), async {
                 tokio::join!(handler.invoke(&call, &executor), async {
                     assert!(matches!(
@@ -976,7 +987,13 @@ async fn a_permit_saved_in_chat_applies_to_the_next_tool_call() -> Result<()> {
                 received.try_recv()?,
                 AgentChatTurnEvent::ToolResult(_)
             ));
-            assert_eq!(store.load()?.command_rules(), [rule]);
+            assert!(
+                store
+                    .load()?
+                    .shell_rules()
+                    .iter()
+                    .any(|entry| entry.expression == rule)
+            );
             let output =
                 timeout(Duration::from_secs(5), handler.invoke(&call, &executor)).await??;
             assert_eq!(facet_json::from_str::<String>(&output)?, "hello");
@@ -1010,7 +1027,9 @@ async fn retry_reevaluates_a_waiting_pipeline_with_saved_rules() -> Result<()> {
             for action in [AgentApprovalRule::Allow, AgentApprovalRule::Deny] {
                 let store = AgentApprovalStore::new(executor.cache()?.root().join(action.label()));
                 let rules = store.set(&"echo".parse()?, AgentApprovalRule::Ask)?;
-                let rule = AgentCommandRule::new("echo", Default::default(), action)?;
+                let echo_operation = AgentShellCommand::resolve("echo")?.canonical_operation_name();
+                let rule =
+                    ShellRuleExpression::for_operation_decision(&echo_operation, None, action)?;
                 let (events, mut received) = mpsc::unbounded_channel();
                 let handler = AgentChatToolHandler {
                     rule_refinement: None,
@@ -1038,7 +1057,7 @@ async fn retry_reevaluates_a_waiting_pipeline_with_saved_rules() -> Result<()> {
                             panic!("expected a waiting pipeline review");
                         };
                         assert!(review.is_pending());
-                        store.enable_command_rules(vec![rule]).unwrap();
+                        store.enable_shell_rules(vec![rule]).unwrap();
                         review.retry();
                         let Some(AgentChatTurnEvent::PipelineReviewRefreshed(stages)) =
                             received.recv().await
@@ -1125,7 +1144,13 @@ async fn refinement_allows_speculation_and_requires_approval_to_save_a_scoped_ru
                 received.try_recv()?,
                 AgentChatTurnEvent::ToolResult(_)
             ));
-            assert!(store.load()?.command_rules().is_empty());
+            assert!(
+                store
+                    .load()?
+                    .shell_rules()
+                    .iter()
+                    .all(|rule| rule.id.as_str().starts_with("built-in:"))
+            );
 
             let unrelated = shell_call("agent rule add --command time --action permit")?;
             let rejected = timeout(
@@ -1156,7 +1181,14 @@ async fn refinement_allows_speculation_and_requires_approval_to_save_a_scoped_ru
                     else {
                         panic!("expected a fresh approval before writing rules");
                     };
-                    assert!(store.load().unwrap().command_rules().is_empty());
+                    assert!(
+                        store
+                            .load()
+                            .unwrap()
+                            .shell_rules()
+                            .iter()
+                            .all(|rule| rule.id.as_str().starts_with("built-in:"))
+                    );
                     assert!(
                         review
                             .take_actions()
@@ -1170,17 +1202,22 @@ async fn refinement_allows_speculation_and_requires_approval_to_save_a_scoped_ru
             })
             .await?;
             let proposal: AgentRuleRecord = facet_json::from_str(&saved?)?;
-            let AgentRuleDefinition::Command(rule) = &proposal.current.definition else {
-                panic!("expected a command rule proposal");
+            let AgentRuleDefinition::Shell { expression, .. } = &proposal.current.definition else {
+                panic!("expected a shell rule proposal");
             };
-            assert_eq!(rule.exact_arguments().unwrap(), ["hello"]);
-            assert_eq!(rule.action(), AgentApprovalRule::Deny);
+            assert!(expression.as_str().contains("hello"));
+            assert!(expression.as_str().contains("deny"));
             assert_eq!(
                 proposal.current.state,
                 AgentRuleState::DisabledAwaitingReview
             );
             let policy = store.load()?;
-            assert!(policy.command_rules().is_empty());
+            assert!(
+                policy
+                    .shell_rules()
+                    .iter()
+                    .all(|rule| rule.id.as_str().starts_with("built-in:"))
+            );
             assert!(policy.rule_records().contains(&proposal));
             assert!(matches!(
                 received.try_recv()?,

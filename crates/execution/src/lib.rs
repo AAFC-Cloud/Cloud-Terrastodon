@@ -5,7 +5,6 @@
 //! Credential implementations and production transport adapters live above this
 //! crate; neither they nor registry invocation are dependencies here.
 
-mod agent_argument_rule;
 mod anonymous_authentication_provider;
 mod approved_invocation;
 mod argument_canonicalizer;
@@ -60,10 +59,10 @@ pub use cloud_terrastodon_registry as __registry;
 #[doc(hidden)]
 pub use cloud_terrastodon_registry::__linkme;
 
-pub use agent_argument_rule::AgentArgumentRule;
 pub use anonymous_authentication_provider::AnonymousAuthenticationProvider;
 pub use argument_canonicalizer::ArgumentCanonicalizeFn;
 pub use argument_canonicalizer::ArgumentCanonicalizer;
+pub use argument_canonicalizer::collect_argument_shapes;
 pub use argument_canonicalizer::start_canonicalizing_arguments;
 pub use argument_presentation_choice::ArgumentPresentationChoice;
 pub use authentication_provider::AuthenticationProvider;

@@ -34,6 +34,7 @@ use cloud_terrastodon_shell::AgentChatThreadId;
 use cloud_terrastodon_shell::AgentShellCommand;
 use cloud_terrastodon_shell::AgentShellStage;
 use cloud_terrastodon_shell::AgentShellStageEvaluation;
+use cloud_terrastodon_shell::CloudTerrastodonShellContext;
 use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
 use cloud_terrastodon_shell::ShellInvocationApproval;
 use cloud_terrastodon_shell::ShellToolResults;
@@ -42,6 +43,7 @@ use eyre::Result;
 use eyre::WrapErr;
 use eyre::ensure;
 use std::fmt::Write;
+use std::sync::Arc;
 use teamy_cancellation::CancellationScope;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::mpsc::unbounded_channel;
@@ -171,8 +173,8 @@ impl AgentChatToolHandler {
         }
         if !rules.is_empty() {
             self.rule_store
-                .enable_command_rules(rules)
-                .wrap_err("saving agent command rules")?;
+                .enable_shell_rules(rules)
+                .wrap_err("saving agent shell rules")?;
             self.publish(AgentChatTurnEvent::PipelineRulesSaved)?;
         }
         if !read_scopes.is_empty() {
@@ -217,11 +219,21 @@ impl AgentChatToolHandler {
                 let Some(rule) = &stage.rule_change else {
                     eyre::bail!("the policy change has no prepared rule");
                 };
-                ensure!(
-                    rule.command() == target,
-                    "this refinement chat can change rules for {target:?}. The proposed rule targets {:?}",
-                    rule.command(),
-                );
+                let target_command = AgentShellCommand::resolve(target)?;
+                if let Some(command_arg) = stage.arguments.get("command") {
+                    let proposed = AgentShellCommand::resolve(command_arg)?;
+                    ensure!(
+                        proposed.name == target_command.name,
+                        "this refinement chat can change rules for {target:?}. The proposed rule targets {:?}",
+                        proposed.name,
+                    );
+                } else {
+                    let target_operation = target_command.canonical_operation_name();
+                    ensure!(
+                        rule.as_str().contains(&target_operation),
+                        "this refinement chat can change rules for {target:?} ({target_operation}). The proposed expression does not reference that operation",
+                    );
+                }
                 changes_rules = true;
             }
         }
@@ -412,15 +424,15 @@ impl OllamaToolHandler for AgentChatToolHandler {
         {
             return Ok(Vec::new());
         }
-        let commands = AgentShellCommand::catalogue()
-            .map_err(|error| eyre::eyre!("reflecting the agent shell commands: {error:#}"))?
-            .iter()
-            .filter(|command| !command.is_rule_command() || self.rule_refinement.is_some())
-            .filter(|command| !command.renames_chat_thread() || self.thread_id.is_some())
+        let shell_context = CloudTerrastodonShellContext::agent_chat(
+            self.thread_id.is_some(),
+            self.rule_refinement.is_some(),
+        );
+        let commands = AgentShellCommand::catalogue_for_context(&shell_context)?
+            .into_iter()
             .filter(|command| {
                 !self.rules.settings.read_only || command.supports_read_only_invocation()
             })
-            .filter(|command| command.is_available_to_agent())
             .map(|command| format!("{}: {}", command.display_name(), command.description))
             .collect::<Vec<_>>()
             .join("\n");
@@ -489,9 +501,13 @@ impl OllamaToolHandler for AgentChatToolHandler {
                 Ok(expression) => expression,
                 Err(error) => return self.reject(format!("Command rejected: {error:#}")),
             };
+            let rule_engine = match self.rules.shell_rule_engine() {
+                Ok(engine) => Arc::new(engine),
+                Err(error) => return self.reject(format!("Command rejected: {error:#}")),
+            };
             let executor = executor
                 .with_origin(ExecutionOrigin::Agent)
-                .with_agent_default_rules(self.rules.settings.default_rules);
+                .with_authorization_policy(rule_engine);
             let preparation = if self.rules.settings.read_only {
                 expression
                     .prepare_read_only(&executor, Some(&self.tool_results))

@@ -1,31 +1,23 @@
-use crate::AgentInvocationArguments;
-use crate::AgentRuleAddArgs;
-use crate::AgentRuleListArgs;
-use crate::AgentRuleTestArgs;
 use crate::AgentShellStage;
-use crate::AgentThreadRenameArgs;
+use crate::CloudTerrastodonShellContext;
 use crate::ShapeCommand;
 use crate::ShapeShowCommand;
 use crate::ShellCommand;
 use crate::ShellCommandArgs;
-use crate::debug_command::DebugCommand;
-use crate::error_command::ErrorCommand;
-use crate::for_each_command::ForEachCommand;
-use crate::info_command::InfoCommand;
-use crate::set_diff_command::SetDiffCommand;
+use crate::ShellCommandContextRequirement;
+use crate::ShellContextKind;
 use crate::shell_cli_route::ShellCliRoute;
 use crate::shell_cli_source::ShellCliSource;
-use crate::trace_command::TraceCommand;
-use crate::variable_set_command::VariableSetCommand;
-use crate::variable_show_command::VariableShowCommand;
-use crate::warn_command::WarnCommand;
 use cloud_terrastodon_app::RegisteredCliLeaf;
-use cloud_terrastodon_auth_cli::AccountLoginAzureArgs;
+use cloud_terrastodon_execution::CanonicalOperationArguments;
 use cloud_terrastodon_execution::InvocationPlan;
+use cloud_terrastodon_execution::collect_argument_shapes;
 use cloud_terrastodon_registry::AgentCommandRegistration;
 use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_registry::RegisteredOperation;
+use cloud_terrastodon_registry::canonical_operation_name;
 use eyre::Result;
+use eyre::bail;
 use eyre::eyre;
 use facet::Def;
 use facet::Facet;
@@ -51,16 +43,81 @@ pub struct AgentShellCommand {
 }
 
 impl AgentShellCommand {
+    /// Return the declarative context requirement registered for this command, if any.
+    pub fn context_requirement(&self) -> Result<Option<&'static ShellCommandContextRequirement>> {
+        ShellCommandContextRequirement::for_shape(self.registration.shape)
+    }
+
+    /// Whether this command's context requirement is satisfied by `context`.
+    pub fn is_available_in(&self, context: &CloudTerrastodonShellContext) -> bool {
+        context.allows_shape(self.registration.shape).unwrap_or(false)
+    }
+
+    /// Verify that this command is allowed in `context`.
+    pub fn require_context(&self, context: &CloudTerrastodonShellContext) -> Result<()> {
+        context.require_shape(&self.name, self.registration.shape)?;
+        if context.has(ShellContextKind::RuleEvaluation) && !self.is_allowed_in_rule_evaluation() {
+            bail!(
+                "{} is unavailable in the rule-evaluation context because it declares external effects",
+                self.name,
+            );
+        }
+        Ok(())
+    }
+
+    /// Return every registered shell command visible in `context`.
+    ///
+    /// When `context` includes [`ShellContextKind::RuleEvaluation`], this filters
+    /// further to commands admitted by [`Self::is_allowed_in_rule_evaluation`].
+    pub fn catalogue_for_context(
+        context: &CloudTerrastodonShellContext,
+    ) -> Result<Vec<&'static Self>> {
+        let rule_evaluation = context.has(ShellContextKind::RuleEvaluation);
+        let mut commands = Vec::new();
+        for command in Self::catalogue()
+            .map_err(|error| eyre!("reflecting the agent shell commands: {error:#}"))?
+        {
+            if !context.allows_shape(command.registration.shape)? {
+                continue;
+            }
+            if rule_evaluation && !command.is_allowed_in_rule_evaluation() {
+                continue;
+            }
+            commands.push(command);
+        }
+        Ok(commands)
+    }
+
+    /// Whether this command is permitted inside the isolated rule-evaluation subshell.
+    ///
+    /// Admits pure commands with no declared effects as well as commands explicitly
+    /// opted in via [`ShellCommandContextRequirement::is_local_rule_evaluation`].
+    pub fn is_allowed_in_rule_evaluation(&self) -> bool {
+        if !self.is_available_in(&CloudTerrastodonShellContext::rule_evaluation()) {
+            return false;
+        }
+        let Ok(requirement) = self.context_requirement() else {
+            return false;
+        };
+        if requirement.is_some_and(ShellCommandContextRequirement::is_local_rule_evaluation) {
+            return true;
+        }
+        if self.registration.effects().next().is_some() {
+            return false;
+        }
+        match RegisteredOperation::for_shape(self.registration.shape) {
+            Ok(None) => true,
+            Ok(Some(operation)) => operation
+                .possible_effects()
+                .is_ok_and(|effects| effects.is_empty()),
+            Err(_) => false,
+        }
+    }
+
     /// Workspace state belongs to the human session. Iterated invocations
     /// need per-item agent approval.
     pub fn is_available_to_agent(&self) -> bool {
-        ![
-            ForEachCommand::SHAPE,
-            SetDiffCommand::SHAPE,
-            VariableShowCommand::SHAPE,
-            VariableSetCommand::SHAPE,
-        ]
-        .contains(&self.registration.shape)
+        self.is_available_in(&CloudTerrastodonShellContext::agent_chat(true, true))
     }
 
     pub fn is_read_only(&self) -> bool {
@@ -82,15 +139,10 @@ impl AgentShellCommand {
 
     /// Manual notebook runs can assign local variables and emit application logs.
     pub(crate) fn is_notebook_local_write(&self) -> bool {
-        [
-            VariableSetCommand::SHAPE,
-            DebugCommand::SHAPE,
-            ErrorCommand::SHAPE,
-            InfoCommand::SHAPE,
-            TraceCommand::SHAPE,
-            WarnCommand::SHAPE,
-        ]
-        .contains(&self.registration.shape)
+        self.context_requirement()
+            .ok()
+            .flatten()
+            .is_some_and(ShellCommandContextRequirement::is_notebook_local_write)
     }
 
     /// Discover the registered commands and their spellings from the actual Figue schema.
@@ -106,6 +158,11 @@ impl AgentShellCommand {
         } else {
             format!("{} / {}", self.name, self.aliases.join(" / "))
         }
+    }
+
+    /// Return the canonical Facet operation name for this registered shell command.
+    pub fn canonical_operation_name(&self) -> String {
+        canonical_operation_name(self.registration.shape)
     }
 
     /// Find a registered command by a canonical path or a Figue alias path.
@@ -156,36 +213,44 @@ impl AgentShellCommand {
 
     /// Whether this command reads, tests, or writes the shared approval policy.
     pub fn is_rule_command(&self) -> bool {
-        [
-            AgentRuleAddArgs::SHAPE,
-            AgentRuleListArgs::SHAPE,
-            AgentRuleTestArgs::SHAPE,
-        ]
-        .contains(&self.registration.shape)
+        self.context_requirement()
+            .ok()
+            .flatten()
+            .is_some_and(ShellCommandContextRequirement::is_rule_management)
     }
 
     /// Whether invoking this command changes the saved approval policy.
     pub fn writes_approval_rules(&self) -> bool {
-        self.registration.shape == AgentRuleAddArgs::SHAPE
+        self.context_requirement()
+            .ok()
+            .flatten()
+            .is_some_and(ShellCommandContextRequirement::writes_approval_rules)
     }
 
     /// Commands that require confirmation even when a saved rule allows them.
     pub fn requires_interactive_approval(&self) -> bool {
-        self.writes_approval_rules() || self.registration.shape == AccountLoginAzureArgs::SHAPE
+        self.writes_approval_rules()
+            || self
+                .context_requirement()
+                .ok()
+                .flatten()
+                .is_some_and(ShellCommandContextRequirement::requires_interactive_approval)
     }
 
     /// Whether invoking this command changes an open chat thread's title.
     pub fn renames_chat_thread(&self) -> bool {
-        self.registration.shape == AgentThreadRenameArgs::SHAPE
+        self.context_requirement()
+            .ok()
+            .flatten()
+            .is_some_and(ShellCommandContextRequirement::renames_chat_thread)
     }
 
-    /// Read Figue's explicitly supplied arguments and their typed values.
+    /// Read Figue's explicitly supplied scalar arguments.
     pub(crate) fn explicit_arguments(
         &self,
         cli: &ConfigValue,
-        leaf: Option<Peek<'_, 'static>>,
         path: &[(String, String)],
-    ) -> Option<(BTreeMap<String, String>, Option<AgentInvocationArguments>)> {
+    ) -> Option<BTreeMap<String, String>> {
         let ConfigValue::Enum(selected) = ShellCliRoute::selected(cli, path)? else {
             return None;
         };
@@ -215,23 +280,29 @@ impl AgentShellCommand {
                 Some((name.clone(), value))
             })
             .collect();
-        let explicit = AgentInvocationArguments::reflect(leaf, fields.iter());
-        Some((named, explicit))
+        Some(named)
     }
 
     pub(crate) fn stage(
         &self,
         invocation: String,
         arguments: BTreeMap<String, String>,
-        explicit_arguments: Option<AgentInvocationArguments>,
+        leaf: Option<Peek<'_, 'static>>,
         invocation_plan: Option<InvocationPlan>,
     ) -> AgentShellStage {
+        let canonical_arguments = leaf.and_then(|peek| {
+            let json = facet_json::peek_to_string(peek).ok()?;
+            let value: facet_value::Value = facet_json::from_str(&json).ok()?;
+            Some(CanonicalOperationArguments::new(value))
+        });
         AgentShellStage {
             command: self.name.clone(),
+            operation_name: canonical_operation_name(self.registration.shape),
             invocation,
             arguments,
-            explicit_arguments,
-            pinned_arguments: None,
+            argument_shapes: collect_argument_shapes(self.registration.shape),
+            canonical_arguments,
+            presented_arguments: None,
             will_execute: true,
             invocation_plan,
             notes: Vec::new(),
@@ -349,9 +420,13 @@ impl AgentShellCommand {
                         aliases: aliases
                             .iter()
                             .cloned()
-                            .chain(ShellCommand::SYMBOL_ALIASES.iter().filter_map(
-                                |&(alias, canonical)| (name == canonical).then(|| alias.to_owned()),
-                            ))
+                            .chain(
+                                ShellCommand::SYMBOL_ALIASES
+                                    .iter()
+                                    .copied()
+                                    .filter(|&(_, canonical)| name == canonical)
+                                    .map(|(alias, _)| alias.to_owned()),
+                            )
                             .collect(),
                         description,
                         cli_path,
@@ -458,6 +533,7 @@ mod tests {
                 "azure tenant list",
                 "count",
                 "debug",
+                "deny",
                 "echo",
                 "error",
                 "extend",
@@ -468,12 +544,15 @@ mod tests {
                 "from json",
                 "from string",
                 "help",
+                "if",
                 "info",
                 "is",
                 "last",
                 "limit",
                 "lines",
                 "map",
+                "permit",
+                "request",
                 "reverse",
                 "select",
                 "set-diff",
@@ -522,5 +601,265 @@ mod tests {
             .find(|command| command.name == "time")
             .unwrap();
         assert_eq!(time.aliases, ["date"]);
+    }
+
+    #[test]
+    fn context_enumeration_filters_agent_chat_notebook_terminal_and_rule_evaluation() -> Result<()> {
+        use std::collections::BTreeSet;
+
+        let names_for =
+            |context: &CloudTerrastodonShellContext| -> Result<BTreeSet<&'static str>> {
+                Ok(AgentShellCommand::catalogue_for_context(context)?
+                    .into_iter()
+                    .map(|command| command.name.as_str())
+                    .collect())
+            };
+
+        let notebook = names_for(&CloudTerrastodonShellContext::notebook())?;
+        let terminal = names_for(&CloudTerrastodonShellContext::terminal())?;
+        let agent_no_thread = names_for(&CloudTerrastodonShellContext::agent_chat(false, false))?;
+        let agent_normal = names_for(&CloudTerrastodonShellContext::agent_chat(true, false))?;
+        let agent_refinement = names_for(&CloudTerrastodonShellContext::agent_chat(true, true))?;
+        let rule_eval_context = CloudTerrastodonShellContext::rule_evaluation();
+        let rule_evaluation = names_for(&rule_eval_context)?;
+
+        assert_eq!(notebook, terminal);
+        for workspace_command in [
+            "for-each",
+            "set-diff",
+            "variable set",
+            "variable show",
+            "agent rule add",
+            "agent rule list",
+            "agent rule test",
+            "agent thread rename",
+            "account login azure",
+            "debug",
+            "echo",
+        ] {
+            assert!(
+                notebook.contains(workspace_command),
+                "expected {workspace_command:?} in notebook context"
+            );
+        }
+
+        assert_eq!(
+            notebook
+                .difference(&agent_normal)
+                .copied()
+                .collect::<Vec<_>>(),
+            [
+                "agent rule add",
+                "agent rule list",
+                "agent rule test",
+                "for-each",
+                "set-diff",
+                "variable set",
+                "variable show",
+            ]
+        );
+        assert!(agent_normal.contains("agent thread rename"));
+        assert!(agent_normal.contains("account login azure"));
+        assert!(agent_normal.contains("echo"));
+
+        assert_eq!(
+            agent_normal
+                .difference(&agent_no_thread)
+                .copied()
+                .collect::<Vec<_>>(),
+            ["agent thread rename"]
+        );
+
+        assert_eq!(
+            agent_refinement
+                .difference(&agent_normal)
+                .copied()
+                .collect::<Vec<_>>(),
+            ["agent rule add", "agent rule list", "agent rule test"]
+        );
+        assert_eq!(
+            notebook
+                .difference(&agent_refinement)
+                .copied()
+                .collect::<Vec<_>>(),
+            ["for-each", "set-diff", "variable set", "variable show"]
+        );
+
+        let all = AgentShellCommand::catalogue().unwrap();
+        for command in all {
+            assert_eq!(
+                command.is_available_to_agent(),
+                agent_refinement.contains(command.name.as_str()),
+                "mismatch for {}",
+                command.name
+            );
+        }
+
+        for expected_allowed in [
+            "as facet",
+            "as json",
+            "as rich",
+            "as text",
+            "as tree",
+            "count",
+            "deny",
+            "echo",
+            "extend",
+            "field",
+            "flatten",
+            "from html",
+            "from json",
+            "from string",
+            "help",
+            "if",
+            "is",
+            "last",
+            "limit",
+            "lines",
+            "map",
+            "permit",
+            "request",
+            "reverse",
+            "select",
+            "shape list",
+            "shape show",
+            "sort",
+            "unique",
+            "value",
+            "variable set",
+            "variable show",
+            "where",
+            "where-variant",
+        ] {
+            assert!(
+                rule_evaluation.contains(expected_allowed),
+                "expected {expected_allowed:?} in rule-evaluation context"
+            );
+        }
+        for expected_blocked in [
+            "account list",
+            "account login azure",
+            "agent prompt set",
+            "agent prompt show",
+            "agent rule add",
+            "agent rule list",
+            "agent rule test",
+            "agent thread rename",
+            "azure entra group list",
+            "azure tenant list",
+            "debug",
+            "error",
+            "for-each",
+            "info",
+            "set-diff",
+            "time",
+            "tool-result list",
+            "tool-result show",
+            "trace",
+            "warn",
+        ] {
+            assert!(
+                !rule_evaluation.contains(expected_blocked),
+                "unexpected {expected_blocked:?} in rule-evaluation context"
+            );
+        }
+        for command in all {
+            let allowed = rule_evaluation.contains(command.name.as_str());
+            assert_eq!(command.is_allowed_in_rule_evaluation(), allowed);
+            assert_eq!(command.require_context(&rule_eval_context).is_ok(), allowed);
+            if allowed {
+                let local_opt_in = command
+                    .context_requirement()?
+                    .is_some_and(ShellCommandContextRequirement::is_local_rule_evaluation);
+                if !local_opt_in {
+                    assert!(
+                        command.registration.effects().next().is_none(),
+                        "non-local rule-evaluation command {} declared effects",
+                        command.name
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn context_contracts_drive_policy_predicates_and_diagnostics() -> Result<()> {
+        let all = AgentShellCommand::catalogue().unwrap();
+        let matching = |predicate: fn(&AgentShellCommand) -> bool| -> Vec<&'static str> {
+            all.iter()
+                .filter(|command| predicate(command))
+                .map(|command| command.name.as_str())
+                .collect()
+        };
+
+        assert_eq!(
+            matching(AgentShellCommand::is_notebook_local_write),
+            ["debug", "error", "info", "trace", "variable set", "warn"]
+        );
+        assert_eq!(
+            matching(AgentShellCommand::is_rule_command),
+            ["agent rule add", "agent rule list", "agent rule test"]
+        );
+        assert_eq!(
+            matching(AgentShellCommand::writes_approval_rules),
+            ["agent rule add"]
+        );
+        assert_eq!(
+            matching(AgentShellCommand::requires_interactive_approval),
+            ["account login azure", "agent rule add"]
+        );
+        assert_eq!(
+            matching(AgentShellCommand::renames_chat_thread),
+            ["agent thread rename"]
+        );
+
+        let for_each = AgentShellCommand::resolve("for-each")?;
+        let error = for_each
+            .require_context(&CloudTerrastodonShellContext::agent_chat(true, true))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("for-each"), "{error}");
+        assert!(error.contains("shell-workspace"), "{error}");
+
+        let rule_add = AgentShellCommand::resolve("agent rule add")?;
+        let error = rule_add
+            .require_context(&CloudTerrastodonShellContext::agent_chat(true, false))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("agent rule add"), "{error}");
+        assert!(error.contains("rule-refinement"), "{error}");
+
+        let thread_rename = AgentShellCommand::resolve("agent thread rename")?;
+        let error = thread_rename
+            .require_context(&CloudTerrastodonShellContext::agent_chat(false, false))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("agent thread rename"), "{error}");
+        assert!(error.contains("agent-chat-thread"), "{error}");
+
+        let tenant_list = AgentShellCommand::resolve("azure tenant list")?;
+        let error = tenant_list
+            .require_context(&CloudTerrastodonShellContext::rule_evaluation())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("azure tenant list"), "{error}");
+        assert!(error.contains("rule-evaluation"), "{error}");
+
+        let requirement = for_each
+            .context_requirement()?
+            .expect("for-each should declare a context requirement");
+        let supports_error = CloudTerrastodonShellContext::agent_chat(false, false)
+            .supports(requirement)
+            .unwrap_err()
+            .to_string();
+        assert!(supports_error.contains("ForEachCommand"), "{supports_error}");
+        assert!(supports_error.contains("shell-workspace"), "{supports_error}");
+        assert!(
+            CloudTerrastodonShellContext::notebook()
+                .supports(requirement)
+                .is_ok()
+        );
+        Ok(())
     }
 }

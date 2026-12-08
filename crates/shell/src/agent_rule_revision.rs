@@ -1,6 +1,7 @@
 use crate::AgentRuleDefinition;
 use crate::AgentRuleId;
 use crate::AgentRuleState;
+use crate::CloudTerrastodonShellExpression;
 use eyre::Result;
 use facet::Facet;
 
@@ -11,7 +12,7 @@ pub struct AgentRuleRevision {
     pub definition: AgentRuleDefinition,
     #[facet(default)]
     pub state: AgentRuleState,
-    /// Recomputed when a saved selector cannot bind to the current command schema.
+    /// Recomputed when a saved rule expression fails static validation or needs migration.
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub diagnostic: Option<String>,
 }
@@ -19,17 +20,25 @@ pub struct AgentRuleRevision {
 impl AgentRuleRevision {
     pub(crate) fn validate(&mut self, id: &AgentRuleId) -> Result<()> {
         self.definition.validate_namespace(id)?;
-        self.diagnostic = if let AgentRuleDefinition::Command(rule) = &mut self.definition {
-            match rule.resolve() {
-                Ok(resolved) => {
-                    *rule = resolved;
-                    None
+        self.diagnostic = match &self.definition {
+            AgentRuleDefinition::BuiltInShell { expression, .. }
+            | AgentRuleDefinition::Shell { expression, .. } => {
+                match expression
+                    .as_str()
+                    .parse::<CloudTerrastodonShellExpression>()
+                    .and_then(|parsed| parsed.validate_for_rule_evaluation())
+                {
+                    Ok(()) => None,
+                    Err(error) => Some(format!("{error:#}")),
                 }
-                Err(error) => Some(format!("{error:#}")),
             }
-        } else {
-            None
+            AgentRuleDefinition::Legacy { .. } => Some(
+                "Legacy command rule format from before ct shell rules; rewrite as a shell rule or keep disabled."
+                    .to_owned(),
+            ),
         };
         Ok(())
     }
 }
+
+cloud_terrastodon_registry::register_thing!(AgentRuleRevision);

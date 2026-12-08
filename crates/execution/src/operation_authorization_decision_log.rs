@@ -473,6 +473,7 @@ mod tests {
     ) -> OperationAuthorizationDecisionRequest {
         OperationAuthorizationDecisionRequest {
             operation: operation.to_owned(),
+            argument_shapes: Vec::new(),
             canonical_arguments: Some(CanonicalOperationArguments {
                 value: value!({ "resource": "demo" }),
             }),

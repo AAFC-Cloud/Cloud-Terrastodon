@@ -38,7 +38,6 @@ mod agent_chat_turn_event;
 mod agent_chat_ui;
 #[cfg(test)]
 mod agent_chat_ui_tests;
-mod agent_command_rule_description;
 mod agent_tool_result_budget;
 mod estimate_text_tokens;
 
