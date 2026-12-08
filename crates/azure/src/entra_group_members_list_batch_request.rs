@@ -115,6 +115,9 @@ impl ExecutableRequest for EntraGroupMembersListBatchRequest {
 
 cloud_terrastodon_registry::register_thing!(EntraGroupMembersListBatchRequest);
 cloud_terrastodon_registry::register_arbitrary!(EntraGroupMembersListBatchRequest);
+cloud_terrastodon_registry::register_thing!(
+    collection HashMap<EntraGroupId, Vec<Arc<EntraDirectoryObject>>>
+);
 cloud_terrastodon_registry::register_arbitrary!(HashMap<EntraGroupId, Vec<Arc<EntraDirectoryObject>>>);
 cloud_terrastodon_registry_execution::register_executable_request!(EntraGroupMembersListBatchRequest => HashMap<EntraGroupId, Vec<Arc<EntraDirectoryObject>>>, effects = [Read]);
 

@@ -1,4 +1,5 @@
 use crate::ArbitraryBytes;
+use crate::CONTRACT_REGISTRATION_POINTS;
 use crate::FunctionDescriptor;
 use crate::FunctionEffects;
 use crate::FunctionKind;
@@ -9,7 +10,6 @@ use crate::RuntimeFromBoxedFn;
 use arbitrary::Arbitrary;
 use facet::Facet;
 use facet::Shape;
-use linkme::distributed_slice;
 use std::any::Any;
 use std::collections::HashSet;
 use std::ops::Deref;
@@ -111,24 +111,30 @@ impl ArbitraryRegistration {
     }
 }
 
-#[distributed_slice]
-/// Explicit arbitrary constructor registration points. Use
-/// [`known_arbitrary_values`] for the complete catalog, including automatically
-/// supplied collection constructors.
-pub static ARBITRARY_REGISTRATION_POINTS: [ArbitraryRegistration];
+/// Explicit arbitrary constructor registrations attached via [`crate::ContractRegistration`].
+pub fn explicit_arbitrary_registrations() -> &'static [&'static ArbitraryRegistration] {
+    static EXPLICIT_ARBITRARY: LazyLock<Vec<&'static ArbitraryRegistration>> = LazyLock::new(|| {
+        CONTRACT_REGISTRATION_POINTS
+            .iter()
+            .filter_map(|entry| entry.payload_ref::<ArbitraryRegistration>())
+            .collect()
+    });
+    &EXPLICIT_ARBITRARY
+}
 
 /// All explicit offline constructors, retaining their original static handles,
 /// plus automatic collection forms not already supplied for that output shape.
 /// Distinct explicit constructors remain distinct even when their shapes match.
 pub fn known_arbitrary_values() -> &'static [&'static ArbitraryRegistration] {
     static ARBITRARY_CATALOG: LazyLock<Vec<&'static ArbitraryRegistration>> = LazyLock::new(|| {
-        let mut values = ARBITRARY_REGISTRATION_POINTS.iter().collect::<Vec<_>>();
+        let explicit = explicit_arbitrary_registrations();
+        let mut values = explicit.to_vec();
         let mut seen = values
             .iter()
             .map(|value| value.output_shape)
             .collect::<HashSet<_>>();
         values.extend(
-            ARBITRARY_REGISTRATION_POINTS
+            explicit
                 .iter()
                 .flat_map(|value| value.collections)
                 .filter(|value| seen.insert(value.output_shape)),
@@ -138,7 +144,7 @@ pub fn known_arbitrary_values() -> &'static [&'static ArbitraryRegistration] {
     &ARBITRARY_CATALOG
 }
 
-/// Register a pure offline constructor beside its value type.
+/// Register a pure offline constructor beside its registered [`crate::Thing`].
 ///
 /// Associated handles identify this exact descriptor; no executable registry
 /// or authentication dependency is needed by the defining crate.
@@ -162,7 +168,6 @@ macro_rules! register_arbitrary {
         };
     };
     ($visibility:vis static $name:ident: $thing_ty:ty $(,)?) => {
-        #[$crate::distributed_slice($crate::ARBITRARY_REGISTRATION_POINTS)]
         $visibility static $name: $crate::ArbitraryRegistration = {
             #[allow(unused_imports)]
             use $crate::OwnedArbitraryRegistrations as _;
@@ -173,6 +178,15 @@ macro_rules! register_arbitrary {
                 $crate::RelatedValueRegistrations::<$thing_ty>::ARBITRARY,
                 $crate::RegistrationSite::new(file!(), line!()),
             ))
+        };
+
+        const _: () = {
+            #[$crate::distributed_slice($crate::CONTRACT_REGISTRATION_POINTS)]
+            static ARBITRARY_CONTRACT: $crate::ContractRegistration =
+                $crate::ContractRegistration::of::<$thing_ty, $crate::ArbitraryRegistration>(
+                    &$name,
+                    $crate::RegistrationSite::new(file!(), line!()),
+                );
         };
     };
 }

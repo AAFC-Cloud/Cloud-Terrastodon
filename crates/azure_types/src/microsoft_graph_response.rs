@@ -35,3 +35,8 @@ impl<'a, T: Arbitrary<'a>> Arbitrary<'a> for MicrosoftGraphResponse<T> {
         })
     }
 }
+
+impl<T: cloud_terrastodon_registry::RegisteredThing> cloud_terrastodon_registry::RegisteredThing
+    for MicrosoftGraphResponse<T>
+{
+}

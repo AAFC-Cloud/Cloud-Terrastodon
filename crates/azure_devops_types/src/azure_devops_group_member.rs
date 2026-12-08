@@ -1,9 +1,10 @@
 use crate::AzureDevOpsDescriptor;
 use arbitrary::Arbitrary;
 use cloud_terrastodon_azure_types::ArbitraryJson;
-use cloud_terrastodon_registry::ARBITRARY_REGISTRATION_POINTS;
 use cloud_terrastodon_registry::ArbitraryBytes;
 use cloud_terrastodon_registry::ArbitraryRegistration;
+use cloud_terrastodon_registry::CONTRACT_REGISTRATION_POINTS;
+use cloud_terrastodon_registry::ContractRegistration;
 use cloud_terrastodon_registry::RegistrationSite;
 use cloud_terrastodon_registry::arbitrary_from_bytes;
 use cloud_terrastodon_registry::distributed_slice;
@@ -34,7 +35,10 @@ cloud_terrastodon_registry::register_arbitrary!(AzureDevOpsGroupMember);
 
 // Subject lookup indexes each returned member by that member's descriptor.
 // Generating HashMap keys and values independently would break that relationship.
-#[distributed_slice(ARBITRARY_REGISTRATION_POINTS)]
+cloud_terrastodon_registry::register_thing!(
+    collection Arc<HashMap<AzureDevOpsDescriptor, Arc<AzureDevOpsGroupMember>>>
+);
+
 static ARBITRARY_GROUP_MEMBERS: ArbitraryRegistration = ArbitraryRegistration::new(
     Arc::<HashMap<AzureDevOpsDescriptor, Arc<AzureDevOpsGroupMember>>>::SHAPE,
     |input| {
@@ -49,6 +53,15 @@ static ARBITRARY_GROUP_MEMBERS: ArbitraryRegistration = ArbitraryRegistration::n
         Ok(Box::new(Arc::new(members)) as Box<dyn Any + Send>)
     },
     runtime_from_boxed::<Arc<HashMap<AzureDevOpsDescriptor, Arc<AzureDevOpsGroupMember>>>>,
+    RegistrationSite::new(file!(), line!()),
+);
+
+#[distributed_slice(CONTRACT_REGISTRATION_POINTS)]
+static ARBITRARY_GROUP_MEMBERS_CONTRACT: ContractRegistration = ContractRegistration::of::<
+    Arc<HashMap<AzureDevOpsDescriptor, Arc<AzureDevOpsGroupMember>>>,
+    ArbitraryRegistration,
+>(
+    &ARBITRARY_GROUP_MEMBERS,
     RegistrationSite::new(file!(), line!()),
 );
 

@@ -44,8 +44,8 @@ struct OverlappingValue(u8);
 type OverlappingAlias = OverlappingValue;
 
 cloud_terrastodon_registry::register_thing!(OverlappingValue);
-cloud_terrastodon_registry::register_thing!(OverlappingAlias);
-cloud_terrastodon_registry::register_thing!(Vec<OverlappingValue>);
+cloud_terrastodon_registry::register_thing!(collection OverlappingAlias);
+cloud_terrastodon_registry::register_thing!(collection Vec<OverlappingValue>);
 cloud_terrastodon_registry::register_arbitrary!(OverlappingValue);
 cloud_terrastodon_registry::register_arbitrary!(static EXPLICIT_LIST: Vec<OverlappingValue>);
 

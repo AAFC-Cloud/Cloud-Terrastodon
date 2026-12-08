@@ -52,3 +52,5 @@ impl IntoIterator for UnifiedRoleDefinitionCollection {
         self.lookup.into_values()
     }
 }
+
+cloud_terrastodon_registry::register_thing!(UnifiedRoleDefinitionCollection);

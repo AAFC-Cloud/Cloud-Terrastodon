@@ -166,6 +166,7 @@ impl<'a> Arbitrary<'a> for RoleManagementPolicyAssignment {
     }
 }
 
+cloud_terrastodon_registry::register_thing!(RoleManagementPolicyAssignment);
 cloud_terrastodon_registry::register_arbitrary!(RoleManagementPolicyAssignment);
 
 #[derive(Debug, Facet)]

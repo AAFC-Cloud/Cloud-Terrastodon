@@ -108,7 +108,6 @@ impl ExecutableRequest for AzureDevOpsOrganizationEntraUsersListRequest {
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsOrganizationEntraUsersListRequest);
 cloud_terrastodon_registry::register_arbitrary!(AzureDevOpsOrganizationEntraUsersListRequest);
-cloud_terrastodon_registry::register_thing!(Vec<Arc<AzureDevOpsGraphUser>>);
 cloud_terrastodon_registry_execution::register_executable_request!(
     AzureDevOpsOrganizationEntraUsersListRequest => Vec<Arc<AzureDevOpsGraphUser>>,
     effects = [Read]

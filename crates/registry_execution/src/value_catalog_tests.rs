@@ -95,6 +95,7 @@ struct ExplicitCollectionValue(u8);
 
 type ExplicitCollectionAlias = ExplicitCollectionValue;
 
+cloud_terrastodon_registry::register_thing!(ExplicitCollectionValue);
 cloud_terrastodon_registry::register_arbitrary!(ExplicitCollectionValue);
 cloud_terrastodon_registry::register_arbitrary!(static FIRST_COLLECTION: Vec<ExplicitCollectionValue>);
 cloud_terrastodon_registry::register_arbitrary!(static SECOND_COLLECTION: Vec<ExplicitCollectionAlias>);

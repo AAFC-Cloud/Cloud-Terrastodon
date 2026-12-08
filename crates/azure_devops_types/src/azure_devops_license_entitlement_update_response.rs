@@ -80,6 +80,7 @@ impl<'a> Arbitrary<'a> for AzureDevOpsLicenseEntitlementUpdateResponse {
     }
 }
 
+cloud_terrastodon_registry::register_thing!(AzureDevOpsLicenseEntitlementUpdateResponse);
 cloud_terrastodon_registry::register_arbitrary!(
     AzureDevOpsLicenseEntitlementUpdateResponse,
     associated = REGISTERED_ARBITRARY

@@ -75,7 +75,7 @@ impl ExecutableRequest for EntraGroupIdListByMemberRequest {
 }
 
 cloud_terrastodon_registry::register_thing!(EntraGroupIdListByMemberRequest);
-cloud_terrastodon_registry::register_thing!(MicrosoftGraphResponse<EntraGroupId>);
+cloud_terrastodon_registry::register_thing!(collection MicrosoftGraphResponse<EntraGroupId>);
 cloud_terrastodon_registry::register_arbitrary!(MicrosoftGraphResponse<EntraGroupId>);
 cloud_terrastodon_registry::register_arbitrary!(EntraGroupIdListByMemberRequest);
 cloud_terrastodon_registry_execution::register_executable_request!(

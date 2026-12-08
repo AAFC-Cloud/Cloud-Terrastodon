@@ -59,3 +59,5 @@ impl<'a> arbitrary::Arbitrary<'a> for GlobalArgs {
         })
     }
 }
+
+cloud_terrastodon_registry::register_thing!(GlobalArgs);

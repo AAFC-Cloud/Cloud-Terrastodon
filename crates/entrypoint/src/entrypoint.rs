@@ -107,13 +107,14 @@ mod tests {
     use cloud_terrastodon_azure::EntraUser;
     use cloud_terrastodon_azure::EntraUserPickRequest;
     use cloud_terrastodon_azure::UnifiedRoleDefinitionsAndAssignments;
-    use cloud_terrastodon_registry::ARBITRARY_REGISTRATION_POINTS;
     use cloud_terrastodon_registry::ArbitraryBytes;
+    use cloud_terrastodon_registry::CONTRACT_REGISTRATION_POINTS;
     use cloud_terrastodon_registry::DiscoveryPlan;
     use cloud_terrastodon_registry::FunctionKind;
     use cloud_terrastodon_registry::THING_REGISTRATION_POINTS;
     use cloud_terrastodon_registry::Thing;
     use cloud_terrastodon_registry::describe_shape;
+    use cloud_terrastodon_registry::explicit_arbitrary_registrations;
     use cloud_terrastodon_registry::known_arbitrary_values;
     use cloud_terrastodon_registry::known_things;
     use cloud_terrastodon_registry_execution::Function;
@@ -380,15 +381,29 @@ mod tests {
         );
     }
     #[test]
+    fn all_contract_registrations_resolve_a_registered_thing() {
+        let missing = CONTRACT_REGISTRATION_POINTS
+            .iter()
+            .filter_map(|entry| entry.thing().err().map(|error| format!("{error:#}")))
+            .collect::<Vec<_>>();
+        assert!(
+            missing.is_empty(),
+            "contract registrations missing a linked Thing:\n{}",
+            missing.join("\n")
+        );
+    }
+
+    #[test]
     fn arbitrary_value_registrations_include_all_automatic_collection_forms() {
         // Registering metadata or an editable value does not promise that it
         // can be fabricated. In particular, plans and registered handles depend
         // on the linked catalog. Once both a value and its arbitrary constructor
         // are explicitly registered, all supplied companions must be usable.
+        let explicit_arbitrary = explicit_arbitrary_registrations();
         let mut missing = THING_REGISTRATION_POINTS
             .iter()
             .filter(|thing| {
-                ARBITRARY_REGISTRATION_POINTS
+                explicit_arbitrary
                     .iter()
                     .any(|generator| generator.output_shape.is_shape(thing.shape))
             })

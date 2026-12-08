@@ -183,7 +183,7 @@ impl<'a> Arbitrary<'a> for AzureStorageAccountBlobContainerName {
 cloud_terrastodon_registry::register_thing!(AzureStorageAccountBlobContainerName);
 cloud_terrastodon_registry::register_arbitrary!(AzureStorageAccountBlobContainerName);
 cloud_terrastodon_registry::register_thing!(
-    std::collections::HashSet<AzureStorageAccountBlobContainerName>
+    collection std::collections::HashSet<AzureStorageAccountBlobContainerName>
 );
 cloud_terrastodon_registry::register_arbitrary!(
     std::collections::HashSet<AzureStorageAccountBlobContainerName>

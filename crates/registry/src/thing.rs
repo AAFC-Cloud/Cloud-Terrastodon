@@ -181,21 +181,37 @@ pub fn known_shapes() -> Vec<KnownShapeInfo> {
 /// `Arc<T>`, `Vec<Arc<T>>`, `Arc<Vec<T>>`, and `Arc<Vec<Arc<T>>>`. Expansion is
 /// finite: the companion forms do not recursively register more collections.
 /// Neither `Clone` nor `Sync` is required for the original owned value.
+///
+/// Also implements [`crate::RegisteredThing`] so downstream contract macros
+/// enforce Thing registration at compile time. Use `register_thing!(collection T)`
+/// to add an explicit registration entry for a container whose inner type is
+/// already registered.
 #[macro_export]
 macro_rules! register_thing {
+    (collection $thing_ty:ty) => {
+        const _: () = {
+            fn assert_registered_thing<T: $crate::RegisteredThing>() {}
+            let _ = assert_registered_thing::<$thing_ty>;
+            $crate::register_thing!(@entry $thing_ty);
+        };
+    };
     ($thing_ty:ty) => {
         const _: () = {
-            #[allow(unused_imports)]
-            use $crate::OwnedValueRegistrations as _;
-
-            #[$crate::distributed_slice($crate::THING_REGISTRATION_POINTS)]
-            static REGISTERED_THING: $crate::Thing =
-                $crate::RelatedValueRegistrations::<$thing_ty>::THING
-                    .with_registration_site($crate::RegistrationSite::new(file!(), line!()))
-                    .with_collections(&$crate::Thing::collection_registration_sites(
-                        $crate::RelatedValueRegistrations::<$thing_ty>::THINGS,
-                        $crate::RegistrationSite::new(file!(), line!()),
-                    ));
+            impl $crate::RegisteredThing for $thing_ty {}
+            $crate::register_thing!(@entry $thing_ty);
         };
+    };
+    (@entry $thing_ty:ty) => {
+        #[allow(unused_imports)]
+        use $crate::OwnedValueRegistrations as _;
+
+        #[$crate::distributed_slice($crate::THING_REGISTRATION_POINTS)]
+        static REGISTERED_THING: $crate::Thing =
+            $crate::RelatedValueRegistrations::<$thing_ty>::THING
+                .with_registration_site($crate::RegistrationSite::new(file!(), line!()))
+                .with_collections(&$crate::Thing::collection_registration_sites(
+                    $crate::RelatedValueRegistrations::<$thing_ty>::THINGS,
+                    $crate::RegistrationSite::new(file!(), line!()),
+                ));
     };
 }

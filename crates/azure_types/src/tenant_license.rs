@@ -17,6 +17,8 @@ impl TenantLicenseCollection {
     }
 }
 
+cloud_terrastodon_registry::register_thing!(TenantLicenseCollection);
+
 #[derive(Debug, Clone, Arbitrary, Facet)]
 #[facet(rename_all = "camelCase")]
 pub struct TenantLicense {

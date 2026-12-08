@@ -1,3 +1,4 @@
+use crate::RegisteredThing;
 use crate::RegistrationSite;
 use crate::Thing;
 use crate::describe_shape;
@@ -17,7 +18,7 @@ pub struct ContractRegistration {
 }
 
 impl ContractRegistration {
-    pub const fn of<T: Facet<'static>, C: Any + Sync>(
+    pub const fn of<T: Facet<'static> + RegisteredThing, C: Any + Sync>(
         payload: &'static C,
         registration_site: RegistrationSite,
     ) -> Self {
@@ -28,10 +29,38 @@ impl ContractRegistration {
         }
     }
 
+    #[cfg(test)]
+    const fn of_unchecked<T: Facet<'static>, C: Any + Sync>(
+        payload: &'static C,
+        registration_site: RegistrationSite,
+    ) -> Self {
+        Self {
+            subject: T::SHAPE,
+            payload,
+            registration_site,
+        }
+    }
+
+    /// Verify that this contract's subject shape resolves to a registered Thing.
+    pub fn thing(&self) -> Result<&'static Thing> {
+        known_thing_for_shape(self.subject).ok_or_else(|| {
+            let name = describe_shape(self.subject);
+            eyre!(
+                "contract registration at {} requires register_thing!({name})",
+                self.registration_site,
+            )
+        })
+    }
+
+    /// Downcast the typed payload without checking the linked Thing catalog.
+    pub(crate) fn payload_ref<C: Any + Sync>(&self) -> Option<&'static C> {
+        let payload: &'static dyn Any = self.payload;
+        payload.downcast_ref()
+    }
+
     /// Resolve the Thing and the requested typed payload after linking.
     pub fn get<C: Any + Sync>(&self) -> Result<Option<(&'static Thing, &'static C)>> {
-        let payload: &'static dyn Any = self.payload;
-        let Some(payload) = payload.downcast_ref::<C>() else {
+        let Some(payload) = self.payload_ref::<C>() else {
             return Ok(None);
         };
         let thing = known_thing_for_shape(self.subject).ok_or_else(|| {
@@ -66,7 +95,7 @@ mod tests {
     #[test]
     fn a_contract_reports_its_missing_thing_and_registration_site() {
         static PAYLOAD: u32 = 1;
-        let entry = ContractRegistration::of::<UnregisteredSubject, _>(
+        let entry = ContractRegistration::of_unchecked::<UnregisteredSubject, _>(
             &PAYLOAD,
             RegistrationSite::new("consumer.rs", 42),
         );

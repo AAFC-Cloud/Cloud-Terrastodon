@@ -121,6 +121,7 @@ crate::register_executable_request!(SolicitingRequest => ServiceConnection, effe
 crate::register_executable_request!(AmbientProjectRequest => Project, effects = [Read]);
 cloud_terrastodon_registry::register_from!(Project => ProjectArgument, associated = REGISTERED_ARGUMENT);
 cloud_terrastodon_registry::register_from!(ProjectArgument => Project, associated = REGISTERED_PROJECT);
+cloud_terrastodon_registry::register_thing!(Project);
 cloud_terrastodon_registry::register_arbitrary!(Project, associated = REGISTERED_ARBITRARY);
 
 const CATALOG: [&FunctionDescriptor; 8] = [

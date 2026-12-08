@@ -162,12 +162,15 @@ impl ExecutableRequest for CatalogRequestEnvelopeRequest {
     }
 }
 
+cloud_terrastodon_registry::register_thing!(CatalogRequest);
 cloud_terrastodon_registry::register_arbitrary!(CatalogRequest, associated = REGISTERED_ARBITRARY);
 cloud_terrastodon_registry::register_thing!(CatalogItem);
 cloud_terrastodon_registry::register_arbitrary!(CatalogItem, associated = REGISTERED_ARBITRARY);
 cloud_terrastodon_registry::register_thing!(ItemArgument);
 cloud_terrastodon_registry::register_arbitrary!(ItemArgument, associated = REGISTERED_ARBITRARY);
+cloud_terrastodon_registry::register_thing!(ItemDetails);
 cloud_terrastodon_registry::register_arbitrary!(ItemDetails, associated = REGISTERED_ARBITRARY);
+cloud_terrastodon_registry::register_thing!(CatalogRequestEnvelope);
 cloud_terrastodon_registry::register_arbitrary!(
     CatalogRequestEnvelope,
     associated = REGISTERED_ARBITRARY

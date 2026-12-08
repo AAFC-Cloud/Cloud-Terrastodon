@@ -44,6 +44,10 @@ impl DerefMut for EntraPrincipalCollection {
     }
 }
 
+cloud_terrastodon_registry::register_thing!(
+    collection std::collections::HashMap<EntraGroupId, Vec<EntraPrincipal>>
+);
 cloud_terrastodon_registry::register_arbitrary!(std::collections::HashMap<EntraGroupId, Vec<EntraPrincipal>>);
 
+cloud_terrastodon_registry::register_thing!(EntraPrincipalCollection);
 cloud_terrastodon_registry::register_arbitrary!(EntraPrincipalCollection);

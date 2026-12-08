@@ -31,3 +31,5 @@ impl OutputFormat {
         }
     }
 }
+
+cloud_terrastodon_registry::register_thing!(OutputFormat);
