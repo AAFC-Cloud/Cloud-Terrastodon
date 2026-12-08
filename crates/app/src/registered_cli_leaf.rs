@@ -25,7 +25,7 @@ pub struct RegisteredCliLeaf {
     pub shape: &'static Shape,
     agent_review: Option<AgentCommandRegistration>,
     borrow: for<'mem> fn(Peek<'mem, 'static>) -> Result<&'mem dyn CliCommand>,
-    decode: fn(&ConfigValue) -> Result<Option<Box<dyn CliCommand>>, ConfigValueDeserializeError>,
+    decode: fn(&ConfigValue) -> Result<Box<dyn CliCommand>, ConfigValueDeserializeError>,
 }
 
 impl RegisteredCliLeaf {
@@ -55,8 +55,7 @@ impl RegisteredCliLeaf {
             agent_review: None,
             borrow: |value| Ok(value.get::<T>()?),
             decode: |value| {
-                Ok(figue::from_subcommand_payload::<T>(value)?
-                    .map(|args| Box::new(args) as Box<dyn CliCommand>))
+                Ok(Box::new(figue::from_config_value::<T>(value)?) as Box<dyn CliCommand>)
             },
         }
     }
@@ -151,13 +150,21 @@ impl RegisteredCliLeaf {
         Ok(Some(value))
     }
 
+    pub fn is_subcommand_field(field: &facet::Field) -> bool {
+        field.attributes.iter().any(|attr| {
+            attr.ns() == Some("args")
+                && attr.key() == "subcommand"
+                && matches!(attr.get_as::<figue::Attr>(), Some(figue::Attr::Subcommand))
+        })
+    }
+
     fn subcommand_field<'mem>(value: Peek<'mem, 'static>) -> Option<Peek<'mem, 'static>> {
         value
             .into_struct()
             .ok()?
             .fields()
             .find_map(|(field, child)| {
-                if figue::is_subcommand(&field) {
+                if Self::is_subcommand_field(&field) {
                     Some(child)
                 } else if field.is_flattened() {
                     Self::subcommand_field(child)
@@ -179,9 +186,17 @@ impl RegisteredCliLeaf {
     /// Decode the arguments of a selected Figue variant into an owned leaf.
     pub fn decode_selected(
         &self,
+        root: &ConfigValue,
         selected: &ConfigValue,
     ) -> Result<Option<Box<dyn CliCommand>>, ConfigValueDeserializeError> {
-        (self.decode)(selected)
+        let (ConfigValue::Object(root), ConfigValue::Enum(selected)) = (root, selected) else {
+            return Ok(None);
+        };
+        let mut payload = root.clone();
+        payload.value = selected.value.fields.clone();
+        payload.span = selected.span;
+        payload.provenance = selected.provenance.clone();
+        (self.decode)(&ConfigValue::Object(payload)).map(Some)
     }
 }
 

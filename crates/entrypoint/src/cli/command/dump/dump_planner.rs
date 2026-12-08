@@ -168,12 +168,16 @@ impl DumpPlanner {
     }
 }
 
+fn is_figue_attribute(attr: &facet::Attr) -> bool {
+    attr.get_as::<figue::Attr>().is_some()
+}
+
 fn is_named_target(shape: &'static Shape) -> bool {
     // Container names and primitive fields are useful planner dependencies,
     // but not target cards. Nominal domain newtypes remain selectable.
     if shape.module_path.is_none()
         || !matches!(shape.def, Def::Undefined | Def::Scalar)
-        || shape.attributes.iter().any(figue::is_attribute)
+        || shape.attributes.iter().any(is_figue_attribute)
     {
         return false;
     }
@@ -181,14 +185,14 @@ fn is_named_target(shape: &'static Shape) -> bool {
         Type::User(UserType::Struct(record)) => !record
             .fields
             .iter()
-            .any(|field| field.attributes.iter().any(figue::is_attribute)),
+            .any(|field| field.attributes.iter().any(is_figue_attribute)),
         Type::User(UserType::Enum(enumeration)) => !enumeration.variants.iter().any(|variant| {
-            variant.attributes.iter().any(figue::is_attribute)
+            variant.attributes.iter().any(is_figue_attribute)
                 || variant
                     .data
                     .fields
                     .iter()
-                    .any(|field| field.attributes.iter().any(figue::is_attribute))
+                    .any(|field| field.attributes.iter().any(is_figue_attribute))
         }),
         _ => false,
     }

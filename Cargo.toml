@@ -123,7 +123,7 @@ facet-json = { package = "teamy-facet-json", version = "=0.50.0-rc.13", features
 facet-reflect = { package = "teamy-facet-reflect", version = "=0.50.0-rc.9" }
 facet-pretty = { package = "teamy-facet-pretty", version = "=0.50.0-rc.9" }
 facet-value = { package = "teamy-facet-value", version = "=0.50.0-rc.12" }
-figue = { package = "teamy-figue", version = "=6.0.0-rc.9", features = ["arbitrary"] }
+figue = { package = "teamy-figue", path = "../figue/figue", version = "=6.0.0-rc.10", features = ["arbitrary"] }
 linkme = { version = "0.3.36" }
 
 [workspace.dependencies.cloud_terrastodon_pathing]
@@ -554,3 +554,14 @@ unnecessary_safety_doc = "warn"
 unneeded_field_pattern = "warn"
 unused_result_ok = "warn"
 # module_inception = "allow"
+
+# Temporary local patches while the revamp surface settles on teamy-figue 6.0.0-rc.10.
+[patch.crates-io]
+teamy-facet = { path = "../facet/facet" }
+teamy-facet-core = { path = "../facet/facet-core" }
+teamy-facet-error = { path = "../facet/facet-error" }
+teamy-facet-pretty = { path = "../facet/facet-pretty" }
+teamy-facet-reflect = { path = "../facet/facet-reflect" }
+teamy-facet-format = { path = "../facet-format/facet-format" }
+teamy-facet-json = { path = "../facet-format/facet-json" }
+teamy-facet-value = { path = "../facet-format/facet-value" }

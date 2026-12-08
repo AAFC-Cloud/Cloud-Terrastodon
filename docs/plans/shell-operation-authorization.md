@@ -26,8 +26,8 @@ Replace the ad-hoc, partially migrated shell/execution authorization machinery f
 6. **Agent Chat approval UX upgrades** wired directly to `OperationAuthorizationDecisionRequest` / `Response`.
 
 ### Explicit non-goals (out of scope for this revamp)
-- **No bulk cutover of all ~100 legacy `ExecutableRequest` implementations.** Retain a clean compatibility bridge while proving the design on a representative vertical slice (`AzureResourceGroupList*`, `AzureDevOpsGroupList*`, `AzureDevOpsProjectsListRequest`, `AzureDevOpsBuildFolderPrune*`).
-- **No bulk deletion of the 33 existing `ShellCommand` variants or all `CloudTerrastodonCommand` variants in one pass.** Build the unified `Operation` + `RegisteredCliFamily` + required-context visibility foundation so new commands (`permit`, `deny`, etc.) use it immediately and existing commands can migrate incrementally.
+- **No bulk cutover of all ~100 legacy `ExecutableRequest` implementations.** Retain a clean compatibility bridge while proving the design on a representative vertical slice (`AzureResourceGroupList*`, `AzureDevOpsGroupList*`, `AzureDevOpsProjectsListRequest`, `AzureDevOpsBuildFolderPrune*`). (Remaining CLI leaf commands are migrated in Phase 5 on top of the bridge.)
+- **No bulk deletion of the 33 existing `ShellCommand` variants in Phases 1–4.** Build the unified `Operation` + `RegisteredCliFamily` + required-context visibility foundation so new commands (`permit`, `deny`, etc.) use it immediately and Phase 5 / follow-ups can cut over remaining CLI leaves cleanly.
 - **No OS PowerShell pipe / object-stream interop** (e.g., `Get-Process | ct where ...`). Keep shell pipeline commands scoped to CT Shell / Notebook / Rule-Evaluation contexts.
 - **No distributed global argument registry** (e.g., `--stop-after` from `teamy-cancellation`). Keep `GlobalArgs` as-is while leaving `ContractRegistration` + Figue mounting friendly to a future `RegisteredGlobalArgs` contract.
 - **No live Azure or Azure DevOps calls / production data reads** during development or automated verification. All tests stay strictly offline with synthetic fixtures.
@@ -106,7 +106,7 @@ Replace the ad-hoc, partially migrated shell/execution authorization machinery f
 - **Assumption 3.2 (Rule multi-statement syntax):** To support `request | shape list --transitive | var set all-shapes; ...`, Phase 3 will add semicolon-separated statement chaining (`;`) and a typed `if` command/construct to `CloudTerrastodonShellExpression` if not already present (verified absent in current `crates/shell/src/shell_token_stream.rs`).
 - **Assumption 3.3 (Legacy `AgentApprovalStore` migration):** Stored legacy `AgentCommandRule` entries (from pre-revamp JSON on disk) should load gracefully with a clear migration/review diagnostic rather than crashing startup, while newly saved rules use the shell-expression rule format and event-sourced decision log.
 - **Assumption 3.4 (Subspace runtime drift diagnostic heuristic):** Tracking "declared possible child never invoked" is an optional debug/observability heuristic (`tracing::debug!` / report metadata), never a hard error, since legitimate empty inventories skip declared children.
-- **Dependency note 3.5 (`teamy-figue` `6.0.0-rc.9` vs sibling `../figue` `6.0.0-rc.10`):** Checkpoint `05fb20a1` introduced `figue::Schema`, `Schema::mount_top_level`, `figue::Config`, `figue::BuilderError`, `figue::from_subcommand_payload`, `figue::is_subcommand`, and `Driver::run_with` in `crates/app` and `crates/shell`, which live in the sibling `../figue` checkout (`version = "6.0.0-rc.10"`) rather than the published `teamy-figue = "=6.0.0-rc.9"` currently pinned in `Cargo.toml`. Decide whether to publish `teamy-figue 6.0.0-rc.10` or temporarily patch `../figue` when compiling `crates/app`, `crates/shell`, `crates/entrypoint`, and `crates/ui_egui`.
+- **Dependency note 3.5 (`teamy-figue` `6.0.0-rc.9` vs sibling `../figue` `6.0.0-rc.10`):** Resolved (2026-12-08) — User permitted pointing `revamp/shell-operation-authorization` at the local sibling `../figue` checkout (`6.0.0-rc.10`) so `crates/app`, `crates/shell`, `crates/entrypoint`, and `crates/ui_egui` compile cleanly during revamp development. Do not publish `teamy-figue` or `cloud-terrastodon` changes until the new surface has settled.
 
 ---
 
@@ -352,6 +352,28 @@ cargo clippy --workspace --all-targets
 ```
 
 **Completion criteria:** Agent Chat approval UI renders transitive subspaces, hierarchical scopes, timespan/timeout/count controls, and per-argument alias/GUID dropdowns; all `ui_egui` tests and workspace clippy pass offline.
+
+---
+
+### Phase 5: Full CT CLI surface cutover via lightweight worker fan-out
+
+#### [ ] 5.1 Cut over remaining CLI families and leaves onto `Operation` + `ActionSubspace` + context visibility
+
+**Execution strategy:** Once Phases 1–4 lock down the `Operation` + `ActionSubspace` + `register_operation!` + context-visibility contracts and `ActionSpace` workspace crawl guardrails, fan out the mechanical leaf migrations across CLI crates/command groups using `run_workflow` with lighter model tiers (`model="flash"`, or `model="flash_lite"` for pure boilerplate single-subspace leaves), then run workspace compile, `ActionSpace` crawl, and clippy fixup passes on the primary model.
+
+**Work:**
+- Migrate remaining CLI families (`auth_cli` / `account`, `bmc_helix_cli`, `ollama_cli`, `entrypoint/src/cli/command/*`, etc.) onto `register_cli_family!` where appropriate and convert every non-UI CLI leaf across `azure_cli`, `azure_devops_cli`, `auth_cli`, `bmc_helix_cli`, `ollama_cli`, `source_cli`, and `entrypoint/src/cli` onto `impl Operation` + `register_operation!` (using `SingleActionSubspace` for ordinary single-mode commands and domain unit-variant enums for multi-mode commands like `--dry-run`).
+- Attach required-context visibility contracts so terminal/UI-only launchers (`egui`, `ratatui`, `pick`, interactive menus, etc.) stay hidden from Agent Chat and Rule Evaluation contexts while every non-interactive CT CLI command lights up automatically in the egui agent shell, help, approval UI, and shell rules.
+- Verify every migrated CLI leaf through the workspace `ActionSpace` crawl, `Arbitrary` subspace fuzzing, and `RegisteredThing` compile-time checks so no unregistered effects, broken child links, or missing `register_thing!` calls can slip through.
+
+**Validation:**
+```pwsh
+cargo test --workspace --lib --offline
+cargo test -p cloud_terrastodon_entrypoint --offline
+cargo clippy --workspace --all-targets --offline
+```
+
+**Completion criteria:** Every non-interactive CT CLI leaf is registered as an `Operation` with an explicit `ActionSpace`, discoverable and executable in the egui agent shell subject to the authorization engine, and verified by workspace `ActionSpace` crawl tests and clippy with zero warnings.
 
 ---
 

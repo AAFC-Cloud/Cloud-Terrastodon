@@ -102,7 +102,7 @@ impl ShellCliSource {
             .ok_or_else(|| eyre!("{} has no shared CLI implementation", command.name))?;
         let parsed = figue::Driver::new(config)
             .run_with(|value| match ShellCliRoute::selected(value, &route.path) {
-                Some(selected) => registration.decode_selected(selected),
+                Some(selected) => registration.decode_selected(value, selected),
                 None => Ok(None),
             })
             .into_result()?;

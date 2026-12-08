@@ -374,7 +374,7 @@ impl AgentShellCommand {
         let field = args
             .fields
             .iter()
-            .find(|field| figue::is_subcommand(field))?;
+            .find(|field| RegisteredCliLeaf::is_subcommand_field(field))?;
         let shape = match field.shape().def {
             Def::Option(option) => option.t(),
             _ => field.shape(),

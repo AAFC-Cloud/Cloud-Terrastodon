@@ -379,7 +379,7 @@ impl CloudTerrastodonShellExpression {
             .run_with(|value| {
                 for (path, leaf) in registered {
                     if let Some(selected) = ShellCliRoute::selected(value, path)
-                        && let Some(command) = leaf.decode_selected(selected)?
+                        && let Some(command) = leaf.decode_selected(value, selected)?
                     {
                         return Ok(ShellStageCommand::Registered(command));
                     }
