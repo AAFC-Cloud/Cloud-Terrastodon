@@ -25,4 +25,5 @@ impl<'a> Arbitrary<'a> for EntraProfileThumbnail {
 
 cloud_terrastodon_registry::register_thing!(EntraProfileThumbnail);
 cloud_terrastodon_registry::register_arbitrary!(EntraProfileThumbnail);
+cloud_terrastodon_registry::register_thing!(collection Option<EntraProfileThumbnail>);
 cloud_terrastodon_registry::register_arbitrary!(Option<EntraProfileThumbnail>);

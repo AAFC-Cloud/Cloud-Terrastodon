@@ -1,3 +1,4 @@
+use crate::AzureDevOpsGroupsListSubspace;
 use crate::AzureDevOpsProjectsListRequest;
 use arbitrary::Arbitrary;
 use cloud_terrastodon_auth_types::AzureDevOpsAuthSelection;
@@ -13,16 +14,20 @@ use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
-use cloud_terrastodon_execution::InvocationDescription;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::OperationAuthentication;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_pathing::sanitize_windows_path_component;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_rest::MicrosoftContinuationToken;
 use cloud_terrastodon_rest::RestRequest;
 use eyre::bail;
 use eyre::ensure;
 use facet::Facet;
+use facet::Shape;
 use reqwest::Method;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -81,46 +86,35 @@ impl<'a> HasCacheKey for AzureDevOpsGroupsListRequest<'a> {
 impl<'a> InvalidatesOwnCacheKey for AzureDevOpsGroupsListRequest<'a> {}
 
 impl Operation for AzureDevOpsGroupsListRequest<'_> {
-    type Arguments<'a> = AzureDevOpsGroupsListRequest<'a>;
-    type DescribableArguments<'a> = (
-        &'a AzureDevOpsOrganizationUrl,
-        &'a AzureDevOpsProjectArgument<'a>,
-        Option<AzureDevOpsAuthSelection>,
-    );
+    type Subspace = AzureDevOpsGroupsListSubspace;
     type Error = eyre::Report;
     type Output = Vec<Arc<AzureDevOpsGroup>>;
 
-    fn arguments(&self) -> &Self::Arguments<'_> {
-        self
+    const OPERATION_SHAPE: &'static Shape = <Self as Facet<'_>>::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
     }
 
-    fn describable_arguments<'a>(
-        request: &'a Self::Arguments<'a>,
-    ) -> Self::DescribableArguments<'a> {
-        (
-            &request.org_url,
-            &request.project,
-            Some(request.auth_selection),
-        )
+    fn subspace(&self) -> Self::Subspace {
+        match &self.project {
+            AzureDevOpsProjectArgument::Id(_) => AzureDevOpsGroupsListSubspace::ById,
+            AzureDevOpsProjectArgument::Name(_) => AzureDevOpsGroupsListSubspace::ByName,
+        }
     }
 
-    fn describe(scope: Option<Self::DescribableArguments<'_>>) -> InvocationDescription {
-        let inventory = match scope {
-            Some((_, AzureDevOpsProjectArgument::Id(_), _)) => None,
-            scope => Some(AzureDevOpsProjectsListRequest::describe(
-                scope.map(|(org, _, authentication)| (org, authentication)),
-            )),
-        };
-        let groups = InvocationDescription::for_operation::<Self>(&[Effect::Read], inventory);
-        let Some((org, project, authentication)) = scope else {
-            return groups;
-        };
-        let groups = groups
-            .with_local_constraint(org.clone())
-            .with_local_constraint(project.clone().into_owned());
-        match authentication {
-            Some(authentication) => groups.with_local_constraint(authentication),
-            None => groups,
+    fn subspace_spec(subspace: Self::Subspace) -> ActionSubspaceSpec {
+        match subspace {
+            AzureDevOpsGroupsListSubspace::ById => ActionSubspaceSpec::leaf(&[Effect::Read]),
+            AzureDevOpsGroupsListSubspace::ByName => ActionSubspaceSpec::new(
+                &[Effect::Read],
+                [action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                )],
+            ),
         }
     }
 

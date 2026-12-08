@@ -10,6 +10,7 @@ use cloud_terrastodon_cli_types::CloudTerrastodonAccountArgument;
 use cloud_terrastodon_execution::AgentArgumentRule;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
 use cloud_terrastodon_registry::CONTRACT_REGISTRATION_POINTS;
 use cloud_terrastodon_registry::ContractRegistration;
 use cloud_terrastodon_registry::RegistrationSite;
@@ -61,6 +62,16 @@ static EXPLICIT_IDENTITY: ContractRegistration =
     );
 
 impl AzureAuthenticationArgs {
+    /// Pin the resolved Azure bearer identity for command approval.
+    pub async fn pin_authentication_scope(
+        &mut self,
+        executor: &CloudTerrastodonExecutor,
+    ) -> Result<ResolvedAuthenticationScope> {
+        let authentication = self.resolve(executor).await?;
+        *self = authentication.into();
+        Ok(ResolvedAuthenticationScope::Azure(authentication))
+    }
+
     /// Resolve the explicit tenant, named account's tenant, or configured default.
     /// This works for commands that only need the tenant and do not authenticate.
     pub async fn resolve_tenant_id(

@@ -1,4 +1,3 @@
-use crate::prepare_azure_invocation_constraints::prepare_azure_invocation_constraints;
 use cloud_terrastodon_app::CliCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_cli::AzureAuthenticationArgs;
@@ -9,7 +8,8 @@ use cloud_terrastodon_azure::UserPrincipalName;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
-use cloud_terrastodon_registry::InvocationConstraints;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use eyre::WrapErr;
 use eyre::Result;
 use eyre::bail;
 use facet::Facet;
@@ -79,11 +79,14 @@ impl CliCommand for AzureEntraUserLookupAddressArgs {
     fn prepare<'a>(
         &'a mut self,
         executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, Option<InvocationConstraints>> {
-        Box::pin(prepare_azure_invocation_constraints(
-            &mut self.authentication,
-            executor,
-        ))
+    ) -> ExecutionFuture<'a, Option<ResolvedAuthenticationScope>> {
+        Box::pin(async move {
+            self.authentication
+                .pin_authentication_scope(executor)
+                .await
+                .wrap_err("resolving the standalone shell's Azure identity")
+                .map(Some)
+        })
     }
 
     fn invoke<'a>(

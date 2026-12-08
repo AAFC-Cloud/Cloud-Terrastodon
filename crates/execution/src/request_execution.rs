@@ -7,6 +7,7 @@ use crate::ObservedRequestExecution;
 use crate::Operation;
 use cloud_terrastodon_cache::CacheKey;
 use cloud_terrastodon_cache::HasCacheKey;
+use cloud_terrastodon_registry::canonical_operation_name;
 use eyre::Result;
 use std::future::IntoFuture;
 use std::time::Instant;
@@ -92,7 +93,7 @@ where
         self,
         executor: CloudTerrastodonExecutor,
         observe_admission: bool,
-        approved_root: Option<&'static str>,
+        approved_root: Option<String>,
     ) -> ExecutionFuture<'a, R::Output, R::Error> {
         let Self {
             request,
@@ -115,7 +116,7 @@ where
                     .cancellable_scope(move |child| async move {
                         request.validate_arguments()?;
                         let child = match approved_root {
-                            Some(operation) => child.admit_approved_root(operation, &request)?,
+                            Some(operation) => child.admit_approved_root(&operation, &request)?,
                             None => child.admit_invocation(&request)?,
                         };
                         let child = request.bind_authentication(child)?;
@@ -164,7 +165,7 @@ where
         self.run(
             executor,
             false,
-            Some(std::any::type_name::<R::Arguments<'_>>()),
+            Some(canonical_operation_name(R::OPERATION_SHAPE)),
         )
     }
 }

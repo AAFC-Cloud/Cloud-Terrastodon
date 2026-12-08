@@ -34,4 +34,5 @@ pub struct WorkItemQueryResult {
 
 cloud_terrastodon_registry::register_thing!(WorkItemQueryResult);
 cloud_terrastodon_registry::register_arbitrary!(WorkItemQueryResult);
+cloud_terrastodon_registry::register_thing!(collection Option<WorkItemQueryResult>);
 cloud_terrastodon_registry::register_arbitrary!(Option<WorkItemQueryResult>);

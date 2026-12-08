@@ -6,14 +6,19 @@ use cloud_terrastodon_cache::CacheKey;
 use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
-use cloud_terrastodon_execution::InvocationPlan;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::OperationAuthentication;
 use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use facet::Facet;
+use facet::Shape;
 use indoc::indoc;
 use std::path::PathBuf;
 use std::sync::Arc;
+use url::Url;
 
 #[must_use = "This is a future request, you must .execute it"]
 #[derive(Arbitrary, Debug, Clone, Facet)]
@@ -35,33 +40,41 @@ impl HasCacheKey for AzureResourceGroupListRequest {
     }
 }
 
-impl AzureResourceGroupListRequest {
-    pub fn plan() -> InvocationPlan {
-        InvocationPlan::for_operation::<Self>(
-            Self::REGISTERED_EXECUTABLE_REQUEST.descriptor().effects(),
-            Vec::new(),
-        )
-    }
-}
-
-impl ExecutableRequest for AzureResourceGroupListRequest {
-    fn reflected_arguments(&self) -> Option<Peek<'_, '_>> {
-        Some(Peek::new(self))
-    }
-
-    fn invocation_plan(&self) -> Option<InvocationPlan> {
-        Some(Self::plan().with_constraint(self.authentication))
-    }
-
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> eyre::Result<CloudTerrastodonExecutor, Self::Error> {
-        executor.with_authentication_lease(&self.authentication.into())
-    }
-    type Error = eyre::Report;
+impl Operation for AzureResourceGroupListRequest {
+    type Subspace = SingleActionSubspace;
     type Output = Vec<Arc<AzureResourceGroup>>;
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn authentication(&self) -> Result<Option<OperationAuthentication>, Self::Error> {
+        Ok(Some(OperationAuthentication {
+            selection: self.authentication.into(),
+            target: Url::parse(
+                "https://management.azure.com/providers/Microsoft.ResourceGraph/resources",
+            )?,
+        }))
+    }
+
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
@@ -97,7 +110,7 @@ impl ExecutableRequest for AzureResourceGroupListRequest {
 
 cloud_terrastodon_registry::register_thing!(AzureResourceGroupListRequest);
 cloud_terrastodon_registry::register_arbitrary!(AzureResourceGroupListRequest);
-cloud_terrastodon_registry_execution::register_executable_request!(AzureResourceGroupListRequest => Vec<Arc<AzureResourceGroup>>, effects = [Read]);
+cloud_terrastodon_registry::register_operation!(AzureResourceGroupListRequest);
 cloud_terrastodon_registry_execution::register_runtime_test!(
     AzureResourceGroupListRequest,
     name = "resource-group-list",

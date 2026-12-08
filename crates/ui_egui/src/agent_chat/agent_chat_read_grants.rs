@@ -1,4 +1,4 @@
-use cloud_terrastodon_registry::InvocationConstraints;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
 use cloud_terrastodon_shell::AgentApprovalRule;
 use cloud_terrastodon_shell::AgentShellStageEvaluation;
 use eyre::Result;
@@ -9,14 +9,14 @@ use std::sync::MutexGuard;
 
 /// Read access chosen by the user for one conversation and shared with its turns.
 #[derive(Clone, Default)]
-pub(super) struct AgentChatReadGrants(Arc<Mutex<Vec<InvocationConstraints>>>);
+pub(super) struct AgentChatReadGrants(Arc<Mutex<Vec<ResolvedAuthenticationScope>>>);
 
 impl AgentChatReadGrants {
-    pub(super) fn list(&self) -> Result<Vec<InvocationConstraints>> {
+    pub(super) fn list(&self) -> Result<Vec<ResolvedAuthenticationScope>> {
         Ok(self.grants()?.clone())
     }
 
-    pub(super) fn grant(&self, scopes: Vec<InvocationConstraints>) -> Result<()> {
+    pub(super) fn grant(&self, scopes: Vec<ResolvedAuthenticationScope>) -> Result<()> {
         let mut grants = self.grants()?;
         for scope in scopes {
             if !grants.contains(&scope) {
@@ -26,7 +26,7 @@ impl AgentChatReadGrants {
         Ok(())
     }
 
-    pub(super) fn revoke(&self, scope: &InvocationConstraints) -> Result<()> {
+    pub(super) fn revoke(&self, scope: &ResolvedAuthenticationScope) -> Result<()> {
         self.grants()?.retain(|grant| grant != scope);
         Ok(())
     }
@@ -54,7 +54,7 @@ impl AgentChatReadGrants {
         Ok(())
     }
 
-    fn grants(&self) -> Result<MutexGuard<'_, Vec<InvocationConstraints>>> {
+    fn grants(&self) -> Result<MutexGuard<'_, Vec<ResolvedAuthenticationScope>>> {
         self.0
             .lock()
             .map_err(|_| eyre!("the thread's read grants are unavailable"))
@@ -78,10 +78,11 @@ mod tests {
             tenant_id: "00000000-0000-0000-0000-000000000002".parse()?,
             auth_source: AzureBearerAuthSource::Browser,
         };
-        let azure = InvocationConstraints::default().with(selection);
-        let devops = InvocationConstraints::default()
-            .with("example-a".parse::<AzureDevOpsOrganizationUrl>()?)
-            .with(AzureDevOpsAuthSelection::Bearer(selection));
+        let azure = ResolvedAuthenticationScope::Azure(selection);
+        let devops = ResolvedAuthenticationScope::AzureDevOps {
+            organization: "example-a".parse::<AzureDevOpsOrganizationUrl>()?,
+            authentication: AzureDevOpsAuthSelection::Bearer(selection),
+        };
         let grants = AgentChatReadGrants::default();
         let turn = grants.clone();
         grants.grant(vec![azure.clone(), devops.clone()])?;
@@ -137,7 +138,7 @@ mod tests {
         );
 
         let different_tenant =
-            InvocationConstraints::default().with(AzureBearerAuthenticationSelection {
+            ResolvedAuthenticationScope::Azure(AzureBearerAuthenticationSelection {
                 tenant_id: "00000000-0000-0000-0000-000000000004".parse()?,
                 ..selection
             });
@@ -150,9 +151,10 @@ mod tests {
             )?(&turn)?,
             AgentApprovalRule::Ask
         );
-        let different_org = InvocationConstraints::default()
-            .with("example-b".parse::<AzureDevOpsOrganizationUrl>()?)
-            .with(AzureDevOpsAuthSelection::Bearer(selection));
+        let different_org = ResolvedAuthenticationScope::AzureDevOps {
+            organization: "example-b".parse::<AzureDevOpsOrganizationUrl>()?,
+            authentication: AzureDevOpsAuthSelection::Bearer(selection),
+        };
         assert_eq!(
             evaluate(WORK_ITEM, different_org, AgentApprovalRule::Ask, false)?(&turn)?,
             AgentApprovalRule::Ask

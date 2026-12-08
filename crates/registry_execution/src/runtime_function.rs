@@ -58,7 +58,7 @@ impl RuntimeFunction {
         registration_site: RegistrationSite,
     ) -> Self
     where
-        T: Operation<Arguments<'static> = T> + Facet<'static> + 'static,
+        T: Operation + Facet<'static> + 'static,
         T::Output: Facet<'static> + 'static,
         T::Error: Into<eyre::Report> + 'static,
     {

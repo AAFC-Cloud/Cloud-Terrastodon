@@ -9,7 +9,7 @@ use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::InvocationPlan;
-use cloud_terrastodon_registry::InvocationConstraints;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
 use eyre::eyre;
 use facet::Facet;
 use facet::Shape;
@@ -42,17 +42,17 @@ impl CliCommand for AzureDevOpsProjectShowArgs {
     fn invocation_plan(&self) -> Option<InvocationPlan> {
         Some(InvocationPlan::for_operation::<Self>(
             &[],
-            vec![AzureDevOpsProjectsListRequest::plan(&self.org)],
+            vec![AzureDevOpsProjectsListRequest::plan()],
         ))
     }
 
     fn prepare<'a>(
         &'a mut self,
         executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, Option<InvocationConstraints>> {
+    ) -> ExecutionFuture<'a, Option<ResolvedAuthenticationScope>> {
         Box::pin(async move {
             self.authentication
-                .pin_invocation_constraints(&self.org, executor)
+                .pin_authentication_scope(&self.org, executor)
                 .await
                 .map(Some)
         })

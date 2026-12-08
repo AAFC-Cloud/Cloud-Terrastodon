@@ -7,7 +7,7 @@ use crate::AgentShellStageEvaluation;
 use crate::shell_token::ShellToken;
 use crate::shell_token_stream::ShellTokenStream;
 use cloud_terrastodon_execution::InvocationPlan;
-use cloud_terrastodon_registry::InvocationConstraints;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
 use eyre::Result;
 use eyre::bail;
 use eyre::ensure;
@@ -31,7 +31,7 @@ pub struct AgentShellStage {
     pub(crate) invocation_plan: Option<InvocationPlan>,
     pub notes: Vec<String>,
     #[facet(skip, opaque, default)]
-    pub resolved_scope: Option<InvocationConstraints>,
+    pub resolved_scope: Option<ResolvedAuthenticationScope>,
     /// Review this stage once its concrete arguments have been bound.
     #[facet(default)]
     pub needs_pipeline_input: bool,
@@ -41,7 +41,7 @@ pub struct AgentShellStage {
 
 impl AgentShellStage {
     /// Only executing commands declared to read service data qualify for a read grant.
-    pub fn read_scope(&self) -> Result<Option<&InvocationConstraints>> {
+    pub fn read_scope(&self) -> Result<Option<&ResolvedAuthenticationScope>> {
         let command = AgentShellCommand::resolve(&self.command)?;
         let is_read_only = self.is_read_only()?;
         Ok(self.resolved_scope.as_ref().filter(|_| {

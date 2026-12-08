@@ -24,6 +24,7 @@ use cloud_terrastodon_auth_cli::AccountLoginAzureArgs;
 use cloud_terrastodon_execution::InvocationPlan;
 use cloud_terrastodon_registry::AgentCommandRegistration;
 use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::RegisteredOperation;
 use eyre::Result;
 use eyre::eyre;
 use facet::Def;
@@ -69,7 +70,14 @@ impl AgentShellCommand {
     }
 
     pub fn supports_read_only_invocation(&self) -> bool {
-        self.is_read_only() || self.registration.read_only_usage.is_some()
+        if self.is_read_only() || self.registration.read_only_usage.is_some() {
+            return true;
+        }
+        RegisteredOperation::for_shape(self.registration.shape)
+            .ok()
+            .flatten()
+            .and_then(|operation| operation.has_read_only_subspace().ok())
+            .unwrap_or(false)
     }
 
     /// Manual notebook runs can assign local variables and emit application logs.
@@ -321,6 +329,19 @@ impl AgentShellCommand {
                     if let Some(usage) = registration.read_only_usage {
                         description.push(' ');
                         description.push_str(usage);
+                    } else if let Some(operation) = RegisteredOperation::for_shape(shape)? {
+                        let is_always_read_only = operation
+                            .possible_effects()?
+                            .iter()
+                            .all(|effect| *effect == Effect::Read);
+                        if !is_always_read_only {
+                            for line in operation.read_only_subspace_docs()? {
+                                if !description.is_empty() {
+                                    description.push(' ');
+                                }
+                                description.push_str(line);
+                            }
+                        }
                     }
                     commands.push(Self {
                         registration,

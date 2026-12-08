@@ -36,7 +36,7 @@ cloud_terrastodon_registry::register_arbitrary!(AzureDevOpsGroupMember);
 // Subject lookup indexes each returned member by that member's descriptor.
 // Generating HashMap keys and values independently would break that relationship.
 cloud_terrastodon_registry::register_thing!(
-    collection Arc<HashMap<AzureDevOpsDescriptor, Arc<AzureDevOpsGroupMember>>>
+    exact Arc<HashMap<AzureDevOpsDescriptor, Arc<AzureDevOpsGroupMember>>>
 );
 
 static ARBITRARY_GROUP_MEMBERS: ArbitraryRegistration = ArbitraryRegistration::new(

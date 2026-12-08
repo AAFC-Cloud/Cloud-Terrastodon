@@ -73,10 +73,10 @@ mod tests {
     mod other_args {
         macro_rules! __attr {
             (@ns { $ns:path } subcommand { $field:tt : $ty:ty }) => {
-                facet::Attr::new(Some("args"), "subcommand", &())
+                facet::Attr::new(Some("other_args"), "subcommand", &())
             };
             (@ns { $ns:path } alias { | $alias:literal }) => {
-                facet::Attr::new(Some("args"), "alias", &$alias)
+                facet::Attr::new(Some("other_args"), "alias", &$alias)
             };
         }
         pub(super) use __attr;

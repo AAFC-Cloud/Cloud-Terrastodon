@@ -15,18 +15,20 @@ use cloud_terrastodon_cache::WorkOutput;
 use cloud_terrastodon_cache::WorkReuse;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
-use cloud_terrastodon_execution::InvocationContract;
-use cloud_terrastodon_execution::InvocationDescription;
 use cloud_terrastodon_execution::InvocationPlan;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::OperationAuthentication;
+use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_pathing::sanitize_windows_path_component;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_rest::MicrosoftContinuationToken;
 use cloud_terrastodon_rest::RestRequest;
 #[cfg(test)]
 use eyre::Result;
 use facet::Facet;
+use facet::Shape;
 use reqwest::Method;
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -77,42 +79,32 @@ impl HasCacheKey for AzureDevOpsProjectsListRequest<'_> {
 impl InvalidatesOwnCacheKey for AzureDevOpsProjectsListRequest<'_> {}
 
 impl AzureDevOpsProjectsListRequest<'_> {
-    /// Describe the organization-wide inventory read before choosing authentication.
-    pub fn plan(organization: &AzureDevOpsOrganizationUrl) -> InvocationPlan {
-        InvocationContract::new(|organization| Self::describe(organization.map(|org| (org, None))))
-            .plan(organization)
+    /// Describe the organization-wide inventory read for unmigrated CLI leaves.
+    pub fn plan() -> InvocationPlan {
+        InvocationPlan::for_shape(Self::OPERATION_SHAPE, &[Effect::Read], Vec::new())
     }
 }
 
 impl Operation for AzureDevOpsProjectsListRequest<'_> {
-    type Arguments<'a> = AzureDevOpsProjectsListRequest<'a>;
-    type DescribableArguments<'a> = (
-        &'a AzureDevOpsOrganizationUrl,
-        Option<AzureDevOpsAuthSelection>,
-    );
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = Arc<Vec<Arc<AzureDevOpsProject>>>;
 
-    fn arguments(&self) -> &Self::Arguments<'_> {
-        self
+    const OPERATION_SHAPE: &'static Shape = <Self as Facet<'_>>::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
     }
 
-    fn describable_arguments<'a>(
-        request: &'a Self::Arguments<'a>,
-    ) -> Self::DescribableArguments<'a> {
-        (&request.org_url, Some(request.auth_selection))
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
     }
 
-    fn describe(arguments: Option<Self::DescribableArguments<'_>>) -> InvocationDescription {
-        let inventory = InvocationDescription::for_operation::<Self>(&[Effect::Read], []);
-        let Some((organization, authentication)) = arguments else {
-            return inventory;
-        };
-        let inventory = inventory.with_local_constraint(organization.clone());
-        match authentication {
-            Some(authentication) => inventory.with_local_constraint(authentication),
-            None => inventory,
-        }
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
     }
 
     fn authentication(&self) -> Result<Option<OperationAuthentication>, Self::Error> {

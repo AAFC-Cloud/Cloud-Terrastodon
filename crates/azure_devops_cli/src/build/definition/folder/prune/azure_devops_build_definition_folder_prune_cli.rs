@@ -1,19 +1,19 @@
-use cloud_terrastodon_app::CliCommand;
-use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_cli::AzureDevOpsAuthenticationArgs;
 use cloud_terrastodon_azure_devops::AzureDevOpsBuildFolderPathArgument;
 use cloud_terrastodon_azure_devops::AzureDevOpsBuildFolderPruneReport;
 use cloud_terrastodon_azure_devops::AzureDevOpsBuildFolderPruneRequest;
+use cloud_terrastodon_azure_devops::AzureDevOpsBuildFolderPruneSubspace;
 use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_azure_devops::AzureDevOpsProjectArgument;
 use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
-use cloud_terrastodon_execution::InvocationContract;
-use cloud_terrastodon_execution::InvocationDescription;
-use cloud_terrastodon_execution::InvocationPlan;
-use cloud_terrastodon_registry::InvocationConstraints;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use cloud_terrastodon_execution::action_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
 use color_eyre::owo_colors::OwoColorize;
 use color_eyre::owo_colors::Stream;
 use color_eyre::owo_colors::Style;
@@ -44,74 +44,84 @@ pub struct AzureDevOpsBuildDefinitionFolderPruneArgs {
     pub dry_run: bool,
 }
 
-impl AzureDevOpsBuildDefinitionFolderPruneArgs {
-    const INVOCATION: InvocationContract<Self> = InvocationContract::new(|args: Option<&Self>| {
-        let prune =
-            AzureDevOpsBuildFolderPruneRequest::INVOCATION.describe(args.map(|args| &args.dry_run));
-        let prune = match args {
-            Some(args) => prune
-                .with_constraint(args.project.clone())
-                .with_constraint(args.org.clone()),
-            None => prune,
-        };
-        InvocationDescription::for_operation::<Self>(&[], [prune])
-    });
-}
+impl Operation for AzureDevOpsBuildDefinitionFolderPruneArgs {
+    type Subspace = AzureDevOpsBuildFolderPruneSubspace;
+    type Output = AzureDevOpsBuildFolderPruneReport;
+    type Error = eyre::Report;
 
-impl CliCommand for AzureDevOpsBuildDefinitionFolderPruneArgs {
-    fn output_shape(&self) -> &'static Shape {
-        <AzureDevOpsBuildFolderPruneRequest as ExecutableRequest>::Output::SHAPE
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
     }
 
-    fn invocation_plan(&self) -> Option<InvocationPlan> {
-        Some(Self::INVOCATION.plan(self))
+    fn subspace(&self) -> Self::Subspace {
+        if self.dry_run {
+            AzureDevOpsBuildFolderPruneSubspace::DryRun
+        } else {
+            AzureDevOpsBuildFolderPruneSubspace::Prune
+        }
     }
 
-    fn prepare<'a>(
-        &'a mut self,
-        executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, Option<InvocationConstraints>> {
+    fn subspace_spec(subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[],
+            [action_subspace_ref::<
+                AzureDevOpsBuildFolderPruneRequest<'static>,
+            >(subspace)],
+        )
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
         Box::pin(async move {
-            self.authentication
-                .pin_invocation_constraints(&self.org, executor)
-                .await
-                .map(Some)
-        })
-    }
-
-    fn invoke<'a>(
-        &'a self,
-        executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, CliOutput> {
-        Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.org, executor).await?;
-            let report = AzureDevOpsBuildFolderPruneRequest {
+            let auth_selection = self.authentication.resolve(&self.org, &executor).await?;
+            AzureDevOpsBuildFolderPruneRequest {
                 org_url: Cow::Borrowed(&self.org),
-                project: self.project.clone(),
+                project: self.project,
                 auth_selection,
-                path: self
-                    .path
-                    .clone()
-                    .map(AzureDevOpsBuildFolderPathArgument::into_path),
+                path: self.path.map(AzureDevOpsBuildFolderPathArgument::into_path),
                 dry_run: self.dry_run,
             }
-            .execute(executor)
-            .await?;
-            Ok(CliOutput::facet_with_text(report, write_prune_report))
+            .execute(&executor)
+            .await
         })
     }
+}
+
+async fn prepare_build_folder_prune(
+    args: &mut AzureDevOpsBuildDefinitionFolderPruneArgs,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<Option<ResolvedAuthenticationScope>> {
+    args.authentication
+        .pin_authentication_scope(&args.org, executor)
+        .await
+        .map(Some)
 }
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsBuildDefinitionFolderPruneArgs);
 
-cloud_terrastodon_app::register_cli_leaf!(
+cloud_terrastodon_registry::register_operation!(
     AzureDevOpsBuildDefinitionFolderPruneArgs,
-    agent_review = {
+    cli {
         ask_by_default: true,
-        invocation: AzureDevOpsBuildDefinitionFolderPruneArgs::INVOCATION,
-        output_shape: None,
-        read_only_usage: Some("Use --dry-run in read-only mode."),
     },
+);
+
+cloud_terrastodon_app::register_cli_prepare!(
+    AzureDevOpsBuildDefinitionFolderPruneArgs,
+    prepare_build_folder_prune
+);
+
+cloud_terrastodon_app::register_cli_text_formatter!(
+    AzureDevOpsBuildDefinitionFolderPruneArgs,
+    AzureDevOpsBuildFolderPruneReport,
+    write_prune_report
 );
 
 fn write_prune_report(

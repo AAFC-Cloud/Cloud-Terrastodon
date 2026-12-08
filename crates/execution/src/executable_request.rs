@@ -4,6 +4,8 @@ use crate::InvocationDenied;
 use crate::InvocationPlan;
 use crate::Operation;
 use crate::RequestExecution;
+use crate::operation_snapshot;
+use cloud_terrastodon_registry::canonical_operation_name;
 use facet_reflect::Peek;
 use teamy_cancellation::CancellationError;
 
@@ -18,13 +20,21 @@ pub trait ExecutableRequest: Sized + Send {
     /// The execution boundary converts scope cancellation and invocation denials into this type.
     type Error: Send + From<CancellationError> + From<InvocationDenied>;
 
+    /// Canonical operation identifier used for approval and child admission.
+    fn operation_name(&self) -> String {
+        std::any::type_name::<Self>().to_owned()
+    }
+
     fn validate_arguments(&self) -> Result<(), Self::Error> {
         Ok(())
     }
 
-    /// The typed arguments supplied to this invocation, when reflectable.
-    fn reflected_arguments(&self) -> Option<Peek<'_, '_>> {
-        None
+    /// Inspect this invocation's typed arguments through Facet reflection when available.
+    fn with_reflected_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Option<Peek<'_, '_>>) -> R,
+    {
+        inspect(None)
     }
 
     /// Describe this call's effects and possible immediate children from its
@@ -77,16 +87,25 @@ impl<T: Operation> ExecutableRequest for T {
     type Output = T::Output;
     type Error = T::Error;
 
-    fn validate_arguments(&self) -> Result<(), Self::Error> {
-        T::validate(self.arguments())
+    fn operation_name(&self) -> String {
+        canonical_operation_name(T::OPERATION_SHAPE)
     }
 
-    fn reflected_arguments(&self) -> Option<Peek<'_, '_>> {
-        Some(Peek::new(self.arguments()))
+    fn validate_arguments(&self) -> Result<(), Self::Error> {
+        self.validate()
+    }
+
+    fn with_reflected_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Option<Peek<'_, '_>>) -> R,
+    {
+        self.inspect_arguments(|arguments| inspect(Some(arguments)))
     }
 
     fn invocation_plan(&self) -> Option<InvocationPlan> {
-        Some(T::describe(Some(T::describable_arguments(self.arguments()))).0)
+        operation_snapshot(self)
+            .ok()
+            .map(InvocationPlan::from_snapshot)
     }
 
     fn bind_authentication(

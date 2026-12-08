@@ -4,7 +4,7 @@ use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
 use super::agent_chat_terminal_style::AgentChatTerminalStyle;
 use super::agent_command_rule_description::describe_rule;
 use crate::capture_gui_failure::capture_gui_failure;
-use cloud_terrastodon_registry::InvocationConstraints;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
 use cloud_terrastodon_shell::AgentApprovalRule;
 use cloud_terrastodon_shell::AgentCommandRule;
 use cloud_terrastodon_shell::AgentCommandRuleEvaluation;
@@ -57,11 +57,11 @@ impl AgentChatPipelineStage {
         self.decision.as_ref()
     }
 
-    pub(super) fn read_scope(&self) -> Option<&InvocationConstraints> {
+    pub(super) fn read_scope(&self) -> Option<&ResolvedAuthenticationScope> {
         self.stage.read_scope().ok().flatten()
     }
 
-    pub(super) fn mark_read_permitted(&mut self, scopes: &[InvocationConstraints]) {
+    pub(super) fn mark_read_permitted(&mut self, scopes: &[ResolvedAuthenticationScope]) {
         if self.needs_decision()
             && self
                 .read_scope()

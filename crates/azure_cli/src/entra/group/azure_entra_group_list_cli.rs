@@ -55,9 +55,9 @@ impl AzureEntraGroupListArgs {
         Ok(CliOutput::facet(groups))
     }
 }
-use crate::prepare_azure_invocation_constraints::prepare_azure_invocation_constraints;
 use cloud_terrastodon_app::CliCommand;
-use cloud_terrastodon_registry::InvocationConstraints;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use eyre::WrapErr;
 
 impl CliCommand for AzureEntraGroupListArgs {
     fn output_shape(&self) -> &'static Shape {
@@ -67,11 +67,14 @@ impl CliCommand for AzureEntraGroupListArgs {
     fn prepare<'a>(
         &'a mut self,
         executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, Option<InvocationConstraints>> {
-        Box::pin(prepare_azure_invocation_constraints(
-            &mut self.authentication,
-            executor,
-        ))
+    ) -> ExecutionFuture<'a, Option<ResolvedAuthenticationScope>> {
+        Box::pin(async move {
+            self.authentication
+                .pin_authentication_scope(executor)
+                .await
+                .wrap_err("resolving the standalone shell's Azure identity")
+                .map(Some)
+        })
     }
 
     fn invoke<'a>(

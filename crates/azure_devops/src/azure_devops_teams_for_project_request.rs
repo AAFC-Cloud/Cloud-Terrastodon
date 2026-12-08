@@ -74,24 +74,19 @@ impl<'a> InvalidatesOwnCacheKey for AzureDevOpsTeamsForProjectRequest<'a> {}
 
 impl AzureDevOpsTeamsForProjectRequest<'_> {
     /// Describe the project-scoped team read before choosing authentication.
-    pub fn plan(
-        organization: &AzureDevOpsOrganizationUrl,
-        project: &AzureDevOpsProjectArgument<'_>,
-    ) -> InvocationPlan {
+    pub fn plan() -> InvocationPlan {
         InvocationPlan::for_operation::<Self>(
             AzureDevOpsTeamsForProjectRequest::REGISTERED_EXECUTABLE_REQUEST
                 .descriptor()
                 .effects(),
             Vec::new(),
         )
-        .with_constraint(organization.clone())
-        .with_constraint(project.clone().into_owned())
     }
 }
 
 impl<'a> ExecutableRequest for AzureDevOpsTeamsForProjectRequest<'a> {
     fn invocation_plan(&self) -> Option<InvocationPlan> {
-        Some(Self::plan(&self.org_url, &self.project).with_constraint(self.auth_selection))
+        Some(Self::plan())
     }
 
     fn bind_authentication(

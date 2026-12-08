@@ -108,11 +108,10 @@ impl CliCommand for AzureDevOpsOrganizationShowArgs {
     }
 
     fn invocation_plan(&self) -> Option<InvocationPlan> {
-        let plan = InvocationPlan::for_operation::<Self>(&[Effect::Read], Vec::new());
-        Some(match &self.organization {
-            Some(organization) => plan.with_constraint(organization.clone()),
-            None => plan,
-        })
+        Some(InvocationPlan::for_operation::<Self>(
+            &[Effect::Read],
+            Vec::new(),
+        ))
     }
 
     fn invoke<'a>(

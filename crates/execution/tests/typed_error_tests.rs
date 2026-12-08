@@ -9,6 +9,8 @@ use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::InvocationDenied;
 use cloud_terrastodon_execution::InvocationPlan;
+use cloud_terrastodon_execution::InvocationPolicy;
+use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_registry::Effect;
 use eyre::Result;
 use std::cell::Cell;
@@ -56,17 +58,20 @@ impl ExecutableRequest for ProbeRequest<'_> {
     type Output = ();
     type Error = eyre::Report;
 
+    fn with_reflected_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Option<Peek<'_, '_>>) -> R,
+    {
+        inspect(self.target.as_ref().map(Peek::new))
+    }
+
     fn invocation_plan(&self) -> Option<InvocationPlan> {
         let effects: &[Effect] = if self.write {
             &[Effect::Write]
         } else {
             &[Effect::Read]
         };
-        let plan = InvocationPlan::for_operation::<Self>(effects, Vec::new());
-        Some(match &self.target {
-            Some(target) => plan.with_constraint(target.clone()),
-            None => plan,
-        })
+        Some(InvocationPlan::for_operation::<Self>(effects, Vec::new()))
     }
 
     fn bind_authentication(
@@ -161,29 +166,40 @@ async fn approved_invocation_rejects_undeclared_children_and_concrete_writes() -
 }
 
 #[tokio::test]
-async fn a_late_child_target_must_match_a_reviewed_scope_before_authentication_or_invalidation()
+async fn invocation_policy_rejects_unapproved_reflected_target_before_authentication_or_invalidation()
 -> Result<()> {
+    struct AllowedProjects(Vec<AzureDevOpsProjectArgument<'static>>);
+
+    impl InvocationPolicy for AllowedProjects {
+        fn check(
+            &self,
+            arguments: Option<Peek<'_, '_>>,
+            _plan: Option<&InvocationPlan>,
+        ) -> Result<(), InvocationDenied> {
+            let target = arguments.and_then(|value| {
+                value.get::<AzureDevOpsProjectArgument<'_>>().ok()
+            });
+            if target.is_some_and(|project| self.0.iter().any(|allowed| allowed == project)) {
+                return Ok(());
+            }
+            Err(InvocationDenied::new(
+                "Unapproved Azure DevOps project".to_owned(),
+            ))
+        }
+    }
+
     CancellationToken::new()
         .with_async_scope(async |scope| {
-            struct Workflow;
+            let allowed = ["Approved", "Alternative"]
+                .into_iter()
+                .map(|project| project.parse::<AzureDevOpsProjectArgument<'static>>())
+                .collect::<Result<Vec<_>>>()?;
             let executor = CloudTerrastodonExecutor::new(
                 WorkCache::temporary()?,
                 Arc::new(AnonymousAuthenticationProvider),
                 scope,
-            );
-            let children = ["Approved", "Alternative"]
-                .into_iter()
-                .map(|project| {
-                    Ok(InvocationPlan::for_operation::<ProbeRequest<'_>>(
-                        &[Effect::Read],
-                        Vec::new(),
-                    )
-                    .with_constraint(project.parse::<AzureDevOpsProjectArgument<'static>>()?))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let executor = executor.with_approved_invocation(InvocationPlan::for_operation::<
-                Workflow,
-            >(&[], children))?;
+            )
+            .with_invocation_policy(Arc::new(AllowedProjects(allowed)));
             let calls = AtomicUsize::new(0);
             for target in [None, Some("Unapproved".parse()?)] {
                 let error = ProbeRequest {

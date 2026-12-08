@@ -54,6 +54,37 @@ impl TransitiveActionSubspaceSnapshot {
         self.covers_at(actual, &actual.operation)
     }
 
+    /// Admit a direct child execution against this approved parent snapshot.
+    pub fn admit_child(&self, operation: &str, actual: Option<&Self>) -> Result<(), String> {
+        let path = format!("{} → {operation}", self.operation);
+        let mut candidates = self
+            .children
+            .iter()
+            .filter(|child| child.operation == operation);
+        let Some(first) = candidates.next() else {
+            return Err(format!("Undeclared child call {path}"));
+        };
+        let Some(actual) = actual.filter(|actual| actual.operation == operation) else {
+            return Err(format!("Missing invocation contract for {path}"));
+        };
+        Self::admit_candidate(first, candidates, actual, &path)
+    }
+
+    fn admit_candidate<'a>(
+        first: &Self,
+        mut alternatives: impl Iterator<Item = &'a Self>,
+        actual: &Self,
+        path: &str,
+    ) -> Result<(), String> {
+        let first = first.covers_at(actual, path);
+        if first.is_ok()
+            || alternatives.any(|candidate| candidate.covers_at(actual, path).is_ok())
+        {
+            return Ok(());
+        }
+        first
+    }
+
     fn covers_at(&self, actual: &Self, path: &str) -> Result<(), String> {
         if self.operation != actual.operation {
             return Err(format!(
@@ -69,18 +100,19 @@ impl TransitiveActionSubspaceSnapshot {
         }
         for effect in &actual.direct_effects {
             if !self.direct_effects.contains(effect) {
-                return Err(format!("unapproved {effect:?} effect in {path}"));
+                return Err(format!("Unapproved {effect:?} effect in {path}"));
             }
         }
         for child in &actual.children {
             let child_path = format!("{path} → {}::{}", child.operation, child.subspace);
-            let matching = self.children.iter().find(|permitted| {
-                permitted.operation == child.operation && permitted.subspace == child.subspace
-            });
-            let Some(permitted) = matching else {
+            let mut candidates = self
+                .children
+                .iter()
+                .filter(|permitted| permitted.operation == child.operation);
+            let Some(first) = candidates.next() else {
                 return Err(format!("unapproved child call {child_path}"));
             };
-            permitted.covers_at(child, &child_path)?;
+            Self::admit_candidate(first, candidates, child, &child_path)?;
         }
         Ok(())
     }

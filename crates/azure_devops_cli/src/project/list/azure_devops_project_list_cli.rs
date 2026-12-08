@@ -7,7 +7,7 @@ use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::InvocationPlan;
-use cloud_terrastodon_registry::InvocationConstraints;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
 use facet::Facet;
 use facet::Shape;
 use std::borrow::Cow;
@@ -35,17 +35,17 @@ impl CliCommand for AzureDevOpsProjectListArgs {
     fn invocation_plan(&self) -> Option<InvocationPlan> {
         Some(InvocationPlan::for_operation::<Self>(
             &[],
-            vec![AzureDevOpsProjectsListRequest::plan(&self.org)],
+            vec![AzureDevOpsProjectsListRequest::plan()],
         ))
     }
 
     fn prepare<'a>(
         &'a mut self,
         executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, Option<InvocationConstraints>> {
+    ) -> ExecutionFuture<'a, Option<ResolvedAuthenticationScope>> {
         Box::pin(async move {
             self.authentication
-                .pin_invocation_constraints(&self.org, executor)
+                .pin_authentication_scope(&self.org, executor)
                 .await
                 .map(Some)
         })
@@ -117,10 +117,15 @@ mod tests {
             org_url: Cow::Borrowed(&list.org),
             auth_selection: selection,
         };
+        let undeclared = cloud_terrastodon_azure_devops::AzureDevOpsTeamsForProjectRequest {
+            org_url: Cow::Borrowed(&list.org),
+            project: "Example".parse()?,
+            auth_selection: selection,
+        };
         CancellationToken::new()
             .with_async_scope(async |scope| {
                 for leaf in [&list as &dyn CliCommand, &show] {
-                    let plan = leaf.invocation_plan().unwrap().with_constraint(selection);
+                    let plan = leaf.invocation_plan().unwrap();
                     assert!(plan.is_read_only());
                     let provider = Arc::new(TestAuthenticationProvider::offline("project-review")?);
                     let executor = CloudTerrastodonExecutor::new(
@@ -129,29 +134,17 @@ mod tests {
                         scope.clone(),
                     )
                     .with_approved_invocation(plan)?;
-                    for changed in [
-                        AzureDevOpsProjectsListRequest {
-                            org_url: Cow::Owned("other-org".parse()?),
-                            ..request.clone()
-                        },
-                        AzureDevOpsProjectsListRequest {
-                            auth_selection: AzureDevOpsAuthSelection::PersonalAccessToken {
-                                account_id: "22222222-2222-2222-2222-222222222222".parse()?,
-                            },
-                            ..request.clone()
-                        },
-                    ] {
-                        let error = changed
-                            .execute(&executor)
-                            .with_invalidation(true)
-                            .await
-                            .unwrap_err();
-                        assert!(
-                            error.downcast_ref::<InvocationDenied>().is_some(),
-                            "{error:#}"
-                        );
-                        assert_eq!(provider.admissions.load(Ordering::SeqCst), 0);
-                    }
+                    let error = undeclared
+                        .clone()
+                        .execute(&executor)
+                        .with_invalidation(true)
+                        .await
+                        .unwrap_err();
+                    assert!(
+                        error.downcast_ref::<InvocationDenied>().is_some(),
+                        "{error:#}"
+                    );
+                    assert_eq!(provider.admissions.load(Ordering::SeqCst), 0);
                     let error = request.clone().execute(&executor).await.unwrap_err();
                     assert!(
                         format!("{error:#}")

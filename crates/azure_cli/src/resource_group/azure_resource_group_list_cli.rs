@@ -1,13 +1,17 @@
-use crate::prepare_azure_invocation_constraints::prepare_azure_invocation_constraints;
-use cloud_terrastodon_app::CliCommand;
-use cloud_terrastodon_app::CliOutput;
+use arbitrary::Arbitrary;
 use cloud_terrastodon_auth_cli::AzureAuthenticationArgs;
 use cloud_terrastodon_azure::AzureResourceGroupListRequest;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
-use cloud_terrastodon_execution::InvocationPlan;
-use cloud_terrastodon_registry::InvocationConstraints;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use cloud_terrastodon_execution::action_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
+use eyre::Result;
+use eyre::WrapErr;
 use facet::Facet;
 use facet::Shape;
 use tracing::info;
@@ -15,59 +19,75 @@ use tracing::info;
 /// Arguments for listing Azure resource groups.
 // TODO: Move to azure_resource_group_list_command.rs as AzureResourceGroupListCommand
 // during the workspace CLI leaf naming migration.
-#[derive(Facet, Debug, Clone)]
+#[derive(Facet, Debug, Clone, Arbitrary)]
 pub struct AzureResourceGroupListArgs {
     #[facet(flatten)]
     pub authentication: AzureAuthenticationArgs,
 }
 
-impl CliCommand for AzureResourceGroupListArgs {
-    fn output_shape(&self) -> &'static Shape {
-        <AzureResourceGroupListRequest as ExecutableRequest>::Output::SHAPE
+impl Operation for AzureResourceGroupListArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = <AzureResourceGroupListRequest as Operation>::Output;
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
     }
 
-    fn invocation_plan(&self) -> Option<InvocationPlan> {
-        Some(InvocationPlan::for_operation::<Self>(
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
             &[],
-            vec![AzureResourceGroupListRequest::plan()],
-        ))
+            [action_subspace_ref::<AzureResourceGroupListRequest>(
+                SingleActionSubspace::Default,
+            )],
+        )
     }
 
-    fn prepare<'a>(
-        &'a mut self,
-        executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, Option<InvocationConstraints>> {
-        Box::pin(prepare_azure_invocation_constraints(
-            &mut self.authentication,
-            executor,
-        ))
-    }
-
-    fn invoke<'a>(
-        &'a self,
-        executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, CliOutput> {
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
         Box::pin(async move {
-            let authentication = self.authentication.resolve(executor).await?;
+            let authentication = self.authentication.resolve(&executor).await?;
             info!(tenant_id = %authentication.tenant_id, "Fetching all Azure resource groups");
             let groups = AzureResourceGroupListRequest { authentication }
-                .execute(executor)
+                .execute(&executor)
                 .await?;
             info!(count = groups.len(), "Fetched resource groups");
-            Ok(CliOutput::facet(groups))
+            Ok(groups)
         })
     }
 }
 
-cloud_terrastodon_registry::register_thing!(AzureResourceGroupListArgs);
+async fn prepare_resource_group_list(
+    args: &mut AzureResourceGroupListArgs,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<Option<ResolvedAuthenticationScope>> {
+    args.authentication
+        .pin_authentication_scope(executor)
+        .await
+        .wrap_err("resolving the standalone shell's Azure identity")
+        .map(Some)
+}
 
-cloud_terrastodon_app::register_cli_leaf!(
+cloud_terrastodon_registry::register_thing!(AzureResourceGroupListArgs);
+cloud_terrastodon_registry::register_arbitrary!(AzureResourceGroupListArgs);
+cloud_terrastodon_registry::register_operation!(
     AzureResourceGroupListArgs,
-    agent_review = {
+    cli {
         ask_by_default: true,
-        local_effects: &[],
-        requests: &[AzureResourceGroupListRequest::REGISTERED_EXECUTABLE_REQUEST.descriptor()],
-        output_shape: None,
-        read_only_usage: None,
     },
+);
+cloud_terrastodon_app::register_cli_prepare!(
+    AzureResourceGroupListArgs,
+    prepare_resource_group_list
 );

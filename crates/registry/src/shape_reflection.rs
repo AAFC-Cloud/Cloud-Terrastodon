@@ -95,6 +95,17 @@ pub fn describe_shape(shape: &'static Shape) -> String {
     shape.type_name().to_string()
 }
 
+/// Canonical module-qualified operation identifier derived from a Facet shape.
+///
+/// Matches `std::any::type_name::<T>()` for lifetime-only or non-generic structs
+/// so registered operations and legacy executable requests share one identity space.
+pub fn canonical_operation_name(shape: &'static Shape) -> String {
+    match shape.module_path {
+        Some(module_path) => format!("{module_path}::{}", describe_shape(shape)),
+        None => describe_shape(shape),
+    }
+}
+
 fn shape_fields(shape: &'static Shape) -> Vec<ShapeFieldInfo> {
     match shape.ty {
         Type::User(UserType::Struct(struct_type)) => struct_type

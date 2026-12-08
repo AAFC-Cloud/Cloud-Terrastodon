@@ -148,7 +148,7 @@ Replace the ad-hoc, partially migrated shell/execution authorization machinery f
 - **Verified offline:**
   - `cargo test -p cloud_terrastodon_registry -p cloud_terrastodon_registry_execution --offline` → passed (9 registry unit + 3 integration + 3 doctests incl. compile-fail; 58 `registry_execution` tests).
   - `cargo check -p cloud_terrastodon_azure -p cloud_terrastodon_azure_devops -p cloud_terrastodon_excalidraw -p cloud_terrastodon_execution --tests --offline` → passed with 0 errors.
-  - *Pending full `entrypoint` test run* until `teamy-figue` `6.0.0-rc.10` dependency note (3.5) is resolved so `crates/app` / `crates/entrypoint` compile cleanly.
+  - Follow-up after wiring local `../figue` and fixing `Option<WorkItemQueryResult>`, `Option<EntraProfileThumbnail>`, and `register_thing!(exact Arc<HashMap<...>>)` on `AzureDevOpsGroupMember`: `all_contract_registrations_resolve_a_registered_thing`, `registry_things_have_unique_shapes`, and `arbitrary_value_registrations_include_all_automatic_collection_forms` all pass in `cargo test -p cloud_terrastodon_entrypoint --lib --offline`.
 
 **Work:**
 - Add `RegisteredThing` marker trait in `crates/registry` with `#[diagnostic::on_unimplemented(...)]` pointing clearly to `register_thing!(...)`.
@@ -167,9 +167,9 @@ cargo test -p cloud_terrastodon_entrypoint arbitrary_value_registrations_include
 
 ---
 
-#### [~] 1.2 Replace manual `InvocationConstraints` / `DescribableArguments` with unified `Operation` + Facet unit-variant `ActionSubspace`
+#### [x] 1.2 Replace manual `InvocationConstraints` / `DescribableArguments` with unified `Operation` + Facet unit-variant `ActionSubspace`
 
-**Progress notes (2026-12-08, Phase 1.2a — Facet `ActionSubspace` / `ActionSpace` core in `crates/registry`):**
+**Completion notes (2026-12-08, commits `ef48cb72` + Phase 1 completion commit):**
 - Added Facet unit-variant `ActionSubspace` and transitive `ActionSpace` / snapshot types in `crates/registry` (one type per file, zero raw strings in Rust definitions):
   - `crates/registry/src/action_subspace.rs` (`ActionSubspace` trait, `enumerate_action_subspaces<S>`, `action_subspace_variant<S>`, unit-variant enum invariant verified via `StructKind::Unit` + `facet_reflect::Partial` materialization)
   - `crates/registry/src/action_subspace_variant.rs` (`ActionSubspaceVariant<S>` with variant index, effective Facet name, doc lines, and typed value)
@@ -177,12 +177,24 @@ cargo test -p cloud_terrastodon_entrypoint arbitrary_value_registrations_include
   - `crates/registry/src/action_subspace_ref.rs` (`ActionSubspaceRef` carrying target operation `Shape`, subspace enum `Shape`, variant index, and effective name)
   - `crates/registry/src/action_subspace_spec.rs` (`ActionSubspaceSpec` with `direct_effects` and `possible_children`)
   - `crates/registry/src/action_subspace_entry.rs` (`ActionSubspaceEntry` pairing reflected variant metadata with `ActionSubspaceSpec`)
-  - `crates/registry/src/action_space.rs` (`ActionSpace::build`, `subspace`, `subspace_by_index`, `expand_snapshot` with cycle/shape validation, `possible_effects`, `has_read_only_subspace`, plus offline unit tests covering `--dry-run`/`Prune`, doc comments, drift detection, and non-unit rejection)
-  - `crates/registry/src/transitive_action_subspace_snapshot.rs` (`TransitiveActionSubspaceSnapshot` deriving `Facet`, with `transitive_effects`, `is_read_only`, `has_effects`, and fail-closed `covers(&actual)` drift detection)
+  - `crates/registry/src/action_space.rs` (`ActionSpace::build`, `subspace`, `subspace_by_index`, `expand_snapshot` with cycle/shape validation, `possible_effects`, `has_read_only_subspace`, `read_only_subspaces`)
+  - `crates/registry/src/transitive_action_subspace_snapshot.rs` (`TransitiveActionSubspaceSnapshot` deriving `Facet`, with `transitive_effects`, `is_read_only`, `has_effects`, `admit_child`, and fail-closed `covers(&actual)` drift detection)
+  - `crates/registry/src/registered_operation.rs` (upgraded `RegisteredOperation` + `register_operation!` with `operation_shape`, `output_shape`, lazy `ActionSpace`, `catalogue()`, `for_shape()`, `action_space_for_shape()` with legacy leaf fallback, `expand_snapshot*`, `possible_effects`, `has_read_only_subspace`, and `read_only_subspace_docs`, dropping manual `read_only_usage` strings)
+  - `crates/registry/src/thing.rs` (re-exported `__linkme` so macro callers need no direct `linkme` dependency; added `register_thing!(exact T)` for custom container registrations without nested collection synthesis)
+- Redesigned `Operation` in `crates/execution/src/operation.rs` as a lifetime-free trait on `Self: Sized + Send` (`type Subspace: ActionSubspace`, `const OPERATION_SHAPE`, `inspect_arguments`, `subspace`, `subspace_spec`, `validate`, `authentication`, `invoke`), retaining a clean compatibility bridge via `impl<T: Operation> ExecutableRequest for T` and rewriting `InvocationPlan` around `TransitiveActionSubspaceSnapshot`.
+- Removed all manual constraint/description types and call sites across the workspace (zero remaining references):
+  - Deleted `crates/registry/src/{invocation_constraint.rs,invocation_constraint_kind.rs,invocation_constraint_value.rs,invocation_constraints.rs}`, `crates/execution/src/{invocation_contract.rs,invocation_description.rs}`, and `crates/azure_cli/src/prepare_azure_invocation_constraints.rs`.
+  - Introduced `crates/execution/src/resolved_authentication_scope.rs` (`ResolvedAuthenticationScope`) for pre-approval identity pinning and temporary `AgentChatReadGrants` until Phase 4 retires that side-channel.
+- Added orthogonal opt-in CLI contracts in `crates/app`:
+  - `crates/app/src/registered_cli_prepare.rs` (`RegisteredCliPrepare` + `register_cli_prepare!`)
+  - `crates/app/src/registered_cli_text_formatter.rs` (`RegisteredCliTextFormatter` + `register_cli_text_formatter!`)
+  - Implemented `CliCommand` directly for `Operation` leaves (`crates/app/src/cli_command.rs`) and fixed Figue unit-attribute detection (`field.has_attr(Some("args"), "subcommand")`) in `crates/app/src/registered_cli_leaf.rs` and `crates/entrypoint/src/cli/command/dump/dump_planner.rs`.
 - **Verified offline:**
-  - `cargo test -p cloud_terrastodon_registry --offline` → passed (11 unit + 3 integration + 3 doctests).
-  - `cargo clippy -p cloud_terrastodon_registry --all-targets --offline` → 0 warnings in all new/modified files (only pre-existing `thing.rs:25` `type_complexity`).
-- **Remaining in 1.2:** Redesign `Operation` on `Self: Facet` by value in `crates/execution`, keep compatibility bridge for legacy `ExecutableRequest`, remove `InvocationConstraints*`/`InvocationContract`/`InvocationDescription`/`.with_constraint`, unify `register_operation!` onto `RegisteredOperation` + `ActionSpace` metadata, and split CLI-only hooks into orthogonal contracts.
+  - `cloud_terrastodon_registry`: 11 unit + 3 integration + 3 doctests passed.
+  - `cloud_terrastodon_execution`: unit + integration (incl. `typed_error_tests` 5/5) + 2 doctests passed.
+  - `cloud_terrastodon_registry_execution`: 58 unit tests passed.
+  - `cloud_terrastodon_app`: 40 unit + 2 `error_formatting` + 17 `process` tests passed.
+  - `cargo clippy` across all Phase 1 crates (`--all-targets --offline`): 0 warnings in all new/modified files.
 
 **Work:**
 - Define `ActionSubspace` trait (requiring `Facet<'static> + Copy + Eq + Debug + Send + Sync + 'static`, unit-variant enum invariant verified via Facet reflection), `SingleActionSubspace { Default }`, `ActionSubspaceRef` (compile-time checked `(Shape, variant)` reference built from `ActionSubspaceRef::of::<ChildOp>(variant)`), `ActionSubspaceSpec` (`direct_effects: &'static [Effect]`, `possible_children: &'static [ActionSubspaceRef]`), `ActionSpace` (reflected map/list of all variants with variant names, Facet doc comments, and specs), and `TransitiveActionSubspaceSnapshot` (pure Facet-serializable tree snapshot expanded by crawling the registry).
@@ -209,7 +221,27 @@ cargo test -p cloud_terrastodon_registry -p cloud_terrastodon_execution -p cloud
 
 ---
 
-#### [ ] 1.3 Migrate vertical-slice operations and add workspace `ActionSpace` invariant tests
+#### [x] 1.3 Migrate vertical-slice operations and add workspace `ActionSpace` invariant tests
+
+**Completion notes (2026-12-08):**
+- Migrated the full vertical slice onto `Operation` + `ActionSubspace` + `register_operation!`:
+  - `crates/azure/src/azure_resource_group_list_request.rs` and `crates/azure_cli/src/resource_group/azure_resource_group_list_cli.rs` (`SingleActionSubspace`, `register_cli_prepare!`)
+  - `crates/azure_devops/src/azure_devops_projects_list_request.rs` (`SingleActionSubspace`)
+  - `crates/azure_devops/src/azure_devops_groups_list_subspace.rs` (`ById`, `ByName`), `crates/azure_devops/src/azure_devops_groups_list_request.rs`, and `crates/azure_devops_cli/src/group/list/azure_devops_group_list_cli.rs` (`register_cli_prepare!`)
+  - `crates/azure_devops/src/azure_devops_build_folder_prune_subspace.rs` (`DryRun`, `Prune` with variant doc comments documenting `--dry-run`), `crates/azure_devops/src/{azure_devops_build_folder_list_request.rs,azure_devops_build_definition_list_request.rs,azure_devops_build_folder_delete_request.rs,azure_devops_build_folder_prune_request.rs}`, and `crates/azure_devops_cli/src/build/definition/folder/prune/azure_devops_build_definition_folder_prune_cli.rs` (`register_cli_prepare!` + `register_cli_text_formatter!`)
+  - `crates/azure_devops_cli/src/organization/azure_devops_organization_list_cli.rs` (`SingleActionSubspace`)
+- Updated all remaining workspace callers in `auth_cli`, `azure_cli`, `azure_devops`, `azure_devops_cli`, `shell` (`AgentShellCommand` now derives read-only support and usage docs directly from `RegisteredOperation::read_only_subspace_docs()`), and `ui_egui`.
+- Added workspace `ActionSpace` and `Arbitrary` invariant tests in `crates/entrypoint/src/entrypoint.rs`:
+  - `all_registered_operations_expand_valid_acyclic_action_spaces`
+  - `build_folder_prune_action_space_distinguishes_dry_run_and_prune_subspaces`
+  - `arbitrary_operation_instances_always_select_declared_subspaces`
+- **Verified offline:**
+  - `cloud_terrastodon_azure --lib`: 43 passed
+  - `cloud_terrastodon_azure_cli --lib`: 54 passed
+  - `cloud_terrastodon_azure_devops --lib`: 38 passed
+  - `cloud_terrastodon_azure_devops_cli --lib`: 21 passed
+  - `cloud_terrastodon_shell --lib` and `cloud_terrastodon_ui_egui --lib`: all passed
+  - `cloud_terrastodon_entrypoint --lib`: 89 passed, 1 pre-existing failure untouched from `main` (`ca43c85c`): `async_request_outputs_have_fake_response_generators` (missing `register_arbitrary!` on pre-existing `AzureDevOpsIdentityPermissionReport`, `OllamaChatResponse`, and `jiff::ZonedDateTime`). All 3 new `ActionSpace` / `Arbitrary` invariant tests, `all_contract_registrations_resolve_a_registered_thing`, `arbitrary_value_registrations_include_all_automatic_collection_forms`, `group_list_operation_dispatches_from_terminal_and_shell`, and `primary_cli_routes_share_shell_invocations_and_saved_rules` pass.
 
 **Work:**
 - Migrate the vertical slice onto the unified `Operation` + `ActionSubspace` model:

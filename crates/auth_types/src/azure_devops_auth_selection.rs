@@ -31,8 +31,4 @@ impl fmt::Display for AzureDevOpsAuthSelection {
 }
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsAuthSelection);
-cloud_terrastodon_registry::register_invocation_constraint!(
-    AzureDevOpsAuthSelection,
-    "Azure DevOps authentication identity"
-);
 cloud_terrastodon_registry::register_arbitrary!(AzureDevOpsAuthSelection);

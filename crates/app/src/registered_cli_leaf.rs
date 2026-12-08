@@ -30,22 +30,20 @@ pub struct RegisteredCliLeaf {
 
 impl RegisteredCliLeaf {
     #[doc(hidden)]
-    pub const fn for_operation<T, O>(
+    pub const fn for_operation<T>(
         effects: fn() -> &'static [Effect],
         ask_by_default: bool,
-        read_only_usage: Option<&'static str>,
     ) -> Self
     where
-        T: Facet<'static> + Send + Sync + 'static,
-        O: Facet<'static> + Send + Sync + 'static,
-        for<'a, 'args> &'a T: Operation<Arguments<'args> = T, Output = O, Error = eyre::Report>,
+        T: Operation<Error = eyre::Report> + Facet<'static> + Clone + Send + Sync + 'static,
+        T::Output: Facet<'static> + Send + Sync + 'static,
     {
         Self::of::<T>().with_agent_review(AgentCommandRegistration {
             shape: T::SHAPE,
-            output_shape: Some(O::SHAPE),
+            output_shape: Some(T::Output::SHAPE),
             ask_by_default,
             effects: AgentCommandEffects::Invocation(effects),
-            read_only_usage,
+            read_only_usage: None,
         })
     }
 
@@ -151,11 +149,11 @@ impl RegisteredCliLeaf {
     }
 
     pub fn is_subcommand_field(field: &facet::Field) -> bool {
-        field.attributes.iter().any(|attr| {
-            attr.ns() == Some("args")
-                && attr.key() == "subcommand"
-                && matches!(attr.get_as::<figue::Attr>(), Some(figue::Attr::Subcommand))
-        })
+        field.has_attr(Some("args"), "subcommand")
+            || field
+                .attributes
+                .iter()
+                .any(|attr| matches!(attr.get_as::<figue::Attr>(), Some(figue::Attr::Subcommand)))
     }
 
     fn subcommand_field<'mem>(value: Peek<'mem, 'static>) -> Option<Peek<'mem, 'static>> {
@@ -207,24 +205,6 @@ impl RegisteredCliLeaf {
 /// leaf's invocation plan. Older leaves can declare `local_effects` and `requests`.
 #[macro_export]
 macro_rules! register_cli_leaf {
-    ($args:ty, agent_review = {
-        ask_by_default: $ask:expr,
-        invocation: $invocation:expr,
-        output_shape: $output:expr,
-        read_only_usage: $usage:expr $(,)?
-    } $(,)?) => {
-        $crate::register_cli_leaf!(@register $args, $crate::__registry::AgentCommandRegistration {
-            shape: <$args as $crate::facet::Facet<'static>>::SHAPE,
-            ask_by_default: $ask,
-            output_shape: $output,
-            read_only_usage: $usage,
-            effects: $crate::__registry::AgentCommandEffects::Invocation(|| {
-                static EFFECTS: ::std::sync::LazyLock<Vec<$crate::__registry::Effect>> =
-                    ::std::sync::LazyLock::new(|| $invocation.possible_effects());
-                EFFECTS.as_slice()
-            }),
-        });
-    };
     ($args:ty, agent_review = {
         ask_by_default: $ask:expr,
         local_effects: $effects:expr,

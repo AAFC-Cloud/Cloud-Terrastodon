@@ -440,6 +440,137 @@ mod tests {
         );
     }
 
+    #[test]
+    fn all_registered_operations_expand_valid_acyclic_action_spaces() -> Result<()> {
+        use cloud_terrastodon_registry::Effect;
+        use cloud_terrastodon_registry::RegisteredOperation;
+
+        let operations = RegisteredOperation::catalogue()?;
+        assert!(
+            operations.len() >= 10,
+            "expected vertical-slice SDK and CLI operations in RegisteredOperation::catalogue(), found {}",
+            operations.len()
+        );
+
+        for (thing, operation) in operations {
+            let space = operation.action_space()?;
+            assert!(
+                !space.subspaces.is_empty(),
+                "operation {} must declare at least one action subspace",
+                describe_shape(thing.shape)
+            );
+            let mut union_effects: Vec<Effect> = Vec::new();
+            for entry in &space.subspaces {
+                let snapshot = operation.expand_snapshot(entry.index)?;
+                assert_eq!(snapshot.subspace, entry.name);
+                for effect in snapshot.transitive_effects() {
+                    if !union_effects.contains(&effect) {
+                        union_effects.push(effect);
+                    }
+                }
+            }
+            assert_eq!(
+                operation.possible_effects()?,
+                union_effects,
+                "possible_effects mismatch on {}",
+                describe_shape(thing.shape)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn build_folder_prune_action_space_distinguishes_dry_run_and_prune_subspaces() -> Result<()> {
+        use cloud_terrastodon_azure_devops_cli::build::definition::folder::prune::AzureDevOpsBuildDefinitionFolderPruneArgs;
+        use cloud_terrastodon_registry::Effect;
+        use cloud_terrastodon_registry::RegisteredOperation;
+
+        let operation =
+            RegisteredOperation::for_shape(AzureDevOpsBuildDefinitionFolderPruneArgs::SHAPE)?
+                .expect("build folder prune CLI should be a RegisteredOperation");
+        let space = operation.action_space()?;
+        assert_eq!(space.subspaces.len(), 2);
+
+        let dry_run_entry = space
+            .subspace("dry-run")
+            .expect("prune should declare dry-run subspace");
+        let prune_entry = space
+            .subspace("prune")
+            .expect("prune should declare prune subspace");
+
+        assert!(operation.has_read_only_subspace()?);
+        let docs = operation.read_only_subspace_docs()?;
+        assert!(
+            docs.iter().any(|line| line.contains("--dry-run")),
+            "expected dry-run subspace doc comments to document --dry-run, got {docs:?}"
+        );
+
+        let dry_run = operation.expand_snapshot(dry_run_entry.index)?;
+        assert!(dry_run.is_read_only());
+        assert_eq!(dry_run.transitive_effects(), vec![Effect::Read]);
+
+        let prune = operation.expand_snapshot(prune_entry.index)?;
+        assert!(!prune.is_read_only());
+        assert_eq!(prune.transitive_effects(), vec![Effect::Read, Effect::Write]);
+        assert!(dry_run.covers(&prune).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn arbitrary_operation_instances_always_select_declared_subspaces() -> Result<()> {
+        use arbitrary::Arbitrary;
+        use arbitrary::Unstructured;
+        use cloud_terrastodon_azure::AzureResourceGroupListRequest;
+        use cloud_terrastodon_azure_cli::resource_group::AzureResourceGroupListArgs;
+        use cloud_terrastodon_azure_devops::AzureDevOpsBuildDefinitionListRequest;
+        use cloud_terrastodon_azure_devops::AzureDevOpsBuildFolderDeleteRequest;
+        use cloud_terrastodon_azure_devops::AzureDevOpsBuildFolderListRequest;
+        use cloud_terrastodon_azure_devops::AzureDevOpsBuildFolderPruneRequest;
+        use cloud_terrastodon_azure_devops::AzureDevOpsGroupsListRequest;
+        use cloud_terrastodon_azure_devops::AzureDevOpsProjectsListRequest;
+        use cloud_terrastodon_execution::Operation;
+        use cloud_terrastodon_execution::operation_snapshot;
+        use cloud_terrastodon_registry::RegisteredOperation;
+
+        fn fuzz_operation<T>() -> Result<()>
+        where
+            T: Operation + Facet<'static> + for<'a> Arbitrary<'a>,
+        {
+            let operation = RegisteredOperation::for_shape(T::SHAPE)?
+                .expect("fuzzed operation must be registered");
+            let space = operation.action_space()?;
+            for seed in 0u8..32 {
+                let bytes: Vec<u8> = (0u16..512)
+                    .map(|index| seed.wrapping_mul(31).wrapping_add((index & 0xff) as u8))
+                    .collect();
+                let mut unstructured = Unstructured::new(&bytes);
+                let Ok(instance) = T::arbitrary(&mut unstructured) else {
+                    continue;
+                };
+                let snapshot = operation_snapshot(&instance)?;
+                let entry = space.subspace(&snapshot.subspace).unwrap_or_else(|| {
+                    panic!(
+                        "instance of {} selected undeclared subspace {:?}",
+                        describe_shape(T::SHAPE),
+                        snapshot.subspace
+                    )
+                });
+                assert_eq!(snapshot, operation.expand_snapshot(entry.index)?);
+            }
+            Ok(())
+        }
+
+        fuzz_operation::<AzureResourceGroupListRequest>()?;
+        fuzz_operation::<AzureResourceGroupListArgs>()?;
+        fuzz_operation::<AzureDevOpsProjectsListRequest<'static>>()?;
+        fuzz_operation::<AzureDevOpsGroupsListRequest<'static>>()?;
+        fuzz_operation::<AzureDevOpsBuildFolderListRequest<'static>>()?;
+        fuzz_operation::<AzureDevOpsBuildDefinitionListRequest<'static>>()?;
+        fuzz_operation::<AzureDevOpsBuildFolderDeleteRequest<'static>>()?;
+        fuzz_operation::<AzureDevOpsBuildFolderPruneRequest<'static>>()?;
+        Ok(())
+    }
+
     fn collect_duplicates(by_key: BTreeMap<String, Vec<String>>) -> Vec<String> {
         by_key
             .into_iter()

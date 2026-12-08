@@ -374,14 +374,14 @@ impl CloudTerrastodonExecutor {
         self,
         request: &R,
     ) -> Result<Self, R::Error> {
-        let operation = std::any::type_name::<R>();
+        let operation = request.operation_name();
         let plan = if self.approved_invocation.is_some() || self.invocation_policy.is_some() {
             request.invocation_plan()
         } else {
             None
         };
         if let Some(parent) = &self.approved_invocation {
-            parent.plan().admit_child(operation, plan.as_ref())?;
+            parent.plan().admit_child(&operation, plan.as_ref())?;
         }
         self.check_invocation(request, plan.as_ref())?;
         if self.approved_invocation.is_none() {
@@ -395,7 +395,7 @@ impl CloudTerrastodonExecutor {
 
     pub(crate) fn admit_approved_root<R: ExecutableRequest>(
         mut self,
-        operation: &'static str,
+        operation: &str,
         request: &R,
     ) -> Result<Self, InvocationDenied> {
         match &self.approved_invocation {
@@ -426,14 +426,15 @@ impl CloudTerrastodonExecutor {
         if self.origin == ExecutionOrigin::User && self.invocation_policy.is_none() {
             return Ok(());
         }
-        let arguments = request.reflected_arguments();
-        if let Some(arguments) = arguments {
-            self.check_agent_arguments(arguments)?;
-        }
-        if let Some(policy) = &self.invocation_policy {
-            policy.check(arguments, plan)?;
-        }
-        Ok(())
+        request.with_reflected_arguments(|arguments| {
+            if let Some(arguments) = arguments {
+                self.check_agent_arguments(arguments)?;
+            }
+            if let Some(policy) = &self.invocation_policy {
+                policy.check(arguments, plan)?;
+            }
+            Ok(())
+        })
     }
 
     /// Restrict this invocation and its descendants to a single account.

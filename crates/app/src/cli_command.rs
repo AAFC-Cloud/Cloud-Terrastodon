@@ -2,12 +2,14 @@ use crate::CliCommandArguments;
 use crate::CliFamilyFuture;
 use crate::CliOutput;
 use crate::CliPipelineInput;
+use crate::RegisteredCliPrepare;
+use crate::RegisteredCliTextFormatter;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::InvocationPlan;
 use cloud_terrastodon_execution::Operation;
-use cloud_terrastodon_registry::InvocationConstraints;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
 use cloud_terrastodon_registry::SharedFacetValue;
 use facet::Facet;
 use facet::Shape;
@@ -34,7 +36,7 @@ pub trait CliCommand: CliCommandArguments + SharedFacetValue {
     fn prepare<'a>(
         &'a mut self,
         _executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, Option<InvocationConstraints>> {
+    ) -> ExecutionFuture<'a, Option<ResolvedAuthenticationScope>> {
         Box::pin(async { Ok(None) })
     }
 
@@ -61,27 +63,26 @@ pub trait CliCommand: CliCommandArguments + SharedFacetValue {
     }
 }
 
-impl<T, O> CliCommand for T
+impl<T> CliCommand for T
 where
-    T: Facet<'static> + Send + Sync + 'static,
-    O: Facet<'static> + Send + Sync + 'static,
-    for<'a, 'args> &'a T: Operation<Arguments<'args> = T, Output = O, Error = eyre::Report>,
+    T: Operation<Error = eyre::Report> + Facet<'static> + Clone + Send + Sync + 'static,
+    T::Output: Facet<'static> + Send + Sync + 'static,
 {
     fn output_shape(&self) -> &'static Shape {
-        O::SHAPE
+        T::Output::SHAPE
     }
 
     fn invocation_plan(&self) -> Option<InvocationPlan> {
-        ExecutableRequest::invocation_plan(&self)
+        ExecutableRequest::invocation_plan(self)
     }
 
     fn prepare<'a>(
         &'a mut self,
         executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, Option<InvocationConstraints>> {
+    ) -> ExecutionFuture<'a, Option<ResolvedAuthenticationScope>> {
         Box::pin(async move {
-            <&T as Operation>::validate(self)?;
-            <&T as Operation>::bind(self, executor).await
+            self.validate()?;
+            RegisteredCliPrepare::prepare(self, executor).await
         })
     }
 
@@ -89,7 +90,10 @@ where
         &'a self,
         executor: &'a CloudTerrastodonExecutor,
     ) -> ExecutionFuture<'a, CliOutput> {
-        let invocation = self.execute(executor).invoke_approved_root();
-        Box::pin(async move { invocation.await.map(CliOutput::facet) })
+        let owned = self.clone();
+        Box::pin(async move {
+            let output = owned.execute(executor).invoke_approved_root().await?;
+            RegisteredCliTextFormatter::format_output(T::OPERATION_SHAPE, output)
+        })
     }
 }

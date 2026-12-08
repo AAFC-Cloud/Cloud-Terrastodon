@@ -1,64 +1,84 @@
 use crate::InvocationDenied;
 use cloud_terrastodon_registry::Effect;
-use cloud_terrastodon_registry::InvocationConstraintValue;
-use cloud_terrastodon_registry::InvocationConstraints;
+use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
+use cloud_terrastodon_registry::canonical_operation_name;
+use facet::Shape;
 use std::any::type_name;
 
-/// The direct effects and immediate children authorized for one operation.
-///
-/// Build plans solely from bound arguments or a conservative description of
-/// calls whose arguments will become known during execution.
+/// The resolved action subspace, direct effects, and transitive child tree
+/// authorized for one operation invocation.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct InvocationPlan {
-    operation: &'static str,
-    direct_effects: &'static [Effect],
+    operation: String,
+    subspace: String,
+    direct_effects: Vec<Effect>,
     children: Vec<Self>,
-    constraints: InvocationConstraints,
 }
 
 impl InvocationPlan {
-    pub fn for_operation<T>(direct_effects: &'static [Effect], children: Vec<Self>) -> Self {
+    /// Construct a plan directly from an expanded [`TransitiveActionSubspaceSnapshot`].
+    pub fn from_snapshot(snapshot: TransitiveActionSubspaceSnapshot) -> Self {
         Self {
-            operation: type_name::<T>(),
-            direct_effects,
-            children,
-            constraints: InvocationConstraints::default(),
+            operation: snapshot.operation,
+            subspace: snapshot.subspace,
+            direct_effects: snapshot.direct_effects,
+            children: snapshot
+                .children
+                .into_iter()
+                .map(Self::from_snapshot)
+                .collect(),
         }
     }
 
-    pub fn operation(&self) -> &'static str {
-        self.operation
+    /// Convert this plan into a Facet-serializable [`TransitiveActionSubspaceSnapshot`].
+    pub fn to_snapshot(&self) -> TransitiveActionSubspaceSnapshot {
+        TransitiveActionSubspaceSnapshot {
+            operation: self.operation.clone(),
+            subspace: self.subspace.clone(),
+            direct_effects: self.direct_effects.clone(),
+            children: self.children.iter().map(Self::to_snapshot).collect(),
+        }
     }
 
-    pub fn direct_effects(&self) -> &'static [Effect] {
-        self.direct_effects
+    /// Compatibility constructor for legacy `ExecutableRequest` implementations
+    /// that have not yet migrated to [`crate::Operation`].
+    pub fn for_operation<T>(direct_effects: &'static [Effect], children: Vec<Self>) -> Self {
+        Self {
+            operation: type_name::<T>().to_owned(),
+            subspace: "default".to_owned(),
+            direct_effects: direct_effects.to_vec(),
+            children,
+        }
+    }
+
+    /// Build a compatibility plan node keyed by a Facet shape's canonical operation name.
+    pub fn for_shape(
+        shape: &'static Shape,
+        direct_effects: &'static [Effect],
+        children: Vec<Self>,
+    ) -> Self {
+        Self {
+            operation: canonical_operation_name(shape),
+            subspace: "default".to_owned(),
+            direct_effects: direct_effects.to_vec(),
+            children,
+        }
+    }
+
+    pub fn operation(&self) -> &str {
+        &self.operation
+    }
+
+    pub fn subspace(&self) -> &str {
+        &self.subspace
+    }
+
+    pub fn direct_effects(&self) -> &[Effect] {
+        &self.direct_effects
     }
 
     pub fn children(&self) -> &[Self] {
         &self.children
-    }
-
-    /// Bind a typed argument throughout the request tree.
-    pub fn with_constraint<T: InvocationConstraintValue>(self, constraint: T) -> Self {
-        self.with_constraints(&InvocationConstraints::default().with(constraint))
-    }
-
-    /// Bind a typed argument to this operation. Its children keep their own scope.
-    pub fn with_local_constraint<T: InvocationConstraintValue>(mut self, constraint: T) -> Self {
-        self.constraints = self.constraints.with(constraint);
-        self
-    }
-
-    pub fn with_constraints(mut self, constraints: &InvocationConstraints) -> Self {
-        self.bind_constraints(constraints);
-        self
-    }
-
-    fn bind_constraints(&mut self, constraints: &InvocationConstraints) {
-        self.constraints.extend(constraints);
-        for child in &mut self.children {
-            child.bind_constraints(constraints);
-        }
     }
 
     pub fn is_read_only(&self) -> bool {
@@ -74,66 +94,12 @@ impl InvocationPlan {
 
     pub(crate) fn admit_child(
         &self,
-        operation: &'static str,
+        operation: &str,
         actual: Option<&Self>,
     ) -> Result<(), InvocationDenied> {
-        let path = format!("{} → {operation}", self.operation);
-        let mut candidates = self
-            .children
-            .iter()
-            .filter(|child| child.operation == operation);
-        let Some(first) = candidates.next() else {
-            return Err(InvocationDenied::new(format!(
-                "Undeclared child call {path}"
-            )));
-        };
-        let Some(actual) = actual.filter(|actual| actual.operation == operation) else {
-            return Err(InvocationDenied::new(format!(
-                "Missing invocation contract for {path}"
-            )));
-        };
-        Self::admit_candidate(first, candidates, actual, &path)
-    }
-
-    fn admit_candidate<'a>(
-        first: &Self,
-        mut alternatives: impl Iterator<Item = &'a Self>,
-        actual: &Self,
-        path: &str,
-    ) -> Result<(), InvocationDenied> {
-        let first = first.covers(actual, path);
-        if first.is_ok() || alternatives.any(|candidate| candidate.covers(actual, path).is_ok()) {
-            return Ok(());
-        }
-        first
-    }
-
-    fn covers(&self, actual: &Self, path: &str) -> Result<(), InvocationDenied> {
-        if let Some(name) = self.constraints.mismatch(&actual.constraints) {
-            return Err(InvocationDenied::new(format!(
-                "Unapproved {name} in {path}"
-            )));
-        }
-        for effect in actual.direct_effects {
-            if !self.direct_effects.contains(effect) {
-                return Err(InvocationDenied::new(format!(
-                    "Unapproved {effect:?} effect in {path}"
-                )));
-            }
-        }
-        for child in &actual.children {
-            let path = format!("{path} → {}", child.operation);
-            let mut candidates = self
-                .children
-                .iter()
-                .filter(|approved| approved.operation == child.operation);
-            let Some(first) = candidates.next() else {
-                return Err(InvocationDenied::new(format!(
-                    "Undeclared child call {path}"
-                )));
-            };
-            Self::admit_candidate(first, candidates, child, &path)?;
-        }
-        Ok(())
+        let actual_snapshot = actual.map(Self::to_snapshot);
+        self.to_snapshot()
+            .admit_child(operation, actual_snapshot.as_ref())
+            .map_err(InvocationDenied::new)
     }
 }

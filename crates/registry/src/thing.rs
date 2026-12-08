@@ -184,8 +184,10 @@ pub fn known_shapes() -> Vec<KnownShapeInfo> {
 ///
 /// Also implements [`crate::RegisteredThing`] so downstream contract macros
 /// enforce Thing registration at compile time. Use `register_thing!(collection T)`
-/// to add an explicit registration entry for a container whose inner type is
-/// already registered.
+/// to add an explicit registration entry (with standard collection companions)
+/// for a container whose inner type is already registered, or
+/// `register_thing!(exact T)` when registering a container type with a custom
+/// contract that should not synthesize nested collection companions.
 #[macro_export]
 macro_rules! register_thing {
     (collection $thing_ty:ty) => {
@@ -193,6 +195,20 @@ macro_rules! register_thing {
             fn assert_registered_thing<T: $crate::RegisteredThing>() {}
             let _ = assert_registered_thing::<$thing_ty>;
             $crate::register_thing!(@entry $thing_ty);
+        };
+    };
+    (exact $thing_ty:ty) => {
+        const _: () = {
+            fn assert_registered_thing<T: $crate::RegisteredThing>() {}
+            let _ = assert_registered_thing::<$thing_ty>;
+            #[allow(unused_imports)]
+            use $crate::OwnedValueRegistrations as _;
+
+            #[$crate::distributed_slice($crate::THING_REGISTRATION_POINTS)]
+            #[linkme(crate = $crate::__linkme)]
+            static REGISTERED_THING: $crate::Thing =
+                $crate::RelatedValueRegistrations::<$thing_ty>::THING
+                    .with_registration_site($crate::RegistrationSite::new(file!(), line!()));
         };
     };
     ($thing_ty:ty) => {
@@ -206,6 +222,7 @@ macro_rules! register_thing {
         use $crate::OwnedValueRegistrations as _;
 
         #[$crate::distributed_slice($crate::THING_REGISTRATION_POINTS)]
+        #[linkme(crate = $crate::__linkme)]
         static REGISTERED_THING: $crate::Thing =
             $crate::RelatedValueRegistrations::<$thing_ty>::THING
                 .with_registration_site($crate::RegistrationSite::new(file!(), line!()))

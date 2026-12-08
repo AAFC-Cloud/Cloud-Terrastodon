@@ -3,6 +3,7 @@ use crate::AzureDevOpsBuildFolderDeleteRequest;
 use crate::AzureDevOpsBuildFolderListRequest;
 use crate::AzureDevOpsBuildFolderPruneReport;
 use crate::AzureDevOpsBuildFolderPruneSkip;
+use crate::AzureDevOpsBuildFolderPruneSubspace;
 use crate::azure_devops_build_folder_snapshot::AzureDevOpsBuildFolderSnapshot;
 use crate::azure_devops_build_folder_validated_snapshot::AzureDevOpsBuildFolderValidatedSnapshot;
 use arbitrary::Arbitrary;
@@ -13,11 +14,15 @@ use cloud_terrastodon_azure_devops_types::AzureDevOpsProjectArgument;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
-use cloud_terrastodon_execution::InvocationContract;
-use cloud_terrastodon_execution::InvocationDescription;
-use cloud_terrastodon_execution::InvocationPlan;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::OperationAuthentication;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::action_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Context;
 use facet::Facet;
+use facet::Shape;
 use std::borrow::Cow;
 
 /// Folder pruning invalidates and refreshes project-wide list caches before
@@ -49,47 +54,69 @@ impl<'a> Arbitrary<'a> for AzureDevOpsBuildFolderPruneRequest<'static> {
     }
 }
 
-impl AzureDevOpsBuildFolderPruneRequest<'_> {
-    /// The inventory determines deletion targets. Only dry-run can rule out
-    /// the delete call before the first inventory read.
-    pub const INVOCATION: InvocationContract<bool> = InvocationContract::new(|dry_run| {
-        let mut children = vec![
-            AzureDevOpsBuildFolderListRequest::plan(),
-            AzureDevOpsBuildDefinitionListRequest::plan(),
-        ];
-        if dry_run != Some(&true) {
-            children.push(AzureDevOpsBuildFolderDeleteRequest::plan());
-        }
-        InvocationDescription::for_operation::<Self>(&[], children.into_iter().map(Into::into))
-    });
-}
-
-impl<'a> ExecutableRequest for AzureDevOpsBuildFolderPruneRequest<'a> {
-    fn invocation_plan(&self) -> Option<InvocationPlan> {
-        Some(
-            Self::INVOCATION
-                .plan(&self.dry_run)
-                .with_constraint(self.project.clone().into_owned())
-                .with_constraint(self.org_url.as_ref().clone())
-                .with_constraint(self.auth_selection),
-        )
-    }
-
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> Result<CloudTerrastodonExecutor, Self::Error> {
-        executor.validate_authentication_target(
-            &self.auth_selection.into(),
-            &self.org_url.api_url("dev.azure.com", "_apis", &[])?,
-        )?;
-        executor.with_authentication_lease(&self.auth_selection.into())
-    }
-
+impl Operation for AzureDevOpsBuildFolderPruneRequest<'_> {
+    type Subspace = AzureDevOpsBuildFolderPruneSubspace;
     type Error = eyre::Report;
     type Output = AzureDevOpsBuildFolderPruneReport;
 
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    const OPERATION_SHAPE: &'static Shape = <Self as Facet<'_>>::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        if self.dry_run {
+            AzureDevOpsBuildFolderPruneSubspace::DryRun
+        } else {
+            AzureDevOpsBuildFolderPruneSubspace::Prune
+        }
+    }
+
+    fn subspace_spec(subspace: Self::Subspace) -> ActionSubspaceSpec {
+        match subspace {
+            AzureDevOpsBuildFolderPruneSubspace::DryRun => ActionSubspaceSpec::new(
+                &[],
+                [
+                    action_subspace_ref::<AzureDevOpsBuildFolderListRequest<'static>>(
+                        SingleActionSubspace::Default,
+                    ),
+                    action_subspace_ref::<AzureDevOpsBuildDefinitionListRequest<'static>>(
+                        SingleActionSubspace::Default,
+                    ),
+                ],
+            ),
+            AzureDevOpsBuildFolderPruneSubspace::Prune => ActionSubspaceSpec::new(
+                &[],
+                [
+                    action_subspace_ref::<AzureDevOpsBuildFolderListRequest<'static>>(
+                        SingleActionSubspace::Default,
+                    ),
+                    action_subspace_ref::<AzureDevOpsBuildDefinitionListRequest<'static>>(
+                        SingleActionSubspace::Default,
+                    ),
+                    action_subspace_ref::<AzureDevOpsBuildFolderDeleteRequest<'static>>(
+                        SingleActionSubspace::Default,
+                    ),
+                ],
+            ),
+        }
+    }
+
+    fn authentication(&self) -> Result<Option<OperationAuthentication>, Self::Error> {
+        Ok(Some(OperationAuthentication {
+            selection: self.auth_selection.into(),
+            target: self.org_url.api_url("dev.azure.com", "_apis", &[])?,
+        }))
+    }
+
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
@@ -201,7 +228,4 @@ impl<'a> ExecutableRequest for AzureDevOpsBuildFolderPruneRequest<'a> {
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsBuildFolderPruneRequest<'static>);
 cloud_terrastodon_registry::register_arbitrary!(AzureDevOpsBuildFolderPruneRequest<'static>);
-cloud_terrastodon_registry_execution::register_executable_request!(
-    AzureDevOpsBuildFolderPruneRequest<'static> => AzureDevOpsBuildFolderPruneReport,
-    effects = [Read, Write]
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsBuildFolderPruneRequest<'static>);

@@ -1,46 +1,43 @@
 use crate::CloudTerrastodonExecutor;
 use crate::ExecutionFuture;
 use crate::InvocationDenied;
-use crate::InvocationDescription;
 use crate::OperationAuthentication;
-use cloud_terrastodon_registry::InvocationConstraints;
-use facet::Facet;
+use cloud_terrastodon_registry::ActionSpace;
+use cloud_terrastodon_registry::ActionSubspace;
+use cloud_terrastodon_registry::ActionSubspaceRef;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::RegisteredOperation;
+use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
+use cloud_terrastodon_registry::action_subspace_variant;
+use eyre::Result;
+use facet::Shape;
+use facet_reflect::Peek;
 use teamy_cancellation::CancellationError;
 
-/// An executable operation with typed arguments, results, and dependencies.
-/// SDK requests can own their arguments and CLI operations can borrow them.
+/// An executable operation implemented directly on its typed Facet arguments.
 pub trait Operation: Sized + Send {
-    /// The argument type as borrowed for the duration of inspection.
-    type Arguments<'a>: Facet<'a> + ?Sized;
-    /// The inputs used to describe a call, which a parent can supply before
-    /// it has enough information to construct the executable child.
-    type DescribableArguments<'a>;
+    /// Unit-variant Facet enum partitioning this operation's execution modes.
+    type Subspace: ActionSubspace;
     type Output: Send;
     type Error: Send + From<CancellationError> + From<InvocationDenied> + From<eyre::Report>;
 
-    /// Borrow the arguments used by this invocation.
-    fn arguments(&self) -> &Self::Arguments<'_>;
+    /// Static Facet shape of this operation's arguments (`<Self as Facet>::SHAPE`).
+    const OPERATION_SHAPE: &'static Shape;
 
-    /// Supply the description inputs for this concrete invocation.
-    fn describable_arguments<'a>(
-        arguments: &'a Self::Arguments<'a>,
-    ) -> Self::DescribableArguments<'a>;
+    /// Inspect this operation's concrete arguments via Facet reflection.
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R;
 
-    /// Describe the call and its immediate dependencies. Without arguments,
-    /// include every possible effect and dependency for catalogue discovery.
-    fn describe(arguments: Option<Self::DescribableArguments<'_>>) -> InvocationDescription;
+    /// Identify the concrete action subspace selected by these arguments.
+    fn subspace(&self) -> Self::Subspace;
+
+    /// Declare this subspace's 1-layer-deep direct effects and possible child subspaces.
+    fn subspace_spec(subspace: Self::Subspace) -> ActionSubspaceSpec;
 
     /// Check argument invariants before resolving or admitting authentication.
-    fn validate(_arguments: &Self::Arguments<'_>) -> Result<(), Self::Error> {
+    fn validate(&self) -> Result<(), Self::Error> {
         Ok(())
-    }
-
-    /// Resolve reviewable selections in arguments before approval.
-    fn bind<'a>(
-        _arguments: &'a mut Self::Arguments<'_>,
-        _executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, Option<InvocationConstraints>, Self::Error> {
-        Box::pin(async { Ok(None) })
     }
 
     /// Supply the concrete credential selection and target for runtime admission.
@@ -48,6 +45,7 @@ pub trait Operation: Sized + Send {
         Ok(None)
     }
 
+    /// Execute this operation with its bound child executor.
     fn invoke<'a>(
         self,
         executor: CloudTerrastodonExecutor,
@@ -56,4 +54,21 @@ pub trait Operation: Sized + Send {
         Self: 'a,
         Self::Output: 'a,
         Self::Error: 'a;
+}
+
+/// Build a compile-time-checked reference to one subspace of a child [`Operation`].
+pub fn action_subspace_ref<T: Operation>(subspace: T::Subspace) -> ActionSubspaceRef {
+    ActionSubspaceRef::of_shape(T::OPERATION_SHAPE, subspace)
+}
+
+/// Expand the concrete action subspace of `operation` into a transitive snapshot tree.
+pub fn operation_snapshot<T: Operation>(
+    operation: &T,
+) -> Result<TransitiveActionSubspaceSnapshot> {
+    let (_, subspace_index) = action_subspace_variant(operation.subspace())?;
+    if RegisteredOperation::for_shape(T::OPERATION_SHAPE)?.is_some() {
+        return RegisteredOperation::expand_snapshot_for_shape(T::OPERATION_SHAPE, subspace_index);
+    }
+    let space = ActionSpace::build::<T::Subspace>(T::OPERATION_SHAPE, T::subspace_spec)?;
+    space.expand_snapshot(subspace_index, &RegisteredOperation::action_space_for_shape)
 }

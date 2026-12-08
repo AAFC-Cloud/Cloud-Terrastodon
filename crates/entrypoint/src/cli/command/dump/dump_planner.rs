@@ -169,7 +169,7 @@ impl DumpPlanner {
 }
 
 fn is_figue_attribute(attr: &facet::Attr) -> bool {
-    attr.get_as::<figue::Attr>().is_some()
+    attr.ns() == Some("args") || attr.get_as::<figue::Attr>().is_some()
 }
 
 fn is_named_target(shape: &'static Shape) -> bool {

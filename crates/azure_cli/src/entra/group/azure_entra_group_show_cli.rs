@@ -1,6 +1,5 @@
 use super::azure_entra_group_show_lookup::AzureEntraGroupShowLookup;
 use super::azure_entra_group_show_lookup_result::AzureEntraGroupShowLookupResult;
-use crate::prepare_azure_invocation_constraints::prepare_azure_invocation_constraints;
 use cloud_terrastodon_app::CliCommand;
 use cloud_terrastodon_app::CliFamilyFuture;
 use cloud_terrastodon_app::CliOutput;
@@ -21,7 +20,8 @@ use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ConcurrentIteratorExt;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
-use cloud_terrastodon_registry::InvocationConstraints;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use eyre::WrapErr;
 use color_eyre::owo_colors::OwoColorize;
 use color_eyre::owo_colors::Stream;
 use color_eyre::owo_colors::Style;
@@ -231,11 +231,15 @@ impl CliCommand for AzureEntraGroupShowArgs {
     fn prepare<'a>(
         &'a mut self,
         executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, Option<InvocationConstraints>> {
+    ) -> ExecutionFuture<'a, Option<ResolvedAuthenticationScope>> {
         Box::pin(async move {
             let ids = self.explicit_group_ids()?;
             ensure!(!ids.is_empty(), "At least one group ID must be provided.");
-            prepare_azure_invocation_constraints(&mut self.authentication, executor).await
+            self.authentication
+                .pin_authentication_scope(executor)
+                .await
+                .wrap_err("resolving the standalone shell's Azure identity")
+                .map(Some)
         })
     }
 

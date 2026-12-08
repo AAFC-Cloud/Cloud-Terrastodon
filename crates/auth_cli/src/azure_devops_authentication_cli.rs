@@ -7,9 +7,9 @@ use cloud_terrastodon_cli_types::CloudTerrastodonAccountArgument;
 use cloud_terrastodon_execution::AgentArgumentRule;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
 use cloud_terrastodon_registry::CONTRACT_REGISTRATION_POINTS;
 use cloud_terrastodon_registry::ContractRegistration;
-use cloud_terrastodon_registry::InvocationConstraints;
 use cloud_terrastodon_registry::RegistrationSite;
 use eyre::Result;
 use eyre::ensure;
@@ -65,16 +65,17 @@ static EXPLICIT_IDENTITY: ContractRegistration = ContractRegistration::of::<
 
 impl AzureDevOpsAuthenticationArgs {
     /// Pin the organization and resolved credential selection for command approval.
-    pub async fn pin_invocation_constraints(
+    pub async fn pin_authentication_scope(
         &mut self,
         organization: &AzureDevOpsOrganizationUrl,
         executor: &CloudTerrastodonExecutor,
-    ) -> Result<InvocationConstraints> {
+    ) -> Result<ResolvedAuthenticationScope> {
         let authentication = self.resolve(organization, executor).await?;
         *self = authentication.into();
-        Ok(InvocationConstraints::default()
-            .with(organization.clone())
-            .with(authentication))
+        Ok(ResolvedAuthenticationScope::AzureDevOps {
+            organization: organization.clone(),
+            authentication,
+        })
     }
 
     /// Resolve non-secret account metadata without loading credentials or

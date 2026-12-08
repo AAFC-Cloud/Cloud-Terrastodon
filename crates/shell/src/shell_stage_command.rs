@@ -15,7 +15,7 @@ use cloud_terrastodon_app::RegisteredCliLeaf;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::InvocationPlan;
-use cloud_terrastodon_registry::InvocationConstraints;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
@@ -117,10 +117,7 @@ impl ShellStageCommand {
                 &mut scope,
             )
             .await?;
-        stage.invocation_plan = self.invocation_plan().map(|plan| match &scope {
-            Some(scope) => plan.with_constraints(scope),
-            None => plan,
-        });
+        stage.invocation_plan = self.invocation_plan();
         stage.show_invocation_plan();
         stage.rule_change = rule_change;
         stage.notes.extend(notes.into_iter().map(str::to_owned));
@@ -183,7 +180,7 @@ impl ShellStageCommand {
         tool_results: Option<&ShellToolResults>,
         approval_notes: &mut Vec<&'static str>,
         rule_change: &mut Option<AgentCommandRule>,
-        identity: &mut Option<InvocationConstraints>,
+        identity: &mut Option<ResolvedAuthenticationScope>,
     ) -> Result<bool> {
         match self {
             Self::Shell(args) => {

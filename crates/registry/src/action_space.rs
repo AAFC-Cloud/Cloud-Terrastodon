@@ -3,6 +3,7 @@ use crate::ActionSubspaceEntry;
 use crate::ActionSubspaceSpec;
 use crate::Effect;
 use crate::TransitiveActionSubspaceSnapshot;
+use crate::canonical_operation_name;
 use crate::describe_shape;
 use crate::enumerate_action_subspaces;
 use eyre::Result;
@@ -23,7 +24,7 @@ impl ActionSpace {
     /// to assemble this operation's complete action space.
     pub fn build<S: ActionSubspace>(
         operation_shape: &'static Shape,
-        spec: fn(S) -> ActionSubspaceSpec,
+        spec: impl Fn(S) -> ActionSubspaceSpec,
     ) -> Result<Self> {
         let variants = enumerate_action_subspaces::<S>()?;
         let mut subspaces = Vec::with_capacity(variants.len());
@@ -57,10 +58,10 @@ impl ActionSpace {
 
     /// Expand one subspace into a serializable transitive snapshot by resolving
     /// child operations through `lookup`, rejecting cycles and mismatched subspaces.
-    pub fn expand_snapshot<'a>(
-        &'a self,
+    pub fn expand_snapshot<'lookup>(
+        &self,
         subspace_index: usize,
-        lookup: &impl Fn(&'static Shape) -> Result<&'a Self>,
+        lookup: &impl Fn(&'static Shape) -> Result<&'lookup Self>,
     ) -> Result<TransitiveActionSubspaceSnapshot> {
         let mut active = Vec::new();
         self.expand_node(subspace_index, lookup, &mut active)
@@ -68,9 +69,9 @@ impl ActionSpace {
 
     /// Collect the union of direct and transitive effects across every subspace
     /// in this action space.
-    pub fn possible_effects<'a>(
-        &'a self,
-        lookup: &impl Fn(&'static Shape) -> Result<&'a Self>,
+    pub fn possible_effects<'lookup>(
+        &self,
+        lookup: &impl Fn(&'static Shape) -> Result<&'lookup Self>,
     ) -> Result<Vec<Effect>> {
         let mut effects = Vec::new();
         for entry in &self.subspaces {
@@ -85,22 +86,31 @@ impl ActionSpace {
     }
 
     /// True when at least one subspace in this action space is transitively read-only.
-    pub fn has_read_only_subspace<'a>(
-        &'a self,
-        lookup: &impl Fn(&'static Shape) -> Result<&'a Self>,
+    pub fn has_read_only_subspace<'lookup>(
+        &self,
+        lookup: &impl Fn(&'static Shape) -> Result<&'lookup Self>,
     ) -> Result<bool> {
-        for entry in &self.subspaces {
-            if self.expand_snapshot(entry.index, lookup)?.is_read_only() {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        Ok(!self.read_only_subspaces(lookup)?.is_empty())
     }
 
-    fn expand_node<'a>(
+    /// Return every subspace entry whose transitive effects are read-only.
+    pub fn read_only_subspaces<'a, 'lookup>(
         &'a self,
+        lookup: &impl Fn(&'static Shape) -> Result<&'lookup Self>,
+    ) -> Result<Vec<&'a ActionSubspaceEntry>> {
+        let mut entries = Vec::new();
+        for entry in &self.subspaces {
+            if self.expand_snapshot(entry.index, lookup)?.is_read_only() {
+                entries.push(entry);
+            }
+        }
+        Ok(entries)
+    }
+
+    fn expand_node<'lookup>(
+        &self,
         subspace_index: usize,
-        lookup: &impl Fn(&'static Shape) -> Result<&'a Self>,
+        lookup: &impl Fn(&'static Shape) -> Result<&'lookup Self>,
         active: &mut Vec<(&'static Shape, usize)>,
     ) -> Result<TransitiveActionSubspaceSnapshot> {
         let Some(entry) = self.subspace_by_index(subspace_index) else {
@@ -134,7 +144,7 @@ impl ActionSpace {
         }
         active.pop();
         Ok(TransitiveActionSubspaceSnapshot {
-            operation: describe_shape(self.operation_shape),
+            operation: canonical_operation_name(self.operation_shape),
             subspace: entry.name.to_owned(),
             direct_effects: entry.direct_effects.to_vec(),
             children,
@@ -245,7 +255,7 @@ mod tests {
 
         let mut upgraded = dry_run.clone();
         upgraded.children.push(TransitiveActionSubspaceSnapshot {
-            operation: describe_shape(DeleteRequest::SHAPE),
+            operation: canonical_operation_name(DeleteRequest::SHAPE),
             subspace: "default".to_owned(),
             direct_effects: vec![Effect::Write],
             children: Vec::new(),

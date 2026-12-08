@@ -36,7 +36,7 @@ use cloud_terrastodon_app::RegisteredCliFamily;
 use cloud_terrastodon_app::RegisteredCliLeaf;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;
-use cloud_terrastodon_registry::InvocationConstraints;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
 use eyre::Report;
 use eyre::Result;
 use eyre::WrapErr;
@@ -656,8 +656,9 @@ impl CloudTerrastodonShellExpression {
                 let sign_in = login
                     .prepare_agent(executor)
                     .wrap_err("Preparing account sign-in")?;
-                stage.resolved_scope =
-                    Some(InvocationConstraints::default().with(sign_in.authentication()));
+                stage.resolved_scope = Some(ResolvedAuthenticationScope::Azure(
+                    sign_in.authentication(),
+                ));
                 stage.notes.push(if sign_in.reauthenticate {
                     "Replaces the selected credential session and asks you to sign in.".to_owned()
                 } else {

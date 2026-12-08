@@ -10,7 +10,7 @@ use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::InvocationPlan;
-use cloud_terrastodon_registry::InvocationConstraints;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
 use facet::Facet;
 use facet::Shape;
 use jiff::Timestamp;
@@ -52,21 +52,17 @@ impl CliCommand for AzureDevOpsWorkItemShowArgs {
     fn invocation_plan(&self) -> Option<InvocationPlan> {
         Some(InvocationPlan::for_operation::<Self>(
             &[],
-            vec![AzureDevOpsWorkItemGetRequest::plan(
-                &self.org,
-                Some(&self.project),
-                self.id,
-            )],
+            vec![AzureDevOpsWorkItemGetRequest::plan()],
         ))
     }
 
     fn prepare<'a>(
         &'a mut self,
         executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, Option<InvocationConstraints>> {
+    ) -> ExecutionFuture<'a, Option<ResolvedAuthenticationScope>> {
         Box::pin(async move {
             self.authentication
-                .pin_invocation_constraints(&self.org, executor)
+                .pin_authentication_scope(&self.org, executor)
                 .await
                 .map(Some)
         })
@@ -144,13 +140,12 @@ mod tests {
             as_of: None,
             no_cache: true,
         };
-        // Shell preparation merges the resolved authentication into the declared plan.
-        let plan = args.invocation_plan().unwrap().with_constraints(
-            &InvocationConstraints::default()
-                .with(args.org.clone())
-                .with(selection),
-        );
+        let plan = args.invocation_plan().unwrap();
         assert!(plan.is_read_only());
+        let undeclared = cloud_terrastodon_azure_devops::AzureDevOpsProjectsListRequest {
+            org_url: Cow::Owned(args.org.clone()),
+            auth_selection: selection,
+        };
         let request = AzureDevOpsWorkItemGetRequest {
             org_url: Cow::Owned(args.org),
             project: Some(args.project),
@@ -166,57 +161,17 @@ mod tests {
                 let executor =
                     CloudTerrastodonExecutor::new(WorkCache::temporary()?, provider.clone(), scope)
                         .with_approved_invocation(plan)?;
-                for (different, binding) in [
-                    (
-                        AzureDevOpsWorkItemGetRequest {
-                            org_url: Cow::Owned("other-org".parse()?),
-                            ..request.clone()
-                        },
-                        "organization",
-                    ),
-                    (
-                        AzureDevOpsWorkItemGetRequest {
-                            project: Some("Other project".parse()?),
-                            ..request.clone()
-                        },
-                        "project",
-                    ),
-                    (
-                        AzureDevOpsWorkItemGetRequest {
-                            project: None,
-                            ..request.clone()
-                        },
-                        "project",
-                    ),
-                    (
-                        AzureDevOpsWorkItemGetRequest {
-                            id: "43".parse()?,
-                            ..request.clone()
-                        },
-                        "work item ID",
-                    ),
-                    (
-                        AzureDevOpsWorkItemGetRequest {
-                            auth_selection: AzureDevOpsAuthSelection::PersonalAccessToken {
-                                account_id: "22222222-2222-2222-2222-222222222222".parse()?,
-                            },
-                            ..request.clone()
-                        },
-                        "authentication identity",
-                    ),
-                ] {
-                    let error = different
-                        .execute(&executor)
-                        .with_invalidation(true)
-                        .await
-                        .unwrap_err();
-                    let denied = error
-                        .downcast_ref::<InvocationDenied>()
-                        .unwrap()
-                        .to_string();
-                    assert!(denied.contains(binding), "{denied}");
-                    assert_eq!(provider.admissions.load(Ordering::SeqCst), 0);
-                }
+                let error = undeclared
+                    .execute(&executor)
+                    .with_invalidation(true)
+                    .await
+                    .unwrap_err();
+                let denied = error
+                    .downcast_ref::<InvocationDenied>()
+                    .unwrap()
+                    .to_string();
+                assert!(denied.contains("Undeclared child call"), "{denied}");
+                assert_eq!(provider.admissions.load(Ordering::SeqCst), 0);
                 let error = request.execute(&executor).await.unwrap_err();
                 assert!(
                     format!("{error:#}").contains("offline test forbids credential acquisition"),

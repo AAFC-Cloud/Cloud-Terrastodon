@@ -126,10 +126,6 @@ impl<'a> Arbitrary<'a> for AzureDevOpsProjectArgument<'static> {
 }
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsProjectArgument<'static>);
-cloud_terrastodon_registry::register_invocation_constraint!(
-    AzureDevOpsProjectArgument<'static>,
-    "Azure DevOps project"
-);
 cloud_terrastodon_registry::register_arbitrary!(AzureDevOpsProjectArgument<'static>);
 cloud_terrastodon_registry::register_from!(AzureDevOpsProjectId => AzureDevOpsProjectArgument<'static>);
 cloud_terrastodon_registry::register_from!(AzureDevOpsProjectName => AzureDevOpsProjectArgument<'static>);

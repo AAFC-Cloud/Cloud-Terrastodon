@@ -12,12 +12,18 @@ use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
-use cloud_terrastodon_execution::InvocationPlan;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::OperationAuthentication;
+use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_pathing::sanitize_windows_path_component;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_rest::RestRequest;
 use eyre::Context;
 use eyre::ensure;
 use facet::Facet;
+use facet::Shape;
 use reqwest::Method;
 use reqwest::Url;
 use std::borrow::Cow;
@@ -107,40 +113,47 @@ impl HasCacheKey for AzureDevOpsBuildFolderDeleteRequest<'_> {
     }
 }
 
-impl AzureDevOpsBuildFolderDeleteRequest<'static> {
-    pub(crate) fn plan() -> InvocationPlan {
-        InvocationPlan::for_operation::<Self>(
-            Self::REGISTERED_EXECUTABLE_REQUEST.descriptor().effects(),
-            Vec::new(),
-        )
-    }
-}
-
-impl<'a> ExecutableRequest for AzureDevOpsBuildFolderDeleteRequest<'a> {
-    fn invocation_plan(&self) -> Option<InvocationPlan> {
-        Some(
-            AzureDevOpsBuildFolderDeleteRequest::plan()
-                .with_constraint(self.project.clone().into_owned())
-                .with_constraint(self.org_url.as_ref().clone())
-                .with_constraint(self.auth_selection),
-        )
-    }
-
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> Result<CloudTerrastodonExecutor, Self::Error> {
-        executor.validate_authentication_target(
-            &self.auth_selection.into(),
-            &self.org_url.api_url("dev.azure.com", "_apis", &[])?,
-        )?;
-        executor.with_authentication_lease(&self.auth_selection.into())
-    }
-
+impl Operation for AzureDevOpsBuildFolderDeleteRequest<'_> {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = ();
 
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    const OPERATION_SHAPE: &'static Shape = <Self as Facet<'_>>::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Write])
+    }
+
+    fn validate(&self) -> Result<(), Self::Error> {
+        ensure!(
+            !self.path.is_root(),
+            "The root build folder cannot be deleted"
+        );
+        Ok(())
+    }
+
+    fn authentication(&self) -> Result<Option<OperationAuthentication>, Self::Error> {
+        Ok(Some(OperationAuthentication {
+            selection: self.auth_selection.into(),
+            target: self.org_url.api_url("dev.azure.com", "_apis", &[])?,
+        }))
+    }
+
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
@@ -219,10 +232,7 @@ impl<'a> ExecutableRequest for AzureDevOpsBuildFolderDeleteRequest<'a> {
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsBuildFolderDeleteRequest<'static>);
 cloud_terrastodon_registry::register_arbitrary!(AzureDevOpsBuildFolderDeleteRequest<'static>);
-cloud_terrastodon_registry_execution::register_executable_request!(
-    AzureDevOpsBuildFolderDeleteRequest<'static> => (),
-    effects = [Write]
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsBuildFolderDeleteRequest<'static>);
 
 impl InvalidatesOwnCacheKey for AzureDevOpsBuildFolderDeleteRequest<'_> {}
 #[cfg(test)]

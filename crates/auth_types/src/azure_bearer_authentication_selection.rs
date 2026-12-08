@@ -41,10 +41,6 @@ impl From<AzureBearerAuthenticationSelection> for AzureDevOpsAuthSelection {
 }
 
 cloud_terrastodon_registry::register_thing!(AzureBearerAuthenticationSelection);
-cloud_terrastodon_registry::register_invocation_constraint!(
-    AzureBearerAuthenticationSelection,
-    "Azure authentication identity"
-);
 cloud_terrastodon_registry::register_arbitrary!(AzureBearerAuthenticationSelection);
 cloud_terrastodon_registry::register_from!(AzureBearerAuthenticationSelection => AuthenticationSelection);
 cloud_terrastodon_registry::register_from!(AzureBearerAuthenticationSelection => AzureDevOpsAuthSelection);

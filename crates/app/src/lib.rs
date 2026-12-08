@@ -29,6 +29,8 @@ mod parsed_cli;
 mod parsed_cli_family;
 mod registered_cli_family;
 mod registered_cli_leaf;
+mod registered_cli_prepare;
+mod registered_cli_text_formatter;
 mod startup;
 #[cfg(feature = "terminal")]
 mod terminal_session;
@@ -64,6 +66,8 @@ pub use parsed_cli::ParsedCli;
 pub use parsed_cli_family::ParsedCliFamily;
 pub use registered_cli_family::RegisteredCliFamily;
 pub use registered_cli_leaf::RegisteredCliLeaf;
+pub use registered_cli_prepare::RegisteredCliPrepare;
+pub use registered_cli_text_formatter::RegisteredCliTextFormatter;
 pub use startup::install_error_hook;
 pub use startup::prepare_process;
 pub use teamy_cancellation::CancellationErrorExt;

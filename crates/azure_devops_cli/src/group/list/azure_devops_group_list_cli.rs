@@ -1,14 +1,19 @@
 use cloud_terrastodon_auth_cli::AzureDevOpsAuthenticationArgs;
 use cloud_terrastodon_azure_devops::AzureDevOpsGroupsListRequest;
+use cloud_terrastodon_azure_devops::AzureDevOpsGroupsListSubspace;
 use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_azure_devops::AzureDevOpsProjectArgument;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
-use cloud_terrastodon_execution::InvocationDescription;
 use cloud_terrastodon_execution::Operation;
-use cloud_terrastodon_registry::InvocationConstraints;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use cloud_terrastodon_execution::action_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use eyre::Result;
 use facet::Facet;
+use facet::Shape;
 use std::borrow::Cow;
 
 /// List Azure DevOps groups in a project.
@@ -29,39 +34,34 @@ pub struct AzureDevOpsGroupListArgs {
     pub project: AzureDevOpsProjectArgument<'static>,
 }
 
-impl Operation for &AzureDevOpsGroupListArgs {
-    type Arguments<'a> = AzureDevOpsGroupListArgs;
-    type DescribableArguments<'a> = &'a AzureDevOpsGroupListArgs;
+impl Operation for AzureDevOpsGroupListArgs {
+    type Subspace = AzureDevOpsGroupsListSubspace;
     type Error = eyre::Report;
     type Output = <AzureDevOpsGroupsListRequest<'static> as Operation>::Output;
 
-    fn arguments(&self) -> &Self::Arguments<'_> {
-        self
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
     }
 
-    fn describable_arguments<'a>(args: &'a Self::Arguments<'a>) -> Self::DescribableArguments<'a> {
-        args
+    fn subspace(&self) -> Self::Subspace {
+        match &self.project {
+            AzureDevOpsProjectArgument::Id(_) => AzureDevOpsGroupsListSubspace::ById,
+            AzureDevOpsProjectArgument::Name(_) => AzureDevOpsGroupsListSubspace::ByName,
+        }
     }
 
-    fn describe(args: Option<Self::DescribableArguments<'_>>) -> InvocationDescription {
-        InvocationDescription::for_operation::<Self::Arguments<'_>>(
+    fn subspace_spec(subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
             &[],
-            [AzureDevOpsGroupsListRequest::describe(
-                args.map(|args| (&args.org, &args.project, None)),
+            [action_subspace_ref::<AzureDevOpsGroupsListRequest<'static>>(
+                subspace,
             )],
         )
-    }
-
-    fn bind<'a>(
-        args: &'a mut Self::Arguments<'_>,
-        executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, Option<InvocationConstraints>> {
-        Box::pin(async move {
-            args.authentication
-                .pin_invocation_constraints(&args.org, executor)
-                .await
-                .map(Some)
-        })
     }
 
     fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
@@ -82,15 +82,26 @@ impl Operation for &AzureDevOpsGroupListArgs {
     }
 }
 
+async fn prepare_group_list(
+    args: &mut AzureDevOpsGroupListArgs,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<Option<ResolvedAuthenticationScope>> {
+    args.authentication
+        .pin_authentication_scope(&args.org, executor)
+        .await
+        .map(Some)
+}
+
 cloud_terrastodon_registry::register_thing!(AzureDevOpsGroupListArgs);
 
 cloud_terrastodon_registry::register_operation!(
     AzureDevOpsGroupListArgs,
     cli {
         ask_by_default: true,
-        read_only_usage: None,
     },
 );
+
+cloud_terrastodon_app::register_cli_prepare!(AzureDevOpsGroupListArgs, prepare_group_list);
 
 #[cfg(test)]
 mod tests {
@@ -131,7 +142,7 @@ mod tests {
         };
         CancellationToken::new()
             .with_async_scope(async |scope| {
-                for (project, changed_project, inventory_reads) in
+                for (project, other_subspace_project, inventory_reads) in
                     [(&id, &name, 0), (&name, &id, 1)]
                 {
                     let args = AzureDevOpsGroupListArgs {
@@ -140,7 +151,7 @@ mod tests {
                         org: "fixture-org".parse()?,
                         project: project.clone(),
                     };
-                    let plan = args.invocation_plan().unwrap().with_constraint(selection);
+                    let plan = CliCommand::invocation_plan(&args).unwrap();
                     assert!(plan.is_read_only());
                     let [groups] = plan.children() else {
                         panic!("group list should declare one SDK request")
@@ -154,9 +165,11 @@ mod tests {
                         scope.clone(),
                     )
                     .with_approved_invocation(plan)?;
+
+                    // Switching from the approved subspace (e.g. ById -> ByName) must be denied.
                     let error = AzureDevOpsGroupsListRequest {
                         org_url: Cow::Borrowed(&args.org),
-                        project: changed_project.clone(),
+                        project: other_subspace_project.clone(),
                         auth_selection: selection,
                     }
                     .execute(&executor)
@@ -169,8 +182,7 @@ mod tests {
                     );
                     assert_eq!(provider.admissions.load(Ordering::SeqCst), 0);
 
-                    // The name form must admit the organization-wide inventory
-                    // without imposing the group's project selector on that child.
+                    // Executing in the approved subspace passes admission and hits the offline boundary.
                     let error = AzureDevOpsGroupsListRequest {
                         org_url: Cow::Borrowed(&args.org),
                         project: args.project,

@@ -8,7 +8,7 @@ use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::InvocationPlan;
-use cloud_terrastodon_registry::InvocationConstraints;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
 use facet::Facet;
 use facet::Shape;
 use std::borrow::Cow;
@@ -39,20 +39,17 @@ impl CliCommand for AzureDevOpsTeamListArgs {
     fn invocation_plan(&self) -> Option<InvocationPlan> {
         Some(InvocationPlan::for_operation::<Self>(
             &[],
-            vec![AzureDevOpsTeamsForProjectRequest::plan(
-                &self.org,
-                &self.project,
-            )],
+            vec![AzureDevOpsTeamsForProjectRequest::plan()],
         ))
     }
 
     fn prepare<'a>(
         &'a mut self,
         executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, Option<InvocationConstraints>> {
+    ) -> ExecutionFuture<'a, Option<ResolvedAuthenticationScope>> {
         Box::pin(async move {
             self.authentication
-                .pin_invocation_constraints(&self.org, executor)
+                .pin_authentication_scope(&self.org, executor)
                 .await
                 .map(Some)
         })
@@ -113,11 +110,15 @@ mod tests {
             org: "fixture-org".parse()?,
             project: "Fixture project".parse()?,
         };
-        let plan = args.invocation_plan().unwrap().with_constraint(selection);
+        let plan = args.invocation_plan().unwrap();
         assert!(plan.is_read_only());
         let request = AzureDevOpsTeamsForProjectRequest {
             org_url: Cow::Borrowed(&args.org),
             project: args.project,
+            auth_selection: selection,
+        };
+        let undeclared = cloud_terrastodon_azure_devops::AzureDevOpsProjectsListRequest {
+            org_url: Cow::Borrowed(&args.org),
             auth_selection: selection,
         };
         CancellationToken::new()
@@ -126,33 +127,16 @@ mod tests {
                 let executor =
                     CloudTerrastodonExecutor::new(WorkCache::temporary()?, provider.clone(), scope)
                         .with_approved_invocation(plan)?;
-                for changed in [
-                    AzureDevOpsTeamsForProjectRequest {
-                        org_url: Cow::Owned("other-org".parse()?),
-                        ..request.clone()
-                    },
-                    AzureDevOpsTeamsForProjectRequest {
-                        project: "Other project".parse()?,
-                        ..request.clone()
-                    },
-                    AzureDevOpsTeamsForProjectRequest {
-                        auth_selection: AzureDevOpsAuthSelection::PersonalAccessToken {
-                            account_id: "22222222-2222-2222-2222-222222222222".parse()?,
-                        },
-                        ..request.clone()
-                    },
-                ] {
-                    let error = changed
-                        .execute(&executor)
-                        .with_invalidation(true)
-                        .await
-                        .unwrap_err();
-                    assert!(
-                        error.downcast_ref::<InvocationDenied>().is_some(),
-                        "{error:#}"
-                    );
-                    assert_eq!(provider.admissions.load(Ordering::SeqCst), 0);
-                }
+                let error = undeclared
+                    .execute(&executor)
+                    .with_invalidation(true)
+                    .await
+                    .unwrap_err();
+                assert!(
+                    error.downcast_ref::<InvocationDenied>().is_some(),
+                    "{error:#}"
+                );
+                assert_eq!(provider.admissions.load(Ordering::SeqCst), 0);
                 let error = request.execute(&executor).await.unwrap_err();
                 assert!(
                     format!("{error:#}").contains("offline test forbids credential acquisition"),
