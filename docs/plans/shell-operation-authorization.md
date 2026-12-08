@@ -106,6 +106,7 @@ Replace the ad-hoc, partially migrated shell/execution authorization machinery f
 - **Assumption 3.2 (Rule multi-statement syntax):** To support `request | shape list --transitive | var set all-shapes; ...`, Phase 3 will add semicolon-separated statement chaining (`;`) and a typed `if` command/construct to `CloudTerrastodonShellExpression` if not already present (verified absent in current `crates/shell/src/shell_token_stream.rs`).
 - **Assumption 3.3 (Legacy `AgentApprovalStore` migration):** Stored legacy `AgentCommandRule` entries (from pre-revamp JSON on disk) should load gracefully with a clear migration/review diagnostic rather than crashing startup, while newly saved rules use the shell-expression rule format and event-sourced decision log.
 - **Assumption 3.4 (Subspace runtime drift diagnostic heuristic):** Tracking "declared possible child never invoked" is an optional debug/observability heuristic (`tracing::debug!` / report metadata), never a hard error, since legitimate empty inventories skip declared children.
+- **Dependency note 3.5 (`teamy-figue` `6.0.0-rc.9` vs sibling `../figue` `6.0.0-rc.10`):** Checkpoint `05fb20a1` introduced `figue::Schema`, `Schema::mount_top_level`, `figue::Config`, `figue::BuilderError`, `figue::from_subcommand_payload`, `figue::is_subcommand`, and `Driver::run_with` in `crates/app` and `crates/shell`, which live in the sibling `../figue` checkout (`version = "6.0.0-rc.10"`) rather than the published `teamy-figue = "=6.0.0-rc.9"` currently pinned in `Cargo.toml`. Decide whether to publish `teamy-figue 6.0.0-rc.10` or temporarily patch `../figue` when compiling `crates/app`, `crates/shell`, `crates/entrypoint`, and `crates/ui_egui`.
 
 ---
 
@@ -136,7 +137,18 @@ Replace the ad-hoc, partially migrated shell/execution authorization machinery f
 
 ### Phase 1: Registry compile-time guarantees, unified `Operation`, and Facet `ActionSubspace`
 
-#### [ ] 1.1 Add `RegisteredThing` marker trait and unify `register_arbitrary!` onto `ContractRegistration`
+#### [x] 1.1 Add `RegisteredThing` marker trait and unify `register_arbitrary!` onto `ContractRegistration`
+
+**Completion notes (2026-12-08, commit `c79101eb`):**
+- Added `crates/registry/src/registered_thing.rs` with `#[diagnostic::on_unimplemented(...)] pub trait RegisteredThing`, blanket container impls (`Vec`, `Arc`, `Box`, `Option`, `Cow`, `HashMap`, `BTreeMap`, `HashSet`, `BTreeSet`, `(A, B)`), std registrations (`()`, `String`, `PathBuf`), and a `compile_fail,E0277` doctest proving `register_arbitrary!` fails to compile without `register_thing!`.
+- Updated `register_thing!` to emit `impl RegisteredThing for T {}` and added `register_thing!(collection T)` for explicit container entries whose inner type already implements `RegisteredThing`.
+- Bounded `ContractRegistration::of<T: Facet<'static> + RegisteredThing, C>` and migrated `register_arbitrary!` onto `CONTRACT_REGISTRATION_POINTS`, retiring `ARBITRARY_REGISTRATION_POINTS` in favor of `explicit_arbitrary_registrations()`.
+- Moved `register_thing!(GlobalArgs)` and `register_thing!(OutputFormat)` beside their definitions in `crates/app`, implemented `RegisteredThing` for `MicrosoftGraphResponse<T>` in `crates/azure_types`, and fixed missing `register_thing!` calls uncovered by the compiler (`EntraPrincipalCollection`, `RoleManagementPolicyAssignment`, `TenantLicenseCollection`, `UnifiedRoleDefinitionCollection`, `AzureDevOpsLicenseEntitlementUpdateResponse`, `ExplicitCollectionValue`, and `registry_execution` test fixtures).
+- Added `all_contract_registrations_resolve_a_registered_thing` in `crates/entrypoint/src/entrypoint.rs`.
+- **Verified offline:**
+  - `cargo test -p cloud_terrastodon_registry -p cloud_terrastodon_registry_execution --offline` → passed (9 registry unit + 3 integration + 3 doctests incl. compile-fail; 58 `registry_execution` tests).
+  - `cargo check -p cloud_terrastodon_azure -p cloud_terrastodon_azure_devops -p cloud_terrastodon_excalidraw -p cloud_terrastodon_execution --tests --offline` → passed with 0 errors.
+  - *Pending full `entrypoint` test run* until `teamy-figue` `6.0.0-rc.10` dependency note (3.5) is resolved so `crates/app` / `crates/entrypoint` compile cleanly.
 
 **Work:**
 - Add `RegisteredThing` marker trait in `crates/registry` with `#[diagnostic::on_unimplemented(...)]` pointing clearly to `register_thing!(...)`.
@@ -155,7 +167,22 @@ cargo test -p cloud_terrastodon_entrypoint arbitrary_value_registrations_include
 
 ---
 
-#### [ ] 1.2 Replace manual `InvocationConstraints` / `DescribableArguments` with unified `Operation` + Facet unit-variant `ActionSubspace`
+#### [~] 1.2 Replace manual `InvocationConstraints` / `DescribableArguments` with unified `Operation` + Facet unit-variant `ActionSubspace`
+
+**Progress notes (2026-12-08, Phase 1.2a — Facet `ActionSubspace` / `ActionSpace` core in `crates/registry`):**
+- Added Facet unit-variant `ActionSubspace` and transitive `ActionSpace` / snapshot types in `crates/registry` (one type per file, zero raw strings in Rust definitions):
+  - `crates/registry/src/action_subspace.rs` (`ActionSubspace` trait, `enumerate_action_subspaces<S>`, `action_subspace_variant<S>`, unit-variant enum invariant verified via `StructKind::Unit` + `facet_reflect::Partial` materialization)
+  - `crates/registry/src/action_subspace_variant.rs` (`ActionSubspaceVariant<S>` with variant index, effective Facet name, doc lines, and typed value)
+  - `crates/registry/src/single_action_subspace.rs` (`SingleActionSubspace { Default }`)
+  - `crates/registry/src/action_subspace_ref.rs` (`ActionSubspaceRef` carrying target operation `Shape`, subspace enum `Shape`, variant index, and effective name)
+  - `crates/registry/src/action_subspace_spec.rs` (`ActionSubspaceSpec` with `direct_effects` and `possible_children`)
+  - `crates/registry/src/action_subspace_entry.rs` (`ActionSubspaceEntry` pairing reflected variant metadata with `ActionSubspaceSpec`)
+  - `crates/registry/src/action_space.rs` (`ActionSpace::build`, `subspace`, `subspace_by_index`, `expand_snapshot` with cycle/shape validation, `possible_effects`, `has_read_only_subspace`, plus offline unit tests covering `--dry-run`/`Prune`, doc comments, drift detection, and non-unit rejection)
+  - `crates/registry/src/transitive_action_subspace_snapshot.rs` (`TransitiveActionSubspaceSnapshot` deriving `Facet`, with `transitive_effects`, `is_read_only`, `has_effects`, and fail-closed `covers(&actual)` drift detection)
+- **Verified offline:**
+  - `cargo test -p cloud_terrastodon_registry --offline` → passed (11 unit + 3 integration + 3 doctests).
+  - `cargo clippy -p cloud_terrastodon_registry --all-targets --offline` → 0 warnings in all new/modified files (only pre-existing `thing.rs:25` `type_complexity`).
+- **Remaining in 1.2:** Redesign `Operation` on `Self: Facet` by value in `crates/execution`, keep compatibility bridge for legacy `ExecutableRequest`, remove `InvocationConstraints*`/`InvocationContract`/`InvocationDescription`/`.with_constraint`, unify `register_operation!` onto `RegisteredOperation` + `ActionSpace` metadata, and split CLI-only hooks into orthogonal contracts.
 
 **Work:**
 - Define `ActionSubspace` trait (requiring `Facet<'static> + Copy + Eq + Debug + Send + Sync + 'static`, unit-variant enum invariant verified via Facet reflection), `SingleActionSubspace { Default }`, `ActionSubspaceRef` (compile-time checked `(Shape, variant)` reference built from `ActionSubspaceRef::of::<ChildOp>(variant)`), `ActionSubspaceSpec` (`direct_effects: &'static [Effect]`, `possible_children: &'static [ActionSubspaceRef]`), `ActionSpace` (reflected map/list of all variants with variant names, Facet doc comments, and specs), and `TransitiveActionSubspaceSnapshot` (pure Facet-serializable tree snapshot expanded by crawling the registry).

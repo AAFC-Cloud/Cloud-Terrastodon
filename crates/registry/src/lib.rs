@@ -1,6 +1,12 @@
 //! Reflection, pure constructors and conversions, and context-free operation planning.
 //! This crate has no executable-request or credential dependency.
 
+mod action_space;
+mod action_subspace;
+mod action_subspace_entry;
+mod action_subspace_ref;
+mod action_subspace_spec;
+mod action_subspace_variant;
 mod agent_command_effects;
 mod agent_command_registration;
 mod arbitrary_bytes;
@@ -44,8 +50,18 @@ mod shape_field_info;
 mod shape_reflection;
 mod shape_variant_info;
 mod shared_facet_value;
+mod single_action_subspace;
 mod thing;
+mod transitive_action_subspace_snapshot;
 
+pub use action_space::ActionSpace;
+pub use action_subspace::ActionSubspace;
+pub use action_subspace::action_subspace_variant;
+pub use action_subspace::enumerate_action_subspaces;
+pub use action_subspace_entry::ActionSubspaceEntry;
+pub use action_subspace_ref::ActionSubspaceRef;
+pub use action_subspace_spec::ActionSubspaceSpec;
+pub use action_subspace_variant::ActionSubspaceVariant;
 pub use agent_command_effects::AgentCommandEffects;
 pub use agent_command_registration::AGENT_COMMAND_REGISTRATIONS;
 pub use agent_command_registration::AgentCommandRegistration;
@@ -126,8 +142,10 @@ pub use shape_reflection::shape_fields_for_thing;
 pub use shape_reflection::shape_variants_for_thing;
 pub use shape_variant_info::ShapeVariantInfo;
 pub use shared_facet_value::SharedFacetValue;
+pub use single_action_subspace::SingleActionSubspace;
 pub use thing::THING_REGISTRATION_POINTS;
 pub use thing::Thing;
 pub use thing::known_shapes;
 pub use thing::known_thing_for_shape;
 pub use thing::known_things;
+pub use transitive_action_subspace_snapshot::TransitiveActionSubspaceSnapshot;
