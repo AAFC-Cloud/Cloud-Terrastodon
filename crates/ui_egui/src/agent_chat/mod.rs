@@ -21,6 +21,7 @@ mod agent_chat_result_preview_format;
 mod agent_chat_review;
 mod agent_chat_review_decision;
 mod agent_chat_rule_refinement;
+mod agent_chat_rule_reviews;
 mod agent_chat_system_prompt;
 mod agent_chat_terminal_style;
 mod agent_chat_thread;

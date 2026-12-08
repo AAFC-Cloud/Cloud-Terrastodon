@@ -58,6 +58,13 @@ impl<'a> From<&'a AzureDevOpsProjectName> for AzureDevOpsProjectArgument<'a> {
 }
 
 impl AzureDevOpsProjectArgument<'_> {
+    pub fn as_borrowed(&self) -> AzureDevOpsProjectArgument<'_> {
+        match self {
+            Self::Id(id) => AzureDevOpsProjectArgument::Id(Cow::Borrowed(id.as_ref())),
+            Self::Name(name) => AzureDevOpsProjectArgument::Name(Cow::Borrowed(name.as_ref())),
+        }
+    }
+
     pub fn into_owned(self) -> AzureDevOpsProjectArgument<'static> {
         match self {
             AzureDevOpsProjectArgument::Id(id) => {
@@ -119,6 +126,10 @@ impl<'a> Arbitrary<'a> for AzureDevOpsProjectArgument<'static> {
 }
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsProjectArgument<'static>);
+cloud_terrastodon_registry::register_invocation_constraint!(
+    AzureDevOpsProjectArgument<'static>,
+    "Azure DevOps project"
+);
 cloud_terrastodon_registry::register_arbitrary!(AzureDevOpsProjectArgument<'static>);
 cloud_terrastodon_registry::register_from!(AzureDevOpsProjectId => AzureDevOpsProjectArgument<'static>);
 cloud_terrastodon_registry::register_from!(AzureDevOpsProjectName => AzureDevOpsProjectArgument<'static>);

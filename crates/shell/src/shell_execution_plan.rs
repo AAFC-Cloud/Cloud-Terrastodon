@@ -1,22 +1,18 @@
-use crate::CloudTerrastodonStandaloneShellArgs;
+use crate::AgentShellStage;
 use crate::ShellToolResults;
-use crate::shell_pipeline_shape::ShellPipelineShape;
-use cloud_terrastodon_app::CliOutput;
-use cloud_terrastodon_app::OutputPresentation;
+use crate::shell_pipeline_source::ShellPipelineSource;
+use crate::shell_stage_command::ShellStageCommand;
 use cloud_terrastodon_auth_cli::AgentAccountSignIn;
+use eyre::Result;
 
 /// The work left after shell preparation and review.
 pub(crate) enum ShellExecutionPlan {
     AgentAccountSignIn(AgentAccountSignIn),
     Pipeline {
-        // todo: head, tail format to make invalid state unrepresentable
-        commands: Vec<CloudTerrastodonStandaloneShellArgs>,
+        /// Corresponds to the last `commands.len()` entries in the approval stages.
+        commands: Vec<ShellStageCommand>,
         tool_results: Option<ShellToolResults>,
-        input: Option<CliOutput>,
-    },
-    Describe {
-        input: ShellPipelineShape,
-        depth: usize,
-        format: Option<OutputPresentation>,
+        admit: Option<fn(&AgentShellStage) -> Result<()>>,
+        source: ShellPipelineSource,
     },
 }

@@ -20,7 +20,10 @@ cloud_terrastodon_azure_types.workspace = true
 cloud_terrastodon_azure_devops_types.workspace = true
 cloud_terrastodon_bmc_helix_types.workspace = true
 cloud_terrastodon_cache.workspace = true
+cloud_terrastodon_registry.workspace = true
 eyre.workspace = true
+facet.workspace = true
+facet-reflect.workspace = true
 futures.workspace = true
 teamy-cancellation = { workspace = true, features = ["inheritance"] }
 tracing.workspace = true

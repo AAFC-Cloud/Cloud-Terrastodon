@@ -1,4 +1,5 @@
 use crate::FunctionDescriptor;
+use crate::FunctionEffects;
 use crate::FunctionKind;
 use crate::FunctionTraitContract;
 use crate::PureFunctionExecutor;
@@ -71,7 +72,7 @@ impl PureFunction {
                 kind,
                 label,
                 trait_contract,
-                effects: &[],
+                effect_source: FunctionEffects::Declared(&[]),
                 asynchronous: false,
                 output_to_runtime,
                 registration_site,
@@ -106,7 +107,7 @@ impl PureFunction {
                 kind,
                 label,
                 trait_contract,
-                effects: &[],
+                effect_source: FunctionEffects::Declared(&[]),
                 asynchronous: false,
                 output_to_runtime,
                 registration_site,
@@ -141,7 +142,7 @@ impl PureFunction {
                 kind,
                 label,
                 trait_contract,
-                effects: &[],
+                effect_source: FunctionEffects::Declared(&[]),
                 asynchronous: false,
                 output_to_runtime,
                 registration_site,

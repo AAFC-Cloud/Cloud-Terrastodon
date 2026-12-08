@@ -53,4 +53,8 @@ impl<'a> Arbitrary<'a> for AzureDevOpsWorkItemId {
 }
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsWorkItemId);
+cloud_terrastodon_registry::register_invocation_constraint!(
+    AzureDevOpsWorkItemId,
+    "Azure DevOps work item ID"
+);
 cloud_terrastodon_registry::register_arbitrary!(AzureDevOpsWorkItemId);

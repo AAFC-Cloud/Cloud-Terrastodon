@@ -31,7 +31,7 @@ impl From<&FunctionDescriptor> for RegistryFunctionEntry {
             input: describe_shape(function.input_shape),
             output: describe_shape(function.output_shape),
             kind: function.kind,
-            effects: function.effects.to_vec(),
+            effects: function.effects().to_vec(),
             receiver_mode: function.receiver_mode,
             label: function.label.to_owned(),
             trait_contract: function.trait_contract,

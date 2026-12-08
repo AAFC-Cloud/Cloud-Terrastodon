@@ -108,6 +108,8 @@ including response decoding, artifacts, and affected-read invalidation. The
 shared admission coordinator covers uses of the same captured credential session.
 `ExecutableRequest::bind_authentication` is an internal admission/lease hook;
 it does not select or mutate an executor's current account.
+An `Operation` supplies its selected identity and target at this boundary, and
+the executor validates the target and acquires the lease.
 
 Account retirement closes new admission, requests cancellation of optional work
 through independent linked child signals, and drains required completion.

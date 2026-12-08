@@ -113,7 +113,8 @@ impl TestRunArgs {
                 RuntimeTestResult::Skipped {
                     reason: format!(
                         "requires effects {:?}; allowed {:?}",
-                        registration.request.effects, allowed
+                        registration.request.effects(),
+                        allowed
                     ),
                 }
             } else {

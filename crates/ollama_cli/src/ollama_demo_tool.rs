@@ -67,7 +67,7 @@ impl OllamaDemoTool {
         let function = self.function();
         ensure!(
             function.receiver_mode == ReceiverMode::ByValue
-                && matches!(function.effects, [] | [Effect::Read]),
+                && matches!(function.effects(), [] | [Effect::Read]),
             "the {} registry entry is ineligible for model invocation",
             self.name(),
         );

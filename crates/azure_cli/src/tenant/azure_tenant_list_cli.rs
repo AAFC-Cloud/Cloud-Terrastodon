@@ -1,8 +1,9 @@
-use crate::AzureShellCommand;
+use cloud_terrastodon_app::CliCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_azure::AzureTenantListEntry;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_registry::Effect;
 use eyre::Result;
 use facet::Facet;
 use facet::Shape;
@@ -19,11 +20,7 @@ impl AzureTenantListArgs {
     }
 }
 
-impl AzureShellCommand for AzureTenantListArgs {
-    fn argument_shape(&self) -> &'static Shape {
-        Self::SHAPE
-    }
-
+impl CliCommand for AzureTenantListArgs {
     fn output_shape(&self) -> &'static Shape {
         <Vec<AzureTenantListEntry>>::SHAPE
     }
@@ -36,4 +33,15 @@ impl AzureShellCommand for AzureTenantListArgs {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(AzureTenantListArgs, ask_by_default: true, effects = [Read]);
+cloud_terrastodon_registry::register_thing!(AzureTenantListArgs);
+
+cloud_terrastodon_app::register_cli_leaf!(
+    AzureTenantListArgs,
+    agent_review = {
+        ask_by_default: true,
+        local_effects: &[Effect::Read],
+        requests: &[],
+        output_shape: None,
+        read_only_usage: None,
+    },
+);

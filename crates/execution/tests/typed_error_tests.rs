@@ -1,11 +1,15 @@
 #![cfg(test)]
 
+use cloud_terrastodon_azure_devops_types::AzureDevOpsProjectArgument;
 use cloud_terrastodon_cache::WorkCache;
 use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
 use cloud_terrastodon_execution::CacheInvalidatableRequest;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::InvocationDenied;
+use cloud_terrastodon_execution::InvocationPlan;
+use cloud_terrastodon_registry::Effect;
 use eyre::Result;
 use std::cell::Cell;
 use std::sync::Arc;
@@ -21,6 +25,7 @@ enum RequestFailure<'a> {
     Partial(Cell<&'a str>),
     Cancelled(CancellationError),
     Invalidation(eyre::Report),
+    Denied(InvocationDenied),
 }
 
 impl From<CancellationError> for RequestFailure<'_> {
@@ -33,6 +38,184 @@ impl From<eyre::Report> for RequestFailure<'_> {
     fn from(error: eyre::Report) -> Self {
         Self::Invalidation(error)
     }
+}
+
+impl From<InvocationDenied> for RequestFailure<'_> {
+    fn from(error: InvocationDenied) -> Self {
+        Self::Denied(error)
+    }
+}
+
+struct ProbeRequest<'a> {
+    write: bool,
+    target: Option<AzureDevOpsProjectArgument<'static>>,
+    admissions: &'a AtomicUsize,
+}
+
+impl ExecutableRequest for ProbeRequest<'_> {
+    type Output = ();
+    type Error = eyre::Report;
+
+    fn invocation_plan(&self) -> Option<InvocationPlan> {
+        let effects: &[Effect] = if self.write {
+            &[Effect::Write]
+        } else {
+            &[Effect::Read]
+        };
+        let plan = InvocationPlan::for_operation::<Self>(effects, Vec::new());
+        Some(match &self.target {
+            Some(target) => plan.with_constraint(target.clone()),
+            None => plan,
+        })
+    }
+
+    fn bind_authentication(
+        &self,
+        executor: CloudTerrastodonExecutor,
+    ) -> Result<CloudTerrastodonExecutor> {
+        self.admissions.fetch_add(1, Ordering::SeqCst);
+        Ok(executor)
+    }
+
+    fn run<'a>(self, _executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, ()>
+    where
+        Self: 'a,
+    {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+impl CacheInvalidatableRequest for ProbeRequest<'_> {
+    fn invalidate<'a>(
+        &'a self,
+        _executor: &'a CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'a, ()> {
+        Box::pin(async move {
+            self.admissions.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn approved_invocation_rejects_undeclared_children_and_concrete_writes() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            struct Command;
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            )
+            .with_approved_invocation(InvocationPlan::for_operation::<Command>(
+                &[],
+                vec![InvocationPlan::for_operation::<ProbeRequest<'_>>(
+                    &[Effect::Read],
+                    Vec::new(),
+                )],
+            ))?;
+            let admissions = AtomicUsize::new(0);
+            let write = ProbeRequest {
+                write: true,
+                target: None,
+                admissions: &admissions,
+            };
+            let error = write.execute(&executor).await.unwrap_err();
+            let denied = error
+                .downcast_ref::<InvocationDenied>()
+                .unwrap()
+                .to_string();
+            assert!(denied.contains("Unapproved Write") && denied.contains("Command →"));
+            assert_eq!(admissions.load(Ordering::SeqCst), 0);
+
+            let undeclared = FailingRequest {
+                choice: "unused",
+                runs: &admissions,
+                invalidations: &admissions,
+                reject_invalidation: false,
+            };
+            let error = undeclared
+                .execute(&executor)
+                .with_invalidation(true)
+                .await
+                .unwrap_err();
+            let RequestFailure::Denied(denied) = error else {
+                panic!("expected an invocation denial, got {error:?}");
+            };
+            assert!(denied.to_string().contains("Undeclared child call"));
+            assert_eq!(admissions.load(Ordering::SeqCst), 0);
+
+            for _ in 0..2 {
+                ProbeRequest {
+                    write: false,
+                    target: None,
+                    admissions: &admissions,
+                }
+                .execute(&executor)
+                .await?;
+            }
+            assert_eq!(admissions.load(Ordering::SeqCst), 2);
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn a_late_child_target_must_match_a_reviewed_scope_before_authentication_or_invalidation()
+-> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            struct Workflow;
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            let children = ["Approved", "Alternative"]
+                .into_iter()
+                .map(|project| {
+                    Ok(InvocationPlan::for_operation::<ProbeRequest<'_>>(
+                        &[Effect::Read],
+                        Vec::new(),
+                    )
+                    .with_constraint(project.parse::<AzureDevOpsProjectArgument<'static>>()?))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let executor = executor.with_approved_invocation(InvocationPlan::for_operation::<
+                Workflow,
+            >(&[], children))?;
+            let calls = AtomicUsize::new(0);
+            for target in [None, Some("Unapproved".parse()?)] {
+                let error = ProbeRequest {
+                    write: false,
+                    target,
+                    admissions: &calls,
+                }
+                .execute(&executor)
+                .with_invalidation(true)
+                .await
+                .unwrap_err();
+                assert!(
+                    error
+                        .downcast_ref::<InvocationDenied>()
+                        .unwrap()
+                        .to_string()
+                        .contains("Unapproved Azure DevOps project")
+                );
+                assert_eq!(calls.load(Ordering::SeqCst), 0);
+            }
+            ProbeRequest {
+                write: false,
+                target: Some("Alternative".parse()?),
+                admissions: &calls,
+            }
+            .execute(&executor)
+            .with_invalidation(true)
+            .await?;
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            Ok(())
+        })
+        .await
 }
 
 struct FailingRequest<'a> {

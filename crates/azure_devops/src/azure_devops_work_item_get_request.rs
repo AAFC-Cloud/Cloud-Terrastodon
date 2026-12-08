@@ -13,6 +13,7 @@ use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::InvocationPlan;
 use cloud_terrastodon_pathing::sanitize_windows_path_component;
 use cloud_terrastodon_rest::RestRequest;
 use eyre::ensure;
@@ -84,7 +85,36 @@ impl HasCacheKey for AzureDevOpsWorkItemGetRequest<'_> {
 
 impl InvalidatesOwnCacheKey for AzureDevOpsWorkItemGetRequest<'_> {}
 
+impl AzureDevOpsWorkItemGetRequest<'_> {
+    /// Describe a read of one work item before choosing its authentication.
+    pub fn plan(
+        organization: &AzureDevOpsOrganizationUrl,
+        project: Option<&AzureDevOpsProjectArgument<'_>>,
+        id: AzureDevOpsWorkItemId,
+    ) -> InvocationPlan {
+        let plan = InvocationPlan::for_operation::<Self>(
+            AzureDevOpsWorkItemGetRequest::REGISTERED_EXECUTABLE_REQUEST
+                .descriptor()
+                .effects(),
+            Vec::new(),
+        )
+        .with_constraint(organization.clone())
+        .with_constraint(id);
+        match project {
+            Some(project) => plan.with_constraint(project.clone().into_owned()),
+            None => plan,
+        }
+    }
+}
+
 impl<'a> ExecutableRequest for AzureDevOpsWorkItemGetRequest<'a> {
+    fn invocation_plan(&self) -> Option<InvocationPlan> {
+        Some(
+            Self::plan(&self.org_url, self.project.as_ref(), self.id)
+                .with_constraint(self.auth_selection),
+        )
+    }
+
     fn bind_authentication(
         &self,
         executor: CloudTerrastodonExecutor,

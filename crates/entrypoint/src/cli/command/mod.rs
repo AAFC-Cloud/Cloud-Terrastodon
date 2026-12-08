@@ -37,8 +37,6 @@ use self::shell_cli::ShellArgs;
 use self::test::TestArgs;
 use crate::cli::add_work_dir::AddWorkDirArgs;
 use crate::cli::agent::AgentArgs;
-use crate::cli::azure::AzureArgs;
-use crate::cli::azure_devops::AzureDevOpsArgs;
 use crate::cli::cache::CacheArgs;
 use crate::cli::clean::CleanArgs;
 use crate::cli::copy_results::CopyResultsArgs;
@@ -59,7 +57,6 @@ use crate::cli::pick::PickArgs;
 use crate::cli::ratatui::RatatuiArgs;
 use crate::cli::registry::RegistryArgs;
 use crate::cli::rest::RestArgs;
-use crate::cli::source::SourceArgs;
 use crate::cli::terraform::TerraformArgs;
 use crate::cli::write_all_imports::WriteAllImportsArgs;
 use cloud_terrastodon_app::CliOutput;
@@ -69,7 +66,7 @@ use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_ollama_cli::OllamaArgs;
 use eyre::Result;
 
-/// All top-level commands for the cloud-terrastodon CLI.
+/// Top-level commands defined by the host.
 #[derive(Facet, Debug)]
 #[repr(u8)]
 pub enum CloudTerrastodonCommand {
@@ -110,12 +107,6 @@ pub enum CloudTerrastodonCommand {
     /// Perform Terraform-specific operations.
     #[facet(figue::alias = "tf")]
     Terraform(TerraformArgs),
-    /// Perform Azure DevOps-specific operations.
-    #[facet(figue::alias = "azdo")]
-    AzureDevOps(AzureDevOpsArgs),
-    /// Perform Azure-specific operations.
-    #[facet(figue::alias = "az")]
-    Azure(AzureArgs),
     /// Perform Gitea-specific operations via the `tea` CLI.
     #[facet(figue::alias = "gitea")]
     Tea(GiteaArgs),
@@ -135,8 +126,6 @@ pub enum CloudTerrastodonCommand {
     Pick(PickArgs),
     /// Inspect and manage the command cache
     Cache(CacheArgs),
-    /// Discover local source repositories and summarize their file extensions.
-    Source(SourceArgs),
     /// Inspect registered operations and their declared effects.
     Registry(RegistryArgs),
     /// Plan cloud inventories from read-only registry operations.
@@ -193,12 +182,6 @@ impl CloudTerrastodonCommand {
             CloudTerrastodonCommand::CopyResults(args) => Box::pin(args.invoke(cancellation)).await,
             CloudTerrastodonCommand::AddWorkDir(args) => Box::pin(args.invoke(cancellation)).await,
             CloudTerrastodonCommand::Terraform(args) => Box::pin(args.invoke(executor)).await,
-            CloudTerrastodonCommand::AzureDevOps(args) => {
-                return Box::pin(args.invoke(executor)).await;
-            }
-            CloudTerrastodonCommand::Azure(args) => {
-                return Box::pin(args.invoke(executor)).await;
-            }
             CloudTerrastodonCommand::Tea(args) => {
                 return Box::pin(args.invoke(executor)).await;
             }
@@ -218,9 +201,6 @@ impl CloudTerrastodonCommand {
             CloudTerrastodonCommand::ExtractUuid(args) => Box::pin(args.invoke(cancellation)).await,
             CloudTerrastodonCommand::Pick(args) => Box::pin(args.invoke(cancellation)).await,
             CloudTerrastodonCommand::Cache(args) => Box::pin(args.invoke(executor)).await,
-            CloudTerrastodonCommand::Source(args) => {
-                return Box::pin(args.invoke(cancellation)).await;
-            }
             CloudTerrastodonCommand::Registry(args) => {
                 return Box::pin(args.invoke(cancellation)).await;
             }

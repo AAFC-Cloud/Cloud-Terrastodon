@@ -27,6 +27,9 @@ use cloud_terrastodon_shell::AgentApprovalRule;
 use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::AgentApprovalTarget;
 use cloud_terrastodon_shell::AgentCommandRule;
+use cloud_terrastodon_shell::AgentRuleDefinition;
+use cloud_terrastodon_shell::AgentRuleRecord;
+use cloud_terrastodon_shell::AgentRuleState;
 use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
 use cloud_terrastodon_shell::ShellVariables;
 use eframe::egui::Context;
@@ -364,6 +367,62 @@ async fn an_invalid_projection_returns_field_names_before_pipeline_approval() ->
 }
 
 #[tokio::test]
+async fn piped_organization_gets_its_own_agent_review_before_lookup() -> Result<()> {
+    let call = shell_call(
+        "echo https://dev.azure.com/example | from string as AzureDevOpsOrganizationUrl | azdo org show",
+    )?;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            for stop in [false, true] {
+                let (events, mut received) = mpsc::unbounded_channel();
+                let rules = AgentApprovalPolicy::default();
+                let handler = AgentChatToolHandler {
+                    rule_refinement: None,
+                    thread_id: None,
+                    rule_store: AgentApprovalStore::new(executor.cache()?.root().join("agent-chat")),
+                    read_grants: Default::default(),
+                    result_budget: AgentToolResultBudget::new(None, rules.settings),
+                    rules,
+                    supports_tools: true,
+                    work_cache: GuiWorkCache::CallerOwned,
+                    tool_results: Default::default(),
+                    events,
+                    ctx: Context::default(),
+                };
+                let review = async {
+                    assert!(matches!(received.recv().await, Some(AgentChatTurnEvent::ToolCommand(_))));
+                    assert!(matches!(received.recv().await, Some(AgentChatTurnEvent::PipelineReview(review)) if !review.is_pending()));
+                    let Some(AgentChatTurnEvent::PipelineReview(mut concrete)) = received.recv().await else {
+                        panic!("expected a second review for the organization");
+                    };
+                    let decision = if stop {
+                        AgentChatReviewDecision::DenyAndStop
+                    } else {
+                        AgentChatReviewDecision::DenyAndContinue
+                    };
+                    assert!(concrete.take_actions().unwrap().send(AgentChatPipelineReviewAction::Decide(decision)).is_ok());
+                };
+                let (result, ()) = timeout(Duration::from_secs(5), async {
+                    tokio::join!(handler.invoke(&call, &executor), review)
+                }).await?;
+                if stop {
+                    assert!(result.unwrap_err().is::<AgentChatReplyStopped>());
+                    assert!(handler.tool_results.get(0).is_err());
+                } else {
+                    assert!(result?.contains("Input-bound shell command denied"));
+                }
+            }
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn large_tool_result_stays_local_without_a_share_review() -> Result<()> {
     let value = "private rows ".repeat(100);
     let call = shell_call(&format!("echo '{value}'"))?;
@@ -604,11 +663,32 @@ async fn shared_azure_schema_requires_both_selectors_for_agents() -> Result<()> 
                 ),
                 ("az tenant show-default", "not registered for the shell"),
             ] {
+                let result = match command.parse::<CloudTerrastodonShellExpression>() {
+                    Ok(expression) => expression.prepare(&executor).await,
+                    Err(error) => Err(error),
+                };
+                let Err(error) = result else {
+                    panic!("agent pipeline accepted {command}");
+                };
+                assert!(format!("{error:#}").contains(reason));
+            }
+            let mut rules = executor.agent_default_rules();
+            rules.azure_explicit_identity = false;
+            let executor = executor.with_agent_default_rules(rules);
+            // An explicit disabled source exercises argument admission without
+            // reading the machine's default account or acquiring credentials.
+            for (command, reason) in [
+                ("az rg list --auth-source none", "authentication is disabled"),
+                (
+                    "az devops work-item show 123 --org example --project Example --auth-source none",
+                    "require an explicit --account",
+                ),
+            ] {
                 let expression: CloudTerrastodonShellExpression = command.parse()?;
                 let Err(error) = expression.prepare(&executor).await else {
                     panic!("agent pipeline accepted {command}");
                 };
-                assert!(format!("{error:#}").contains(reason));
+                assert!(format!("{error:#}").contains(reason), "{error:#}");
             }
             Ok(())
         })
@@ -958,7 +1038,7 @@ async fn retry_reevaluates_a_waiting_pipeline_with_saved_rules() -> Result<()> {
                             panic!("expected a waiting pipeline review");
                         };
                         assert!(review.is_pending());
-                        store.add_command_rules(vec![rule]).unwrap();
+                        store.enable_command_rules(vec![rule]).unwrap();
                         review.retry();
                         let Some(AgentChatTurnEvent::PipelineReviewRefreshed(stages)) =
                             received.recv().await
@@ -1089,10 +1169,19 @@ async fn refinement_allows_speculation_and_requires_approval_to_save_a_scoped_ru
                 })
             })
             .await?;
-            let rule: AgentCommandRule = facet_json::from_str(&saved?)?;
+            let proposal: AgentRuleRecord = facet_json::from_str(&saved?)?;
+            let AgentRuleDefinition::Command(rule) = &proposal.current.definition else {
+                panic!("expected a command rule proposal");
+            };
             assert_eq!(rule.exact_arguments().unwrap(), ["hello"]);
             assert_eq!(rule.action(), AgentApprovalRule::Deny);
-            assert_eq!(store.load()?.command_rules(), [rule]);
+            assert_eq!(
+                proposal.current.state,
+                AgentRuleState::DisabledAwaitingReview
+            );
+            let policy = store.load()?;
+            assert!(policy.command_rules().is_empty());
+            assert!(policy.rule_records().contains(&proposal));
             assert!(matches!(
                 received.try_recv()?,
                 AgentChatTurnEvent::PipelineRulesSaved

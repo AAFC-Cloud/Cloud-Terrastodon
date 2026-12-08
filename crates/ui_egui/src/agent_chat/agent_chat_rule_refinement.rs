@@ -1,5 +1,5 @@
 use cloud_terrastodon_shell::AgentRuleTestArgs;
-use cloud_terrastodon_shell::StandaloneShellHelpArgs;
+use cloud_terrastodon_shell::HelpCommand;
 use eyre::Result;
 use eyre::WrapErr;
 use teamy_cancellation::CancellationScope;
@@ -13,7 +13,7 @@ pub(super) struct AgentChatRuleRefinement {
 impl AgentChatRuleRefinement {
     pub(super) fn initial_message(&self, scope: &CancellationScope) -> Result<String> {
         let test_command = AgentRuleTestArgs::test_expression_command(&self.invocation);
-        let help = StandaloneShellHelpArgs {
+        let help = HelpCommand {
             command: ["list", "agent", "rule"].map(str::to_owned).into(),
             short: false,
             text: false,
@@ -35,7 +35,7 @@ impl AgentChatRuleRefinement {
              {fence}\n{test_command}\n{fence}\n\n\
              Use the test result to explain which rules match. If the test fails, correct the command before interpreting the policy. \
              Ask whether to match these arguments, a subset, or any arguments. Subset rules match every named flag and value in the rule. \
-             Once I choose a scope, use `agent rule add` to propose a change for this command. Saving requires my approval.\n\
+             Once I choose a scope, use `agent rule add` to propose a change for this command. Ask me to review the saved proposal in Tools.\n\
              Generated output from `agent rule help list`\n\n\
              {fence}\n{help}\n{fence}",
             self.command, self.invocation,

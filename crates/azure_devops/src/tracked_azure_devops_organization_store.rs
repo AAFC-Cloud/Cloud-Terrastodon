@@ -1,3 +1,5 @@
+use cloud_terrastodon_auth_types::CloudTerrastodonAccountNamespace;
+use cloud_terrastodon_auth_types::CloudTerrastodonAccountScope;
 use cloud_terrastodon_azure_devops_types::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_azure_devops_types::TrackedAzureDevOpsOrganization;
 use cloud_terrastodon_azure_types::AzureTenantId;
@@ -60,6 +62,27 @@ impl TrackedAzureDevOpsOrganizationStore {
             .into_iter()
             .filter(|organization| organization.tenant_id == Some(tenant_id))
             .collect())
+    }
+
+    /// List organizations visible in the caller's current account scope.
+    /// An unrestricted caller can inspect the entire local catalogue.
+    pub async fn list_visible(
+        &self,
+        scope: Option<&CloudTerrastodonAccountScope>,
+    ) -> Result<Vec<TrackedAzureDevOpsOrganization>> {
+        let mut organizations = self.list().await?;
+        if let Some(scope) = scope {
+            organizations.retain(|tracked| match scope.namespace() {
+                CloudTerrastodonAccountNamespace::Entra { tenant_id } => {
+                    tracked.tenant_id == Some(*tenant_id)
+                }
+                CloudTerrastodonAccountNamespace::AzureDevOps { organization } => {
+                    &tracked.url == organization && tracked.tenant_id.is_none()
+                }
+                _ => false,
+            });
+        }
+        Ok(organizations)
     }
 
     /// Find a saved organization by its parsed URL.
@@ -166,6 +189,8 @@ impl TrackedAzureDevOpsOrganizationStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cloud_terrastodon_auth_types::CloudTerrastodonAccountCredential;
+    use cloud_terrastodon_auth_types::CloudTerrastodonAccountProfile;
     use cloud_terrastodon_command::CancellationToken;
 
     #[tokio::test]
@@ -192,6 +217,15 @@ mod tests {
                     TrackedAzureDevOpsOrganizationStore::new(directory.path().to_path_buf());
                 assert_eq!(reopened.list().await?, [server.clone(), cloud.clone()]);
                 assert_eq!(reopened.show(&cloud_url).await?, Some(cloud.clone()));
+                let profile = CloudTerrastodonAccountProfile::new(
+                    "00000000-0000-0000-0000-000000000001".parse()?,
+                    "selected".parse()?,
+                    CloudTerrastodonAccountCredential::AzureCli {
+                        tenant_id: "ebf6ea7a-dd99-4a15-8a55-05ba333f1937".parse()?,
+                    },
+                );
+                let account_scope = CloudTerrastodonAccountScope::from(&profile);
+                assert_eq!(reopened.list_visible(Some(&account_scope)).await?, [cloud]);
 
                 let without_tenant = TrackedAzureDevOpsOrganization {
                     url: cloud_url.clone(),

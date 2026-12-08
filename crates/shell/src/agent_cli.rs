@@ -3,12 +3,14 @@ use crate::AgentChatThreadId;
 use crate::AgentCommandRule;
 use crate::AgentPromptArgs;
 use crate::AgentRuleArgs;
+use crate::AgentRuleCommand;
 use crate::AgentShellCommand;
 use crate::AgentThreadArgs;
 use crate::shell_pipeline_shape::ShellPipelineShape;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use eyre::Result;
+use eyre::ensure;
 use facet::Facet;
 use teamy_cancellation::CancellationScope;
 
@@ -47,7 +49,14 @@ impl AgentArgs {
     ) -> Result<CliOutput> {
         match self.command {
             AgentCommand::Prompt(args) => args.invoke(scope, &store.prompt_store(), origin),
-            AgentCommand::Rule(args) => args.invoke_with_store(scope, store),
+            AgentCommand::Rule(args) => {
+                ensure!(
+                    origin == ExecutionOrigin::User
+                        || !matches!(args.command, AgentRuleCommand::Review(_)),
+                    "reviewing a rule requires the user"
+                );
+                args.invoke_with_store(scope, store, origin)
+            }
             AgentCommand::Thread(args) => args.invoke(scope, origin),
         }
     }

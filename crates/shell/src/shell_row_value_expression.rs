@@ -164,6 +164,22 @@ impl ShellRowValueExpression {
         }
     }
 
+    pub(crate) fn validate_required_references(&self, scope: ShellRowShapeScope<'_>) -> Result<()> {
+        match self {
+            Self::Reference(reference) => { reference.static_shape(scope)?; }
+            Self::Binary { left, right, .. } => {
+                left.validate_required_references(scope)?;
+                right.validate_required_references(scope)?;
+            }
+            Self::All(conditions) => {
+                for condition in conditions { condition.validate_required_references(scope)?; }
+            }
+            Self::Json(expression) => expression.validate_required_references(scope)?,
+            Self::Literal(_) | Self::TestReference(_) | Self::HasKey { .. } => (),
+        }
+        Ok(())
+    }
+
     pub(crate) fn evaluate(&self, scope: ShellRowScope<'_>) -> Result<Value> {
         match self {
             Self::Reference(reference) => reference.resolve(scope).cloned(),

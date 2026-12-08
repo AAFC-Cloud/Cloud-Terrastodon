@@ -1,6 +1,6 @@
 use super::AzureResourceGroupBrowseArgs;
 use super::AzureResourceGroupListArgs;
-use crate::AzureShellCommand;
+use cloud_terrastodon_app::CliCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
@@ -17,13 +17,6 @@ impl AzureResourceGroupArgs {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         self.command.invoke(executor).await
     }
-
-    pub(crate) fn shell_command(&mut self) -> Option<&mut dyn AzureShellCommand> {
-        match &mut self.command {
-            AzureResourceGroupCommand::List(args) => Some(args),
-            AzureResourceGroupCommand::Browse(_) => None,
-        }
-    }
 }
 
 /// Subcommands for managing Azure resource groups.
@@ -39,7 +32,7 @@ pub enum AzureResourceGroupCommand {
 impl AzureResourceGroupCommand {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         match self {
-            AzureResourceGroupCommand::List(args) => Box::pin(args.invoke(executor)).await,
+            AzureResourceGroupCommand::List(args) => args.invoke(executor).await,
             AzureResourceGroupCommand::Browse(args) => Box::pin(args.invoke(executor)).await,
         }
     }

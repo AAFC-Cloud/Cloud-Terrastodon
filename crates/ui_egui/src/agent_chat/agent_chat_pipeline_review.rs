@@ -3,7 +3,7 @@ use super::agent_chat_pipeline_review_action::AgentChatPipelineReviewAction;
 use super::agent_chat_pipeline_stage::AgentChatPipelineStage;
 use super::agent_chat_review_decision::AgentChatReviewDecision;
 use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
-use cloud_terrastodon_azure_cli::AzureShellIdentity;
+use cloud_terrastodon_registry::InvocationConstraints;
 use cloud_terrastodon_shell::AgentShellStageEvaluation;
 use eframe::egui::Align;
 use eframe::egui::Button;
@@ -103,7 +103,7 @@ impl AgentChatPipelineReview {
         self.read_grants_added = true;
     }
 
-    fn requested_read_scopes(&self) -> Vec<AzureShellIdentity> {
+    fn requested_read_scopes(&self) -> Vec<InvocationConstraints> {
         self.stages
             .iter()
             .filter_map(|stage| match stage.decision() {

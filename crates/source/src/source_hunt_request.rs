@@ -9,6 +9,7 @@ use arbitrary::Unstructured;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::InvocationPlan;
 use eyre::Result;
 use eyre::WrapErr;
 use facet::Facet;
@@ -66,6 +67,13 @@ impl<'a> Arbitrary<'a> for SourceHuntRequest {
 }
 
 impl SourceHuntRequest {
+    pub fn plan() -> InvocationPlan {
+        InvocationPlan::for_operation::<Self>(
+            Self::REGISTERED_EXECUTABLE_REQUEST.descriptor().effects(),
+            Vec::new(),
+        )
+    }
+
     /// Scan local files with scope-only cancellation and an optional progress observer.
     /// Runtime observation stays outside the serializable operation data.
     pub async fn scan(
@@ -185,6 +193,10 @@ impl SourceHuntRequest {
 impl ExecutableRequest for SourceHuntRequest {
     type Output = SourceHuntReport;
     type Error = eyre::Report;
+
+    fn invocation_plan(&self) -> Option<InvocationPlan> {
+        Some(Self::plan())
+    }
     fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,

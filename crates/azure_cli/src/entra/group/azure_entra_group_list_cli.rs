@@ -55,15 +55,11 @@ impl AzureEntraGroupListArgs {
         Ok(CliOutput::facet(groups))
     }
 }
-use crate::AzureShellCommand;
-use crate::AzureShellIdentity;
-use crate::azure_shell_command::prepare_azure_shell_identity;
+use crate::prepare_azure_invocation_constraints::prepare_azure_invocation_constraints;
+use cloud_terrastodon_app::CliCommand;
+use cloud_terrastodon_registry::InvocationConstraints;
 
-impl AzureShellCommand for AzureEntraGroupListArgs {
-    fn argument_shape(&self) -> &'static Shape {
-        Self::SHAPE
-    }
-
+impl CliCommand for AzureEntraGroupListArgs {
     fn output_shape(&self) -> &'static Shape {
         <EntraGroupListRequest as ExecutableRequest>::Output::SHAPE
     }
@@ -71,8 +67,8 @@ impl AzureShellCommand for AzureEntraGroupListArgs {
     fn prepare<'a>(
         &'a mut self,
         executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, Option<AzureShellIdentity>> {
-        Box::pin(prepare_azure_shell_identity(
+    ) -> ExecutionFuture<'a, Option<InvocationConstraints>> {
+        Box::pin(prepare_azure_invocation_constraints(
             &mut self.authentication,
             executor,
         ))
@@ -86,8 +82,18 @@ impl AzureShellCommand for AzureEntraGroupListArgs {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(
+cloud_terrastodon_registry::register_thing!(AzureEntraGroupListArgs);
+
+cloud_terrastodon_app::register_cli_leaf!(
     AzureEntraGroupListArgs,
-    ask_by_default: true,
-    requests = [EntraGroupListRequest, EntraGroupListByMemberRequest],
+    agent_review = {
+        ask_by_default: true,
+        local_effects: &[],
+        requests: &[
+            EntraGroupListRequest::REGISTERED_EXECUTABLE_REQUEST.descriptor(),
+            EntraGroupListByMemberRequest::REGISTERED_EXECUTABLE_REQUEST.descriptor(),
+        ],
+        output_shape: None,
+        read_only_usage: None,
+    },
 );

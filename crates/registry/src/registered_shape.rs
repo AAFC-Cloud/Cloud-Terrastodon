@@ -22,6 +22,14 @@ use std::sync::LazyLock;
 pub struct RegisteredShape(#[facet(opaque)] &'static Shape);
 
 impl RegisteredShape {
+    /// Facet shapes reachable from the linked registry, in display-name order.
+    pub fn linked() -> &'static [Self] {
+        static SHAPES: LazyLock<Vec<RegisteredShape>> = LazyLock::new(|| {
+            RegisteredShape::all(crate::known_function_descriptors(), crate::known_things())
+        });
+        &SHAPES
+    }
+
     pub const fn from_shape(shape: &'static Shape) -> Self {
         Self(shape)
     }
@@ -95,12 +103,8 @@ impl FromStr for RegisteredShape {
         // planning algorithm and explicit resolution API remain catalog-driven.
         // Link-time registrations are immutable, so collect and index them only
         // once rather than traversing every shape for each parsed target name.
-        static LINKED_SHAPES: LazyLock<RegisteredShapeIndex> = LazyLock::new(|| {
-            RegisteredShapeIndex::new(RegisteredShape::all(
-                crate::known_function_descriptors(),
-                crate::known_things(),
-            ))
-        });
+        static LINKED_SHAPES: LazyLock<RegisteredShapeIndex> =
+            LazyLock::new(|| RegisteredShapeIndex::new(RegisteredShape::linked().iter().copied()));
         LINKED_SHAPES.resolve(name)
     }
 }

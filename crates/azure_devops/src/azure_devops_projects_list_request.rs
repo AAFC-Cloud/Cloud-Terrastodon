@@ -14,9 +14,14 @@ use cloud_terrastodon_cache::NonEmptyString;
 use cloud_terrastodon_cache::WorkOutput;
 use cloud_terrastodon_cache::WorkReuse;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::InvocationContract;
+use cloud_terrastodon_execution::InvocationDescription;
+use cloud_terrastodon_execution::InvocationPlan;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::OperationAuthentication;
 use cloud_terrastodon_pathing::sanitize_windows_path_component;
+use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_rest::MicrosoftContinuationToken;
 use cloud_terrastodon_rest::RestRequest;
 #[cfg(test)]
@@ -71,21 +76,56 @@ impl HasCacheKey for AzureDevOpsProjectsListRequest<'_> {
 
 impl InvalidatesOwnCacheKey for AzureDevOpsProjectsListRequest<'_> {}
 
-impl ExecutableRequest for AzureDevOpsProjectsListRequest<'_> {
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> Result<CloudTerrastodonExecutor, Self::Error> {
-        executor.validate_authentication_target(
-            &self.auth_selection.into(),
-            &self.org_url.api_url("dev.azure.com", "_apis", &[])?,
-        )?;
-        executor.with_authentication_lease(&self.auth_selection.into())
+impl AzureDevOpsProjectsListRequest<'_> {
+    /// Describe the organization-wide inventory read before choosing authentication.
+    pub fn plan(organization: &AzureDevOpsOrganizationUrl) -> InvocationPlan {
+        InvocationContract::new(|organization| Self::describe(organization.map(|org| (org, None))))
+            .plan(organization)
     }
+}
 
+impl Operation for AzureDevOpsProjectsListRequest<'_> {
+    type Arguments<'a> = AzureDevOpsProjectsListRequest<'a>;
+    type DescribableArguments<'a> = (
+        &'a AzureDevOpsOrganizationUrl,
+        Option<AzureDevOpsAuthSelection>,
+    );
     type Error = eyre::Report;
     type Output = Arc<Vec<Arc<AzureDevOpsProject>>>;
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+
+    fn arguments(&self) -> &Self::Arguments<'_> {
+        self
+    }
+
+    fn describable_arguments<'a>(
+        request: &'a Self::Arguments<'a>,
+    ) -> Self::DescribableArguments<'a> {
+        (&request.org_url, Some(request.auth_selection))
+    }
+
+    fn describe(arguments: Option<Self::DescribableArguments<'_>>) -> InvocationDescription {
+        let inventory = InvocationDescription::for_operation::<Self>(&[Effect::Read], []);
+        let Some((organization, authentication)) = arguments else {
+            return inventory;
+        };
+        let inventory = inventory.with_local_constraint(organization.clone());
+        match authentication {
+            Some(authentication) => inventory.with_local_constraint(authentication),
+            None => inventory,
+        }
+    }
+
+    fn authentication(&self) -> Result<Option<OperationAuthentication>, Self::Error> {
+        Ok(Some(OperationAuthentication {
+            selection: self.auth_selection.into(),
+            target: self.org_url.api_url("dev.azure.com", "_apis", &[])?,
+        }))
+    }
+
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
@@ -148,10 +188,7 @@ impl ExecutableRequest for AzureDevOpsProjectsListRequest<'_> {
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsProjectsListRequest<'static>);
 cloud_terrastodon_registry::register_arbitrary!(AzureDevOpsProjectsListRequest<'static>);
-cloud_terrastodon_registry_execution::register_executable_request!(
-    AzureDevOpsProjectsListRequest<'static> => Arc<Vec<Arc<AzureDevOpsProject>>>,
-    effects = [Read]
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsProjectsListRequest<'static>);
 
 #[cfg(test)]
 mod tests {

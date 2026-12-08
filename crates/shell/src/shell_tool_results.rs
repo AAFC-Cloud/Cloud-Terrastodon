@@ -1,3 +1,4 @@
+use crate::ShellPipelineShape;
 use crate::shell_tool_result_info::ShellToolResultInfo;
 use cloud_terrastodon_app::CliOutput;
 use eyre::Result;
@@ -32,6 +33,13 @@ impl ShellToolResults {
             eyre::bail!("no tool result at index {index} in this conversation");
         };
         Ok(output.clone_value())
+    }
+
+    pub(crate) fn output_shape(&self, index: usize) -> Result<Option<ShellPipelineShape>> {
+        Ok(self
+            .outputs()?
+            .get(index)
+            .and_then(ShellPipelineShape::from_output))
     }
 
     pub(crate) fn list(&self) -> Result<Vec<ShellToolResultInfo>> {

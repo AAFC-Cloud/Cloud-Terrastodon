@@ -3,6 +3,7 @@
 //! These contracts never discover configuration, acquire credentials, or execute
 //! requests. Runtime implementations belong to `cloud_terrastodon_auth`.
 
+mod agent_default_rules;
 mod auth_source;
 mod authentication_selection;
 mod authorization;
@@ -10,7 +11,6 @@ mod azure_bearer_auth_source;
 mod azure_bearer_authentication_selection;
 mod azure_credential_resource;
 mod azure_devops_auth_selection;
-mod azure_shell_identity;
 mod bearer_authorization;
 mod bmc_helix_authorization;
 mod cloud_terrastodon_account_alias;
@@ -28,6 +28,7 @@ mod cloud_terrastodon_credential_registration;
 mod cloud_terrastodon_credential_source;
 mod personal_access_token_authorization;
 
+pub use agent_default_rules::AgentDefaultRules;
 pub use auth_source::AuthSource;
 pub use authentication_selection::AuthenticationSelection;
 pub use authorization::Authorization;
@@ -58,5 +59,4 @@ mod container_registry_bearer_challenge;
 pub use container_registry_bearer_challenge::ContainerRegistryBearerChallenge;
 
 mod cloud_terrastodon_credential_file;
-pub use azure_shell_identity::AzureShellIdentity;
 pub use cloud_terrastodon_credential_file::CloudTerrastodonCredentialFile;

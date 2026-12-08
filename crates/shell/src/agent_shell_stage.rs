@@ -6,7 +6,8 @@ use crate::AgentShellCommand;
 use crate::AgentShellStageEvaluation;
 use crate::shell_token::ShellToken;
 use crate::shell_token_stream::ShellTokenStream;
-use cloud_terrastodon_azure_cli::AzureShellIdentity;
+use cloud_terrastodon_execution::InvocationPlan;
+use cloud_terrastodon_registry::InvocationConstraints;
 use eyre::Result;
 use eyre::bail;
 use eyre::ensure;
@@ -26,25 +27,69 @@ pub struct AgentShellStage {
     pub pinned_arguments: Option<(Vec<String>, Option<AgentInvocationArguments>)>,
     /// Type inspection can use a stage's output shape without invoking it.
     pub will_execute: bool,
+    #[facet(skip, opaque, default)]
+    pub(crate) invocation_plan: Option<InvocationPlan>,
     pub notes: Vec<String>,
-    pub resolved_identity: Option<AzureShellIdentity>,
+    #[facet(skip, opaque, default)]
+    pub resolved_scope: Option<InvocationConstraints>,
+    /// Review this stage once its concrete arguments have been bound.
+    #[facet(default)]
+    pub needs_pipeline_input: bool,
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub rule_change: Option<AgentCommandRule>,
 }
 
 impl AgentShellStage {
     /// Only executing commands declared to read service data qualify for a read grant.
-    pub fn read_scope(&self) -> Result<Option<&AzureShellIdentity>> {
+    pub fn read_scope(&self) -> Result<Option<&InvocationConstraints>> {
         let command = AgentShellCommand::resolve(&self.command)?;
-        Ok(self.resolved_identity.as_ref().filter(|_| {
-            self.will_execute
-                && command.is_read_only()
-                && command.registration.effects().next().is_some()
+        let is_read_only = self.is_read_only()?;
+        Ok(self.resolved_scope.as_ref().filter(|_| {
+            self.will_execute && is_read_only && command.registration.effects().next().is_some()
         }))
     }
 
     pub(crate) fn is_read_only(&self) -> Result<bool> {
-        Ok(!self.will_execute || AgentShellCommand::resolve(&self.command)?.is_read_only())
+        if !self.will_execute {
+            return Ok(true);
+        }
+        if let Some(plan) = &self.invocation_plan {
+            return Ok(plan.is_read_only());
+        }
+        Ok(AgentShellCommand::resolve(&self.command)?.is_read_only())
+    }
+
+    pub(crate) fn require_effect_free_inspection(&self) -> Result<()> {
+        let command = AgentShellCommand::resolve(&self.command)?;
+        ensure!(
+            command.registration.effects().next().is_none()
+                && !self
+                    .invocation_plan
+                    .as_ref()
+                    .is_some_and(InvocationPlan::has_effects),
+            "{} declares effects and cannot replace a pipeline with a metadata inspection",
+            self.command,
+        );
+        Ok(())
+    }
+
+    pub(crate) fn show_invocation_plan(&mut self) {
+        fn describe(plan: &InvocationPlan, path: &str, notes: &mut Vec<String>) {
+            if !plan.direct_effects().is_empty() {
+                notes.push(format!("{path} · {:?}", plan.direct_effects()));
+            }
+            for child in plan.children() {
+                let name = child
+                    .operation()
+                    .rsplit("::")
+                    .next()
+                    .unwrap_or(child.operation());
+                describe(child, &format!("{path} → {name}"), notes);
+            }
+        }
+        if let Some(plan) = &self.invocation_plan {
+            describe(plan, &self.command, &mut self.notes);
+        }
     }
 
     /// Enforce read-only admission independently of saved approval rules.
@@ -107,10 +152,7 @@ impl AgentShellStage {
                 .is_ok_and(|tokens| tokens == expected_tokens)
     }
 
-    pub(crate) fn evaluate(
-        &self,
-        policy: &AgentApprovalPolicy,
-    ) -> Result<AgentShellStageEvaluation> {
+    pub fn evaluate(&self, policy: &AgentApprovalPolicy) -> Result<AgentShellStageEvaluation> {
         let command = AgentShellCommand::resolve(&self.command)?;
         Ok(AgentShellStageEvaluation {
             evaluation: policy.evaluate_invocation(command, &self.arguments, Some(self)),
@@ -131,17 +173,26 @@ impl AgentShellStage {
                 }
             })
             .collect::<Result<Vec<_>>>()?;
-        let command_length = command.name.split_whitespace().count();
-        let Some(path) = tokens.get(..command_length) else {
-            bail!("invocation {:?} is missing a command path", self.invocation);
-        };
-        let path = path.join(" ");
-        ensure!(
-            path == command.name || command.aliases.contains(&path),
-            "invocation {:?} does not match {}",
-            self.invocation,
-            command.name,
-        );
+        let command_length = std::iter::once(&command.name)
+            .chain(&command.aliases)
+            .filter_map(|name| {
+                let words = name.split_whitespace();
+                let length = words.clone().count();
+                tokens
+                    .get(..length)?
+                    .iter()
+                    .map(String::as_str)
+                    .eq(words)
+                    .then_some(length)
+            })
+            .max()
+            .ok_or_else(|| {
+                eyre::eyre!(
+                    "invocation {:?} does not match {}",
+                    self.invocation,
+                    command.name
+                )
+            })?;
         Ok(tokens.split_off(command_length))
     }
 }

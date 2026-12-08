@@ -12,11 +12,13 @@ use crate::menu::menu_loop;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_shell::SHELL_CLI_SOURCES;
+use cloud_terrastodon_shell::ShellCliSource;
 pub use command::*;
 pub use global_args::GlobalArgs;
 use teamy_tracing::capture::LogBuffer;
 
-/// The primary entrypoint for command-line parsing.
+/// Global arguments and commands defined by the Cloud Terrastodon host.
 #[derive(Facet, Debug)]
 #[facet(rename = "cloud_terrastodon")]
 pub struct Cli {
@@ -26,6 +28,9 @@ pub struct Cli {
     #[facet(figue::subcommand, default)]
     pub command: Option<CloudTerrastodonCommand>,
 }
+
+#[linkme::distributed_slice(SHELL_CLI_SOURCES)]
+static APPLICATION_CLI: ShellCliSource = ShellCliSource::of::<Cli>();
 
 impl cloud_terrastodon_app::ApplicationCli for Cli {
     fn global_args(&self) -> &GlobalArgs {
@@ -65,6 +70,228 @@ impl Cli {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cloud_terrastodon_shell::AgentApprovalRule;
+    use cloud_terrastodon_shell::AgentApprovalStore;
+    use cloud_terrastodon_shell::AgentRuleAddArgs;
+    use cloud_terrastodon_shell::AgentShellCommand;
+    use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
+
+    #[test]
+    fn primary_cli_routes_share_shell_invocations_and_saved_rules() -> eyre::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = AgentApprovalStore::new(directory.path().to_path_buf());
+        for (alias, spellings, args) in [
+            (
+                "azdo org list",
+                ["az dev-ops org list", "azure-dev-ops organization list"],
+                "",
+            ),
+            (
+                "azdo org show",
+                ["az dev-ops org show", "azure-dev-ops organization show"],
+                "example-org --require-tenant",
+            ),
+            (
+                "azdo work-item show",
+                ["az dev-ops work-item show", "azure-dev-ops work-item show"],
+                "42 --org example-org --project Example",
+            ),
+            (
+                "azdo project list",
+                ["az dev-ops project list", "azure-dev-ops project list"],
+                "--org example-org",
+            ),
+            (
+                "azdo project show",
+                ["az dev-ops project show", "azure-dev-ops project show"],
+                "Example --org example-org",
+            ),
+            (
+                "azdo team list",
+                ["az dev-ops team list", "azure-dev-ops team list"],
+                "--org example-org --project Example",
+            ),
+            (
+                "azdo group list",
+                ["az dev-ops group list", "azure-dev-ops group list"],
+                "--org example-org --project Example",
+            ),
+        ] {
+            let terminal_args = alias
+                .split_whitespace()
+                .chain(args.split_whitespace())
+                .collect::<Vec<_>>();
+            let mounted = parse_cli(&terminal_args)
+                .family
+                .expect("expected the Azure DevOps mount");
+            assert_eq!(mounted.name(), "azure-dev-ops");
+            assert!(mounted.peek().get::<AzureDevOpsArgs>().is_ok());
+            let leaf = mounted.registered_leaf()?.expect("expected a shared leaf");
+            assert!(
+                leaf.peek()
+                    .shape()
+                    .is_shape(AgentShellCommand::resolve(alias)?.registration.shape)
+            );
+            let rule = figue::from_slice::<AgentRuleAddArgs>(&[
+                "--command",
+                alias,
+                "--exact-arguments",
+                args,
+                "--action",
+                "deny",
+            ])
+            .into_result()?
+            .get()
+            .into_rule()?;
+            let saved = store.propose_command_rule(None, rule)?;
+            store.review_rule(&saved.id, saved.current.revision, true)?;
+            let policy = store.load()?;
+            let command = AgentShellCommand::resolve(alias)?;
+            for spelling in spellings {
+                assert!(std::ptr::eq(command, AgentShellCommand::resolve(spelling)?));
+                let expression: CloudTerrastodonShellExpression =
+                    format!("{spelling} {args}").parse()?;
+                let evaluated = expression.approval_evaluations(&policy)?;
+                assert_eq!(
+                    evaluated[0].evaluation.effective_rule,
+                    AgentApprovalRule::Deny
+                );
+
+                // The shell can inspect the declared output before doing a read.
+                let inspection: CloudTerrastodonShellExpression =
+                    format!("{spelling} {args} | shape").parse()?;
+                assert!(!inspection.review_read_only()?[0].will_execute);
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn group_list_operation_dispatches_from_terminal_and_shell() -> eyre::Result<()> {
+        use cloud_terrastodon_auth_types::AuthenticationSelection;
+        use cloud_terrastodon_auth_types::Authorization;
+        use cloud_terrastodon_auth_types::AzureCredentialResource;
+        use cloud_terrastodon_auth_types::AzureDevOpsAuthSelection;
+        use cloud_terrastodon_azure::AzureTenantId;
+        use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
+        use cloud_terrastodon_azure_devops::AzureDevOpsProjectsListRequest;
+        use cloud_terrastodon_cache::AuthPartition;
+        use cloud_terrastodon_execution::AuthenticationProvider;
+        use cloud_terrastodon_execution::ExecutionFuture;
+        use cloud_terrastodon_execution::InvocationDenied;
+        use cloud_terrastodon_execution::InvocationPlan;
+        use cloud_terrastodon_execution::InvocationPolicy;
+        use cloud_terrastodon_execution::Peek;
+
+        struct OfflineGroupAccount(AzureDevOpsAuthSelection);
+
+        impl AuthenticationProvider for OfflineGroupAccount {
+            fn resolve_azure_devops_authentication(
+                &self,
+                _organization: &AzureDevOpsOrganizationUrl,
+                _tenant: Option<AzureTenantId>,
+                _account: Option<&str>,
+                source: AuthSource,
+            ) -> eyre::Result<AzureDevOpsAuthSelection> {
+                assert_eq!(source, AuthSource::PersonalAccessToken);
+                Ok(self.0)
+            }
+
+            fn admit(&self, selection: &AuthenticationSelection) -> eyre::Result<AuthPartition> {
+                assert_eq!(*selection, self.0.into());
+                AuthPartition::new("offline-group-account")
+            }
+
+            fn authorization<'a>(
+                &'a self,
+                selection: &'a AuthenticationSelection,
+                _resource: AzureCredentialResource,
+                _executor: &'a CloudTerrastodonExecutor,
+            ) -> ExecutionFuture<'a, Authorization> {
+                assert_eq!(*selection, self.0.into());
+                Box::pin(async { Err(eyre::eyre!("offline group-list credential boundary")) })
+            }
+        }
+
+        struct DenyInventory;
+
+        impl InvocationPolicy for DenyInventory {
+            fn check(
+                &self,
+                arguments: Option<Peek<'_, '_>>,
+                plan: Option<&InvocationPlan>,
+            ) -> Result<(), InvocationDenied> {
+                if let Some(request) = arguments.and_then(|arguments| {
+                    arguments.get::<AzureDevOpsProjectsListRequest<'_>>().ok()
+                }) {
+                    assert_eq!(request.org_url.name(), "example");
+                    assert!(plan.expect("child invocation plan").is_read_only());
+                    return Err(InvocationDenied::new(
+                        "inventory denied by reflected call policy".into(),
+                    ));
+                }
+                Ok(())
+            }
+        }
+
+        let command = concat!(
+            "azdo group list --org example --project Example --no-cache ",
+            "--auth-source pat --account 22222222-2222-2222-2222-222222222222"
+        );
+        let family = parse_cli(&command.split_whitespace().collect::<Vec<_>>())
+            .family
+            .expect("group list has a registered CLI family");
+        let expression: CloudTerrastodonShellExpression = command.parse()?;
+        let directory = tempfile::tempdir()?;
+        let store = AgentApprovalStore::new(directory.path().to_path_buf());
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(OfflineGroupAccount(
+                        AzureDevOpsAuthSelection::PersonalAccessToken {
+                            account_id: "22222222-2222-2222-2222-222222222222".parse()?,
+                        },
+                    )),
+                    scope,
+                );
+                let terminal = family.invoke(&executor).await.unwrap_err();
+                let shell = expression
+                    .prepare(&executor)
+                    .await?
+                    .invoke_with_rule_store(&executor, &store)
+                    .await
+                    .unwrap_err();
+                for error in [terminal, shell] {
+                    assert!(
+                        format!("{error:#}").contains("offline group-list credential boundary"),
+                        "{error:#}"
+                    );
+                }
+                let guarded = executor.with_invocation_policy(Arc::new(DenyInventory));
+                let expression: CloudTerrastodonShellExpression = command.parse()?;
+                let denied = expression
+                    .prepare(&guarded)
+                    .await?
+                    .invoke_with_rule_store(&guarded, &store)
+                    .await
+                    .unwrap_err();
+                assert!(
+                    format!("{denied:#}").contains("inventory denied by reflected call policy")
+                );
+
+                let agent = executor.with_origin(ExecutionOrigin::Agent);
+                let expression: CloudTerrastodonShellExpression =
+                    "azdo group list --org example --project Example --auth-source pat".parse()?;
+                let Err(denied) = expression.prepare(&agent).await else {
+                    panic!("group list should require an explicit agent account")
+                };
+                assert!(format!("{denied:#}").contains("require an explicit --account"));
+                Ok(())
+            })
+            .await
+    }
+
     use crate::cli::azure::AzureArgs;
     use crate::cli::azure::azure_command_cli::AzureCommand;
     use crate::cli::azure::pim::AzurePimCommand;
@@ -72,36 +299,159 @@ mod tests {
     use crate::cli::azure::subscription::AzureSubscriptionCommand;
     use crate::cli::azure_devops::AzureDevOpsArgs;
     use crate::cli::azure_devops::azure_devops_command_cli::AzureDevOpsCommand;
-    use crate::cli::azure_devops::build::AzureDevOpsBuildArgs;
-    use crate::cli::azure_devops::build::AzureDevOpsBuildCommand;
-    use crate::cli::azure_devops::build::definition::AzureDevOpsBuildDefinitionArgs;
-    use crate::cli::azure_devops::build::definition::AzureDevOpsBuildDefinitionCommand;
-    use crate::cli::azure_devops::build::definition::folder::AzureDevOpsBuildDefinitionFolderArgs;
-    use crate::cli::azure_devops::build::definition::folder::AzureDevOpsBuildDefinitionFolderCommand;
-    use crate::cli::azure_devops::build::definition::folder::list::AzureDevOpsBuildDefinitionFolderListArgs;
     use crate::cli::azure_devops::project::AzureDevOpsProjectCommand;
+    use cloud_terrastodon_app::App;
     use cloud_terrastodon_app::OutputFormat;
+    use cloud_terrastodon_app::ParsedCli;
+    use cloud_terrastodon_app::RegisteredCliFamily;
     use cloud_terrastodon_auth::CloudTerrastodonAccountStore;
     use cloud_terrastodon_auth::CredentialAuthenticationProvider;
     use cloud_terrastodon_auth_types::AuthSource;
     use cloud_terrastodon_auth_types::CloudTerrastodonAccountCredential;
+    use cloud_terrastodon_auth_types::CloudTerrastodonAccountScope;
     use cloud_terrastodon_cache::WorkCache;
     use cloud_terrastodon_command::CancellationToken;
+    use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+    use cloud_terrastodon_execution::ExecutionOrigin;
+    use cloud_terrastodon_source_cli::SourceArgs;
     use std::sync::Arc;
+
+    fn parse_cli(args: &[&str]) -> ParsedCli<Cli> {
+        App::new("ct", "test")
+            .parse_registered_from::<Cli>(args.iter().copied())
+            .expect("expected a valid mounted CLI schema")
+            .into_result()
+            .expect("synthetic CLI arguments should parse")
+            .get()
+    }
+
+    fn azure_args(cli: &ParsedCli<Cli>) -> &AzureArgs {
+        let family = cli.family.as_ref().expect("expected a mounted CLI family");
+        family
+            .peek()
+            .get::<AzureArgs>()
+            .expect("expected the Azure family")
+    }
+
+    #[test]
+    fn registered_cli_mounts_preserve_az_alias_global_flags_help_and_completions()
+    -> eyre::Result<()> {
+        let mounts = RegisteredCliFamily::catalogue()?;
+        assert!(
+            mounts
+                .iter()
+                .any(|(thing, mount)| thing.shape.is_shape(AzureArgs::SHAPE)
+                    && mount.aliases.contains(&"az"))
+        );
+        assert!(mounts.iter().any(
+            |(thing, mount)| thing.shape.is_shape(SourceArgs::SHAPE) && mount.name == "source"
+        ));
+
+        let app = App::new("ct", "test");
+        let cli = app
+            .parse_registered_from::<Cli>([
+                "--debug",
+                "az",
+                "dev-ops",
+                "org",
+                "list",
+                "--output-format",
+                "json",
+            ])?
+            .into_result()?
+            .get();
+        assert!(cli.host.global_args.debug);
+        assert_eq!(cli.host.global_args.output_format, Some(OutputFormat::Json));
+        assert!(matches!(azure_args(&cli).command, AzureCommand::DevOps(_)));
+        assert!(cli.host.command.is_none());
+        let cli = parse_cli(&[]);
+        assert!(cli.family.is_none() && cli.host.command.is_none());
+
+        let Err(figue::DriverError::Help { text, .. }) =
+            app.parse_registered_from::<Cli>(["--help"])?.into_result()
+        else {
+            panic!("expected root help");
+        };
+        assert!(text.contains("azure") && text.contains("source"), "{text}");
+        let Err(figue::DriverError::Completions { script }) = app
+            .parse_registered_from::<Cli>(["--completions", "bash"])?
+            .into_result()
+        else {
+            panic!("expected Bash completions");
+        };
+        assert!(
+            script.contains("azure") && script.contains("source"),
+            "{script}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn registered_source_hunt_runs_through_cli_and_shell() -> eyre::Result<()> {
+        let directory = tempfile::tempdir()?;
+        std::fs::write(directory.path().join("example.rs"), "fn main() {}")?;
+        let path = directory
+            .path()
+            .to_str()
+            .ok_or_else(|| eyre::eyre!("expected a UTF-8 temporary path"))?;
+        let family = parse_cli(&["source", "hunt", path, "--no-progress"])
+            .family
+            .expect("expected the Source family");
+        let leaf = family
+            .registered_leaf()?
+            .expect("expected the registered source hunt leaf");
+        assert!(
+            leaf.peek().shape().is_shape(
+                AgentShellCommand::resolve("source hunt")?
+                    .registration
+                    .shape
+            )
+        );
+        let shell_path = path.replace('\\', "/");
+        let shell: CloudTerrastodonShellExpression =
+            format!("source hunt '{shell_path}'").parse()?;
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope.clone(),
+                );
+                let terminal = family.invoke(&executor).await?;
+                let report = terminal
+                    .peek_facet()
+                    .unwrap()
+                    .into_struct()?
+                    .field_by_name("files_scanned")?;
+                assert_eq!(*report.get::<u64>()?, 1);
+                let shell = shell
+                    .prepare_read_only(&executor, None)
+                    .await?
+                    .invoke(&executor)
+                    .await?;
+                assert_eq!(
+                    terminal.render(Some(OutputFormat::Json), false, &scope)?,
+                    shell.render(Some(OutputFormat::Json), false, &scope)?,
+                );
+                let help: CloudTerrastodonShellExpression = "help source hunt".parse()?;
+                let help = help
+                    .invoke(&executor)
+                    .await?
+                    .render(Some(OutputFormat::Text), false, &scope)?
+                    .unwrap();
+                assert!(help.contains("source hunt"), "{help}");
+                Ok(())
+            })
+            .await
+    }
 
     #[tokio::test]
     async fn resource_list_resolves_an_account_without_a_tenant_flag() -> eyre::Result<()> {
-        let cli: Cli = figue::from_slice(&["az", "resource", "list", "--account", "personal"])
-            .into_result()
-            .expect("account-only Azure resource list arguments should parse")
-            .get();
-        let Some(CloudTerrastodonCommand::Azure(AzureArgs {
-            command: AzureCommand::Resource(resource),
-        })) = cli.command
-        else {
+        let cli = parse_cli(&["az", "resource", "list", "--account", "personal"]);
+        let AzureCommand::Resource(resource) = &azure_args(&cli).command else {
             panic!("expected Azure resources");
         };
-        let AzureResourceCommand::List(args) = resource.command else {
+        let AzureResourceCommand::List(args) = &resource.command else {
             panic!("expected resource list");
         };
         CancellationToken::new()
@@ -124,6 +474,23 @@ mod tests {
                 let selection = args.authentication.resolve(&executor).await?;
                 assert_eq!(selection.account_id, account.id);
                 assert_eq!(selection.tenant_id, tenant_id);
+
+                let command: CloudTerrastodonShellExpression =
+                    format!("az rg list --account personal --tenant {tenant_id}").parse()?;
+                let agent = executor
+                    .with_account_scope(CloudTerrastodonAccountScope::from(&account))
+                    .with_origin(ExecutionOrigin::Agent);
+                let plan = command.prepare_read_only(&agent, None).await?;
+                let [stage] = plan.stages() else {
+                    panic!("expected one Azure shell stage")
+                };
+                assert_eq!(stage.command, "azure resource-group list");
+                let (tokens, _) = stage
+                    .pinned_arguments
+                    .as_ref()
+                    .expect("expected a pinned agent identity");
+                assert!(tokens.contains(&account.id.to_string()));
+                assert!(tokens.contains(&tenant_id.to_string()));
                 Ok(())
             })
             .await
@@ -131,7 +498,7 @@ mod tests {
 
     #[test]
     fn nested_devops_work_item_preserves_leaf_auth_and_tenant_selection() {
-        let cli: Cli = figue::from_slice(&[
+        let cli = parse_cli(&[
             "az",
             "devops",
             "work-item",
@@ -145,25 +512,19 @@ mod tests {
             "synthetic",
             "--project",
             "Synthetic project",
-        ])
-        .into_result()
-        .expect("synthetic CLI arguments should parse")
-        .get();
-        let Some(CloudTerrastodonCommand::Azure(AzureArgs {
-            command:
-                AzureCommand::DevOps(AzureDevOpsArgs {
-                    command: AzureDevOpsCommand::WorkItem(args),
-                }),
-        })) = cli.command
+        ]);
+        let AzureCommand::DevOps(AzureDevOpsArgs {
+            command: AzureDevOpsCommand::WorkItem(args),
+        }) = &azure_args(&cli).command
         else {
             panic!("expected nested Azure DevOps work item command");
         };
-        let azure_devops::work_item::AzureDevOpsWorkItemCommand::Show(args) = args.command else {
+        let azure_devops::work_item::AzureDevOpsWorkItemCommand::Show(args) = &args.command else {
             panic!("expected work item show");
         };
         assert_eq!(args.authentication.auth_source, AuthSource::Browser);
         assert_eq!(
-            args.authentication.tenant.unwrap().to_string(),
+            args.authentication.tenant.as_ref().unwrap().to_string(),
             "synthetic-tenant"
         );
         assert_eq!(args.org.name(), "synthetic");
@@ -172,42 +533,27 @@ mod tests {
 
     #[test]
     fn build_folder_dispatch_reports_auth_error_on_a_small_stack() -> eyre::Result<()> {
+        let family = parse_cli(&[
+            "az",
+            "devops",
+            "build",
+            "definition",
+            "folder",
+            "list",
+            "--org",
+            "https://dev.azure.com/example",
+            "--project",
+            "offline-project",
+            "--auth-source",
+            "none",
+        ])
+        .family
+        .expect("expected the Azure family");
         // Windows main normally has a 1 MiB stack. Leave room for application,
         // tracing, REST, and runtime frames by exercising dispatch with half that.
         std::thread::Builder::new()
             .stack_size(512 * 1024)
-            .spawn(|| {
-                let folder = AzureDevOpsBuildDefinitionFolderArgs {
-                    command: AzureDevOpsBuildDefinitionFolderCommand::List(
-                        AzureDevOpsBuildDefinitionFolderListArgs {
-                            org: "https://dev.azure.com/example".parse().unwrap(),
-                            project: "offline-project".parse().unwrap(),
-                            authentication:
-                                cloud_terrastodon_auth_cli::AzureDevOpsAuthenticationArgs {
-                                    auth_source: AuthSource::None,
-                                    ..Default::default()
-                                },
-                            no_cache: false,
-                            path: None,
-                        },
-                    ),
-                };
-                let definition = AzureDevOpsBuildDefinitionArgs {
-                    command: AzureDevOpsBuildDefinitionCommand::Folder(folder),
-                };
-                let build = AzureDevOpsBuildArgs {
-                    command: AzureDevOpsBuildCommand::Definition(definition),
-                };
-                let devops = AzureDevOpsArgs {
-                    command: AzureDevOpsCommand::Build(build),
-                };
-                let azure = AzureArgs {
-                    command: AzureCommand::DevOps(devops),
-                };
-                let cli = Cli {
-                    global_args: GlobalArgs::default(),
-                    command: Some(CloudTerrastodonCommand::Azure(azure)),
-                };
+            .spawn(move || {
                 // Disabled authentication must fail while configuring REST auth,
                 // before credentials, cached output, or HTTP are accessed.
                 let cancellation_token = CancellationToken::new();
@@ -225,7 +571,7 @@ mod tests {
                                 ),
                                 cancellation.clone(),
                             );
-                            cli.invoke(&cancellation, &executor, None).await
+                            family.invoke(&executor).await
                         },
                     )))
                     .expect_err("disabled authentication should fail locally");
@@ -246,25 +592,19 @@ mod tests {
             vec!["--output-format", "json", "az", "sub", "list"],
             vec!["az", "subscription", "list", "--output-format", "json"],
         ] {
-            let cli: Cli = figue::from_slice(&arguments)
-                .into_result()
-                .expect("synthetic CLI arguments should parse")
-                .get();
-            assert_eq!(cli.global_args.output_format, Some(OutputFormat::Json));
-            let Some(CloudTerrastodonCommand::Azure(azure)) = cli.command else {
-                panic!("expected Azure command");
-            };
-            let AzureCommand::Subscription(subscription) = azure.command else {
+            let cli = parse_cli(&arguments);
+            assert_eq!(cli.host.global_args.output_format, Some(OutputFormat::Json));
+            let AzureCommand::Subscription(subscription) = &azure_args(&cli).command else {
                 panic!("expected subscription command");
             };
-            let AzureSubscriptionCommand::List(list) = subscription.command;
+            let AzureSubscriptionCommand::List(list) = &subscription.command;
             assert!(list.tenant.is_none());
         }
     }
 
     #[test]
     fn subscription_list_parses_a_tenant_filter_and_explicit_text() {
-        let cli: Cli = figue::from_slice(&[
+        let cli = parse_cli(&[
             "az",
             "sub",
             "list",
@@ -272,19 +612,13 @@ mod tests {
             "agr",
             "--output-format",
             "text",
-        ])
-        .into_result()
-        .expect("synthetic CLI arguments should parse")
-        .get();
-        assert_eq!(cli.global_args.output_format, Some(OutputFormat::Text));
-        let Some(CloudTerrastodonCommand::Azure(azure)) = cli.command else {
-            panic!("expected Azure command");
-        };
-        let AzureCommand::Subscription(subscription) = azure.command else {
+        ]);
+        assert_eq!(cli.host.global_args.output_format, Some(OutputFormat::Text));
+        let AzureCommand::Subscription(subscription) = &azure_args(&cli).command else {
             panic!("expected subscription command");
         };
-        let AzureSubscriptionCommand::List(list) = subscription.command;
-        assert_eq!(list.tenant.unwrap().to_string(), "agr");
+        let AzureSubscriptionCommand::List(list) = &subscription.command;
+        assert_eq!(list.tenant.as_ref().unwrap().to_string(), "agr");
     }
 
     #[test]
@@ -346,28 +680,18 @@ mod tests {
                 "facet-pretty",
             ],
         ] {
-            let cli: Cli = figue::from_slice(&arguments)
-                .into_result()
-                .expect("synthetic CLI arguments should parse")
-                .get();
-            assert!(cli.global_args.output_format.is_some());
+            let cli = parse_cli(&arguments);
+            assert!(cli.host.global_args.output_format.is_some());
         }
     }
 
     #[test]
     fn parses_the_linux_project_list_vertical_slice() {
-        let cli: Cli =
-            figue::from_slice(&["az", "devops", "project", "list", "--org", "synthetic"])
-                .into_result()
-                .expect("synthetic CLI arguments should parse")
-                .get();
-        let Some(CloudTerrastodonCommand::Azure(azure)) = cli.command else {
-            panic!("expected the az command alias");
-        };
-        let AzureCommand::DevOps(devops) = azure.command else {
+        let cli = parse_cli(&["az", "devops", "project", "list", "--org", "synthetic"]);
+        let AzureCommand::DevOps(devops) = &azure_args(&cli).command else {
             panic!("expected the devops command alias");
         };
-        let AzureDevOpsCommand::Project(project) = devops.command else {
+        let AzureDevOpsCommand::Project(project) = &devops.command else {
             panic!("expected the project command");
         };
         assert!(matches!(
@@ -378,7 +702,7 @@ mod tests {
 
     #[test]
     fn parses_the_unauthenticated_pim_client_id_bootstrap() {
-        let cli: Cli = figue::from_slice(&[
+        let cli = parse_cli(&[
             "az",
             "pim",
             "setup",
@@ -386,20 +710,17 @@ mod tests {
             "agr",
             "--client-id",
             "11111111-1111-1111-1111-111111111111",
-        ])
-        .into_result()
-        .expect("synthetic CLI arguments should parse")
-        .get();
-        let Some(CloudTerrastodonCommand::Azure(azure)) = cli.command else {
-            panic!("expected the az command alias");
-        };
-        let AzureCommand::Pim(pim) = azure.command else {
+        ]);
+        let AzureCommand::Pim(pim) = &azure_args(&cli).command else {
             panic!("expected the pim command");
         };
-        let AzurePimCommand::Setup(setup) = pim.command else {
+        let AzurePimCommand::Setup(setup) = &pim.command else {
             panic!("expected the setup command");
         };
-        assert_eq!(setup.authentication.tenant.unwrap().to_string(), "agr");
+        assert_eq!(
+            setup.authentication.tenant.as_ref().unwrap().to_string(),
+            "agr"
+        );
         assert_eq!(
             setup.client_id.map(|client_id| client_id.to_string()),
             Some("11111111-1111-1111-1111-111111111111".to_string())

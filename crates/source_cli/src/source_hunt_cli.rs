@@ -1,12 +1,20 @@
 use super::output::write_hunt_report;
 use super::source_hunt_progress_terminal::SourceHuntProgressTerminal;
+use cloud_terrastodon_app::CliCommand;
+use cloud_terrastodon_app::CliFamilyFuture;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_command::CancellationScope;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::InvocationPlan;
 use cloud_terrastodon_source::SourceFileExtension;
 use cloud_terrastodon_source::SourceHuntProgress;
+use cloud_terrastodon_source::SourceHuntReport;
 use cloud_terrastodon_source::SourceHuntRequest;
 use eyre::Result;
 use facet::Facet;
+use facet::Shape;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -44,6 +52,15 @@ fn default_jobs() -> NonZeroUsize {
 }
 
 impl SourceHuntArgs {
+    fn into_request(self) -> SourceHuntRequest {
+        SourceHuntRequest {
+            root: self.path,
+            extensions: self.extension,
+            exclude_dirs: self.exclude_dir,
+            jobs: self.jobs,
+        }
+    }
+
     pub async fn invoke(self, cancellation: &CancellationScope) -> Result<CliOutput> {
         let mut terminal = if !self.no_progress && SourceHuntProgressTerminal::is_supported() {
             Some(SourceHuntProgressTerminal::new().await?)
@@ -52,13 +69,8 @@ impl SourceHuntArgs {
         };
         let (progress, updates) = watch::channel(SourceHuntProgress::default());
         let mut hunt = Box::pin(
-            SourceHuntRequest {
-                root: self.path,
-                extensions: self.extension,
-                exclude_dirs: self.exclude_dir,
-                jobs: self.jobs,
-            }
-            .scan(cancellation, terminal.as_ref().map(|_| progress)),
+            self.into_request()
+                .scan(cancellation, terminal.as_ref().map(|_| progress)),
         );
         let mut ticks = tokio::time::interval(Duration::from_millis(100));
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -89,4 +101,44 @@ impl SourceHuntArgs {
     }
 }
 
+impl CliCommand for SourceHuntArgs {
+    fn output_shape(&self) -> &'static Shape {
+        SourceHuntReport::SHAPE
+    }
+
+    fn invocation_plan(&self) -> Option<InvocationPlan> {
+        Some(InvocationPlan::for_operation::<Self>(
+            &[],
+            vec![SourceHuntRequest::plan()],
+        ))
+    }
+
+    fn invoke<'a>(
+        &'a self,
+        executor: &'a CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'a, CliOutput> {
+        Box::pin(async move {
+            let report = self.clone().into_request().execute(executor).await?;
+            Ok(CliOutput::facet_with_text(report, write_hunt_report))
+        })
+    }
+
+    fn invoke_terminal<'a>(
+        &'a self,
+        executor: &'a CloudTerrastodonExecutor,
+    ) -> CliFamilyFuture<'a> {
+        Box::pin(self.clone().invoke(executor.cancellation()))
+    }
+}
+
 cloud_terrastodon_registry::register_thing!(SourceHuntArgs);
+cloud_terrastodon_app::register_cli_leaf!(
+    SourceHuntArgs,
+    agent_review = {
+        ask_by_default: true,
+        local_effects: &[],
+        requests: &[SourceHuntRequest::REGISTERED_EXECUTABLE_REQUEST.descriptor()],
+        output_shape: None,
+        read_only_usage: None,
+    },
+);

@@ -1,12 +1,20 @@
+use crate::AgentArgumentRule;
 use crate::AuthenticationProvider;
 use crate::CollectionProgress;
 use crate::ExecutableRequest;
 use crate::ExecutionEvent;
 use crate::ExecutionFuture;
 use crate::ExecutionOrigin;
+use crate::InvocationDenied;
+use crate::InvocationPlan;
+use crate::InvocationPolicy;
+use crate::OperationAuthentication;
+use crate::Peek;
 use crate::RequestExecution;
+use crate::approved_invocation::ApprovedInvocation;
 use crate::execution_mode::ExecutionMode;
 use crate::scoped_join;
+use cloud_terrastodon_auth_types::AgentDefaultRules;
 use cloud_terrastodon_auth_types::AuthSource;
 use cloud_terrastodon_auth_types::AuthenticationSelection;
 use cloud_terrastodon_auth_types::Authorization;
@@ -71,6 +79,9 @@ pub struct CloudTerrastodonExecutor {
     cancellation: CancellationScope,
     mode: ExecutionMode,
     origin: ExecutionOrigin,
+    agent_default_rules: AgentDefaultRules,
+    approved_invocation: Option<ApprovedInvocation>,
+    invocation_policy: Option<Arc<dyn InvocationPolicy>>,
     observer: Option<UnboundedSender<ExecutionEvent>>,
 }
 
@@ -296,6 +307,9 @@ impl CloudTerrastodonExecutor {
             cancellation,
             mode: ExecutionMode::Normal(None),
             origin: ExecutionOrigin::User,
+            agent_default_rules: AgentDefaultRules::default(),
+            approved_invocation: None,
+            invocation_policy: None,
             observer: None,
         }
     }
@@ -311,6 +325,115 @@ impl CloudTerrastodonExecutor {
     /// Identify who initiated the command, including from nested work.
     pub fn origin(&self) -> ExecutionOrigin {
         self.origin
+    }
+
+    /// Apply the human's saved default rules to this agent turn and its descendants.
+    pub fn with_agent_default_rules(&self, rules: AgentDefaultRules) -> Self {
+        Self {
+            agent_default_rules: rules,
+            ..self.clone()
+        }
+    }
+
+    pub fn agent_default_rules(&self) -> AgentDefaultRules {
+        self.agent_default_rules
+    }
+
+    /// Apply call policy at admission for this executor and its descendants.
+    pub fn with_invocation_policy(&self, policy: Arc<dyn InvocationPolicy>) -> Self {
+        Self {
+            invocation_policy: Some(policy),
+            ..self.clone()
+        }
+    }
+
+    /// Apply shipped argument rules before a command resolves configured defaults.
+    pub fn check_agent_arguments(&self, arguments: Peek<'_, '_>) -> Result<(), InvocationDenied> {
+        if self.origin == ExecutionOrigin::Agent {
+            AgentArgumentRule::evaluate(self.agent_default_rules, arguments)
+                .map_err(|error| InvocationDenied::new(format!("{error:#}")))?;
+        }
+        Ok(())
+    }
+
+    /// Bind an approved command plan at the dispatch boundary. Descendants
+    /// receive the plan for their own call after executor admission.
+    pub fn with_approved_invocation(&self, plan: InvocationPlan) -> Result<Self, InvocationDenied> {
+        if self.approved_invocation.is_some() {
+            return Err(InvocationDenied::new(
+                "An active invocation plan cannot be replaced".to_owned(),
+            ));
+        }
+        Ok(Self {
+            approved_invocation: Some(ApprovedInvocation::HostRoot(Arc::new(plan))),
+            ..self.clone()
+        })
+    }
+
+    pub(crate) fn admit_invocation<R: ExecutableRequest>(
+        self,
+        request: &R,
+    ) -> Result<Self, R::Error> {
+        let operation = std::any::type_name::<R>();
+        let plan = if self.approved_invocation.is_some() || self.invocation_policy.is_some() {
+            request.invocation_plan()
+        } else {
+            None
+        };
+        if let Some(parent) = &self.approved_invocation {
+            parent.plan().admit_child(operation, plan.as_ref())?;
+        }
+        self.check_invocation(request, plan.as_ref())?;
+        if self.approved_invocation.is_none() {
+            return Ok(self);
+        }
+        Ok(Self {
+            approved_invocation: plan.map(|plan| ApprovedInvocation::Admitted(Arc::new(plan))),
+            ..self
+        })
+    }
+
+    pub(crate) fn admit_approved_root<R: ExecutableRequest>(
+        mut self,
+        operation: &'static str,
+        request: &R,
+    ) -> Result<Self, InvocationDenied> {
+        match &self.approved_invocation {
+            None => {}
+            Some(ApprovedInvocation::HostRoot(plan)) if plan.operation() == operation => {
+                self.approved_invocation = Some(ApprovedInvocation::Admitted(plan.clone()));
+            }
+            Some(approved) => {
+                return Err(InvocationDenied::new(format!(
+                    "Approved {} cannot enter root {operation}",
+                    approved.plan().operation(),
+                )));
+            }
+        }
+        let plan = self
+            .invocation_policy
+            .as_ref()
+            .and_then(|_| request.invocation_plan());
+        self.check_invocation(request, plan.as_ref())?;
+        Ok(self)
+    }
+
+    fn check_invocation<R: ExecutableRequest>(
+        &self,
+        request: &R,
+        plan: Option<&InvocationPlan>,
+    ) -> Result<(), InvocationDenied> {
+        if self.origin == ExecutionOrigin::User && self.invocation_policy.is_none() {
+            return Ok(());
+        }
+        let arguments = request.reflected_arguments();
+        if let Some(arguments) = arguments {
+            self.check_agent_arguments(arguments)?;
+        }
+        if let Some(policy) = &self.invocation_policy {
+            policy.check(arguments, plan)?;
+        }
+        Ok(())
     }
 
     /// Restrict this invocation and its descendants to a single account.
@@ -452,6 +575,14 @@ impl CloudTerrastodonExecutor {
     ) -> Result<()> {
         self.validate_scoped_selection(*selection)?;
         self.scoped_provider_result(self.authentication.validate_target(selection, target))
+    }
+
+    pub(crate) fn admit_operation_authentication(
+        &self,
+        authentication: OperationAuthentication,
+    ) -> Result<Self> {
+        self.validate_authentication_target(&authentication.selection, &authentication.target)?;
+        self.with_authentication_lease(&authentication.selection)
     }
 
     /// Borrow the authorization for a validated Helix request from the admitted provider.

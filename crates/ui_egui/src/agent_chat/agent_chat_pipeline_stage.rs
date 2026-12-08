@@ -4,7 +4,7 @@ use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
 use super::agent_chat_terminal_style::AgentChatTerminalStyle;
 use super::agent_command_rule_description::describe_rule;
 use crate::capture_gui_failure::capture_gui_failure;
-use cloud_terrastodon_azure_cli::AzureShellIdentity;
+use cloud_terrastodon_registry::InvocationConstraints;
 use cloud_terrastodon_shell::AgentApprovalRule;
 use cloud_terrastodon_shell::AgentCommandRule;
 use cloud_terrastodon_shell::AgentCommandRuleEvaluation;
@@ -57,11 +57,11 @@ impl AgentChatPipelineStage {
         self.decision.as_ref()
     }
 
-    pub(super) fn read_scope(&self) -> Option<&AzureShellIdentity> {
+    pub(super) fn read_scope(&self) -> Option<&InvocationConstraints> {
         self.stage.read_scope().ok().flatten()
     }
 
-    pub(super) fn mark_read_permitted(&mut self, scopes: &[AzureShellIdentity]) {
+    pub(super) fn mark_read_permitted(&mut self, scopes: &[InvocationConstraints]) {
         if self.needs_decision()
             && self
                 .read_scope()
@@ -169,7 +169,7 @@ impl AgentChatPipelineStage {
         );
         if let Some(rule) = &self.stage.rule_change {
             ui.label(escape_display(&format!(
-                "Save rule for {} · {}",
+                "Propose rule for {} · {}",
                 rule.command(),
                 describe_rule(rule)
             )));
@@ -183,7 +183,7 @@ impl AgentChatPipelineStage {
         if let Some(error) = &self.rule_error {
             ui.colored_label(ui.visuals().error_fg_color, format!("{:#}", error.report));
         }
-        if let Some(identity) = &self.stage.resolved_identity {
+        if let Some(identity) = &self.stage.resolved_scope {
             ui.weak(escape_display(&identity.to_string()));
         }
         for note in &self.stage.notes {
@@ -214,7 +214,7 @@ impl AgentChatPipelineStage {
     }
 
     pub(super) fn write_rules(&self, transcript: &mut String) {
-        if let Some(identity) = &self.stage.resolved_identity {
+        if let Some(identity) = &self.stage.resolved_scope {
             let _ = writeln!(transcript, "  {identity}");
         }
         for (label, rule) in self.rules() {

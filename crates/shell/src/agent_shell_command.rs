@@ -2,19 +2,26 @@ use crate::AgentInvocationArguments;
 use crate::AgentRuleAddArgs;
 use crate::AgentRuleListArgs;
 use crate::AgentRuleTestArgs;
+use crate::AgentShellStage;
 use crate::AgentThreadRenameArgs;
-use crate::CloudTerrastodonStandaloneShellArgs;
-use crate::CloudTerrastodonStandaloneShellCommand;
-use crate::standalone_shell_debug_cli::StandaloneShellDebugArgs;
-use crate::standalone_shell_error_cli::StandaloneShellErrorArgs;
-use crate::standalone_shell_for_each_cli::StandaloneShellForEachArgs;
-use crate::standalone_shell_info_cli::StandaloneShellInfoArgs;
-use crate::standalone_shell_set_diff_cli::StandaloneShellSetDiffArgs;
-use crate::standalone_shell_trace_cli::StandaloneShellTraceArgs;
-use crate::standalone_shell_variable_set_cli::StandaloneShellVariableSetArgs;
-use crate::standalone_shell_variable_show_cli::StandaloneShellVariableShowArgs;
-use crate::standalone_shell_warn_cli::StandaloneShellWarnArgs;
+use crate::ShapeCommand;
+use crate::ShapeShowCommand;
+use crate::ShellCommand;
+use crate::ShellCommandArgs;
+use crate::debug_command::DebugCommand;
+use crate::error_command::ErrorCommand;
+use crate::for_each_command::ForEachCommand;
+use crate::info_command::InfoCommand;
+use crate::set_diff_command::SetDiffCommand;
+use crate::shell_cli_route::ShellCliRoute;
+use crate::shell_cli_source::ShellCliSource;
+use crate::trace_command::TraceCommand;
+use crate::variable_set_command::VariableSetCommand;
+use crate::variable_show_command::VariableShowCommand;
+use crate::warn_command::WarnCommand;
+use cloud_terrastodon_app::RegisteredCliLeaf;
 use cloud_terrastodon_auth_cli::AccountLoginAzureArgs;
+use cloud_terrastodon_execution::InvocationPlan;
 use cloud_terrastodon_registry::AgentCommandRegistration;
 use cloud_terrastodon_registry::Effect;
 use eyre::Result;
@@ -26,6 +33,7 @@ use facet::Type;
 use facet::UserType;
 use facet_reflect::Peek;
 use figue::ConfigValue;
+use figue::Schema;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
@@ -35,7 +43,8 @@ pub struct AgentShellCommand {
     pub name: String,
     pub aliases: Vec<String>,
     pub description: String,
-    cli_path: Vec<(String, String)>,
+    pub(crate) cli_path: Vec<(String, String)>,
+    pub(crate) native_routes: Vec<ShellCliRoute>,
     argument_paths: BTreeMap<String, Vec<String>>,
     splat_argument_shapes: BTreeMap<String, &'static Shape>,
 }
@@ -45,10 +54,10 @@ impl AgentShellCommand {
     /// need per-item agent approval.
     pub fn is_available_to_agent(&self) -> bool {
         ![
-            StandaloneShellForEachArgs::SHAPE,
-            StandaloneShellSetDiffArgs::SHAPE,
-            StandaloneShellVariableShowArgs::SHAPE,
-            StandaloneShellVariableSetArgs::SHAPE,
+            ForEachCommand::SHAPE,
+            SetDiffCommand::SHAPE,
+            VariableShowCommand::SHAPE,
+            VariableSetCommand::SHAPE,
         ]
         .contains(&self.registration.shape)
     }
@@ -59,15 +68,19 @@ impl AgentShellCommand {
             .all(|effect| effect == Effect::Read)
     }
 
+    pub fn supports_read_only_invocation(&self) -> bool {
+        self.is_read_only() || self.registration.read_only_usage.is_some()
+    }
+
     /// Manual notebook runs can assign local variables and emit application logs.
     pub(crate) fn is_notebook_local_write(&self) -> bool {
         [
-            StandaloneShellVariableSetArgs::SHAPE,
-            StandaloneShellDebugArgs::SHAPE,
-            StandaloneShellErrorArgs::SHAPE,
-            StandaloneShellInfoArgs::SHAPE,
-            StandaloneShellTraceArgs::SHAPE,
-            StandaloneShellWarnArgs::SHAPE,
+            VariableSetCommand::SHAPE,
+            DebugCommand::SHAPE,
+            ErrorCommand::SHAPE,
+            InfoCommand::SHAPE,
+            TraceCommand::SHAPE,
+            WarnCommand::SHAPE,
         ]
         .contains(&self.registration.shape)
     }
@@ -162,33 +175,13 @@ impl AgentShellCommand {
     pub(crate) fn explicit_arguments(
         &self,
         cli: &ConfigValue,
-        parsed: &CloudTerrastodonStandaloneShellArgs,
+        leaf: Option<Peek<'_, 'static>>,
+        path: &[(String, String)],
     ) -> Option<(BTreeMap<String, String>, Option<AgentInvocationArguments>)> {
-        let ConfigValue::Object(root) = cli else {
+        let ConfigValue::Enum(selected) = ShellCliRoute::selected(cli, path)? else {
             return None;
         };
-        let mut fields = &root.value;
-        let mut typed = Some(Peek::new(parsed));
-        for (field, variant) in &self.cli_path {
-            let ConfigValue::Enum(command) = fields.get(field)? else {
-                return None;
-            };
-            if &command.value.variant != variant {
-                return None;
-            }
-            fields = &command.value.fields;
-            typed = typed.and_then(|typed| {
-                typed
-                    .into_struct()
-                    .ok()?
-                    .field_by_name(field)
-                    .ok()?
-                    .into_enum()
-                    .ok()?
-                    .field(0)
-                    .ok()?
-            });
-        }
+        let fields = &selected.value.fields;
         let named = self
             .argument_paths
             .iter()
@@ -214,8 +207,30 @@ impl AgentShellCommand {
                 Some((name.clone(), value))
             })
             .collect();
-        let explicit = AgentInvocationArguments::reflect(typed, fields.iter());
+        let explicit = AgentInvocationArguments::reflect(leaf, fields.iter());
         Some((named, explicit))
+    }
+
+    pub(crate) fn stage(
+        &self,
+        invocation: String,
+        arguments: BTreeMap<String, String>,
+        explicit_arguments: Option<AgentInvocationArguments>,
+        invocation_plan: Option<InvocationPlan>,
+    ) -> AgentShellStage {
+        AgentShellStage {
+            command: self.name.clone(),
+            invocation,
+            arguments,
+            explicit_arguments,
+            pinned_arguments: None,
+            will_execute: true,
+            invocation_plan,
+            notes: Vec::new(),
+            resolved_scope: None,
+            needs_pipeline_input: false,
+            rule_change: None,
+        }
     }
 
     pub(crate) fn for_args<T: Facet<'static>>(_args: &T) -> Result<&'static Self> {
@@ -231,44 +246,62 @@ impl AgentShellCommand {
     }
 
     fn from_shell_schema() -> Result<Vec<Self>> {
-        let config = figue::builder::<CloudTerrastodonStandaloneShellArgs>()?.build();
-        let mut pending = vec![(
-            vec![String::new()],
-            Vec::new(),
-            CloudTerrastodonStandaloneShellArgs::SHAPE,
-            config.schema.args(),
-        )];
+        let config = figue::builder::<ShellCommandArgs>()?.build();
+        let mut commands = Self::from_schema(ShellCommandArgs::SHAPE, &config.schema)?;
+        if let Some(show) = commands
+            .iter_mut()
+            .find(|command| command.registration.shape.is_type::<ShapeShowCommand>())
+        {
+            show.aliases
+                .extend(ShapeCommand::SHOW_ALIASES.map(str::to_owned));
+        }
+        for mut leaf in ShellCliSource::get()?.commands()? {
+            if RegisteredCliLeaf::for_shape(leaf.registration.shape)?.is_none() {
+                continue;
+            }
+            let spellings: Vec<_> = std::iter::once(leaf.name.clone())
+                .chain(leaf.aliases.iter().cloned())
+                .collect();
+            let route = ShellCliRoute {
+                spellings,
+                path: std::mem::take(&mut leaf.cli_path),
+            };
+            if let Some(existing) = commands.iter_mut().find(|existing| {
+                existing
+                    .registration
+                    .shape
+                    .is_shape(leaf.registration.shape)
+            }) {
+                for spelling in &route.spellings {
+                    if *spelling != existing.name && !existing.aliases.contains(spelling) {
+                        existing.aliases.push(spelling.clone());
+                    }
+                }
+                existing.native_routes.push(route);
+            } else {
+                leaf.native_routes.push(route);
+                commands.push(leaf);
+            }
+        }
+        commands.sort_by(|left, right| left.name.cmp(&right.name));
+        Ok(commands)
+    }
+
+    pub(crate) fn from_schema(root: &'static Shape, schema: &Schema) -> Result<Vec<Self>> {
+        let mut pending = vec![(vec![String::new()], Vec::new(), root, schema.args())];
         let mut commands = Vec::new();
         while let Some((prefixes, parent_path, shape, level)) = pending.pop() {
-            let Type::User(UserType::Struct(args)) = shape.ty else {
-                continue;
-            };
-            let Some(command_field) = args
-                .fields
-                .iter()
-                .find(|field| field.has_attr(Some("args"), "subcommand"))
-            else {
-                continue;
-            };
-            let Type::User(UserType::Enum(command)) = command_field.shape().ty else {
-                continue;
-            };
             let Some(cli_field) = level.subcommand_field_name() else {
                 continue;
             };
 
             for subcommand in level.subcommands().values() {
-                let Some(variant) = command
-                    .variants
-                    .iter()
-                    .find(|variant| variant.effective_name() == subcommand.effective_name())
+                let Some(shape) = subcommand
+                    .mounted_shape()
+                    .or_else(|| Self::declared_payload(shape, subcommand.effective_name()))
                 else {
                     continue;
                 };
-                let [payload] = variant.data.fields else {
-                    continue;
-                };
-                let shape = payload.shape();
                 let names = prefixes
                     .iter()
                     .flat_map(|prefix| {
@@ -279,26 +312,29 @@ impl AgentShellCommand {
                     .collect::<Vec<_>>();
                 let mut cli_path = parent_path.clone();
                 cli_path.push((cli_field.to_owned(), subcommand.effective_name().to_owned()));
-                if let Some(registration) = AgentCommandRegistration::for_shape(shape) {
+                if let Some(registration) = RegisteredCliLeaf::agent_review_for_shape(shape)? {
                     let Some((name, aliases)) = names.split_first() else {
                         continue;
                     };
+                    let mut description =
+                        subcommand.docs().summary().unwrap_or_default().to_owned();
+                    if let Some(usage) = registration.read_only_usage {
+                        description.push(' ');
+                        description.push_str(usage);
+                    }
                     commands.push(Self {
                         registration,
                         name: name.clone(),
                         aliases: aliases
                             .iter()
                             .cloned()
-                            .chain(
-                                CloudTerrastodonStandaloneShellCommand::SYMBOL_ALIASES
-                                    .iter()
-                                    .filter_map(|&(alias, canonical)| {
-                                        (name == canonical).then(|| alias.to_owned())
-                                    }),
-                            )
+                            .chain(ShellCommand::SYMBOL_ALIASES.iter().filter_map(
+                                |&(alias, canonical)| (name == canonical).then(|| alias.to_owned()),
+                            ))
                             .collect(),
-                        description: subcommand.docs().summary().unwrap_or_default().to_owned(),
+                        description,
                         cli_path,
+                        native_routes: Vec::new(),
                         argument_paths: subcommand
                             .args()
                             .args()
@@ -330,6 +366,31 @@ impl AgentShellCommand {
         commands.sort_by(|left, right| left.name.cmp(&right.name));
         Ok(commands)
     }
+
+    fn declared_payload(parent: &'static Shape, variant_name: &str) -> Option<&'static Shape> {
+        let Type::User(UserType::Struct(args)) = parent.ty else {
+            return None;
+        };
+        let field = args
+            .fields
+            .iter()
+            .find(|field| figue::is_subcommand(field))?;
+        let shape = match field.shape().def {
+            Def::Option(option) => option.t(),
+            _ => field.shape(),
+        };
+        let Type::User(UserType::Enum(command)) = shape.ty else {
+            return None;
+        };
+        let variant = command
+            .variants
+            .iter()
+            .find(|variant| variant.effective_name() == variant_name)?;
+        let [payload] = variant.data.fields else {
+            return None;
+        };
+        Some(payload.shape())
+    }
 }
 
 #[cfg(test)]
@@ -359,7 +420,13 @@ mod tests {
                 "as rich",
                 "as text",
                 "as tree",
+                "azure dev-ops build definition folder prune",
+                "azure dev-ops group list",
+                "azure dev-ops organization list",
                 "azure dev-ops organization show",
+                "azure dev-ops project list",
+                "azure dev-ops project show",
+                "azure dev-ops team list",
                 "azure dev-ops work-item show",
                 "azure entra group list",
                 "azure entra group member list",
@@ -389,7 +456,8 @@ mod tests {
                 "reverse",
                 "select",
                 "set-diff",
-                "shape",
+                "shape list",
+                "shape show",
                 "sort",
                 "time",
                 "tool-result list",

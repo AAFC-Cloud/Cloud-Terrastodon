@@ -202,8 +202,8 @@ DevOps grants also bind to the organization. The **Read grants** menu next to
 and the selected command. It starts with a runnable test command and generated
 help for `agent rule`. The refinement chat can test rules speculatively.
 It can propose changes for that command, and each write requires approval.
-Back in the original thread, use **Retry** to recheck the pending pipeline
-against the saved rules.
+Review the saved proposal in **Tools**, then use **Retry** in the original
+thread to recheck the pipeline.
 
 List results with a known Facet row shape open as searchable, sortable tables.
 Right-click supported identity cells to switch their representation. JSON,
@@ -215,13 +215,22 @@ checks the policy without looking up an account or executing the pipeline.
 
 A matching deny takes precedence. Exact rules take precedence over conditional
 rules, which are ranked by the number of matching conditions, with Ask winning a tie.
-When no rule matches, the command uses its fallback approval setting. Saved rules are stored as
-`rule add` lines in `agent-chat/command-rules.txt` under the app configuration directory.
+When no rule matches, the command uses its fallback approval setting.
+A new rule or revision awaits review. Use **Enable** or **Keep disabled** in
+**Tools**, or review the revision from the CLI. While a replacement awaits
+review, the last enabled revision remains in force. Keeping the replacement
+disabled turns off the rule. User IDs can use lowercase ASCII letters,
+digits, hyphens, underscores, and dots. The `built-in:` prefix belongs to
+shipped rules. Legacy `command-rules.txt` entries and identity toggles are
+retained in the rule catalogue when the approval policy is next saved.
+Rules whose commands or argument conditions no longer resolve appear with a
+diagnostic in **Tools** and `ct agent rule list`. Use `agent rule add --id` with
+the existing ID to propose a corrected revision.
 
 ```pwsh
 ct agent rule list
-ct agent rule add --command 'az resource-group list' --arg account --arg-value personal --arg tenant --arg-value personal --action permit
-ct agent rule add --command 'az resource-group list' --exact-arguments '--account personal --tenant personal' --action permit
+ct agent rule add --id personal-resource-groups --command 'az resource-group list' --exact-arguments '--account personal --tenant personal' --action permit
+ct agent rule review personal-resource-groups --revision 1 --decision enable
 ct agent rule test -- az resource-group list --account personal --tenant personal
 ct agent rule test -- 'account list | select alias, namespace'
 ```
@@ -263,7 +272,12 @@ keys during preflight and list the fields you can use.
 
 Agent Chat can run `account list` and
 `az tenant list` with command approval to look up configured identities. Azure
-resource-group reads also require both `--account` and `--tenant`.
+resource-group reads require both `--account` and `--tenant` by default.
+Toggle the shipped identity rules individually in Agent Chat's Tools settings.
+The CLI lists them under `built-in:azure-explicit-identity` and
+`built-in:azure-devops-explicit-identity`. Pass the selected ID and revision
+to `ct agent rule review` with `--decision enable` or `--decision keep-disabled`.
+`az dev-ops org list` lists the local registrations visible in the current account scope.
 `az dev-ops org show <organization>` reads a locally tracked organization's URL
 and tenant association and asks for approval by default.
 

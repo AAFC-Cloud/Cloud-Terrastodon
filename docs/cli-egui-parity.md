@@ -19,9 +19,23 @@ on. Compose related lookups in the shell, such as parsing a work item URL with
 `from string as AzureDevOpsWorkItemUrl`, selecting `org_id`, and passing that
 organization to `org show`.
 
-The DevOps shell adapter lives in `azure_cli`, which owns the shell leaf trait
-and depends on `azure_devops_cli` for the argument types. Revisit that dependency
-boundary during the broader CLI revamp.
+The shared `CliCommand` trait lives in `app`. The entrypoint supplies its Figue
+schema to the shell. Azure DevOps organization list and show bind the leaf
+selected by that schema to the same implementation as the CLI. `azdo org list`
+and `az dev-ops org list` resolve to the same rule target. An embedded shell
+mounts the linked command families into its Figue schema. Row blocks use the
+same mounted schemas for argument binding.
+
+Azure, Azure DevOps, and Source contribute their command-family mounts to the registry. Each
+mount refers to the family's independently registered Thing. Figue composes
+those mounts with the host's globals and host commands. The composed schema
+drives parsing, help, and completions. Terminal and shell dispatch bind the
+selected typed arguments through the same leaf registration. Registered leaves
+can supply terminal behavior such as stdin input or live progress. Terminal
+commands without a leaf registration run through their family's dispatcher.
+Shared leaves use `register_cli_leaf!` to attach their CLI adapter to the
+registered Thing. The same contract carries explicit approval metadata for
+leaves exposed to the shell.
 
 Pass typed `CliOutput` through the pipeline. Use Facet shapes for structured help,
 field projections, preflight validation, and rich presentation. Use borrowed
@@ -29,13 +43,58 @@ projections for fields and rows when their source already owns the value. Apply
 format hints at presentation and keep schema-only inspection offline when the
 output shape is known.
 
+Commands can register a pipeline planner alongside their reflected arguments.
+The planner validates known input shapes and determines whether the command
+needs a runtime value. An effect-free inspection can replace the preceding
+stages with a metadata result. `shape show` does this even when followed by another
+command, which receives the shape report as its input. `shape` defaults to `shape show`.
+If the planner cannot determine the input shape, `shape show` reports an error
+before any command runs.
+Approval uses the rewritten pipeline, so skipped stages need neither identity
+resolution nor approval for their effects.
+
 Register the effects of each admitted shell leaf. Agent approval reviews the
-parsed operation and its resolved identity before execution. Agent service
-commands require explicit account and tenant selectors for Azure bearer auth,
-or explicit account and PAT selection for Azure DevOps PAT auth. Thread read
-grants use that resolved scope. Deny and forced review take precedence, and
-tool invocation and result sharing retain their own checks. See the
-[Agent Chat usage guide](../README.md#local-ollama-chat).
+parsed operation and its resolved identity before execution. Shipped argument
+rules require explicit account and tenant selectors for Azure bearer auth, or
+explicit account and PAT selection for Azure DevOps PAT auth. Evaluate these
+rules before resolving defaults. Users can review and toggle shipped rules in
+Agent Chat's Tools settings or with `ct agent rule review`. Thread
+read grants use the resolved identity. Deny and forced review take precedence,
+and tool invocation and result sharing retain their own checks.
+
+The organization list, resource-group list, project list and show, work-item
+show, and build-folder prune leaves declare invocation plans. Approval shows
+each plan's reachable effects. `azdo work-item show` binds its work item ID,
+organization, project, and resolved authentication to the child read. Project
+list and show bind the organization and resolved authentication to the project
+inventory read. Show filters that inventory by the requested project ID or name.
+Team and group list bind the organization, project selector, and resolved
+authentication. Group list includes an organization-wide project inventory read
+when it needs to resolve a project name to an ID.
+An ordinary prune can delete folders found during execution, so it requires
+write approval before the inventory read. A dry run declares only the inventory
+reads. Group list and prune use the same dependency declarations to derive the
+catalogue's possible effects and the approval plan for the supplied arguments.
+Group list uses `Operation` and `register_operation!` for both its CLI leaf and
+its SDK request. The registration derives the output shape from the typed
+result and the catalogue effects from the operation's dependency contract.
+The executor checks each request against its immediate parent's plan
+before authentication, cache invalidation, or execution. The check uses the
+concrete request's effects and typed scope bindings. Existing account selections,
+organization URLs, and project selectors provide those bindings through registry
+contracts.
+
+An executor can also apply an `InvocationPolicy` to the call at admission. The
+policy can inspect all reflected arguments of an `Operation` and its concrete
+plan. The shell applies shipped argument rules to submitted values before it
+binds defaults, including authentication argument records nested in CLI leaves.
+Organization list declares its own read and lists the local store directly.
+
+`azdo org show` accepts an organization argument or one typed
+`AzureDevOpsOrganizationUrl` from the pipeline. For example, use
+`from string as AzureDevOpsWorkItemUrl | select org_id | azdo org show` after
+producing a work-item URL string. Agent Chat reviews the preceding stages, then
+binds and reviews the concrete organization before looking up its registration.
 
 ## Recent additions
 
@@ -81,7 +140,7 @@ specific account, tenant, organization, project, or Helix server.
 | Agent Chat model inventory and metadata, local conversation, and server startup | `ct ollama model list`, `ct ollama model show <model>`, `ct ollama run <model>`, and `ct ollama server start` |
 | Agent Chat thread titles and system prompt template | `ct agent thread rename <thread-id> <title>` for an open thread, `ct agent prompt show`, `ct agent prompt set <prompt>` for future threads, and `ct agent prompt template` for the built-in version |
 | Agent Chat approval preferences | `ct ollama approvals list` and `ct ollama approvals set <target> <ask\|allow\|deny>` |
-| Agent Chat command rules and inline pipeline evaluations | `ct agent rule list`, `ct agent rule add`, and `ct agent rule test -- <command>` |
+| Agent Chat shipped and user rules, revision review, and pipeline evaluation | `ct agent rule list`, `ct agent rule add`, `ct agent rule review <id> --revision <revision> --decision <enable\|keep-disabled>`, and `ct agent rule test -- <command>` |
 | Agent Chat tool result limits, approvals, and read-only mode | `ct ollama approvals settings` with `--read-only` or `--allow-writes` to set the shell mode |
 | Read-only shell notebook code cell | `ct shell '<expression>'`. Supply explicit group IDs on the CLI in place of a GUI session variable. |
 
@@ -130,7 +189,12 @@ the result type from the commands and the saved variable's schema, the notebook
 can show that type immediately without requesting review or fetching data.
 Expand a nested type in the notebook preview to inspect its members.
 For example, `$checked-groups | shape` lets you expand the type of `account`.
-Use `shape --depth <levels>` to include more levels in the result.
+`1 | shape` describes an `i64`. Use `shape show AzureResourceGroup` to inspect a
+registered type by name or `shape list` to list the available types. `shape show`
+accepts either a type name or pipeline input. Use `--depth <levels>` to include
+more levels in the result.
+Inside a row block, place `shape` before any inner row operations, or inspect
+the result of the enclosing command.
 
 `flatten` (or `flat`) unwraps a singleton or joins one level of nested lists.
 `get *` joins one level and always returns a list. `get **` joins all levels.

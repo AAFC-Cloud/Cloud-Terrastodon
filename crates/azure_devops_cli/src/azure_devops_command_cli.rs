@@ -12,6 +12,8 @@ use crate::service_endpoint::AzureDevOpsServiceEndpointArgs;
 use crate::team::AzureDevOpsTeamArgs;
 use crate::test::AzureDevOpsTestArgs;
 use crate::work_item::AzureDevOpsWorkItemArgs;
+use cloud_terrastodon_app::CliFamily;
+use cloud_terrastodon_app::CliFamilyFuture;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
@@ -23,6 +25,16 @@ pub struct AzureDevOpsArgs {
     #[facet(figue::subcommand)]
     pub command: AzureDevOpsCommand,
 }
+
+impl CliFamily for AzureDevOpsArgs {
+    fn invoke_family<'a>(&'a self, executor: &'a CloudTerrastodonExecutor) -> CliFamilyFuture<'a> {
+        Box::pin(self.clone().invoke(executor))
+    }
+}
+
+cloud_terrastodon_registry::register_thing!(AzureDevOpsArgs);
+
+cloud_terrastodon_app::register_cli_family!(AzureDevOpsArgs, "azure-dev-ops", &["azdo"]);
 
 impl AzureDevOpsArgs {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {

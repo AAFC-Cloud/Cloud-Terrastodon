@@ -85,7 +85,4 @@ pub use azure_storage_account_audit_report::AzureStorageAccountAuditReport;
 mod azure_storage_account_audit_request;
 pub use azure_storage_account_audit_request::AzureStorageAccountAuditRequest;
 
-mod azure_devops_shell_command;
-mod azure_shell_command;
-pub use azure_shell_command::AzureShellCommand;
-pub use cloud_terrastodon_auth_types::AzureShellIdentity;
+mod prepare_azure_invocation_constraints;

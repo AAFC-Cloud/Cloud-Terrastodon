@@ -1,4 +1,5 @@
 use crate::Effect;
+use crate::FunctionEffects;
 use crate::FunctionKind;
 use crate::FunctionTraitContract;
 use crate::ProductionKind;
@@ -23,7 +24,7 @@ pub struct FunctionDescriptor {
     pub kind: FunctionKind,
     pub label: &'static str,
     pub trait_contract: FunctionTraitContract,
-    pub effects: &'static [Effect],
+    pub effect_source: FunctionEffects,
     /// Invocation timing is independent of the semantic operation kind.
     pub asynchronous: bool,
     pub output_to_runtime: RuntimeFromBoxedFn,
@@ -31,6 +32,10 @@ pub struct FunctionDescriptor {
 }
 
 impl FunctionDescriptor {
+    pub fn effects(&self) -> &'static [Effect] {
+        self.effect_source.get()
+    }
+
     pub fn production_kind(&self, requested_shape: &'static Shape) -> Option<ProductionKind> {
         if self.output_shape.is_shape(requested_shape) {
             return Some(ProductionKind::Exact);
@@ -50,11 +55,11 @@ impl FunctionDescriptor {
 
     /// A declared read without writes; unattended admission also excludes solicitation.
     pub fn is_read_only(&self) -> bool {
-        self.effects.contains(&Effect::Read) && !self.effects.contains(&Effect::Write)
+        self.effects().contains(&Effect::Read) && !self.effects().contains(&Effect::Write)
     }
 
     pub fn requires_user_input(&self) -> bool {
-        self.effects.contains(&Effect::Solicit)
+        self.effects().contains(&Effect::Solicit)
     }
 }
 

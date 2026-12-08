@@ -473,6 +473,10 @@ impl From<&AzureDevOpsOrganizationUrl> for String {
 }
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsOrganizationUrl);
+cloud_terrastodon_registry::register_invocation_constraint!(
+    AzureDevOpsOrganizationUrl,
+    "Azure DevOps organization"
+);
 cloud_terrastodon_registry::register_arbitrary!(AzureDevOpsOrganizationUrl);
 
 #[cfg(test)]

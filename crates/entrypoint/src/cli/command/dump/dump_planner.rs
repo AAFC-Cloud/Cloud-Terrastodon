@@ -73,7 +73,7 @@ impl DumpPlanner {
                 if matches!(
                     function.kind,
                     FunctionKind::Conversion | FunctionKind::Projection
-                ) && function.effects.is_empty()
+                ) && function.effects().is_empty()
                     && !function.is_async()
                     && outputs.contains(function.input_shape)
                     && !outputs.contains(function.output_shape)
@@ -171,36 +171,24 @@ impl DumpPlanner {
 fn is_named_target(shape: &'static Shape) -> bool {
     // Container names and primitive fields are useful planner dependencies,
     // but not target cards. Nominal domain newtypes remain selectable.
-    // Figue's attribute grammar declares the metadata namespace "args",
-    // independent of the crate alias used in #[facet(figue::named)]. Marker
-    // attributes carry unit payloads, so a typed Attr downcast cannot find them.
     if shape.module_path.is_none()
         || !matches!(shape.def, Def::Undefined | Def::Scalar)
-        || shape
-            .attributes
-            .iter()
-            .any(|attribute| attribute.ns() == Some("args"))
+        || shape.attributes.iter().any(figue::is_attribute)
     {
         return false;
     }
     match shape.ty {
-        Type::User(UserType::Struct(record)) => !record.fields.iter().any(|field| {
-            field
-                .attributes
-                .iter()
-                .any(|attribute| attribute.ns() == Some("args"))
-        }),
+        Type::User(UserType::Struct(record)) => !record
+            .fields
+            .iter()
+            .any(|field| field.attributes.iter().any(figue::is_attribute)),
         Type::User(UserType::Enum(enumeration)) => !enumeration.variants.iter().any(|variant| {
-            variant
-                .attributes
-                .iter()
-                .any(|attribute| attribute.ns() == Some("args"))
-                || variant.data.fields.iter().any(|field| {
-                    field
-                        .attributes
-                        .iter()
-                        .any(|attribute| attribute.ns() == Some("args"))
-                })
+            variant.attributes.iter().any(figue::is_attribute)
+                || variant
+                    .data
+                    .fields
+                    .iter()
+                    .any(|field| field.attributes.iter().any(figue::is_attribute))
         }),
         _ => false,
     }

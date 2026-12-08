@@ -1,5 +1,6 @@
 use crate::ArbitraryBytes;
 use crate::FunctionDescriptor;
+use crate::FunctionEffects;
 use crate::FunctionKind;
 use crate::FunctionTraitContract;
 use crate::ReceiverMode;
@@ -62,7 +63,7 @@ impl ArbitraryRegistration {
                 kind: FunctionKind::Constructor,
                 label: "arbitrary",
                 trait_contract: FunctionTraitContract::Arbitrary,
-                effects: &[],
+                effect_source: FunctionEffects::Declared(&[]),
                 asynchronous: false,
                 output_to_runtime,
                 registration_site,

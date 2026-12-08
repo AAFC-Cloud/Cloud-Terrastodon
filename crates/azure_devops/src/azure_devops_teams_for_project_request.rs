@@ -11,6 +11,7 @@ use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::InvocationPlan;
 use cloud_terrastodon_pathing::sanitize_windows_path_component;
 use cloud_terrastodon_rest::RestRequest;
 use cloud_terrastodon_rest::RestService;
@@ -20,6 +21,7 @@ use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// Lists teams for a project with the [Teams Get Teams API (7.1)](https://learn.microsoft.com/en-us/rest/api/azure/devops/core/teams/get-teams?view=azure-devops-rest-7.1).
 #[derive(Debug, Clone, Facet)]
 #[facet(traits(Clone))]
 pub struct AzureDevOpsTeamsForProjectRequest<'a> {
@@ -70,7 +72,28 @@ impl<'a> HasCacheKey for AzureDevOpsTeamsForProjectRequest<'a> {
 
 impl<'a> InvalidatesOwnCacheKey for AzureDevOpsTeamsForProjectRequest<'a> {}
 
+impl AzureDevOpsTeamsForProjectRequest<'_> {
+    /// Describe the project-scoped team read before choosing authentication.
+    pub fn plan(
+        organization: &AzureDevOpsOrganizationUrl,
+        project: &AzureDevOpsProjectArgument<'_>,
+    ) -> InvocationPlan {
+        InvocationPlan::for_operation::<Self>(
+            AzureDevOpsTeamsForProjectRequest::REGISTERED_EXECUTABLE_REQUEST
+                .descriptor()
+                .effects(),
+            Vec::new(),
+        )
+        .with_constraint(organization.clone())
+        .with_constraint(project.clone().into_owned())
+    }
+}
+
 impl<'a> ExecutableRequest for AzureDevOpsTeamsForProjectRequest<'a> {
+    fn invocation_plan(&self) -> Option<InvocationPlan> {
+        Some(Self::plan(&self.org_url, &self.project).with_constraint(self.auth_selection))
+    }
+
     fn bind_authentication(
         &self,
         executor: CloudTerrastodonExecutor,

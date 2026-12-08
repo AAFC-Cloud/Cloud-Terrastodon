@@ -12,6 +12,7 @@ use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::InvocationPlan;
 use cloud_terrastodon_pathing::sanitize_windows_path_component;
 use cloud_terrastodon_rest::RestRequest;
 use eyre::Context;
@@ -106,7 +107,25 @@ impl HasCacheKey for AzureDevOpsBuildFolderDeleteRequest<'_> {
     }
 }
 
+impl AzureDevOpsBuildFolderDeleteRequest<'static> {
+    pub(crate) fn plan() -> InvocationPlan {
+        InvocationPlan::for_operation::<Self>(
+            Self::REGISTERED_EXECUTABLE_REQUEST.descriptor().effects(),
+            Vec::new(),
+        )
+    }
+}
+
 impl<'a> ExecutableRequest for AzureDevOpsBuildFolderDeleteRequest<'a> {
+    fn invocation_plan(&self) -> Option<InvocationPlan> {
+        Some(
+            AzureDevOpsBuildFolderDeleteRequest::plan()
+                .with_constraint(self.project.clone().into_owned())
+                .with_constraint(self.org_url.as_ref().clone())
+                .with_constraint(self.auth_selection),
+        )
+    }
+
     fn bind_authentication(
         &self,
         executor: CloudTerrastodonExecutor,

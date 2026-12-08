@@ -1,11 +1,14 @@
 use crate::AgentShellCommand;
-use crate::CloudTerrastodonStandaloneShellArgs;
-use crate::CloudTerrastodonStandaloneShellCommand;
+use crate::ShellCommand;
+use crate::ShellCommandArgs;
+use crate::shell_cli_source::ShellCliSource;
 use crate::shell_help_argument::ShellHelpArgument;
+use cloud_terrastodon_app::RegisteredCliFamily;
 use cloud_terrastodon_registry::Effect;
 use eyre::Result;
 use eyre::eyre;
 use facet::Facet;
+use figue::Schema;
 use std::sync::LazyLock;
 
 /// The command tree exposed by the shell, using the same schema as its parser.
@@ -36,17 +39,29 @@ pub struct ShellHelpCommand {
 impl ShellHelpCommand {
     pub(crate) fn find(path: &[String]) -> Result<&'static Self> {
         static TREE: LazyLock<Result<ShellHelpCommand>> = LazyLock::new(ShellHelpCommand::build);
-        let mut command = TREE
+        let tree = TREE
             .as_ref()
             .map_err(|error| eyre!("reflecting shell help: {error:#}"))?;
-        for token in path {
-            command = command
+        if let Some(command) = path.iter().try_fold(tree, |command, token| {
+            command
                 .subcommands
                 .iter()
                 .find(|child| &child.name == token || child.aliases.contains(token))
-                .ok_or_else(|| eyre!("unknown shell command {:?}", path.join(" ")))?;
+        }) {
+            return Ok(command);
         }
-        Ok(command)
+        if let Ok(leaf) = AgentShellCommand::resolve(&path.join(" "))
+            && leaf.name != path.join(" ")
+        {
+            return Self::find(
+                &leaf
+                    .name
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+            );
+        }
+        Err(eyre!("unknown shell command {:?}", path.join(" ")))
     }
 
     pub(crate) fn contains(&self, command_path: &str) -> bool {
@@ -58,9 +73,32 @@ impl ShellHelpCommand {
     }
 
     fn build() -> Result<Self> {
+        let config = figue::builder::<ShellCommandArgs>()?.build();
+        let mut root = Self::from_schema(&config.schema)?;
+        for command in ShellCliSource::get()?.help()?.subcommands {
+            if let Some(existing) = root
+                .subcommands
+                .iter_mut()
+                .find(|existing| existing.path == command.path)
+            {
+                if RegisteredCliFamily::catalogue()?
+                    .iter()
+                    .any(|(_, family)| family.name == command.name)
+                {
+                    *existing = command;
+                }
+            } else {
+                root.subcommands.push(command);
+            }
+        }
+        root.subcommands
+            .sort_by(|left, right| left.name.cmp(&right.name));
+        Ok(root)
+    }
+
+    pub(crate) fn from_schema(schema: &Schema) -> Result<Self> {
         let catalogue = AgentShellCommand::catalogue()
             .map_err(|error| eyre!("reflecting the registered shell commands: {error:#}"))?;
-        let config = figue::builder::<CloudTerrastodonStandaloneShellArgs>()?.build();
         let mut root = Self {
             name: "shell".to_owned(),
             path: String::new(),
@@ -73,7 +111,7 @@ impl ShellHelpCommand {
             ask_by_default: None,
             available_to_agent: None,
         };
-        let mut pending = vec![(config.schema.args(), &mut root)];
+        let mut pending = vec![(schema.args(), &mut root)];
         while let Some((level, command)) = pending.pop() {
             command.arguments = level
                 .args()
@@ -111,15 +149,22 @@ impl ShellHelpCommand {
                 } else {
                     format!("{} {name}", command.path)
                 };
-                let leaf = catalogue.iter().find(|leaf| leaf.name == path);
+                let leaf = catalogue
+                    .iter()
+                    .find(|leaf| leaf.name == path || leaf.aliases.contains(&path));
                 let prefix = format!("{path} ");
-                if leaf.is_none() && !catalogue.iter().any(|leaf| leaf.name.starts_with(&prefix)) {
+                if leaf.is_none()
+                    && !catalogue.iter().any(|leaf| {
+                        leaf.name.starts_with(&prefix)
+                            || leaf.aliases.iter().any(|alias| alias.starts_with(&prefix))
+                    })
+                {
                     continue;
                 }
                 let mut aliases = subcommand.aliases().to_vec();
                 aliases.extend(subcommand.short().map(|short| short.to_string()));
                 aliases.extend(
-                    CloudTerrastodonStandaloneShellCommand::SYMBOL_ALIASES
+                    ShellCommand::SYMBOL_ALIASES
                         .iter()
                         .filter(|(_, canonical)| *canonical == path)
                         .map(|(alias, _)| (*alias).to_owned()),

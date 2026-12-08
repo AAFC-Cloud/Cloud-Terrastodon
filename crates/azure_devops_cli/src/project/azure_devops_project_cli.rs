@@ -2,6 +2,7 @@ use crate::project::dump::AzureDevOpsProjectDumpArgs;
 use crate::project::list::AzureDevOpsProjectListArgs;
 use crate::project::member::AzureDevOpsProjectMemberArgs;
 use crate::project::show::AzureDevOpsProjectShowArgs;
+use cloud_terrastodon_app::CliCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
@@ -30,8 +31,8 @@ pub enum AzureDevOpsProjectCommand {
 impl AzureDevOpsProjectArgs {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         match self.command {
-            AzureDevOpsProjectCommand::List(args) => Box::pin(args.invoke(executor)).await,
-            AzureDevOpsProjectCommand::Show(args) => Box::pin(args.invoke(executor)).await,
+            AzureDevOpsProjectCommand::List(args) => args.invoke(executor).await,
+            AzureDevOpsProjectCommand::Show(args) => args.invoke(executor).await,
             AzureDevOpsProjectCommand::Dump(args) => Box::pin(args.invoke(executor)).await,
             AzureDevOpsProjectCommand::Member(args) => Box::pin(args.invoke(executor)).await,
         }

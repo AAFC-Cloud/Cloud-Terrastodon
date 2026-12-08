@@ -1,5 +1,6 @@
+use crate::SelectCommand;
 use crate::ShellShapeType;
-use crate::StandaloneShellSelectArgs;
+use cloud_terrastodon_app::CliOutput;
 use eyre::Result;
 use eyre::bail;
 use facet::Def;
@@ -13,7 +14,7 @@ use std::fmt::Display;
 use teamy_cancellation::CancellationScope;
 
 /// The logical type flowing through a pipeline that is only inspecting a schema.
-pub(crate) enum ShellPipelineShape {
+pub enum ShellPipelineShape {
     Reflected {
         value: &'static Shape,
         pipeline_rows: Option<&'static Shape>,
@@ -36,6 +37,13 @@ impl ShellPipelineShape {
             value,
             pipeline_rows: None,
         }
+    }
+
+    pub(crate) fn from_output(output: &CliOutput) -> Option<Self> {
+        Some(Self::Reflected {
+            value: output.peek_facet()?.shape(),
+            pipeline_rows: output.peek_facet_rows().map(|rows| rows.shape()),
+        })
     }
 
     /// Return the source type when the pipeline result corresponds to a Facet type.
@@ -82,7 +90,7 @@ impl ShellPipelineShape {
         }
     }
 
-    pub fn selected(self, args: &StandaloneShellSelectArgs) -> Result<Option<Self>> {
+    pub fn selected(self, args: &SelectCommand) -> Result<Option<Self>> {
         let (value, row_list, serialized) = match self {
             Self::Reflected { value, .. } => (value, false, false),
             Self::Serialized(value) => (value, false, true),
@@ -135,12 +143,11 @@ impl ShellPipelineShape {
                     || record.has_any_proxy()
                     || matches!(record.def, Def::Option(_) | Def::Result(_))
                     || matches!(record.ty, Type::User(UserType::Enum(_)))
-                    || StandaloneShellSelectArgs::selectable_fields(record)
-                        .any(facet::Field::is_flattened))
+                    || SelectCommand::selectable_fields(record).any(facet::Field::is_flattened))
         {
             return Ok(None);
         }
-        let available: Vec<_> = StandaloneShellSelectArgs::selectable_fields(record)
+        let available: Vec<_> = SelectCommand::selectable_fields(record)
             .map(|field| (field.effective_name(), field.shape()))
             .collect();
         Self::project_fields(
@@ -170,7 +177,7 @@ impl ShellPipelineShape {
                 selected.push((key, shape));
                 continue;
             }
-            if let Some((field, indices)) = StandaloneShellSelectArgs::indexed_field(&key)
+            if let Some((field, indices)) = SelectCommand::indexed_field(&key)
                 && let Some(mut shape) = find(field)
             {
                 for index in indices {

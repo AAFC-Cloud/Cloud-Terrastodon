@@ -10,6 +10,7 @@ use crate::work_item::relation::AzureDevOpsWorkItemRelationArgs;
 use crate::work_item::show::AzureDevOpsWorkItemShowArgs;
 use crate::work_item::r#type::AzureDevOpsWorkItemTypeArgs;
 use crate::work_item::update::AzureDevOpsWorkItemUpdateArgs;
+use cloud_terrastodon_app::CliCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
@@ -58,7 +59,7 @@ impl AzureDevOpsWorkItemArgs {
             AzureDevOpsWorkItemCommand::Recent(args) => Box::pin(args.invoke(executor)).await,
             AzureDevOpsWorkItemCommand::Backlog(args) => Box::pin(args.invoke(executor)).await,
             AzureDevOpsWorkItemCommand::Ancestors(args) => Box::pin(args.invoke(executor)).await,
-            AzureDevOpsWorkItemCommand::Show(args) => Box::pin(args.invoke(executor)).await,
+            AzureDevOpsWorkItemCommand::Show(args) => args.invoke(executor).await,
             AzureDevOpsWorkItemCommand::Create(args) => Box::pin(args.invoke(executor)).await,
             AzureDevOpsWorkItemCommand::Update(args) => Box::pin(args.invoke(executor)).await,
             AzureDevOpsWorkItemCommand::Copy(args) => Box::pin(args.invoke(executor)).await,

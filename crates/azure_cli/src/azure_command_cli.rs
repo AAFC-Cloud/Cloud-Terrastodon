@@ -18,14 +18,13 @@ use super::tag::AzureTagArgs;
 use super::tenant::AzureTenantArgs;
 use super::virtual_network::AzureVirtualNetworkArgs;
 use super::vm::AzureVmArgs;
-use crate::AzureShellCommand;
-use crate::azure_devops_shell_command::azure_devops_shell_command;
 use crate::entra::AzureEntraArgs;
+use cloud_terrastodon_app::CliFamily;
+use cloud_terrastodon_app::CliFamilyFuture;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_azure_devops_cli::AzureDevOpsArgs;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
-use eyre::bail;
 use facet::Facet;
 
 /// Arguments for Azure-specific operations.
@@ -35,24 +34,19 @@ pub struct AzureArgs {
     pub command: AzureCommand,
 }
 
+impl CliFamily for AzureArgs {
+    fn invoke_family<'a>(&'a self, executor: &'a CloudTerrastodonExecutor) -> CliFamilyFuture<'a> {
+        Box::pin(self.clone().invoke(executor))
+    }
+}
+
+cloud_terrastodon_registry::register_thing!(AzureArgs);
+
+cloud_terrastodon_app::register_cli_family!(AzureArgs, "azure", &["az"]);
+
 impl AzureArgs {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         self.command.invoke(executor).await
-    }
-
-    /// Find the admitted shell leaf through the same CLI command hierarchy.
-    pub fn shell_command(&mut self) -> Result<&mut dyn AzureShellCommand> {
-        let command = match &mut self.command {
-            AzureCommand::ResourceGroup(args) => args.shell_command(),
-            AzureCommand::Tenant(args) => args.shell_command(),
-            AzureCommand::Entra(args) => args.shell_command(),
-            AzureCommand::DevOps(args) => azure_devops_shell_command(args),
-            _ => None,
-        };
-        let Some(command) = command else {
-            bail!("this Azure command is not registered for the standalone shell");
-        };
-        Ok(command)
     }
 }
 

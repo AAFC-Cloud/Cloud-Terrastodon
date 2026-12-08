@@ -2,9 +2,12 @@ use crate::AsyncExecutionFn;
 use crate::AsyncValueFn;
 use crate::FunctionExecutor;
 use crate::FunctionInvocation;
+use crate::invoke_executable_request;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_registry::FunctionDescriptor;
+use cloud_terrastodon_registry::FunctionEffects;
 use cloud_terrastodon_registry::FunctionKind;
 use cloud_terrastodon_registry::FunctionTraitContract;
 use cloud_terrastodon_registry::ReceiverMode;
@@ -14,6 +17,7 @@ use cloud_terrastodon_registry::SyncMutFn;
 use cloud_terrastodon_registry::SyncRefFn;
 use cloud_terrastodon_registry::SyncValueFn;
 use cloud_terrastodon_registry::describe_function;
+use facet::Facet;
 use facet::Shape;
 use linkme::distributed_slice;
 use std::any::Any;
@@ -48,6 +52,33 @@ impl std::ops::Deref for RuntimeFunction {
 }
 
 impl RuntimeFunction {
+    #[doc(hidden)]
+    pub const fn for_operation<T>(
+        effects: fn() -> &'static [Effect],
+        registration_site: RegistrationSite,
+    ) -> Self
+    where
+        T: Operation<Arguments<'static> = T> + Facet<'static> + 'static,
+        T::Output: Facet<'static> + 'static,
+        T::Error: Into<eyre::Report> + 'static,
+    {
+        Self {
+            descriptor: FunctionDescriptor {
+                input_shape: T::SHAPE,
+                output_shape: T::Output::SHAPE,
+                receiver_mode: ReceiverMode::ByValue,
+                kind: FunctionKind::AsyncInvoke,
+                label: "execute",
+                trait_contract: FunctionTraitContract::ExecutableRequest,
+                effect_source: FunctionEffects::Derived(effects),
+                output_to_runtime: cloud_terrastodon_registry::runtime_from_boxed::<T::Output>,
+                registration_site,
+                asynchronous: true,
+            },
+            executor: FunctionExecutor::AsyncExecution(invoke_executable_request::<T, T::Output>),
+        }
+    }
+
     pub const fn descriptor(&self) -> &FunctionDescriptor {
         &self.descriptor
     }
@@ -88,7 +119,7 @@ impl RuntimeFunction {
                 kind,
                 label,
                 trait_contract,
-                effects,
+                effect_source: FunctionEffects::Declared(effects),
                 output_to_runtime,
                 registration_site,
                 asynchronous: true,
@@ -121,7 +152,7 @@ impl RuntimeFunction {
                 kind,
                 label,
                 trait_contract,
-                effects,
+                effect_source: FunctionEffects::Declared(effects),
                 output_to_runtime,
                 registration_site,
                 asynchronous: true,
@@ -154,7 +185,7 @@ impl RuntimeFunction {
                 kind,
                 label,
                 trait_contract,
-                effects,
+                effect_source: FunctionEffects::Declared(effects),
                 output_to_runtime,
                 registration_site,
                 asynchronous: false,
@@ -187,7 +218,7 @@ impl RuntimeFunction {
                 kind,
                 label,
                 trait_contract,
-                effects,
+                effect_source: FunctionEffects::Declared(effects),
                 output_to_runtime,
                 registration_site,
                 asynchronous: false,
@@ -220,7 +251,7 @@ impl RuntimeFunction {
                 kind,
                 label,
                 trait_contract,
-                effects,
+                effect_source: FunctionEffects::Declared(effects),
                 output_to_runtime,
                 registration_site,
                 asynchronous: false,

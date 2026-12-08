@@ -9,7 +9,6 @@ use super::AzureEntraUserOwnedGroupsArgs;
 use super::AzureEntraUserPhotoArgs;
 use super::AzureEntraUserSearchArgs;
 use super::AzureEntraUserShowArgs;
-use crate::AzureShellCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
@@ -44,13 +43,6 @@ pub enum AzureEntraUserCommand {
 }
 
 impl AzureEntraUserCommand {
-    pub(crate) fn shell_command(&mut self) -> Option<&mut dyn AzureShellCommand> {
-        match self {
-            Self::LookupAddress(args) => Some(args),
-            _ => None,
-        }
-    }
-
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         match self {
             AzureEntraUserCommand::List(args) => Box::pin(args.invoke(executor)).await,

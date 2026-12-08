@@ -1,4 +1,4 @@
-use cloud_terrastodon_azure_cli::AzureShellIdentity;
+use cloud_terrastodon_registry::InvocationConstraints;
 use cloud_terrastodon_shell::AgentApprovalRule;
 use cloud_terrastodon_shell::AgentShellStageEvaluation;
 use eyre::Result;
@@ -9,14 +9,14 @@ use std::sync::MutexGuard;
 
 /// Read access chosen by the user for one conversation and shared with its turns.
 #[derive(Clone, Default)]
-pub(super) struct AgentChatReadGrants(Arc<Mutex<Vec<AzureShellIdentity>>>);
+pub(super) struct AgentChatReadGrants(Arc<Mutex<Vec<InvocationConstraints>>>);
 
 impl AgentChatReadGrants {
-    pub(super) fn list(&self) -> Result<Vec<AzureShellIdentity>> {
+    pub(super) fn list(&self) -> Result<Vec<InvocationConstraints>> {
         Ok(self.grants()?.clone())
     }
 
-    pub(super) fn grant(&self, scopes: Vec<AzureShellIdentity>) -> Result<()> {
+    pub(super) fn grant(&self, scopes: Vec<InvocationConstraints>) -> Result<()> {
         let mut grants = self.grants()?;
         for scope in scopes {
             if !grants.contains(&scope) {
@@ -26,7 +26,7 @@ impl AgentChatReadGrants {
         Ok(())
     }
 
-    pub(super) fn revoke(&self, scope: &AzureShellIdentity) -> Result<()> {
+    pub(super) fn revoke(&self, scope: &InvocationConstraints) -> Result<()> {
         self.grants()?.retain(|grant| grant != scope);
         Ok(())
     }
@@ -54,7 +54,7 @@ impl AgentChatReadGrants {
         Ok(())
     }
 
-    fn grants(&self) -> Result<MutexGuard<'_, Vec<AzureShellIdentity>>> {
+    fn grants(&self) -> Result<MutexGuard<'_, Vec<InvocationConstraints>>> {
         self.0
             .lock()
             .map_err(|_| eyre!("the thread's read grants are unavailable"))
@@ -67,6 +67,7 @@ mod tests {
     use cloud_terrastodon_auth_types::AzureBearerAuthSource;
     use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
     use cloud_terrastodon_auth_types::AzureDevOpsAuthSelection;
+    use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
     use cloud_terrastodon_shell::AgentApprovalPolicy;
     use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
 
@@ -77,11 +78,10 @@ mod tests {
             tenant_id: "00000000-0000-0000-0000-000000000002".parse()?,
             auth_source: AzureBearerAuthSource::Browser,
         };
-        let azure = AzureShellIdentity::Azure(selection);
-        let devops = AzureShellIdentity::AzureDevOps {
-            organization: "example-a".parse()?,
-            authentication: AzureDevOpsAuthSelection::Bearer(selection),
-        };
+        let azure = InvocationConstraints::default().with(selection);
+        let devops = InvocationConstraints::default()
+            .with("example-a".parse::<AzureDevOpsOrganizationUrl>()?)
+            .with(AzureDevOpsAuthSelection::Bearer(selection));
         let grants = AgentChatReadGrants::default();
         let turn = grants.clone();
         grants.grant(vec![azure.clone(), devops.clone()])?;
@@ -92,7 +92,7 @@ mod tests {
             let mut stage = expression
                 .approval_evaluations(&AgentApprovalPolicy::default())?
                 .remove(0);
-            stage.stage.resolved_identity = Some(identity);
+            stage.stage.resolved_scope = Some(identity);
             stage.evaluation.effective_rule = rule;
             eyre::Ok(move |grants: &AgentChatReadGrants| {
                 let mut stage = stage.clone();
@@ -136,10 +136,11 @@ mod tests {
             AgentApprovalRule::Ask
         );
 
-        let different_tenant = AzureShellIdentity::Azure(AzureBearerAuthenticationSelection {
-            tenant_id: "00000000-0000-0000-0000-000000000004".parse()?,
-            ..selection
-        });
+        let different_tenant =
+            InvocationConstraints::default().with(AzureBearerAuthenticationSelection {
+                tenant_id: "00000000-0000-0000-0000-000000000004".parse()?,
+                ..selection
+            });
         assert_eq!(
             evaluate(
                 RESOURCE_GROUPS,
@@ -149,10 +150,9 @@ mod tests {
             )?(&turn)?,
             AgentApprovalRule::Ask
         );
-        let different_org = AzureShellIdentity::AzureDevOps {
-            organization: "example-b".parse()?,
-            authentication: AzureDevOpsAuthSelection::Bearer(selection),
-        };
+        let different_org = InvocationConstraints::default()
+            .with("example-b".parse::<AzureDevOpsOrganizationUrl>()?)
+            .with(AzureDevOpsAuthSelection::Bearer(selection));
         assert_eq!(
             evaluate(WORK_ITEM, different_org, AgentApprovalRule::Ask, false)?(&turn)?,
             AgentApprovalRule::Ask

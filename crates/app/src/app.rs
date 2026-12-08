@@ -2,6 +2,8 @@ use crate::AppContext;
 use crate::ApplicationCli;
 use crate::CliOutput;
 use crate::GlobalArgs;
+use crate::ParsedCli;
+use crate::RegisteredCliFamily;
 use crate::app_cli::AppCli;
 use crate::cancel_on_drop::CancelOnDrop;
 use crate::prepare_process;
@@ -120,11 +122,51 @@ impl App {
         &self,
         args: impl IntoIterator<Item = impl Into<OsString>>,
     ) -> figue::DriverOutcome<C> {
-        let builder = match figue::builder::<AppCli<C>>() {
-            Ok(builder) => builder,
+        let config = match self.parse_config::<C>(args) {
+            Ok(config) => config,
             Err(error) => return figue::DriverOutcome::err(figue::DriverError::Builder { error }),
         };
-        let config = builder
+        figue::Driver::new(config).run().map(|cli| cli.cli)
+    }
+
+    /// Parse application arguments with the command families linked into this binary.
+    pub fn parse_registered_from<C: ApplicationCli>(
+        &self,
+        args: impl IntoIterator<Item = impl Into<OsString>>,
+    ) -> Result<figue::DriverOutcome<ParsedCli<C>>> {
+        let mut config = match self.parse_config::<C>(args) {
+            Ok(config) => config,
+            Err(error) => {
+                return Ok(figue::DriverOutcome::err(figue::DriverError::Builder {
+                    error,
+                }));
+            }
+        };
+        let families = RegisteredCliFamily::mount(&mut config.schema)?;
+        let command_field = config
+            .schema
+            .args()
+            .subcommand_field_name()
+            .map(str::to_owned);
+        Ok(figue::Driver::new(config)
+            .run_with(|value| {
+                RegisteredCliFamily::decode_root::<AppCli<C>>(
+                    value,
+                    command_field.as_deref(),
+                    families,
+                )
+            })
+            .map(|parsed| ParsedCli {
+                host: parsed.host.cli,
+                family: parsed.family,
+            }))
+    }
+
+    fn parse_config<C: ApplicationCli>(
+        &self,
+        args: impl IntoIterator<Item = impl Into<OsString>>,
+    ) -> Result<figue::Config<AppCli<C>>, figue::BuilderError> {
+        Ok(figue::builder::<AppCli<C>>()?
             .cli(|cli| cli.args_os(args.into_iter().map(Into::into)).strict())
             .help(|help| {
                 let mut help = help
@@ -138,8 +180,7 @@ impl App {
                 }
                 help
             })
-            .build();
-        figue::Driver::new(config).run().map(|cli| cli.cli)
+            .build())
     }
 
     /// Parse process arguments, run the handler, and emit its command output.

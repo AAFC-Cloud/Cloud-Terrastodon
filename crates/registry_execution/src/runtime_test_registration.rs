@@ -31,7 +31,7 @@ impl RuntimeTestRegistration {
     /// Admission requires every declared effect, not merely one matching effect.
     pub fn effects_allowed(&self, allowed: &[Effect]) -> bool {
         self.request
-            .effects
+            .effects()
             .iter()
             .all(|effect| allowed.contains(effect))
     }

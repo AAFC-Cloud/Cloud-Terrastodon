@@ -6,13 +6,13 @@ use super::agent_chat_model_load::AgentChatModelLoad;
 use super::agent_chat_model_status::show_model_status;
 use super::agent_chat_prompt_ui::show_system_prompt;
 use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
+use super::agent_chat_rule_reviews::show_rule_reviews;
 use super::agent_chat_thread::AgentChatThread;
 use super::agent_chat_thread_options::show_thread_options;
 use super::agent_chat_transcript::conversation_text;
 use super::agent_chat_transcript::show_entry;
 use super::agent_chat_transcript::show_message;
 use super::agent_chat_transcript_mode::AgentChatTranscriptMode;
-use super::agent_command_rule_description::describe_rule;
 use crate::app::MyApp;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::format_token_count::format_token_count;
@@ -29,6 +29,7 @@ use cloud_terrastodon_ollama_types::OllamaModelCapability;
 use cloud_terrastodon_shell::AgentApprovalRule;
 use cloud_terrastodon_shell::AgentApprovalTarget;
 use cloud_terrastodon_shell::AgentChatSettings;
+use cloud_terrastodon_shell::AgentRuleState;
 use cloud_terrastodon_shell::AgentShellCommand;
 use eframe::egui::Button;
 use eframe::egui::CentralPanel;
@@ -53,6 +54,20 @@ use std::path::PathBuf;
 use teamy_tracing::gui::DiagnosticReportView;
 
 pub(crate) fn show_agent_chat(app: &mut MyApp, ui: &mut Ui, page: PortalPage) {
+    if app.agent_chat.rules.is_none() && app.agent_chat.rules_error.is_none() {
+        app.agent_chat.reload_approvals();
+    }
+    let awaiting_review = app.agent_chat.rules.as_ref().map_or(0, |policy| {
+        policy
+            .rule_records()
+            .iter()
+            .filter(|record| {
+                record.current.state == AgentRuleState::DisabledAwaitingReview
+                    || (record.current.state == AgentRuleState::Enabled
+                        && record.current.diagnostic.is_some())
+            })
+            .count()
+    });
     let dropped_images = if page == PortalPage::AgentChat {
         AgentChatAttachment::take_dropped_images(ui.ctx(), ui.max_rect())
     } else {
@@ -69,7 +84,12 @@ pub(crate) fn show_agent_chat(app: &mut MyApp, ui: &mut Ui, page: PortalPage) {
                 ui.label(RichText::new("Agent Chat").strong().size(22.0));
             });
         });
-    match show_agent_chat_navigation(ui, page, &mut app.resource_navigation_expanded) {
+    match show_agent_chat_navigation(
+        ui,
+        page,
+        &mut app.resource_navigation_expanded,
+        awaiting_review,
+    ) {
         Some(PortalTabOpen::Current(target)) => {
             app.navigate_current_tab(target);
             return;
@@ -128,8 +148,14 @@ fn show_agent_chat_navigation(
     ui: &mut Ui,
     page: PortalPage,
     expanded: &mut bool,
+    awaiting_review: usize,
 ) -> Option<PortalTabOpen> {
     let show_labels = *expanded;
+    let tools = if awaiting_review == 0 {
+        "Tools".to_owned()
+    } else {
+        format!("Tools ({awaiting_review})")
+    };
     Panel::left(ui.make_persistent_id("agent-chat-navigation"))
         .exact_size(if show_labels { 164.0 } else { 44.0 })
         .resizable(false)
@@ -140,7 +166,7 @@ fn show_agent_chat_navigation(
             [
                 (PortalPage::AgentChat, "Threads"),
                 (PortalPage::AgentChatModels, "Models"),
-                (PortalPage::AgentChatTools, "Tools"),
+                (PortalPage::AgentChatTools, tools.as_str()),
                 (PortalPage::AgentChatPrompt, "System prompt"),
             ]
             .into_iter()
@@ -686,7 +712,7 @@ fn capabilities(model: &OllamaModel) -> String {
 }
 
 fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
-    if chat.rules.is_none() && chat.rules_error.is_none() {
+    if ui.button("Reload approvals").clicked() {
         chat.reload_approvals();
     }
     if let Some(error) = &chat.rules_error {
@@ -717,6 +743,8 @@ fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
         .checkbox(&mut read_only, "Read-only shell")
         .on_hover_text("Allow reads and transformations. Applies to new turns.")
         .changed();
+    let rule_review = show_rule_reviews(ui, rules.rule_records())
+        .map(|(record, enabled)| (record.id.clone(), record.current.revision, enabled));
     ui.add_space(8.0);
     let commands = match AgentShellCommand::catalogue() {
         Ok(commands) => commands,
@@ -777,30 +805,20 @@ fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
             },
         )
         .collect();
-    let saved_rules = rules.command_rules();
     let sort_id = ui.make_persistent_id(("agent-approvals", "sort"));
     let mut sort = ui
         .data(|data| data.get_temp::<ReflectedTableSort>(sort_id))
         .unwrap_or(ReflectedTableSort::UNSORTED);
-    // Sort the combined view while keeping policy rules in their evaluation order.
-    let mut order: Vec<_> = (0..approvals.len() + saved_rules.len()).collect();
+    let mut order: Vec<_> = (0..approvals.len()).collect();
     if sort != ReflectedTableSort::UNSORTED {
         order.sort_by_cached_key(|&index| {
-            if let Some((_, operation, gate, _, _, current)) = approvals.get(index) {
-                let text = match sort.column {
-                    0 => operation.as_str(),
-                    1 => *gate,
-                    _ => current.label(),
-                };
-                sort.text_key(text)
-            } else {
-                let rule = &saved_rules[index - approvals.len()];
-                match sort.column {
-                    0 => sort.text_key(rule.command()),
-                    1 => sort.text_key("Saved rule"),
-                    _ => sort.text_key(&describe_rule(rule)),
-                }
-            }
+            let (_, operation, gate, _, _, current) = &approvals[index];
+            let text = match sort.column {
+                0 => operation.as_str(),
+                1 => *gate,
+                _ => current.label(),
+            };
+            sort.text_key(text)
         });
         if sort.descending {
             order.reverse();
@@ -818,65 +836,33 @@ fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
                     header.col(|ui| sort.show_column_header(ui, label, column, sort_id));
                 }
             })
-            .body(|mut body| {
-                for index in order {
-                    if let Some((
-                        target,
-                        operation,
-                        gate,
-                        description,
-                        requires_confirmation,
-                        current,
-                    )) = approvals.get(index)
-                    {
-                        let mut rule = *current;
-                        body.row(34.0, |mut row| {
-                            row.col(|ui| {
-                                ui.add(Label::new(RichText::new(operation).monospace()).truncate())
-                                    .on_hover_text(*description);
+            .body(|body| {
+                body.rows(34.0, order.len(), |mut row| {
+                    let (target, operation, gate, description, requires_confirmation, current) =
+                        &approvals[order[row.index()]];
+                    let mut rule = *current;
+                    row.col(|ui| {
+                        ui.add(Label::new(RichText::new(operation).monospace()).truncate())
+                            .on_hover_text(*description);
+                    });
+                    row.col(|ui| {
+                        ui.label(*gate);
+                    });
+                    row.col(|ui| {
+                        ComboBox::from_id_salt(operation)
+                            .selected_text(rule.label())
+                            .show_ui(ui, |ui| {
+                                for choice in AgentApprovalRule::ALL.into_iter().filter(|choice| {
+                                    !*requires_confirmation || *choice != AgentApprovalRule::Allow
+                                }) {
+                                    ui.selectable_value(&mut rule, choice, choice.label());
+                                }
                             });
-                            row.col(|ui| {
-                                ui.label(*gate);
-                            });
-                            row.col(|ui| {
-                                ComboBox::from_id_salt(operation)
-                                    .selected_text(rule.label())
-                                    .show_ui(ui, |ui| {
-                                        for choice in
-                                            AgentApprovalRule::ALL.into_iter().filter(|choice| {
-                                                !*requires_confirmation
-                                                    || *choice != AgentApprovalRule::Allow
-                                            })
-                                        {
-                                            ui.selectable_value(&mut rule, choice, choice.label());
-                                        }
-                                    });
-                            });
-                        });
-                        if rule != *current {
-                            changed = Some((target.clone(), rule));
-                        }
-                    } else {
-                        let rule = &saved_rules[index - approvals.len()];
-                        body.row(34.0, |mut row| {
-                            row.col(|ui| {
-                                ui.add(
-                                    Label::new(RichText::new(rule.command()).monospace())
-                                        .truncate(),
-                                )
-                                .on_hover_text(rule.command());
-                            });
-                            row.col(|ui| {
-                                ui.label("Saved rule");
-                            });
-                            row.col(|ui| {
-                                let description = describe_rule(rule);
-                                ui.add(Label::new(description.as_str()).truncate())
-                                    .on_hover_text(description);
-                            });
-                        });
+                    });
+                    if rule != *current {
+                        changed = Some((target.clone(), rule));
                     }
-                }
+                });
             });
     });
     if apply_limits || approval_changed || read_only_changed {
@@ -922,6 +908,19 @@ fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
             Err(error) => {
                 chat.rules_error =
                     Some(capture_gui_failure(error, "Could not save agent approval"));
+            }
+        }
+    }
+    if let Some((id, revision, enabled)) = rule_review {
+        match chat.approval_store().review_rule(&id, revision, enabled) {
+            Ok(policy) => {
+                chat.rules = Some(policy);
+                chat.rules_error = None;
+            }
+            Err(error) => {
+                // Refresh the revision after a concurrent CLI or window change.
+                chat.reload_approvals();
+                chat.rules_error = Some(capture_gui_failure(error, "Could not save rule review"));
             }
         }
     }

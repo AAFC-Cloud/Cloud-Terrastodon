@@ -19,7 +19,7 @@ impl From<&RuntimeTestRegistration> for RuntimeTestEntry {
         Self {
             name: registration.name.to_owned(),
             request: describe_shape(registration.request.input_shape),
-            effects: registration.request.effects.to_vec(),
+            effects: registration.request.effects().to_vec(),
             input_fields: match registration.request.input_shape.ty {
                 Type::User(UserType::Struct(record)) => record
                     .fields

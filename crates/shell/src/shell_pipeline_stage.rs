@@ -1,11 +1,11 @@
 use crate::AgentShellStage;
-use crate::CloudTerrastodonStandaloneShellArgs;
+use crate::shell_stage_command::ShellStageCommand;
 use eyre::Result;
 use eyre::eyre;
 
 /// A parsed command paired with its approval representation before identity binding.
 pub(crate) struct ShellPipelineStage {
-    pub args: CloudTerrastodonStandaloneShellArgs,
+    pub args: ShellStageCommand,
     pub approval: Option<AgentShellStage>,
     pub position: usize,
     pub command_path: String,

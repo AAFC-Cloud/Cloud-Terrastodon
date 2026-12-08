@@ -298,7 +298,7 @@ fn structural_project_folder_plan_covers_the_arbitrary_simulation_requests() {
     .chain(known_functions().iter().filter(|function| {
         function.kind == FunctionKind::Constructor
             && function.trait_contract == FunctionTraitContract::Arbitrary
-            && function.effects.is_empty()
+            && function.effects().is_empty()
             && !function.is_async()
             && function.input_shape.is_shape(ArbitraryBytes::SHAPE)
             && (function

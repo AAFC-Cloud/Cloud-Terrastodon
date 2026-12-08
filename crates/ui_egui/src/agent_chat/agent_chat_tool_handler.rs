@@ -5,6 +5,7 @@ use super::agent_chat_pipeline_permission::AgentChatPipelinePermission;
 use super::agent_chat_pipeline_review::AgentChatPipelineReview;
 use super::agent_chat_pipeline_review_action::AgentChatPipelineReviewAction;
 use super::agent_chat_read_grants::AgentChatReadGrants;
+use super::agent_chat_reply_stopped::AgentChatReplyStopped;
 use super::agent_chat_review::AgentChatReview;
 use super::agent_chat_review_decision::AgentChatReviewDecision;
 use super::agent_chat_tool_result::AgentChatToolResult;
@@ -31,9 +32,10 @@ use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::AgentApprovalTarget;
 use cloud_terrastodon_shell::AgentChatThreadId;
 use cloud_terrastodon_shell::AgentShellCommand;
+use cloud_terrastodon_shell::AgentShellStage;
 use cloud_terrastodon_shell::AgentShellStageEvaluation;
-use cloud_terrastodon_shell::CloudTerrastodonPreparedShellExpression;
 use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
+use cloud_terrastodon_shell::ShellInvocationApproval;
 use cloud_terrastodon_shell::ShellToolResults;
 use eframe::egui::Context;
 use eyre::Result;
@@ -100,7 +102,7 @@ impl AgentChatToolHandler {
 
     async fn review_pipeline(
         &self,
-        prepared: &CloudTerrastodonPreparedShellExpression,
+        prepared: &[AgentShellStage],
         executor: &CloudTerrastodonExecutor,
     ) -> Result<bool> {
         let stages = self.evaluate_pipeline(prepared)?;
@@ -169,7 +171,7 @@ impl AgentChatToolHandler {
         }
         if !rules.is_empty() {
             self.rule_store
-                .add_command_rules(rules)
+                .enable_command_rules(rules)
                 .wrap_err("saving agent command rules")?;
             self.publish(AgentChatTurnEvent::PipelineRulesSaved)?;
         }
@@ -182,7 +184,7 @@ impl AgentChatToolHandler {
 
     fn evaluate_pipeline(
         &self,
-        prepared: &CloudTerrastodonPreparedShellExpression,
+        prepared: &[AgentShellStage],
     ) -> Result<Vec<AgentShellStageEvaluation>> {
         // Read the latest saved command rules. This turn keeps its original settings
         // and separate tool and result gates.
@@ -191,18 +193,19 @@ impl AgentChatToolHandler {
             .load()
             .wrap_err("loading agent command rules")?;
         policy.settings = self.rules.settings;
-        let mut stages = prepared.approval_evaluations(&policy)?;
+        let mut stages = prepared
+            .iter()
+            .filter(|stage| !stage.will_execute || !stage.needs_pipeline_input)
+            .map(|stage| stage.evaluate(&policy))
+            .collect::<Result<Vec<_>>>()?;
         self.read_grants
             .apply(&mut stages, policy.settings.force_approval)?;
         Ok(stages)
     }
 
-    fn check_rule_access(
-        &self,
-        prepared: &CloudTerrastodonPreparedShellExpression,
-    ) -> Result<bool> {
+    fn check_rule_access(&self, prepared: &[AgentShellStage]) -> Result<bool> {
         let mut changes_rules = false;
-        for stage in prepared.stages().iter().filter(|stage| stage.will_execute) {
+        for stage in prepared.iter().filter(|stage| stage.will_execute) {
             let command = AgentShellCommand::resolve(&stage.command)?;
             if !command.is_rule_command() {
                 continue;
@@ -268,6 +271,7 @@ impl AgentChatToolHandler {
         };
         let output = match output {
             Ok(output) => output,
+            Err(error) if error.is::<AgentChatReplyStopped>() => return Err(error),
             Err(error) => {
                 executor.cancellation().bail_if_cancelled()?;
                 let report = capture_gui_failure(error, "Agent shell pipeline failed");
@@ -413,7 +417,9 @@ impl OllamaToolHandler for AgentChatToolHandler {
             .iter()
             .filter(|command| !command.is_rule_command() || self.rule_refinement.is_some())
             .filter(|command| !command.renames_chat_thread() || self.thread_id.is_some())
-            .filter(|command| !self.rules.settings.read_only || command.is_read_only())
+            .filter(|command| {
+                !self.rules.settings.read_only || command.supports_read_only_invocation()
+            })
             .filter(|command| command.is_available_to_agent())
             .map(|command| format!("{}: {}", command.display_name(), command.description))
             .collect::<Vec<_>>()
@@ -432,7 +438,6 @@ impl OllamaToolHandler for AgentChatToolHandler {
                         "Use account list | select id, alias, namespace to look up configured accounts. ",
                         "Use az tenant list | select tenant_id, aliases, default_account to look up tracked tenants. ",
                         "Use az resource-group list | select name | shape to inspect a type without fetching Azure data. ",
-                        "Azure resource-group reads require both account and tenant IDs or aliases. ",
                         "Ask the user if the intended identity is unclear. Use top N or limit N to bound array results.\n",
                         "Available commands:\n{}"
                     ),
@@ -484,7 +489,9 @@ impl OllamaToolHandler for AgentChatToolHandler {
                 Ok(expression) => expression,
                 Err(error) => return self.reject(format!("Command rejected: {error:#}")),
             };
-            let executor = executor.with_origin(ExecutionOrigin::Agent);
+            let executor = executor
+                .with_origin(ExecutionOrigin::Agent)
+                .with_agent_default_rules(self.rules.settings.default_rules);
             let preparation = if self.rules.settings.read_only {
                 expression
                     .prepare_read_only(&executor, Some(&self.tool_results))
@@ -504,11 +511,11 @@ impl OllamaToolHandler for AgentChatToolHandler {
             if let Err(error) = prepared.ensure_chat_thread_access(self.thread_id) {
                 return self.reject(format!("Command rejected: {error:#}"));
             }
-            let changes_rules = match self.check_rule_access(&prepared) {
+            let changes_rules = match self.check_rule_access(prepared.stages()) {
                 Ok(changes_rules) => changes_rules,
                 Err(error) => return self.reject(format!("Command rejected: {error:#}")),
             };
-            if !self.review_pipeline(&prepared, &executor).await? {
+            if !self.review_pipeline(prepared.stages(), &executor).await? {
                 return self.reject("Parsed pipeline denied".to_owned());
             }
             executor.cancellation().bail_if_cancelled()?;
@@ -523,10 +530,11 @@ impl OllamaToolHandler for AgentChatToolHandler {
                     .then(|| self.work_cache.job_executor(&executor))
                     .transpose()?;
                 prepared
-                    .invoke_with_chat_thread(
+                    .invoke_with_agent_review(
                         job_executor.as_ref().unwrap_or(&executor),
                         &self.rule_store,
                         self.thread_id,
+                        self,
                     )
                     .await
             }
@@ -540,6 +548,24 @@ impl OllamaToolHandler for AgentChatToolHandler {
                 Ok(value)
             });
             self.review_output(output, &executor).await
+        })
+    }
+}
+
+impl ShellInvocationApproval for AgentChatToolHandler {
+    fn approve<'a>(
+        &'a self,
+        stage: &'a AgentShellStage,
+        executor: &'a CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'a, ()> {
+        Box::pin(async move {
+            let stages = std::slice::from_ref(stage);
+            self.check_rule_access(stages)?;
+            ensure!(
+                self.review_pipeline(stages, executor).await?,
+                "Input-bound shell command denied"
+            );
+            Ok(())
         })
     }
 }

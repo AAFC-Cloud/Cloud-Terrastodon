@@ -29,13 +29,6 @@ pub enum AzureEntraGroupMemberCommand {
 }
 
 impl AzureEntraGroupMemberArgs {
-    pub(crate) fn shell_command(&mut self) -> Option<&mut dyn AzureShellCommand> {
-        match &mut self.command {
-            AzureEntraGroupMemberCommand::List(args) => Some(args),
-            _ => None,
-        }
-    }
-
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         match self.command {
             AzureEntraGroupMemberCommand::Add(a) => Box::pin(a.invoke(executor)).await,
@@ -44,4 +37,3 @@ impl AzureEntraGroupMemberArgs {
         }
     }
 }
-use crate::AzureShellCommand;

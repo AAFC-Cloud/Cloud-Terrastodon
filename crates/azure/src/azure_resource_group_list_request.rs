@@ -8,6 +8,8 @@ use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::InvocationPlan;
+use cloud_terrastodon_execution::Peek;
 use facet::Facet;
 use indoc::indoc;
 use std::path::PathBuf;
@@ -33,7 +35,24 @@ impl HasCacheKey for AzureResourceGroupListRequest {
     }
 }
 
+impl AzureResourceGroupListRequest {
+    pub fn plan() -> InvocationPlan {
+        InvocationPlan::for_operation::<Self>(
+            Self::REGISTERED_EXECUTABLE_REQUEST.descriptor().effects(),
+            Vec::new(),
+        )
+    }
+}
+
 impl ExecutableRequest for AzureResourceGroupListRequest {
+    fn reflected_arguments(&self) -> Option<Peek<'_, '_>> {
+        Some(Peek::new(self))
+    }
+
+    fn invocation_plan(&self) -> Option<InvocationPlan> {
+        Some(Self::plan().with_constraint(self.authentication))
+    }
+
     fn bind_authentication(
         &self,
         executor: CloudTerrastodonExecutor,

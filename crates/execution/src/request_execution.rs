@@ -4,6 +4,7 @@ use crate::ExecutableRequest;
 use crate::ExecutionEvent;
 use crate::ExecutionFuture;
 use crate::ObservedRequestExecution;
+use crate::Operation;
 use cloud_terrastodon_cache::CacheKey;
 use cloud_terrastodon_cache::HasCacheKey;
 use eyre::Result;
@@ -81,7 +82,7 @@ where
         let (sender, events) = tokio::sync::mpsc::unbounded_channel();
         let executor = self.executor.with_observer(sender);
         ObservedRequestExecution {
-            work: self.run(executor, true),
+            work: self.run(executor, true, None),
             events,
             observer: Box::new(observer),
         }
@@ -91,6 +92,7 @@ where
         self,
         executor: CloudTerrastodonExecutor,
         observe_admission: bool,
+        approved_root: Option<&'static str>,
     ) -> ExecutionFuture<'a, R::Output, R::Error> {
         let Self {
             request,
@@ -111,6 +113,11 @@ where
                 debug!(request = request_type, "Executing {request_name}");
                 let result = executor
                     .cancellable_scope(move |child| async move {
+                        request.validate_arguments()?;
+                        let child = match approved_root {
+                            Some(operation) => child.admit_approved_root(operation, &request)?,
+                            None => child.admit_invocation(&request)?,
+                        };
                         let child = request.bind_authentication(child)?;
                         child
                             .with_account_cancellation(move |child| async move {
@@ -143,6 +150,25 @@ where
     }
 }
 
+impl<'a, R> RequestExecution<'a, R>
+where
+    R: Operation + 'a,
+    R::Output: 'a,
+    R::Error: 'a,
+{
+    /// Invoke the host's selected operation under its existing reviewed root plan.
+    /// The host must already have reviewed this exact value when approval is required.
+    #[doc(hidden)]
+    pub fn invoke_approved_root(self) -> ExecutionFuture<'a, R::Output, R::Error> {
+        let executor = self.executor.clone();
+        self.run(
+            executor,
+            false,
+            Some(std::any::type_name::<R::Arguments<'_>>()),
+        )
+    }
+}
+
 impl<'a, R> IntoFuture for RequestExecution<'a, R>
 where
     R: ExecutableRequest + 'a,
@@ -154,6 +180,6 @@ where
 
     fn into_future(self) -> Self::IntoFuture {
         let executor = self.executor.clone();
-        self.run(executor, false)
+        self.run(executor, false, None)
     }
 }

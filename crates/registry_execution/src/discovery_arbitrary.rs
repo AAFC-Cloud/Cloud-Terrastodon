@@ -37,7 +37,7 @@ pub(crate) fn fabricate_response(
         .find(|function| {
             function.kind == FunctionKind::Constructor
                 && function.trait_contract == FunctionTraitContract::Arbitrary
-                && function.effects.is_empty()
+                && function.effects().is_empty()
                 && !function.is_async()
                 && function.input_shape.is_shape(ArbitraryBytes::SHAPE)
                 && function.output_shape.is_shape(shape)

@@ -1,6 +1,5 @@
-use crate::AzureShellCommand;
-use crate::AzureShellIdentity;
-use crate::azure_shell_command::prepare_azure_shell_identity;
+use crate::prepare_azure_invocation_constraints::prepare_azure_invocation_constraints;
+use cloud_terrastodon_app::CliCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_cli::AzureAuthenticationArgs;
 use cloud_terrastodon_azure::EntraDirectoryObjectUser;
@@ -10,6 +9,7 @@ use cloud_terrastodon_azure::UserPrincipalName;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_registry::InvocationConstraints;
 use eyre::Result;
 use eyre::bail;
 use facet::Facet;
@@ -67,11 +67,7 @@ impl AzureEntraUserLookupAddressArgs {
     }
 }
 
-impl AzureShellCommand for AzureEntraUserLookupAddressArgs {
-    fn argument_shape(&self) -> &'static Shape {
-        Self::SHAPE
-    }
-
+impl CliCommand for AzureEntraUserLookupAddressArgs {
     fn output_shape(&self) -> &'static Shape {
         if self.report {
             EntraUserAddressResolution::SHAPE
@@ -83,8 +79,8 @@ impl AzureShellCommand for AzureEntraUserLookupAddressArgs {
     fn prepare<'a>(
         &'a mut self,
         executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, Option<AzureShellIdentity>> {
-        Box::pin(prepare_azure_shell_identity(
+    ) -> ExecutionFuture<'a, Option<InvocationConstraints>> {
+        Box::pin(prepare_azure_invocation_constraints(
             &mut self.authentication,
             executor,
         ))
@@ -98,8 +94,15 @@ impl AzureShellCommand for AzureEntraUserLookupAddressArgs {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(
+cloud_terrastodon_registry::register_thing!(AzureEntraUserLookupAddressArgs);
+
+cloud_terrastodon_app::register_cli_leaf!(
     AzureEntraUserLookupAddressArgs,
-    ask_by_default: true,
-    requests = [EntraUserAddressLookupRequest],
+    agent_review = {
+        ask_by_default: true,
+        local_effects: &[],
+        requests: &[EntraUserAddressLookupRequest::REGISTERED_EXECUTABLE_REQUEST.descriptor()],
+        output_shape: None,
+        read_only_usage: None,
+    },
 );

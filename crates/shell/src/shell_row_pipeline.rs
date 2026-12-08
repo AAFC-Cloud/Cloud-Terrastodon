@@ -1,9 +1,10 @@
 use crate::AgentShellCommand;
 use crate::CloudTerrastodonShellExpression;
-use crate::CloudTerrastodonStandaloneShellArgs;
-use crate::CloudTerrastodonStandaloneShellCommand;
+use crate::HelpCommand;
+use crate::ShapeCommand;
+use crate::ShellCommand;
 use crate::ShellVariables;
-use crate::StandaloneShellHelpArgs;
+use crate::shell_cli_source::ShellCliSource;
 use crate::shell_pipeline_shape::ShellPipelineShape;
 use crate::shell_row_command::ShellRowCommand;
 use crate::shell_row_operation::ShellRowOperation;
@@ -14,7 +15,7 @@ use crate::shell_row_scope::ShellRowShapeScope;
 use crate::shell_row_value_expression::ShellRowValueExpression;
 use crate::shell_token::ShellToken;
 use crate::shell_token_stream::ShellTokenStream;
-use crate::standalone_shell_where_cli::StandaloneShellWhereArgs;
+use crate::where_command::WhereCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
@@ -58,9 +59,9 @@ impl ShellRowPipeline {
             let Some(ShellToken::Literal(name)) = first else {
                 bail!("expected a fixed shell command, got {:?}", part.trim());
             };
-            let command = CloudTerrastodonStandaloneShellCommand::normalize_symbol(&name);
+            let command = ShellCommand::normalize_symbol(&name);
             let predicate = (command == "where")
-                .then(|| StandaloneShellWhereArgs::predicate_argument(body))
+                .then(|| WhereCommand::predicate_argument(body))
                 .flatten();
             let row_block = arguments
                 .iter()
@@ -71,8 +72,10 @@ impl ShellRowPipeline {
             let implicit_block = if name == "%"
                 && let [ShellToken::Literal(child), _, ..] = arguments.as_slice()
             {
-                let config = figue::builder::<CloudTerrastodonStandaloneShellArgs>()?.build();
-                config.schema.args().find_subcommand(child).is_some()
+                ShellCliSource::embedded_schema()?
+                    .args()
+                    .find_subcommand(child)
+                    .is_some()
             } else {
                 false
             };
@@ -97,6 +100,13 @@ impl ShellRowPipeline {
             }
             let (arguments, output_shape) = Self::parse_command(&name, &arguments)
                 .wrap_err_with(|| format!("Parsing row command `{}`", part.trim()))?;
+            ensure!(
+                stages.is_empty()
+                    || !arguments
+                        .command
+                        .is_some_and(|command| command.name.starts_with("shape ")),
+                "shape cannot inspect across row operations inside a row block"
+            );
             commands.push(arguments);
             command_output = output_shape;
         }
@@ -118,20 +128,22 @@ impl ShellRowPipeline {
             .chain(arguments)
             .collect();
         let stage = CloudTerrastodonShellExpression::parse_stage(tokens, position)?;
-        let (program, operation, parallelism) = match stage.args.command {
-            CloudTerrastodonStandaloneShellCommand::Map(args) => (
+        let command = stage
+            .args
+            .into_shell_command()
+            .ok_or_else(|| eyre!("expected a fixed row operation with a braced expression"))?;
+        let (program, operation, parallelism) = match command {
+            ShellCommand::Map(args) => (
                 args.selection.row_program()?,
                 args.row_operation()?,
                 args.selection.row_parallelism(),
             ),
-            CloudTerrastodonStandaloneShellCommand::Select(args) => (
+            ShellCommand::Select(args) => (
                 args.row_program()?,
                 ShellRowOperation::Map,
                 args.row_parallelism(),
             ),
-            CloudTerrastodonStandaloneShellCommand::Where(args) => {
-                (Some(args.program()?), ShellRowOperation::Filter, None)
-            }
+            ShellCommand::Where(args) => (Some(args.program()?), ShellRowOperation::Filter, None),
             _ => {
                 bail!("expected a fixed row operation with a braced expression");
             }
@@ -149,8 +161,8 @@ impl ShellRowPipeline {
         name: &str,
         arguments: &[ShellToken],
     ) -> Result<(ShellRowCommand, Option<&'static Shape>)> {
-        let config = figue::builder::<CloudTerrastodonStandaloneShellArgs>()?.build();
-        let mut level = config.schema.args();
+        let schema = ShellCliSource::embedded_schema()?;
+        let mut level = schema.args();
         let mut words = vec![name];
         let mut splats = Vec::new();
         let mut after_flags = false;
@@ -178,7 +190,7 @@ impl ShellRowPipeline {
         if words
             .iter()
             .any(|word| matches!(*word, "help" | "--help" | "-h"))
-            && let Some(help) = StandaloneShellHelpArgs::normalize_request(
+            && let Some(help) = HelpCommand::normalize_request(
                 &words
                     .iter()
                     .map(|word| (*word).to_owned())
@@ -195,10 +207,16 @@ impl ShellRowPipeline {
                 None,
             ));
         }
+        if ShapeCommand::defaults_to_show(name, words.get(1).copied()) {
+            words.insert(1, "show");
+            for (position, _) in &mut splats {
+                *position += 1;
+            }
+        }
         let mut path = Vec::new();
         for (index, word) in words.iter().enumerate() {
             let word = if index == 0 {
-                CloudTerrastodonStandaloneShellCommand::normalize_symbol(word)
+                ShellCommand::normalize_symbol(word)
             } else {
                 word
             };
@@ -483,7 +501,7 @@ impl ShellRowPipeline {
                         )?;
                         let prepared = expression
                             .with_input(output)
-                            .prepare_read_only(executor, None)
+                            .prepare_read_only_in(executor, None, variables)
                             .await?;
                         match variables {
                             Some(variables) => {
@@ -697,6 +715,15 @@ mod tests {
         "#
         .parse()?;
         assert_eq!(expression.review_read_only()?[1].command, "select");
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_shape_that_would_cross_a_nested_row_operation() -> Result<()> {
+        let expression: CloudTerrastodonShellExpression =
+            "[1] | select { [1] | where { $_ > 0 } | describe }".parse()?;
+        let error = expression.review_read_only().unwrap_err();
+        assert!(format!("{error:#}").contains("shape cannot inspect across row operations"));
         Ok(())
     }
 

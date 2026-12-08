@@ -13,7 +13,11 @@ use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::InvocationDescription;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::OperationAuthentication;
 use cloud_terrastodon_pathing::sanitize_windows_path_component;
+use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_rest::MicrosoftContinuationToken;
 use cloud_terrastodon_rest::RestRequest;
 use eyre::bail;
@@ -76,21 +80,61 @@ impl<'a> HasCacheKey for AzureDevOpsGroupsListRequest<'a> {
 
 impl<'a> InvalidatesOwnCacheKey for AzureDevOpsGroupsListRequest<'a> {}
 
-impl<'a> ExecutableRequest for AzureDevOpsGroupsListRequest<'a> {
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> Result<CloudTerrastodonExecutor, Self::Error> {
-        executor.validate_authentication_target(
-            &self.auth_selection.into(),
-            &self.org_url.api_url("dev.azure.com", "_apis", &[])?,
-        )?;
-        executor.with_authentication_lease(&self.auth_selection.into())
-    }
-
+impl Operation for AzureDevOpsGroupsListRequest<'_> {
+    type Arguments<'a> = AzureDevOpsGroupsListRequest<'a>;
+    type DescribableArguments<'a> = (
+        &'a AzureDevOpsOrganizationUrl,
+        &'a AzureDevOpsProjectArgument<'a>,
+        Option<AzureDevOpsAuthSelection>,
+    );
     type Error = eyre::Report;
     type Output = Vec<Arc<AzureDevOpsGroup>>;
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+
+    fn arguments(&self) -> &Self::Arguments<'_> {
+        self
+    }
+
+    fn describable_arguments<'a>(
+        request: &'a Self::Arguments<'a>,
+    ) -> Self::DescribableArguments<'a> {
+        (
+            &request.org_url,
+            &request.project,
+            Some(request.auth_selection),
+        )
+    }
+
+    fn describe(scope: Option<Self::DescribableArguments<'_>>) -> InvocationDescription {
+        let inventory = match scope {
+            Some((_, AzureDevOpsProjectArgument::Id(_), _)) => None,
+            scope => Some(AzureDevOpsProjectsListRequest::describe(
+                scope.map(|(org, _, authentication)| (org, authentication)),
+            )),
+        };
+        let groups = InvocationDescription::for_operation::<Self>(&[Effect::Read], inventory);
+        let Some((org, project, authentication)) = scope else {
+            return groups;
+        };
+        let groups = groups
+            .with_local_constraint(org.clone())
+            .with_local_constraint(project.clone().into_owned());
+        match authentication {
+            Some(authentication) => groups.with_local_constraint(authentication),
+            None => groups,
+        }
+    }
+
+    fn authentication(&self) -> Result<Option<OperationAuthentication>, Self::Error> {
+        Ok(Some(OperationAuthentication {
+            selection: self.auth_selection.into(),
+            target: self.org_url.api_url("dev.azure.com", "_apis", &[])?,
+        }))
+    }
+
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
@@ -204,10 +248,7 @@ pub(crate) async fn collect_graph_groups(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsGroupsListRequest<'static>);
 cloud_terrastodon_registry::register_arbitrary!(AzureDevOpsGroupsListRequest<'static>);
-cloud_terrastodon_registry_execution::register_executable_request!(
-    AzureDevOpsGroupsListRequest<'static> => Vec<Arc<AzureDevOpsGroup>>,
-    effects = [Read]
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsGroupsListRequest<'static>);
 
 cloud_terrastodon_registry_execution::register_runtime_test!(
     AzureDevOpsGroupsListRequest<'static>,

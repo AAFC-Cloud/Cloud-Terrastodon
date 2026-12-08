@@ -2,11 +2,14 @@ use crate::AgentApprovalStore;
 use crate::AgentCommandRule;
 use crate::AgentRuleAddArgs;
 use crate::AgentRuleListArgs;
+use crate::AgentRuleReviewArgs;
 use crate::AgentRuleTestArgs;
 use crate::AgentShellCommand;
 use crate::shell_pipeline_shape::ShellPipelineShape;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_execution::ExecutionOrigin;
 use eyre::Result;
+use eyre::bail;
 use facet::Facet;
 use teamy_cancellation::CancellationScope;
 
@@ -20,27 +23,35 @@ pub struct AgentRuleArgs {
 #[derive(Debug, Facet)]
 #[repr(u8)]
 pub enum AgentRuleCommand {
-    /// List stored command rules and their argument conditions.
+    /// List shipped and user rules with review states.
     List(AgentRuleListArgs),
-    /// Save an action for a command, with optional argument conditions.
+    /// Propose a command rule for review.
     Add(AgentRuleAddArgs),
+    /// Decide whether a rule revision is enabled.
+    Review(AgentRuleReviewArgs),
     /// Review how current rules apply to a command or pipeline without running it.
     Test(AgentRuleTestArgs),
 }
 
 impl AgentRuleArgs {
     pub fn invoke(self, scope: &CancellationScope) -> Result<CliOutput> {
-        self.invoke_with_store(scope, &AgentApprovalStore::app_home())
+        self.invoke_with_store(
+            scope,
+            &AgentApprovalStore::app_home(),
+            ExecutionOrigin::User,
+        )
     }
 
     pub(crate) fn invoke_with_store(
         self,
         scope: &CancellationScope,
         store: &AgentApprovalStore,
+        origin: ExecutionOrigin,
     ) -> Result<CliOutput> {
         match self.command {
             AgentRuleCommand::List(args) => args.invoke_with_store(store),
-            AgentRuleCommand::Add(args) => args.invoke_with_store(scope, store),
+            AgentRuleCommand::Add(args) => args.invoke_with_store(scope, store, origin),
+            AgentRuleCommand::Review(args) => args.invoke_with_store(scope, store),
             AgentRuleCommand::Test(args) => args.invoke_with_store(store),
         }
     }
@@ -52,6 +63,9 @@ impl AgentRuleArgs {
         match &self.command {
             AgentRuleCommand::List(args) => AgentShellCommand::for_args(args),
             AgentRuleCommand::Add(args) => args.prepare(rule_change),
+            AgentRuleCommand::Review(_) => {
+                bail!("run ct agent rule review in the CLI or review the rule in Agent Chat");
+            }
             AgentRuleCommand::Test(args) => AgentShellCommand::for_args(args),
         }
     }
@@ -60,6 +74,7 @@ impl AgentRuleArgs {
         ShellPipelineShape::reflected(match &self.command {
             AgentRuleCommand::List(args) => args.static_source_shape(),
             AgentRuleCommand::Add(args) => args.static_source_shape(),
+            AgentRuleCommand::Review(args) => args.static_source_shape(),
             AgentRuleCommand::Test(args) => args.static_source_shape(),
         })
     }

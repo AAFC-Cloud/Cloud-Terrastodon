@@ -2,6 +2,7 @@ use crate::AzureBearerAuthenticationSelection;
 use crate::CloudTerrastodonAccountId;
 use arbitrary::Arbitrary;
 use facet::Facet;
+use std::fmt;
 
 /// Credential selection carried by a serializable Azure DevOps request.
 ///
@@ -18,5 +19,20 @@ pub enum AzureDevOpsAuthSelection {
     },
 }
 
+impl fmt::Display for AzureDevOpsAuthSelection {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bearer(selection) => selection.fmt(formatter),
+            Self::PersonalAccessToken { account_id } => {
+                write!(formatter, "--account {account_id} --auth-source pat")
+            }
+        }
+    }
+}
+
 cloud_terrastodon_registry::register_thing!(AzureDevOpsAuthSelection);
+cloud_terrastodon_registry::register_invocation_constraint!(
+    AzureDevOpsAuthSelection,
+    "Azure DevOps authentication identity"
+);
 cloud_terrastodon_registry::register_arbitrary!(AzureDevOpsAuthSelection);

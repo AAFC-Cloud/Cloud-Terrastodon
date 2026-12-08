@@ -1,5 +1,4 @@
 use super::AzureEntraGroupOwnerListArgs;
-use crate::AzureShellCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
@@ -20,12 +19,6 @@ pub enum AzureEntraGroupOwnerCommand {
 }
 
 impl AzureEntraGroupOwnerArgs {
-    pub(crate) fn shell_command(&mut self) -> &mut dyn AzureShellCommand {
-        match &mut self.command {
-            AzureEntraGroupOwnerCommand::List(args) => args,
-        }
-    }
-
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         match self.command {
             AzureEntraGroupOwnerCommand::List(args) => Box::pin(args.invoke(executor)).await,

@@ -3,26 +3,40 @@ use crate::AgentShellCommand;
 use crate::AgentShellStage;
 use crate::AgentShellStageEvaluation;
 use crate::CloudTerrastodonPreparedShellExpression;
-use crate::CloudTerrastodonStandaloneShellArgs;
-use crate::CloudTerrastodonStandaloneShellCommand;
+use crate::HelpCommand;
+use crate::MapCommand;
+use crate::PipelineInput;
+use crate::PipelineStagePlan;
+use crate::RegisteredPipelinePlanner;
+use crate::SelectCommand;
+use crate::ShapeCommand;
+use crate::ShellCommand;
+use crate::ShellCommandArgs;
 use crate::ShellToolResults;
 use crate::ShellVariables;
-use crate::StandaloneShellHelpArgs;
-use crate::StandaloneShellMapArgs;
-use crate::StandaloneShellSelectArgs;
+use crate::pipeline_rewrite::PipelineRewrite;
+use crate::shell_cli_route::ShellCliRoute;
+use crate::shell_cli_source::ShellCliSource;
 use crate::shell_execution_plan::ShellExecutionPlan;
 use crate::shell_pipeline_shape::ShellPipelineShape;
+use crate::shell_pipeline_source::ShellPipelineSource;
 use crate::shell_pipeline_stage::ShellPipelineStage;
 use crate::shell_row_operation::ShellRowOperation;
+use crate::shell_stage_command::ShellStageCommand;
 use crate::shell_token::ShellToken;
 use crate::shell_token_stream::ShellTokenStream;
+use crate::shell_tool_result_info::ShellToolResultInfo;
 use crate::shell_variable_reference::ShellVariableReference;
-use crate::standalone_shell_variable_cli::StandaloneShellVariableCommand;
-use crate::standalone_shell_where_cli::StandaloneShellWhereArgs;
+use crate::tool_result_command::ToolResultSubcommand;
+use crate::value_command::ValueCommand;
+use crate::variable_command::VariableSubcommand;
+use crate::where_command::WhereCommand;
 use cloud_terrastodon_app::CliOutput;
-use cloud_terrastodon_azure_cli::AzureShellIdentity;
+use cloud_terrastodon_app::RegisteredCliFamily;
+use cloud_terrastodon_app::RegisteredCliLeaf;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_registry::InvocationConstraints;
 use eyre::Report;
 use eyre::Result;
 use eyre::WrapErr;
@@ -30,7 +44,6 @@ use eyre::bail;
 use eyre::ensure;
 use facet::Facet;
 use facet_value::Value;
-use figue::ToArgs;
 use std::str::FromStr;
 
 /// A nonempty sequence of typed shell commands connected by pipes.
@@ -54,7 +67,7 @@ impl FromStr for CloudTerrastodonShellExpression {
                 match stream.take_stage_source() {
                     Err(error) => return Some(Err(error)),
                     Ok(source) if !source.trim().is_empty() => {
-                        let argument = StandaloneShellWhereArgs::predicate_argument(source)
+                        let argument = WhereCommand::predicate_argument(source)
                             .unwrap_or_else(|| source.trim().to_owned());
                         return Some(Ok(ShellToken::Literal(argument)));
                     }
@@ -67,9 +80,7 @@ impl FromStr for CloudTerrastodonShellExpression {
                     ShellToken::Pipe => command_position = true,
                     ShellToken::Literal(name) if command_position && name == "ct" => (),
                     ShellToken::Literal(name) if command_position => {
-                        predicate_pending =
-                            CloudTerrastodonStandaloneShellCommand::normalize_symbol(name)
-                                == "where";
+                        predicate_pending = ShellCommand::normalize_symbol(name) == "where";
                         command_position = false;
                     }
                     _ => command_position = false,
@@ -217,15 +228,11 @@ impl CloudTerrastodonShellExpression {
             && command
                 .and_then(|name| AgentShellCommand::resolve(name).ok())
                 .is_some_and(|command| {
-                    command.registration.shape == StandaloneShellSelectArgs::SHAPE
-                        || command.registration.shape == StandaloneShellMapArgs::SHAPE
+                    command.registration.shape == SelectCommand::SHAPE
+                        || command.registration.shape == MapCommand::SHAPE
                 });
-        let takes_row_expression = command.is_some_and(|name| {
-            matches!(
-                CloudTerrastodonStandaloneShellCommand::normalize_symbol(name),
-                "extend" | "where"
-            )
-        });
+        let takes_row_expression = command
+            .is_some_and(|name| matches!(ShellCommand::normalize_symbol(name), "extend" | "where"));
         let mut args = tokens
             .into_iter()
             .map(|token| {
@@ -259,26 +266,94 @@ impl CloudTerrastodonShellExpression {
         }
         Self::parse_command(args, position)
     }
-    fn parse_command(mut args: Vec<String>, position: usize) -> Result<ShellPipelineStage> {
-        let args = if args.first().is_some_and(|program| program == "ct") {
-            &mut args[1..]
-        } else {
-            &mut args[..]
-        };
+    pub(crate) fn parse_command(
+        mut args: Vec<String>,
+        position: usize,
+    ) -> Result<ShellPipelineStage> {
+        let start = usize::from(args.first().is_some_and(|program| program == "ct"));
+        let words = &args[start..];
         ensure!(
-            !args.is_empty(),
+            !words.is_empty(),
             "Shell stage {position} needs a command after ct"
         );
-        let invocation = args
+        if let [literal] = words
+            && ValueCommand::is_number_literal(literal)
+        {
+            return Self::parse_command(
+                vec!["value".to_owned(), "--".to_owned(), literal.clone()],
+                position,
+            );
+        }
+        let invocation = words
             .iter()
             .map(|arg| ShellTokenStream::quote_argument(arg))
             .collect::<Vec<_>>()
             .join(" ");
-        let name = CloudTerrastodonStandaloneShellCommand::normalize_symbol(&args[0]);
+        if ShapeCommand::defaults_to_show(&words[0], words.get(1).map(String::as_str)) {
+            args.insert(start + 1, "show".to_owned());
+        }
+        let args = &mut args[start..];
+        let name = ShellCommand::normalize_symbol(&args[0]);
         if name != args[0] {
             args[0] = name.to_owned();
         }
-        let config = figue::builder::<CloudTerrastodonStandaloneShellArgs>()?
+        let catalogue = AgentShellCommand::catalogue()
+            .map_err(|error| eyre::eyre!("reflecting the agent shell commands: {error:#}"))?;
+        if let Some((command, route, path_len)) = catalogue
+            .iter()
+            .flat_map(|command| {
+                command
+                    .native_routes
+                    .iter()
+                    .map(move |route| (command, route))
+            })
+            .filter_map(|(command, route)| Some((command, route, route.prefix_length(args)?)))
+            .max_by_key(|(_, _, length)| *length)
+        {
+            if args[path_len..]
+                .last()
+                .is_some_and(|argument| matches!(argument.as_str(), "--help" | "-h"))
+                && !args[path_len..].iter().any(|argument| argument == "--")
+            {
+                return Self::parse_command(
+                    std::iter::once("help".to_owned())
+                        .chain(command.name.split_whitespace().map(str::to_owned))
+                        .collect(),
+                    position,
+                );
+            }
+            return ShellCliSource::get()?
+                .parse(command, route, args, path_len, position, invocation)
+                .wrap_err_with(|| {
+                    format!(
+                        "Parsing shell stage {position} (`{}`)",
+                        args[..path_len].join(" ")
+                    )
+                });
+        }
+        if RegisteredCliFamily::catalogue()?
+            .iter()
+            .any(|(_, family)| family.name == args[0] || family.aliases.contains(&args[0].as_str()))
+        {
+            if let Some(help) = HelpCommand::normalize_request(args)? {
+                return Self::parse_command(help, position);
+            }
+            let schema = ShellCliSource::embedded_schema()?;
+            let mut level = schema.args();
+            let mut path_len = 0;
+            for token in args.iter() {
+                let Some(command) = level.find_subcommand(token) else {
+                    break;
+                };
+                path_len += 1;
+                level = command.args();
+            }
+            bail!(
+                "Shell stage {position} (`{}`) is not registered for the shell",
+                args[..path_len.max(1)].join(" ")
+            );
+        }
+        let config = figue::builder::<ShellCommandArgs>()?
             .cli(|cli| cli.args(args.iter().map(String::as_str)).strict())
             .build();
         let mut level = config.schema.args();
@@ -291,10 +366,31 @@ impl CloudTerrastodonShellExpression {
             level = command.args();
         }
         let command_path = args[..path_len.max(1)].join(" ");
-        let parsed = match figue::Driver::new(config).run().into_result() {
+        let mut registered = Vec::new();
+        for command in catalogue
+            .iter()
+            .filter(|command| !command.cli_path.is_empty())
+        {
+            if let Some(leaf) = RegisteredCliLeaf::for_shape(command.registration.shape)? {
+                registered.push((&command.cli_path, leaf));
+            }
+        }
+        let parsed = match figue::Driver::new(config)
+            .run_with(|value| {
+                for (path, leaf) in registered {
+                    if let Some(selected) = ShellCliRoute::selected(value, path)
+                        && let Some(command) = leaf.decode_selected(selected)?
+                    {
+                        return Ok(ShellStageCommand::Registered(command));
+                    }
+                }
+                Ok(ShellStageCommand::Shell(figue::from_config_value(value)?))
+            })
+            .into_result()
+        {
             Ok(parsed) => parsed,
             Err(error) => {
-                if let Some(help) = StandaloneShellHelpArgs::normalize_request(args)? {
+                if let Some(help) = HelpCommand::normalize_request(args)? {
                     return Self::parse_command(help, position);
                 }
                 return Err(error).wrap_err_with(|| {
@@ -302,27 +398,30 @@ impl CloudTerrastodonShellExpression {
                 });
             }
         };
-        let catalogue = AgentShellCommand::catalogue()
-            .map_err(|error| eyre::eyre!("reflecting the agent shell commands: {error:#}"))?;
-        let approval = parsed.report.layers.cli.value.as_ref().and_then(|cli| {
+        let mut args = parsed.value;
+        let leaf = args.planning_arguments()?;
+        let selected = parsed.report.layers.cli.value.as_ref().and_then(|cli| {
+            let leaf = leaf?;
             catalogue.iter().find_map(|command| {
+                if command.cli_path.is_empty() || !leaf.shape().is_shape(command.registration.shape)
+                {
+                    return None;
+                }
                 let (arguments, explicit_arguments) =
-                    command.explicit_arguments(cli, &parsed.value)?;
-                Some(AgentShellStage {
-                    invocation: invocation.clone(),
-                    command: command.name.clone(),
-                    arguments,
-                    explicit_arguments,
-                    pinned_arguments: None,
-                    will_execute: true,
-                    notes: Vec::new(),
-                    resolved_identity: None,
-                    rule_change: None,
-                })
+                    command.explicit_arguments(cli, Some(leaf), &command.cli_path)?;
+                Some((command, arguments, explicit_arguments))
             })
         });
+        let approval = selected.map(|(command, arguments, explicit_arguments)| {
+            command.stage(
+                invocation,
+                arguments,
+                explicit_arguments,
+                args.invocation_plan(),
+            )
+        });
         Ok(ShellPipelineStage {
-            args: parsed.value,
+            args,
             approval,
             position,
             command_path,
@@ -342,12 +441,9 @@ impl CloudTerrastodonShellExpression {
         mut self,
         policy: &AgentApprovalPolicy,
     ) -> Result<Vec<AgentShellStageEvaluation>> {
-        if let Some(plan) = self.preflight()? {
-            return plan.approval_evaluations(policy);
-        }
-        self.commands
-            .iter()
-            .map(|stage| stage.approval()?.evaluate(policy))
+        self.review_stages(None)?
+            .into_iter()
+            .map(|stage| stage.evaluate(policy))
             .collect()
     }
 
@@ -362,7 +458,16 @@ impl CloudTerrastodonShellExpression {
 
     /// Classify the executable plan without resolving accounts or running commands.
     pub fn is_read_only(&mut self) -> Result<bool> {
-        for stage in self.review_stages()? {
+        self.is_read_only_in(None)
+    }
+
+    /// Classify a pipeline using the notebook's current variable schemas.
+    pub fn is_read_only_with_variables(&mut self, variables: &ShellVariables) -> Result<bool> {
+        self.is_read_only_in(Some(variables))
+    }
+
+    fn is_read_only_in(&mut self, variables: Option<&ShellVariables>) -> Result<bool> {
+        for stage in self.review_stages(variables)? {
             if !stage.is_read_only()? {
                 return Ok(false);
             }
@@ -375,30 +480,67 @@ impl CloudTerrastodonShellExpression {
         self.review(Self::require_notebook_access)
     }
 
+    /// Review a notebook cell. Schema inspection followed only by presentation needs no review.
+    pub fn review_notebook_with_variables(
+        mut self,
+        variables: &ShellVariables,
+    ) -> Result<Option<Vec<AgentShellStage>>> {
+        let rewrite = self.preflight(Some(variables), None)?;
+        let stages = self.planned_stages(rewrite.as_ref())?;
+        if rewrite.as_ref().is_some_and(|inspection| {
+            self.commands[inspection.position..]
+                .iter()
+                .all(|stage| matches!(stage.args.shell_command(), Some(ShellCommand::As(_))))
+        }) {
+            return Ok(None);
+        }
+        for stage in &stages {
+            Self::require_notebook_access(stage)?;
+        }
+        Ok(Some(stages))
+    }
+
     fn review(mut self, admit: fn(&AgentShellStage) -> Result<()>) -> Result<Vec<AgentShellStage>> {
-        let stages = self.review_stages()?;
+        let stages = self.review_stages(None)?;
         for stage in &stages {
             admit(stage)?;
         }
         Ok(stages)
     }
 
-    fn review_stages(&mut self) -> Result<Vec<AgentShellStage>> {
-        if let Some(plan) = self.preflight()? {
-            return Ok(plan.stages().to_vec());
-        }
+    fn review_stages(
+        &mut self,
+        variables: Option<&ShellVariables>,
+    ) -> Result<Vec<AgentShellStage>> {
+        let rewrite = self.preflight(variables, None)?;
+        self.planned_stages(rewrite.as_ref())
+    }
+
+    fn planned_stages(&self, rewrite: Option<&PipelineRewrite>) -> Result<Vec<AgentShellStage>> {
         self.commands
             .iter()
-            .map(|stage| stage.approval().cloned())
+            .map(|stage| {
+                let mut approval = stage.approval()?.clone();
+                approval.needs_pipeline_input = stage.args.needs_pipeline_input();
+                if let Some(rewrite) = rewrite {
+                    if stage.position < rewrite.position {
+                        approval.will_execute = false;
+                    } else if stage.position == rewrite.position {
+                        approval.require_effect_free_inspection()?;
+                        approval.notes.push(rewrite.kind.approval_note().to_owned());
+                    }
+                }
+                Ok(approval)
+            })
             .collect()
     }
 
-    /// Validate every command and resolve account selectors before review or execution.
+    /// Validate the pipeline and resolve account selectors for the stages that run.
     pub async fn prepare(
         self,
         executor: &CloudTerrastodonExecutor,
     ) -> Result<CloudTerrastodonPreparedShellExpression> {
-        self.prepare_in(executor, None, None).await
+        self.prepare_in(executor, None, None, None).await
     }
 
     /// Prepare a pipeline that may only read and transform data.
@@ -407,9 +549,20 @@ impl CloudTerrastodonShellExpression {
         executor: &CloudTerrastodonExecutor,
         tool_results: Option<&ShellToolResults>,
     ) -> Result<CloudTerrastodonPreparedShellExpression> {
+        self.prepare_read_only_in(executor, tool_results, None)
+            .await
+    }
+
+    pub(crate) async fn prepare_read_only_in(
+        self,
+        executor: &CloudTerrastodonExecutor,
+        tool_results: Option<&ShellToolResults>,
+        variables: Option<&ShellVariables>,
+    ) -> Result<CloudTerrastodonPreparedShellExpression> {
         self.prepare_in(
             executor,
             tool_results,
+            variables,
             Some(AgentShellStage::require_read_only),
         )
         .await
@@ -420,11 +573,27 @@ impl CloudTerrastodonShellExpression {
         self,
         executor: &CloudTerrastodonExecutor,
     ) -> Result<CloudTerrastodonPreparedShellExpression> {
+        self.prepare_notebook_with_variables(executor, None, false)
+            .await
+    }
+
+    /// Prepare a notebook cell with its saved variable schemas and evaluation mode.
+    pub async fn prepare_notebook_with_variables(
+        self,
+        executor: &CloudTerrastodonExecutor,
+        variables: Option<&ShellVariables>,
+        read_only: bool,
+    ) -> Result<CloudTerrastodonPreparedShellExpression> {
         ensure!(
             executor.origin() == ExecutionOrigin::User,
             "Notebook evaluation requires a human shell workspace"
         );
-        self.prepare_in(executor, None, Some(Self::require_notebook_access))
+        let admit = if read_only {
+            AgentShellStage::require_read_only
+        } else {
+            Self::require_notebook_access
+        };
+        self.prepare_in(executor, None, variables, Some(admit))
             .await
     }
 
@@ -434,13 +603,14 @@ impl CloudTerrastodonShellExpression {
         executor: &CloudTerrastodonExecutor,
         tool_results: &ShellToolResults,
     ) -> Result<CloudTerrastodonPreparedShellExpression> {
-        self.prepare_in(executor, Some(tool_results), None).await
+        self.prepare_in(executor, Some(tool_results), None, None)
+            .await
     }
 
     fn require_notebook_access(stage: &AgentShellStage) -> Result<()> {
         let command = AgentShellCommand::resolve(&stage.command)?;
         ensure!(
-            !stage.will_execute || command.is_read_only() || command.is_notebook_local_write(),
+            stage.is_read_only()? || command.is_notebook_local_write(),
             "{} is unavailable in the notebook",
             stage.command,
         );
@@ -451,20 +621,21 @@ impl CloudTerrastodonShellExpression {
         mut self,
         executor: &CloudTerrastodonExecutor,
         tool_results: Option<&ShellToolResults>,
+        variables: Option<&ShellVariables>,
         admit: Option<fn(&AgentShellStage) -> Result<()>>,
     ) -> Result<CloudTerrastodonPreparedShellExpression> {
-        if let Some(plan) = self.preflight()? {
-            if let Some(admit) = admit {
-                for stage in plan.stages() {
-                    admit(stage)?;
-                }
+        let rewrite = self.preflight(variables, tool_results)?;
+        let mut stages = self.planned_stages(rewrite.as_ref())?;
+        if let Some(admit) = admit {
+            for stage in stages.iter().filter(|stage| stage.will_execute) {
+                admit(stage)?;
             }
-            return Ok(plan);
         }
+        let first_command = rewrite.as_ref().map_or(0, |rewrite| rewrite.position);
         // Validate the entire pipeline before any stage resolves an identity.
         let standalone = self.commands.len() == 1 && self.input.is_none();
-        for command in &self.commands {
-            let approval = command.approval()?;
+        for command in &self.commands[first_command..] {
+            let approval = &stages[command.position - 1];
             if executor.origin() == ExecutionOrigin::Agent {
                 ensure!(
                     AgentShellCommand::resolve(&approval.command)?.is_available_to_agent(),
@@ -473,12 +644,8 @@ impl CloudTerrastodonShellExpression {
                     command.command_path,
                 );
             }
-            if let Some(admit) = admit {
-                admit(approval)?;
-            }
             if executor.origin() == ExecutionOrigin::Agent
-                && let CloudTerrastodonStandaloneShellCommand::Account(account) =
-                    &command.args.command
+                && let Some(ShellCommand::Account(account)) = command.args.shell_command()
                 && let Some(login) = account.azure_login()
             {
                 ensure!(
@@ -489,7 +656,8 @@ impl CloudTerrastodonShellExpression {
                 let sign_in = login
                     .prepare_agent(executor)
                     .wrap_err("Preparing account sign-in")?;
-                stage.resolved_identity = Some(AzureShellIdentity::Azure(sign_in.authentication()));
+                stage.resolved_scope =
+                    Some(InvocationConstraints::default().with(sign_in.authentication()));
                 stage.notes.push(if sign_in.reauthenticate {
                     "Replaces the selected credential session and asks you to sign in.".to_owned()
                 } else {
@@ -503,22 +671,20 @@ impl CloudTerrastodonShellExpression {
                 });
             }
         }
-        let mut stages = Vec::with_capacity(self.commands.len());
         let mut needs_work_cache = false;
-        let mut commands = Vec::with_capacity(self.commands.len());
-        for mut command in self.commands {
-            let mut approval_notes = Vec::new();
-            let mut rule_change = None;
-            let mut identity = None;
-            let (_, _, uses_cache) = command
+        let mut commands = Vec::with_capacity(self.commands.len() - first_command);
+        for mut command in self.commands.into_iter().skip(first_command) {
+            let stage = &mut stages[command.position - 1];
+            if stage.needs_pipeline_input {
+                stage.notes.push(
+                    "Approval uses the concrete arguments bound from pipeline input.".to_owned(),
+                );
+                commands.push(command.args);
+                continue;
+            }
+            let uses_cache = command
                 .args
-                .prepare(
-                    executor,
-                    tool_results,
-                    &mut approval_notes,
-                    &mut rule_change,
-                    &mut identity,
-                )
+                .prepare_stage(stage, command.position, executor, tool_results)
                 .await
                 .wrap_err_with(|| {
                     format!(
@@ -526,259 +692,161 @@ impl CloudTerrastodonShellExpression {
                         command.position, command.command_path
                     )
                 })?;
-            let mut stage = command.approval()?.clone();
-            stage.rule_change = rule_change;
-            stage
-                .notes
-                .extend(approval_notes.into_iter().map(str::to_owned));
-            if identity.is_some() && executor.origin() == ExecutionOrigin::Agent {
-                let pinned = Self::parse_command(
-                    command
-                        .args
-                        .to_args()?
-                        .into_iter()
-                        .map(|arg| arg.to_string_lossy().into_owned())
-                        .collect(),
-                    command.position,
-                )?;
-                stage.pin_exact_arguments_from(pinned.approval()?)?;
+            if let Some(admit) = admit {
+                admit(stage)?;
             }
-            stage.resolved_identity = identity;
             needs_work_cache |= uses_cache;
-            stages.push(stage);
             commands.push(command.args);
         }
         Ok(CloudTerrastodonPreparedShellExpression {
             execution: ShellExecutionPlan::Pipeline {
                 commands,
                 tool_results: tool_results.cloned(),
-                input: self.input,
+                admit,
+                source: match rewrite {
+                    Some(rewrite) => ShellPipelineSource::Inspection(rewrite.evaluate),
+                    None => ShellPipelineSource::Input(self.input),
+                },
             },
             stages,
             needs_work_cache,
         })
     }
 
-    fn preflight(&mut self) -> Result<Option<CloudTerrastodonPreparedShellExpression>> {
-        self.preflight_with_variables(None)
-    }
-
-    /// Prepare an expression that only describes a type, using the workspace's
-    /// existing variable schemas. The resulting plan executes no upstream commands.
-    pub fn prepare_shape_inspection(
-        &mut self,
-        variables: &ShellVariables,
-    ) -> Result<Option<CloudTerrastodonPreparedShellExpression>> {
-        if !self.last_value_stage().is_some_and(|index| {
-            matches!(
-                &self.commands[index].args.command,
-                CloudTerrastodonStandaloneShellCommand::Shape(_)
-            )
-        }) {
-            return Ok(None);
-        }
-        self.preflight_with_variables(Some(variables))
-    }
-
-    fn last_value_stage(&self) -> Option<usize> {
-        self.commands.iter().rposition(|stage| {
-            !matches!(
-                stage.args.command,
-                CloudTerrastodonStandaloneShellCommand::As(_)
-            )
-        })
-    }
-
-    fn preflight_with_variables(
+    fn preflight(
         &mut self,
         variables: Option<&ShellVariables>,
-    ) -> Result<Option<CloudTerrastodonPreparedShellExpression>> {
-        let stage_count = self.commands.len();
-        let last_value_stage = self.last_value_stage();
-        let format = self
-            .commands
-            .last()
-            .and_then(|stage| match &stage.args.command {
-                CloudTerrastodonStandaloneShellCommand::As(args) => Some(args.presentation()),
-                _ => None,
-            });
-        let mut input: Option<ShellPipelineShape> = None;
-        let mut can_describe = self.input.is_none();
-        for (index, stage) in self.commands.iter_mut().enumerate() {
-            let has_input = index != 0 || self.input.is_some();
-            input = match &stage.args.command {
-                CloudTerrastodonStandaloneShellCommand::As(_) => {
+        tool_results: Option<&ShellToolResults>,
+    ) -> Result<Option<PipelineRewrite>> {
+        let mut input = match &self.input {
+            Some(input) => PipelineInput::from_output_shape(ShellPipelineShape::from_output(input)),
+            None => PipelineInput::Absent,
+        };
+        let mut rewrite = None;
+        for stage in &mut self.commands {
+            stage
+                .args
+                .validate_pipeline_input(&input)
+                .wrap_err_with(|| {
+                    format!("shell stage {} (`{}`)", stage.position, stage.command_path)
+                })?;
+            if let Some(args) = stage.args.planning_arguments()?
+                && let Some(planner) = RegisteredPipelinePlanner::for_shape(args.shape())?
+            {
+                match planner.plan(args, input).wrap_err_with(|| {
+                    format!("shell stage {} (`{}`)", stage.position, stage.command_path)
+                })? {
+                    PipelineStagePlan::Invoke { output_shape } => {
+                        input = PipelineInput::from_output_shape(output_shape);
+                    }
+                    PipelineStagePlan::Inspect {
+                        output_shape,
+                        evaluate,
+                        kind,
+                    } => {
+                        input = PipelineInput::KnownShape(output_shape);
+                        rewrite = Some(PipelineRewrite {
+                            position: stage.position,
+                            evaluate,
+                            kind,
+                        });
+                    }
+                }
+                continue;
+            }
+            let Some(shell_command) = stage.args.shell_command() else {
+                input = PipelineInput::from_output_shape(stage.args.static_source_shape());
+                continue;
+            };
+            let has_input = input.is_present();
+            let input_shape = input.into_known_shape();
+            let output_shape = match shell_command {
+                ShellCommand::As(_) => {
                     ensure!(
                         has_input,
                         "{} requires output from a previous command",
                         stage.command_path
                     );
-                    input
+                    input_shape
                 }
-                CloudTerrastodonStandaloneShellCommand::From(args) => {
+                ShellCommand::From(args) => {
                     ensure!(
                         has_input,
                         "{} requires output from a previous command",
                         stage.command_path
                     );
-                    let shape = args.static_output_shape()?;
-                    can_describe &= shape.is_some();
-                    shape
+                    args.static_output_shape()?
                 }
-                CloudTerrastodonStandaloneShellCommand::Limit(args) => {
+                ShellCommand::Limit(args) => {
                     args.validate()?;
-                    input.and_then(ShellPipelineShape::materialized_rows)
+                    input_shape.and_then(ShellPipelineShape::materialized_rows)
                 }
-                CloudTerrastodonStandaloneShellCommand::Last(_)
-                | CloudTerrastodonStandaloneShellCommand::Reverse(_)
-                | CloudTerrastodonStandaloneShellCommand::Unique(_) => {
+                ShellCommand::Last(_) | ShellCommand::Reverse(_) | ShellCommand::Unique(_) => {
                     ensure!(
                         has_input,
                         "{} requires input from a previous command",
                         stage.command_path
                     );
-                    input.and_then(ShellPipelineShape::materialized_rows)
+                    input_shape.and_then(ShellPipelineShape::materialized_rows)
                 }
-                CloudTerrastodonStandaloneShellCommand::Count(_) => {
+                ShellCommand::Count(_) => {
                     ensure!(has_input, "count requires input from a previous command");
-                    input
+                    input_shape
                         .and_then(ShellPipelineShape::materialized_rows)
                         .map(|_| ShellPipelineShape::reflected(usize::SHAPE))
                 }
-                CloudTerrastodonStandaloneShellCommand::Sort(args) => {
+                ShellCommand::Sort(args) => {
                     ensure!(has_input, "sort requires input from a previous command");
                     args.validate()?;
-                    input.and_then(ShellPipelineShape::materialized_rows)
+                    input_shape.and_then(ShellPipelineShape::materialized_rows)
                 }
-                CloudTerrastodonStandaloneShellCommand::Select(args)
-                | CloudTerrastodonStandaloneShellCommand::Map(StandaloneShellMapArgs {
-                    selection: args,
-                    ..
-                }) => {
-                    ensure!(
-                        has_input,
-                        "{} requires input from a previous command",
-                        stage.command_path
-                    );
-                    let operation = match &stage.args.command {
-                        CloudTerrastodonStandaloneShellCommand::Map(map) => map.row_operation()?,
-                        _ => ShellRowOperation::Map,
-                    };
-                    if let Some(program) = args.row_program()? {
-                        input = match input {
-                            Some(shape) => program
-                                .static_mapped_shape(&shape, None, operation)
-                                .wrap_err_with(|| format!("shell stage {}", index + 1))?,
-                            None => None,
-                        };
-                        can_describe &= input.is_some();
-                        continue;
-                    }
-                    args.selection_text()?;
-                    if args.is_list_selector() {
-                        input = None;
-                        can_describe = false;
-                        continue;
-                    }
-                    match input {
-                        Some(shape) => shape
-                            .selected(args)
-                            .wrap_err_with(|| format!("shell stage {}", index + 1))?,
-                        None => None,
-                    }
-                }
-                CloudTerrastodonStandaloneShellCommand::Flatten(_) => {
+                ShellCommand::Flatten(_) => {
                     ensure!(has_input, "flatten requires input from a previous command");
-                    can_describe = false;
                     None
                 }
-                CloudTerrastodonStandaloneShellCommand::Is(_) => {
+                ShellCommand::Is(_) => {
                     ensure!(has_input, "is requires input from a previous command");
-                    input.map(|_| ShellPipelineShape::reflected(bool::SHAPE))
+                    Some(ShellPipelineShape::reflected(bool::SHAPE))
                 }
-                CloudTerrastodonStandaloneShellCommand::Variable(args) => match &args.command {
-                    StandaloneShellVariableCommand::Set(args) => {
+                ShellCommand::Variable(args) => match &args.command {
+                    VariableSubcommand::Set(args) => {
                         args.validate_input(has_input)?;
-                        can_describe = false;
-                        input.filter(|_| args.json.is_none())
-                    }
-                    StandaloneShellVariableCommand::Show(args) => {
-                        can_describe &= index == 0;
-                        if can_describe {
-                            variables
-                                .and_then(|variables| variables.get(&args.name))
-                                .and_then(|value| {
-                                    Some(ShellPipelineShape::Reflected {
-                                        value: value.peek_facet()?.shape(),
-                                        pipeline_rows: value
-                                            .peek_facet_rows()
-                                            .map(|rows| rows.shape()),
-                                    })
-                                })
+                        if args.json.is_some() {
+                            Some(ShellPipelineShape::reflected(Value::SHAPE))
                         } else {
-                            None
+                            input_shape
                         }
                     }
+                    VariableSubcommand::Show(args) => variables
+                        .and_then(|variables| variables.get(&args.name))
+                        .and_then(ShellPipelineShape::from_output),
                 },
-                CloudTerrastodonStandaloneShellCommand::Extend(args) => {
+                ShellCommand::ToolResult(args) => match &args.command {
+                    ToolResultSubcommand::List(_) => Some(ShellPipelineShape::reflected(
+                        Vec::<ShellToolResultInfo>::SHAPE,
+                    )),
+                    ToolResultSubcommand::Show(args) => tool_results
+                        .map(|results| results.output_shape(args.index))
+                        .transpose()?
+                        .flatten(),
+                },
+                ShellCommand::Extend(args) => {
                     ensure!(has_input, "extend requires a previous command");
                     ShellRowOperation::Extend.validate(&args.program()?)?;
-                    can_describe = false;
                     None
                 }
-                CloudTerrastodonStandaloneShellCommand::Where(args) => {
-                    ensure!(has_input, "where requires a previous command");
-                    ShellRowOperation::Filter.validate(&args.program()?)?;
-                    can_describe = false;
-                    None
-                }
-                CloudTerrastodonStandaloneShellCommand::Echo(args)
-                    if has_input && args.text.is_empty() =>
-                {
-                    input
-                }
-                CloudTerrastodonStandaloneShellCommand::Shape(args) => {
-                    if Some(index) == last_value_stage
-                        && can_describe
-                        && let Some(input) = input
-                    {
-                        // Schema inspection skips upstream execution, account
-                        // resolution and review of the skipped commands.
-                        let depth = args.depth;
-                        let mut approval = stage.approval()?.clone();
-                        approval.notes.push("Inspects the pipeline's result type without running the preceding commands.".to_owned());
-                        let mut stages = Vec::with_capacity(stage_count);
-                        for stage in &self.commands[..index] {
-                            let mut skipped = stage.approval()?.clone();
-                            skipped.will_execute = false;
-                            stages.push(skipped);
-                        }
-                        stages.push(approval);
-                        for stage in &self.commands[index + 1..] {
-                            stages.push(stage.approval()?.clone());
-                        }
-                        return Ok(Some(CloudTerrastodonPreparedShellExpression {
-                            execution: ShellExecutionPlan::Describe {
-                                input,
-                                depth,
-                                format,
-                            },
-                            stages,
-                            needs_work_cache: false,
-                        }));
-                    }
-                    can_describe = false;
-                    Some(args.static_output_shape())
-                }
-                _ => {
-                    // A later command can establish a new schema for preflight,
-                    // but it cannot make earlier commands safe to skip.
-                    can_describe &= index == 0;
-                    stage.args.static_source_shape()
-                }
+                ShellCommand::Value(args) => args.static_output_shape()?,
+                ShellCommand::Debug(_)
+                | ShellCommand::Error(_)
+                | ShellCommand::Info(_)
+                | ShellCommand::Trace(_)
+                | ShellCommand::Warn(_) => input_shape,
+                ShellCommand::Echo(args) if has_input && args.text.is_empty() => input_shape,
+                _ => stage.args.static_source_shape(),
             };
+            input = PipelineInput::from_output_shape(output_shape);
         }
-        Ok(None)
+        Ok(rewrite)
     }
 }
 
@@ -794,8 +862,12 @@ mod tests {
     use crate::shell_row_scope::ShellRowScope;
     use cloud_terrastodon_app::OutputFormat;
     use cloud_terrastodon_app::OutputPresentation;
+    use cloud_terrastodon_cache::WorkCache;
+    use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+    use cloud_terrastodon_registry::Effect;
     use facet::Facet;
     use facet_value::VObject;
+    use std::sync::Arc;
     use teamy_cancellation::CancellationToken;
 
     #[test]
@@ -810,10 +882,11 @@ mod tests {
                 "azure resource-group list --tenant {tenant} --account {account} --auth-source azure-cli"
             )
             .parse()?;
+            let stage = &resolved.commands[0];
             CloudTerrastodonShellExpression::parse_command(
-                resolved.commands[0]
+                stage
                     .args
-                    .to_args()?
+                    .bound_arguments(&stage.approval()?.command)?
                     .into_iter()
                     .map(|arg| arg.to_string_lossy().into_owned())
                     .collect(),
@@ -826,7 +899,7 @@ mod tests {
 
         let directory = tempfile::tempdir()?;
         let store = AgentApprovalStore::new(directory.path().join("agent-chat"));
-        store.add_command_rule(approved.exact_permit_rule()?)?;
+        store.enable_command_rules(vec![approved.exact_permit_rule()?])?;
         let policy = store.load()?;
         assert_eq!(
             approved.evaluate(&policy)?.evaluation.effective_rule,
@@ -876,7 +949,8 @@ mod tests {
             execution: ShellExecutionPlan::Pipeline {
                 commands: vec![stage.args],
                 tool_results: None,
-                input: None,
+                admit: None,
+                source: ShellPipelineSource::Input(None),
             },
             stages: vec![approval],
             needs_work_cache: false,
@@ -920,8 +994,8 @@ mod tests {
         ] {
             let pipeline: CloudTerrastodonShellExpression =
                 format!("account list | where {predicate} | select alias").parse()?;
-            let CloudTerrastodonStandaloneShellCommand::Where(where_args) =
-                &pipeline.commands[1].args.command
+            let ShellCommand::Where(where_args) =
+                pipeline.commands[1].args.shell_command().unwrap()
             else {
                 bail!("expected a where stage");
             };
@@ -1039,7 +1113,7 @@ mod tests {
             .commands
             .try_into()
             .unwrap_or_else(|_| panic!("expected one policy test stage"));
-        let CloudTerrastodonStandaloneShellCommand::Agent(args) = stage.args.command else {
+        let ShellCommand::Agent(args) = stage.args.into_shell_command().unwrap() else {
             panic!("expected an agent shell command");
         };
         let output = CancellationToken::new()
@@ -1079,10 +1153,11 @@ mod tests {
     fn parses_bare_and_ct_prefixed_commands() -> Result<()> {
         let expression: CloudTerrastodonShellExpression =
             "az resource-group list | top 2".parse()?;
-        assert!(matches!(
-            expression.commands[0].args.command,
-            CloudTerrastodonStandaloneShellCommand::Azure(_)
-        ));
+        assert_eq!(
+            expression.commands[0].approval()?.command,
+            "azure resource-group list"
+        );
+        assert_eq!(expression.commands[1].approval()?.command, "limit");
         for input in ["ct az resource-group list", "echo next | ct echo"] {
             let expression = input.parse::<CloudTerrastodonShellExpression>()?;
             let last = expression.commands.last().unwrap().approval()?;
@@ -1093,9 +1168,11 @@ mod tests {
 
     #[test]
     fn reports_the_position_and_invocation_of_a_disallowed_stage() -> Result<()> {
-        let expression: CloudTerrastodonShellExpression =
-            "echo sample | ct az tenant show-default".parse()?;
-        let error = expression.review_read_only().unwrap_err();
+        let Err(error) =
+            "echo sample | ct az tenant show-default".parse::<CloudTerrastodonShellExpression>()
+        else {
+            panic!("unregistered mounted leaf was accepted");
+        };
         assert!(
             error
                 .to_string()
@@ -1112,16 +1189,16 @@ mod tests {
             panic!("expected four commands");
         };
         assert!(
-            matches!(&first.args.command, CloudTerrastodonStandaloneShellCommand::Echo(args) if args.text == ["one | two"])
+            matches!(first.args.shell_command().unwrap(), ShellCommand::Echo(args) if args.text == ["one | two"])
         );
         assert!(
-            matches!(&second.args.command, CloudTerrastodonStandaloneShellCommand::Echo(args) if args.text.is_empty())
+            matches!(second.args.shell_command().unwrap(), ShellCommand::Echo(args) if args.text.is_empty())
         );
         assert!(
-            matches!(&third.args.command, CloudTerrastodonStandaloneShellCommand::Limit(args) if args.count.get() == 2)
+            matches!(third.args.shell_command().unwrap(), ShellCommand::Limit(args) if args.count.get() == 2)
         );
         assert!(
-            matches!(&fourth.args.command, CloudTerrastodonStandaloneShellCommand::Limit(args) if args.count.get() == 1)
+            matches!(fourth.args.shell_command().unwrap(), ShellCommand::Limit(args) if args.count.get() == 1)
         );
         Ok(())
     }
@@ -1130,9 +1207,7 @@ mod tests {
     fn preserves_quotes_across_token_and_command_parsing() -> Result<()> {
         let expression: CloudTerrastodonShellExpression =
             r#"echo left" | "right '' "C:\Program Files\example" "a\"b\\c"|echo"#.parse()?;
-        let CloudTerrastodonStandaloneShellCommand::Echo(args) =
-            &expression.commands[0].args.command
-        else {
+        let ShellCommand::Echo(args) = expression.commands[0].args.shell_command().unwrap() else {
             panic!("expected an echo command");
         };
         assert_eq!(
@@ -1153,9 +1228,7 @@ mod tests {
         let value = format!("{}\nnext line", "é".repeat(5000));
         let expression: CloudTerrastodonShellExpression =
             format!("echo '{value}'\n|\n echo").parse()?;
-        let CloudTerrastodonStandaloneShellCommand::Echo(args) =
-            &expression.commands[0].args.command
-        else {
+        let ShellCommand::Echo(args) = expression.commands[0].args.shell_command().unwrap() else {
             panic!("expected an echo command");
         };
         assert_eq!(args.text, [value]);
@@ -1165,7 +1238,8 @@ mod tests {
 
     #[test]
     fn parses_zero_based_saved_results_and_explicit_shape_depth() -> Result<()> {
-        use crate::standalone_shell_tool_result_cli::StandaloneShellToolResultCommand;
+        use crate::ShapeSubcommand;
+        use crate::tool_result_command::ToolResultSubcommand;
 
         let expression: CloudTerrastodonShellExpression =
             "tool-result show 0 | shape --depth 2 | select members | limit 1".parse()?;
@@ -1173,13 +1247,14 @@ mod tests {
             panic!("expected a result and projection");
         };
         assert!(matches!(
-            &first.args.command,
-            CloudTerrastodonStandaloneShellCommand::ToolResult(args)
-                if matches!(&args.command, StandaloneShellToolResultCommand::Show(show) if show.index == 0)
+            first.args.shell_command().unwrap(),
+            ShellCommand::ToolResult(args)
+                if matches!(&args.command, ToolResultSubcommand::Show(show) if show.index == 0)
         ));
         assert!(matches!(
-            &second.args.command,
-            CloudTerrastodonStandaloneShellCommand::Shape(show) if show.depth == 2
+            second.args.shell_command().unwrap(),
+            ShellCommand::Shape(args)
+                if matches!(&args.command, ShapeSubcommand::Show(show) if show.depth == 2)
         ));
         Ok(())
     }
@@ -1202,7 +1277,7 @@ mod tests {
                     .try_into()
                     .unwrap_or_else(|_| panic!("expected one shell stage"));
                 assert_eq!(stage.approval()?.command, "help");
-                let CloudTerrastodonStandaloneShellCommand::Help(args) = stage.args.command else {
+                let ShellCommand::Help(args) = stage.args.into_shell_command().unwrap() else {
                     panic!("expected a help operation");
                 };
                 let (command, _, needs_cache) = args.prepare()?;
@@ -1295,7 +1370,7 @@ mod tests {
         };
         assert_eq!(stage.approval()?.command, "echo");
         assert!(
-            matches!(&stage.args.command, CloudTerrastodonStandaloneShellCommand::Echo(args) if args.text == ["--help"])
+            matches!(stage.args.shell_command().unwrap(), ShellCommand::Echo(args) if args.text == ["--help"])
         );
         Ok(())
     }
@@ -1308,12 +1383,14 @@ mod tests {
             let invocation = "agent rule add --help | select arguments";
             let mut valid: CloudTerrastodonShellExpression =
                 format!("{invocation} | shape").parse()?;
-            let plan = valid.preflight()?.unwrap();
-            let ShellExecutionPlan::Describe { input, depth, .. } = plan.execution else {
-                panic!("expected a schema-only plan");
-            };
+            let PipelineRewrite { evaluate, .. } = valid.preflight(None, None)?.unwrap();
+            let described = evaluate(&scope)?;
+            let types = described
+                .peek_facet()
+                .unwrap()
+                .get::<Vec<crate::ShellShapeType>>()?;
             assert_eq!(
-                input.describe(depth, &scope)?[0].type_name,
+                types[0].type_name,
                 Vec::<ShellHelpArgument>::SHAPE.type_name().to_string(),
             );
 
@@ -1322,10 +1399,10 @@ mod tests {
                 .commands
                 .try_into()
                 .unwrap_or_else(|_| panic!("expected two shell stages"));
-            let CloudTerrastodonStandaloneShellCommand::Help(help) = help.args.command else {
+            let ShellCommand::Help(help) = help.args.into_shell_command().unwrap() else {
                 panic!("expected scoped help");
             };
-            let CloudTerrastodonStandaloneShellCommand::Select(select) = select.args.command else {
+            let ShellCommand::Select(select) = select.args.into_shell_command().unwrap() else {
                 panic!("expected select");
             };
             let output = select.invoke(Some(help.invoke(&scope)?), &scope)?;
@@ -1337,7 +1414,7 @@ mod tests {
 
             let mut unknown: CloudTerrastodonShellExpression =
                 "help nonexistent | shape".parse()?;
-            assert!(unknown.preflight()?.is_none());
+            assert!(unknown.preflight(None, None).is_err());
             Ok(())
         })
     }
@@ -1348,6 +1425,15 @@ mod tests {
             for (prefix, expected_type) in [
                 ("az resource-group list", "AzureResourceGroup"),
                 ("az resource-group list | limit 3", "AzureResourceGroup"),
+                ("az resource-group list | where name", "AzureResourceGroup"),
+                (
+                    "az resource-group list | where { echo true } | var set groups",
+                    "AzureResourceGroup",
+                ),
+                (
+                    "az resource-group list | where name | select name",
+                    "AzureResourceGroupName",
+                ),
                 (
                     "az resource-group list | select name",
                     "AzureResourceGroupName",
@@ -1373,70 +1459,79 @@ mod tests {
             ] {
                 let mut expression: CloudTerrastodonShellExpression =
                     format!("{prefix} | shape --depth 2").parse()?;
-                let plan = expression.preflight()?.unwrap();
+                let rewrite = expression.preflight(None, None)?.unwrap();
                 assert_eq!(
-                    plan.stages()
+                    expression
+                        .planned_stages(Some(&rewrite))?
                         .iter()
                         .filter(|stage| stage.will_execute)
                         .map(|stage| stage.command.as_str())
                         .collect::<Vec<_>>(),
-                    ["shape"]
+                    ["shape show"]
                 );
-                assert!(!plan.needs_work_cache());
-                let ShellExecutionPlan::Describe { input, depth, .. } = plan.execution else {
-                    panic!("expected a schema-only plan");
-                };
-                let schema = input.describe(depth, &scope)?;
+                let described = (rewrite.evaluate)(&scope)?;
+                let types = described
+                    .peek_facet()
+                    .unwrap()
+                    .get::<Vec<crate::ShellShapeType>>()?;
+                let schema = types;
                 assert!(schema[0].type_name.contains(expected_type));
                 assert_eq!(schema[0].members[0].name, "item", "{prefix}");
                 assert!(
                     schema[0].members[0].type_name.contains(expected_type),
                     "{prefix}: {}",
-                    facet_json::to_string_pretty(&schema)?
+                    facet_json::to_string_pretty(schema)?
                 );
             }
             Ok(())
         })
     }
 
-    #[test]
-    fn format_selection_keeps_schema_inspection_offline() -> Result<()> {
-        for (name, selected) in [
-            ("json", OutputPresentation::Terminal(OutputFormat::Json)),
-            (
-                "facet",
-                OutputPresentation::Terminal(OutputFormat::FacetPretty),
-            ),
-            ("text", OutputPresentation::Terminal(OutputFormat::Text)),
-            ("tree", OutputPresentation::Tree),
-            ("rich", OutputPresentation::Rich),
-        ] {
-            let canonical_format = format!("as {name}");
-            for commands in [
-                "shape | as",
-                "shape | to",
-                "describe | into",
-                "shape | format",
-            ] {
-                let mut expression: CloudTerrastodonShellExpression =
-                    format!("az resource-group list | map name | {commands} {name}").parse()?;
-                let plan = expression.preflight()?.unwrap();
-                let ShellExecutionPlan::Describe { format, .. } = plan.execution else {
-                    panic!("expected a schema-only plan");
-                };
-                assert_eq!(format, Some(selected));
-                assert!(!plan.needs_work_cache());
-                assert_eq!(
-                    plan.stages()
-                        .iter()
-                        .filter(|stage| stage.will_execute)
-                        .map(|stage| stage.command.as_str())
-                        .collect::<Vec<_>>(),
-                    ["shape", canonical_format.as_str()]
+    #[tokio::test]
+    async fn format_selection_keeps_schema_inspection_offline() -> Result<()> {
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
                 );
-            }
-        }
-        Ok(())
+                for (name, selected) in [
+                    ("json", OutputPresentation::Terminal(OutputFormat::Json)),
+                    (
+                        "facet",
+                        OutputPresentation::Terminal(OutputFormat::FacetPretty),
+                    ),
+                    ("text", OutputPresentation::Terminal(OutputFormat::Text)),
+                    ("tree", OutputPresentation::Tree),
+                    ("rich", OutputPresentation::Rich),
+                ] {
+                    let canonical_format = format!("as {name}");
+                    for commands in [
+                        "shape | as",
+                        "shape | to",
+                        "describe | into",
+                        "shape | format",
+                    ] {
+                        let expression: CloudTerrastodonShellExpression =
+                            format!("az resource-group list | map name | {commands} {name}")
+                                .parse()?;
+                        let plan = expression.prepare_read_only(&executor, None).await?;
+                        assert!(!plan.needs_work_cache());
+                        assert_eq!(
+                            plan.stages()
+                                .iter()
+                                .filter(|stage| stage.will_execute)
+                                .map(|stage| stage.command.as_str())
+                                .collect::<Vec<_>>(),
+                            ["shape show", canonical_format.as_str()]
+                        );
+                        assert_eq!(plan.invoke(&executor).await?.presentation(), Some(selected));
+                    }
+                }
+                Ok(())
+            })
+            .await
     }
 
     #[test]
@@ -1450,13 +1545,13 @@ mod tests {
                 let mut expression: CloudTerrastodonShellExpression =
                     format!("az resource-group list | {projection} | limit 2 | shape --depth 2")
                         .parse()?;
-                let plan = expression.preflight()?.unwrap();
-                assert_eq!(plan.stages().last().unwrap().command, "shape");
-                assert!(!plan.needs_work_cache());
-                let ShellExecutionPlan::Describe { input, depth, .. } = plan.execution else {
-                    panic!("expected a schema-only plan");
-                };
-                let schema = input.describe(depth, &scope)?;
+                let PipelineRewrite { evaluate, .. } = expression.preflight(None, None)?.unwrap();
+                let described = evaluate(&scope)?;
+                let types = described
+                    .peek_facet()
+                    .unwrap()
+                    .get::<Vec<crate::ShellShapeType>>()?;
+                let schema = types;
                 assert_eq!(schema[0].members[0].name, "item");
                 let fields: Vec<_> = schema[1]
                     .members
@@ -1475,24 +1570,23 @@ mod tests {
             let invocation = "help agent rule add --text | select -- --exact-arguments";
             let mut schema: CloudTerrastodonShellExpression =
                 format!("{invocation} | shape").parse()?;
-            let plan = schema.preflight()?.unwrap();
-            let ShellExecutionPlan::Describe { input, depth, .. } = plan.execution else {
-                panic!("expected a schema-only plan");
-            };
-            assert_eq!(
-                input.describe(depth, &scope)?[0].type_name,
-                String::SHAPE.type_name().to_string(),
-            );
+            let PipelineRewrite { evaluate, .. } = schema.preflight(None, None)?.unwrap();
+            let described = evaluate(&scope)?;
+            let types = described
+                .peek_facet()
+                .unwrap()
+                .get::<Vec<crate::ShellShapeType>>()?;
+            assert_eq!(types[0].type_name, String::SHAPE.type_name().to_string(),);
 
             let expression: CloudTerrastodonShellExpression = invocation.parse()?;
             let [help, select]: [_; 2] = expression
                 .commands
                 .try_into()
                 .unwrap_or_else(|_| panic!("expected two shell stages"));
-            let CloudTerrastodonStandaloneShellCommand::Help(help) = help.args.command else {
+            let ShellCommand::Help(help) = help.args.into_shell_command().unwrap() else {
                 panic!("expected scoped help");
             };
-            let CloudTerrastodonStandaloneShellCommand::Select(select) = select.args.command else {
+            let ShellCommand::Select(select) = select.args.into_shell_command().unwrap() else {
                 panic!("expected select");
             };
             let output = select.invoke(Some(help.invoke(&scope)?), &scope)?;
@@ -1512,9 +1606,10 @@ mod tests {
         for input in [
             "az resource-group list | select missing, subscription_id",
             "az resource-group list | limit 3 | map missing, subscription_id | shape",
+            "az resource-group list | where { echo true } | select missing, subscription_id | shape",
         ] {
             let mut expression: CloudTerrastodonShellExpression = input.parse()?;
-            let error = match expression.preflight() {
+            let error = match expression.preflight(None, None) {
                 Err(error) => format!("{error:#}"),
                 Ok(_) => panic!("expected invalid projection to fail before approval"),
             };
@@ -1528,7 +1623,7 @@ mod tests {
 
         let mut expression: CloudTerrastodonShellExpression =
             "az resource-group list | select name, location | map subscription_name".parse()?;
-        let error = match expression.preflight() {
+        let error = match expression.preflight(None, None) {
             Err(error) => format!("{error:#}"),
             Ok(_) => panic!("expected projection to reject a discarded field"),
         };
@@ -1536,21 +1631,287 @@ mod tests {
             error.contains("Selectable fields are \"name\", \"location\"."),
             "{error}"
         );
+
+        let expression: CloudTerrastodonShellExpression =
+            r#"az resource-group list | where missing == "value" | shape"#.parse()?;
+        let error = expression.review_read_only().unwrap_err();
+        assert!(format!("{error:#}").contains("no selectable field \"missing\""));
         Ok(())
     }
 
     #[test]
-    fn retains_runtime_execution_when_shape_cannot_be_planned_from_the_types() -> Result<()> {
+    fn preflight_distinguishes_absent_input_from_unknown_shape() -> Result<()> {
+        let expression: CloudTerrastodonShellExpression = "select name | shape".parse()?;
+        let error = expression.review_read_only().unwrap_err();
+        assert!(format!("{error:#}").contains("requires input from a previous command"));
+
+        let mut expression = "select name | shape"
+            .parse::<CloudTerrastodonShellExpression>()?
+            .with_input(Some(CliOutput::none()));
+        let Err(error) = expression.preflight(None, None) else {
+            panic!("expected shape to require schema metadata");
+        };
+        assert!(format!("{error:#}").contains("shape could not determine the input type"));
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_to_run_the_prefix_when_shape_cannot_be_planned_from_the_types() -> Result<()> {
         for input in [
             "tool-result show 0 | shape",
             "az resource-group list | select tags | select owner | shape",
-            "az resource-group list | shape | echo",
-            "az tenant show-default | shape",
         ] {
-            let mut expression: CloudTerrastodonShellExpression = input.parse()?;
-            assert!(expression.preflight()?.is_none(), "{input}");
+            let expression: CloudTerrastodonShellExpression = input.parse()?;
+            let error = expression.review_read_only().unwrap_err();
+            assert!(
+                format!("{error:#}").contains("shape could not determine the input type"),
+                "{input}: {error:#}"
+            );
         }
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_piped_organization_is_bound_and_reviewed_before_catalogue_access() -> Result<()> {
+        use crate::ShellInvocationApproval;
+        use cloud_terrastodon_execution::ExecutionFuture;
+
+        struct DenyOrganization;
+        impl ShellInvocationApproval for DenyOrganization {
+            fn approve<'a>(
+                &'a self,
+                stage: &'a AgentShellStage,
+                _executor: &'a CloudTerrastodonExecutor,
+            ) -> ExecutionFuture<'a, ()> {
+                Box::pin(async move {
+                    assert_eq!(stage.command, "azure dev-ops organization show");
+                    assert!(!stage.needs_pipeline_input);
+                    let permit = stage.exact_permit_rule()?;
+                    assert!(
+                        permit
+                            .exact_arguments()
+                            .unwrap()
+                            .iter()
+                            .any(|argument| argument.contains("dev.azure.com/example"))
+                    );
+                    bail!("declined at concrete organization review");
+                })
+            }
+        }
+
+        CancellationToken::new().with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(WorkCache::temporary()?, Arc::new(AnonymousAuthenticationProvider), scope)
+                .with_origin(ExecutionOrigin::Agent);
+            let source = "echo https://dev.azure.com/example/Example/_apis/wit/workitems/42 | from string as AzureDevOpsWorkItemUrl | select org_id | azdo org show";
+            let expression: CloudTerrastodonShellExpression = source.parse()?;
+            let prepared = expression.prepare_read_only(&executor, None).await?;
+            assert!(prepared.stages()[3].needs_pipeline_input);
+            assert!(!prepared.needs_work_cache());
+            let directory = tempfile::tempdir()?;
+            let store = AgentApprovalStore::new(directory.path().join("approvals"));
+            let Err(error) = prepared.invoke_with_agent_review(&executor, &store, None, &DenyOrganization).await else { panic!("denied pipeline was invoked"); };
+            assert!(format!("{error:#}").contains("declined at concrete organization review"));
+
+            let expression: CloudTerrastodonShellExpression = source.parse()?;
+            let prepared = expression.prepare_read_only(&executor, None).await?;
+            let Err(error) = prepared.invoke(&executor).await else { panic!("agent pipeline omitted review"); };
+            assert!(format!("{error:#}").contains("require a reviewer"));
+
+            for (command, reason) in [
+                ("echo example | azdo org show", "pipeline input must have type AzureDevOpsOrganizationUrl"),
+                ("echo example | azdo org show explicit", "either a command argument or a pipeline value"),
+                ("azdo org show", "supply a command argument or pipeline input"),
+            ] {
+                let expression: CloudTerrastodonShellExpression = command.parse()?;
+                let error = expression.review_read_only().unwrap_err();
+                assert!(format!("{error:#}").contains(reason), "{command}: {error:#}");
+            }
+            Ok(())
+        }).await
+    }
+
+    #[tokio::test]
+    async fn shape_shows_numeric_literals_and_registered_types_and_lists_the_catalogue()
+    -> Result<()> {
+        use crate::shell_help_command::ShellHelpCommand;
+        use cloud_terrastodon_registry::RegisteredShape;
+
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                for (command, expected_type) in [
+                    ("1 | shape", "i64"),
+                    ("-1 | shape show", "i64"),
+                    ("1.5 | describe --depth 1", "f64"),
+                    ("shape show AzureResourceGroup", "AzureResourceGroup"),
+                    ("shape AzureResourceGroup", "AzureResourceGroup"),
+                ] {
+                    let expression: CloudTerrastodonShellExpression = command.parse()?;
+                    let plan = expression.prepare_read_only(&executor, None).await?;
+                    assert_eq!(
+                        plan.stages()
+                            .iter()
+                            .filter(|stage| stage.will_execute)
+                            .map(|stage| stage.command.as_str())
+                            .collect::<Vec<_>>(),
+                        ["shape show"],
+                    );
+                    let output = plan.invoke(&executor).await?;
+                    let report = output
+                        .peek_facet()
+                        .unwrap()
+                        .get::<Vec<crate::ShellShapeType>>()?;
+                    assert_eq!(report[0].type_name, expected_type);
+                }
+
+                let list: CloudTerrastodonShellExpression = "shape list".parse()?;
+                let output = list.invoke(&executor).await?;
+                let shapes = output.peek_facet().unwrap().get::<Vec<RegisteredShape>>()?;
+                assert_eq!(shapes.as_slice(), RegisteredShape::linked());
+                let group: RegisteredShape = "AzureResourceGroup".parse()?;
+                assert!(shapes.contains(&group));
+                assert_eq!(group.to_string().parse::<RegisteredShape>()?, group);
+
+                let help: CloudTerrastodonShellExpression = "shape --help".parse()?;
+                let output = help.invoke(&executor).await?;
+                let group = output.peek_facet().unwrap().get::<ShellHelpCommand>()?;
+                assert!(
+                    group
+                        .subcommands
+                        .iter()
+                        .any(|command| command.name == "show")
+                );
+                assert!(
+                    group
+                        .subcommands
+                        .iter()
+                        .any(|command| command.name == "list")
+                );
+
+                for alias in ["shape", "describe"] {
+                    assert!(std::ptr::eq(
+                        AgentShellCommand::resolve(alias)?,
+                        AgentShellCommand::resolve("shape show")?
+                    ));
+                }
+                let mut policy = AgentApprovalPolicy::default();
+                policy.set(
+                    &crate::AgentApprovalTarget::Command("shape".to_owned()),
+                    AgentApprovalRule::Deny,
+                );
+                policy.reconcile_rules(Vec::new())?;
+                let shape: CloudTerrastodonShellExpression = "1 | shape show".parse()?;
+                assert_eq!(
+                    shape.approval_evaluations(&policy)?[1]
+                        .evaluation
+                        .effective_rule,
+                    AgentApprovalRule::Deny
+                );
+                for (command, reason) in [
+                    (
+                        "shape show",
+                        "requires a registered type name or pipeline input",
+                    ),
+                    (
+                        "1 | shape show AzureResourceGroup",
+                        "accepts either a registered type name or pipeline input",
+                    ),
+                    ("1 | shape list", "requires no pipeline input"),
+                ] {
+                    let expression: CloudTerrastodonShellExpression = command.parse()?;
+                    let error = expression.review_read_only().unwrap_err();
+                    assert!(
+                        format!("{error:#}").contains(reason),
+                        "{command}: {error:#}"
+                    );
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn shape_replaces_the_prefix_and_feeds_the_remaining_commands() -> Result<()> {
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                let mut variables = ShellVariables::default();
+                let expression: CloudTerrastodonShellExpression =
+                    "az resource-group list | var set groups | shape | info | var set schema"
+                        .parse()?;
+                let plan = expression.prepare_notebook(&executor).await?;
+                assert!(!plan.needs_work_cache());
+                assert_eq!(
+                    plan.assigned_variable_names().collect::<Vec<_>>(),
+                    ["schema"]
+                );
+                assert_eq!(
+                    plan.stages()
+                        .iter()
+                        .filter(|stage| stage.will_execute)
+                        .map(|stage| stage.command.as_str())
+                        .collect::<Vec<_>>(),
+                    ["shape show", "info", "variable set"],
+                );
+                let output = plan
+                    .invoke_with_variables_mut(&executor, &mut variables)
+                    .await?;
+                let types = output
+                    .peek_facet()
+                    .unwrap()
+                    .get::<Vec<crate::ShellShapeType>>()?;
+                assert!(types[0].type_name.contains("AzureResourceGroup"));
+                assert!(variables.get("groups").is_none());
+                let assigned = variables
+                    .get("schema")
+                    .unwrap()
+                    .peek_facet()
+                    .unwrap()
+                    .get::<Vec<crate::ShellShapeType>>()?;
+                assert_eq!(assigned[0].type_name, types[0].type_name);
+
+                let expression: CloudTerrastodonShellExpression =
+                    "az resource-group list | shape | info | shape | echo".parse()?;
+                let plan = expression.prepare_read_only(&executor, None).await?;
+                assert_eq!(
+                    plan.stages()
+                        .iter()
+                        .map(|stage| stage.will_execute)
+                        .collect::<Vec<_>>(),
+                    [false, false, false, true, true],
+                );
+                let output = plan.invoke(&executor).await?;
+                let types = output
+                    .peek_facet()
+                    .unwrap()
+                    .get::<Vec<crate::ShellShapeType>>()?;
+                assert!(types[0].type_name.contains("ShellShapeType"));
+
+                let results = ShellToolResults::default();
+                results.insert(CliOutput::facet(String::from("saved result")))?;
+                let expression: CloudTerrastodonShellExpression =
+                    "tool-result show 0 | shape".parse()?;
+                let plan = expression
+                    .prepare_read_only(&executor, Some(&results))
+                    .await?;
+                assert!(!plan.stages()[0].will_execute);
+                let output = plan.invoke(&executor).await?;
+                let types = output
+                    .peek_facet()
+                    .unwrap()
+                    .get::<Vec<crate::ShellShapeType>>()?;
+                assert_eq!(types[0].type_name, String::SHAPE.type_name().to_string());
+                Ok(())
+            })
+            .await
     }
     #[test]
     fn explicit_notebook_runs_admit_log_commands_but_auto_evaluation_does_not() -> Result<()> {
@@ -1582,6 +1943,47 @@ mod tests {
             "az resource-group list | shape".parse()?;
         let stages = expression.review_read_only()?;
         assert_eq!(stages.iter().filter(|stage| stage.will_execute).count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn prune_invocation_only_plans_deletion_without_dry_run() -> Result<()> {
+        let registration = AgentShellCommand::resolve("azdo build definition folder prune")?;
+        assert_eq!(
+            registration.registration.effects().collect::<Vec<_>>(),
+            [Effect::Read, Effect::Write]
+        );
+        assert!(!registration.is_read_only());
+        assert!(registration.supports_read_only_invocation());
+
+        let command = "az dev-ops build definition folder prune --org example --project Example";
+        let expression: CloudTerrastodonShellExpression = format!("{command} --dry-run").parse()?;
+        let stages = expression.review_read_only()?;
+        let plan = stages[0].invocation_plan.as_ref().unwrap();
+        let [prune] = plan.children() else {
+            panic!("expected one forwarded request");
+        };
+        assert_eq!(prune.children().len(), 2);
+
+        let expression: CloudTerrastodonShellExpression = command.parse()?;
+        let plan = expression.single_stage()?.invocation_plan.as_ref().unwrap();
+        assert!(
+            plan.children()[0]
+                .children()
+                .iter()
+                .any(|child| !child.is_read_only())
+        );
+        assert!(expression.review_read_only().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn organization_list_admits_a_local_read_without_child_requests() -> Result<()> {
+        let expression: CloudTerrastodonShellExpression = "az dev-ops org list".parse()?;
+        let stages = expression.review_read_only()?;
+        let plan = stages[0].invocation_plan.as_ref().unwrap();
+        assert_eq!(plan.direct_effects(), &[Effect::Read]);
+        assert!(plan.children().is_empty());
         Ok(())
     }
 

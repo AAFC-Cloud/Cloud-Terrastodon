@@ -1,8 +1,8 @@
 use super::azure_entra_group_show_lookup::AzureEntraGroupShowLookup;
 use super::azure_entra_group_show_lookup_result::AzureEntraGroupShowLookupResult;
-use crate::AzureShellCommand;
-use crate::AzureShellIdentity;
-use crate::azure_shell_command::prepare_azure_shell_identity;
+use crate::prepare_azure_invocation_constraints::prepare_azure_invocation_constraints;
+use cloud_terrastodon_app::CliCommand;
+use cloud_terrastodon_app::CliFamilyFuture;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_cli::AzureAuthenticationArgs;
 use cloud_terrastodon_azure::AzureRoleDefinitionsAndAssignmentsListRequest;
@@ -21,6 +21,7 @@ use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ConcurrentIteratorExt;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_registry::InvocationConstraints;
 use color_eyre::owo_colors::OwoColorize;
 use color_eyre::owo_colors::Stream;
 use color_eyre::owo_colors::Style;
@@ -222,11 +223,7 @@ impl AzureEntraGroupShowArgs {
     }
 }
 
-impl AzureShellCommand for AzureEntraGroupShowArgs {
-    fn argument_shape(&self) -> &'static Shape {
-        Self::SHAPE
-    }
-
+impl CliCommand for AzureEntraGroupShowArgs {
     fn output_shape(&self) -> &'static Shape {
         GroupShowOutput::SHAPE
     }
@@ -234,11 +231,11 @@ impl AzureShellCommand for AzureEntraGroupShowArgs {
     fn prepare<'a>(
         &'a mut self,
         executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, Option<AzureShellIdentity>> {
+    ) -> ExecutionFuture<'a, Option<InvocationConstraints>> {
         Box::pin(async move {
             let ids = self.explicit_group_ids()?;
             ensure!(!ids.is_empty(), "At least one group ID must be provided.");
-            prepare_azure_shell_identity(&mut self.authentication, executor).await
+            prepare_azure_invocation_constraints(&mut self.authentication, executor).await
         })
     }
 
@@ -248,17 +245,31 @@ impl AzureShellCommand for AzureEntraGroupShowArgs {
     ) -> ExecutionFuture<'a, CliOutput> {
         Box::pin(async move { self.show_groups(self.explicit_group_ids()?, executor).await })
     }
+
+    fn invoke_terminal<'a>(
+        &'a self,
+        executor: &'a CloudTerrastodonExecutor,
+    ) -> CliFamilyFuture<'a> {
+        Box::pin(self.invoke(executor))
+    }
 }
 
-cloud_terrastodon_registry::register_agent_command!(
+cloud_terrastodon_registry::register_thing!(AzureEntraGroupShowArgs);
+
+cloud_terrastodon_app::register_cli_leaf!(
     AzureEntraGroupShowArgs,
-    ask_by_default: true,
-    requests = [
-        EntraGroupGetBatchRequest,
-        EntraGroupMembersListRequest,
-        EntraGroupOwnerListRequest,
-        AzureRoleDefinitionsAndAssignmentsListRequest,
-    ],
+    agent_review = {
+        ask_by_default: true,
+        local_effects: &[],
+        requests: &[
+            EntraGroupGetBatchRequest::REGISTERED_EXECUTABLE_REQUEST.descriptor(),
+            EntraGroupMembersListRequest::REGISTERED_EXECUTABLE_REQUEST.descriptor(),
+            EntraGroupOwnerListRequest::REGISTERED_EXECUTABLE_REQUEST.descriptor(),
+            AzureRoleDefinitionsAndAssignmentsListRequest::REGISTERED_EXECUTABLE_REQUEST.descriptor(),
+        ],
+        output_shape: None,
+        read_only_usage: None,
+    },
 );
 
 impl GroupShowOutput {

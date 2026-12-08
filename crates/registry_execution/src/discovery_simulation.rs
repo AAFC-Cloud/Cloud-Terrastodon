@@ -304,7 +304,7 @@ fn eligible(function: Function) -> bool {
     match function.kind {
         FunctionKind::AsyncInvoke => function.is_read_only() && !function.requires_user_input(),
         FunctionKind::Conversion | FunctionKind::Projection => {
-            function.effects.is_empty() && !function.is_async()
+            function.effects().is_empty() && !function.is_async()
         }
         FunctionKind::Constructor => false,
     }

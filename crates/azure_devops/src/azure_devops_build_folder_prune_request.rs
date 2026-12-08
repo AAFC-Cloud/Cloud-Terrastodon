@@ -13,6 +13,9 @@ use cloud_terrastodon_azure_devops_types::AzureDevOpsProjectArgument;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::InvocationContract;
+use cloud_terrastodon_execution::InvocationDescription;
+use cloud_terrastodon_execution::InvocationPlan;
 use eyre::Context;
 use facet::Facet;
 use std::borrow::Cow;
@@ -46,7 +49,32 @@ impl<'a> Arbitrary<'a> for AzureDevOpsBuildFolderPruneRequest<'static> {
     }
 }
 
+impl AzureDevOpsBuildFolderPruneRequest<'_> {
+    /// The inventory determines deletion targets. Only dry-run can rule out
+    /// the delete call before the first inventory read.
+    pub const INVOCATION: InvocationContract<bool> = InvocationContract::new(|dry_run| {
+        let mut children = vec![
+            AzureDevOpsBuildFolderListRequest::plan(),
+            AzureDevOpsBuildDefinitionListRequest::plan(),
+        ];
+        if dry_run != Some(&true) {
+            children.push(AzureDevOpsBuildFolderDeleteRequest::plan());
+        }
+        InvocationDescription::for_operation::<Self>(&[], children.into_iter().map(Into::into))
+    });
+}
+
 impl<'a> ExecutableRequest for AzureDevOpsBuildFolderPruneRequest<'a> {
+    fn invocation_plan(&self) -> Option<InvocationPlan> {
+        Some(
+            Self::INVOCATION
+                .plan(&self.dry_run)
+                .with_constraint(self.project.clone().into_owned())
+                .with_constraint(self.org_url.as_ref().clone())
+                .with_constraint(self.auth_selection),
+        )
+    }
+
     fn bind_authentication(
         &self,
         executor: CloudTerrastodonExecutor,

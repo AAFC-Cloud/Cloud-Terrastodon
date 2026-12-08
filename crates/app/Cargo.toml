@@ -14,14 +14,17 @@ categories.workspace = true
 teamy-tracing.workspace = true
 cloud_terrastodon_tracing.workspace = true
 cloud_terrastodon_cache.workspace = true
+cloud_terrastodon_auth_types.workspace = true
 cloud_terrastodon_execution.workspace = true
 cloud_terrastodon_pathing.workspace = true
+cloud_terrastodon_registry.workspace = true
 cloud_terrastodon_user_input = { workspace = true, optional = true }
 facet.workspace = true
 facet-json.workspace = true
 facet-pretty.workspace = true
 facet-reflect.workspace = true
 figue.workspace = true
+linkme.workspace = true
 eyre.workspace = true
 color-eyre.workspace = true
 tracing.workspace = true
@@ -48,6 +51,5 @@ tracy = ["cloud_terrastodon_tracing/tracy", "extended_observability"]
 workspace = true
 
 [dev-dependencies]
-cloud_terrastodon_auth_types.workspace = true
 cloud_terrastodon_execution = { workspace = true, features = ["test-support"] }
 tracing-error.workspace = true

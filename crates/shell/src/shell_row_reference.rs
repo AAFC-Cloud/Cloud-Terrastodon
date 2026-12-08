@@ -1,4 +1,4 @@
-use crate::StandaloneShellSelectArgs;
+use crate::SelectCommand;
 use crate::shell_list_view::ShellListView;
 use crate::shell_pipeline_shape::ShellPipelineShape;
 use crate::shell_row_binding::ShellRowBinding;
@@ -142,7 +142,7 @@ impl ShellRowReference {
             value = if let Some(list) = ShellListView::new(container) {
                 list.get(key.parse().ok()?)?
             } else {
-                let field = StandaloneShellSelectArgs::selectable_fields(container.shape())
+                let field = SelectCommand::selectable_fields(container.shape())
                     .find(|field| field.effective_name() == key && !field.has_any_proxy())?;
                 container
                     .into_struct()
@@ -183,11 +183,11 @@ impl ShellRowReference {
                 );
                 shape = item;
             } else if matches!(container.ty, Type::User(UserType::Struct(_))) {
-                if StandaloneShellSelectArgs::selectable_fields(container).any(Field::is_flattened)
+                if SelectCommand::selectable_fields(container).any(Field::is_flattened)
                 {
                     return Ok(None);
                 }
-                let field = StandaloneShellSelectArgs::selectable_fields(container)
+                let field = SelectCommand::selectable_fields(container)
                     .find(|field| field.effective_name() == key)
                     .ok_or_else(|| {
                         eyre!(

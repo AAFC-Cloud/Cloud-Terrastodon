@@ -1,3 +1,4 @@
+use crate::AgentCommandEffects;
 use crate::Effect;
 use crate::FunctionDescriptor;
 use facet::Facet;
@@ -14,10 +15,10 @@ pub struct AgentCommandRegistration {
     pub output_shape: Option<&'static Shape>,
     /// Whether this command asks for approval in the absence of a user override.
     pub ask_by_default: bool,
-    /// Effects of local work done by the command itself.
-    pub local_effects: &'static [Effect],
-    /// Exact registry entries for the service operations this leaf can invoke.
-    pub requests: &'static [&'static FunctionDescriptor],
+    /// The effects possible before the command's arguments are known.
+    pub effects: AgentCommandEffects,
+    /// Usage shown when particular arguments make this command read-only.
+    pub read_only_usage: Option<&'static str>,
 }
 
 impl AgentCommandRegistration {
@@ -32,18 +33,23 @@ impl AgentCommandRegistration {
             shape: T::SHAPE,
             output_shape,
             ask_by_default,
-            local_effects,
-            requests,
+            effects: AgentCommandEffects::Declared {
+                local_effects,
+                requests,
+            },
+            read_only_usage: None,
         }
+    }
+
+    #[doc(hidden)]
+    pub const fn with_read_only_usage(mut self, usage: Option<&'static str>) -> Self {
+        self.read_only_usage = usage;
+        self
     }
 
     /// Include effects of both the registered requests and the command's local work.
     pub fn effects(&self) -> impl Iterator<Item = Effect> + '_ {
-        self.local_effects.iter().copied().chain(
-            self.requests
-                .iter()
-                .flat_map(|request| request.effects.iter().copied()),
-        )
+        self.effects.iter()
     }
 
     /// Find the unique approval registration for an argument shape.
@@ -63,10 +69,10 @@ pub static AGENT_COMMAND_REGISTRATIONS: [AgentCommandRegistration];
 /// effects explicitly. Link each service request to its own registration.
 #[macro_export]
 macro_rules! register_agent_command {
-    ($command:ty, ask_by_default: $ask_by_default:expr, requests = [$($request:ty),+ $(,)?] $(, output_shape = $output_shape:expr)? $(,)?) => {
+    ($command:ty, ask_by_default: $ask_by_default:expr, requests = [$($request:ty),+ $(,)?] $(, output_shape = $output_shape:expr)? $(, read_only_usage = $usage:expr)? $(,)?) => {
         $crate::register_agent_command!(
             $command, ask_by_default: $ask_by_default,
-            effects = [], requests = [$($request),+] $(, output_shape = $output_shape)?
+            effects = [], requests = [$($request),+] $(, output_shape = $output_shape)? $(, read_only_usage = $usage)?
         );
     };
     ($command:ty, ask_by_default: $ask_by_default:expr, effects = [$($effect:ident),* $(,)?] $(,)?) => {
@@ -75,7 +81,7 @@ macro_rules! register_agent_command {
             effects = [$($effect),*], requests = []
         );
     };
-    ($command:ty, ask_by_default: $ask_by_default:expr, effects = [$($effect:ident),* $(,)?], requests = [$($request:ty),* $(,)?] $(, output_shape = $output_shape:expr)? $(,)?) => {
+    ($command:ty, ask_by_default: $ask_by_default:expr, effects = [$($effect:ident),* $(,)?], requests = [$($request:ty),* $(,)?] $(, output_shape = $output_shape:expr)? $(, read_only_usage = $usage:expr)? $(,)?) => {
         const _: () = {
             #[$crate::distributed_slice($crate::AGENT_COMMAND_REGISTRATIONS)]
             static REGISTERED_AGENT_COMMAND: $crate::AgentCommandRegistration =
@@ -84,9 +90,11 @@ macro_rules! register_agent_command {
                     &[$($crate::Effect::$effect),*],
                     &[$(<$request>::REGISTERED_EXECUTABLE_REQUEST.descriptor()),*],
                     $crate::register_agent_command!(@output_shape $($output_shape)?),
-                );
+                ).with_read_only_usage($crate::register_agent_command!(@option $($usage)?));
         };
     };
     (@output_shape) => { None };
     (@output_shape $shape:expr) => { Some($shape) };
+    (@option) => { None };
+    (@option $value:expr) => { Some($value) };
 }

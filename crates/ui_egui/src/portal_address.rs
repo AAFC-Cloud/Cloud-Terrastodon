@@ -220,7 +220,7 @@ impl PortalAddress {
                 return Ok(Some("ct ollama model list".into()));
             }
             PortalTabTarget::Page(PortalPage::AgentChatTools) => {
-                return Ok(Some("ct ollama approvals list".into()));
+                return Ok(Some("ct agent rule list".into()));
             }
             PortalTabTarget::Page(PortalPage::AgentChatPrompt) => {
                 return Ok(Some("ct agent prompt show".into()));
@@ -238,7 +238,7 @@ impl PortalAddress {
                 return Ok(Some(format_cli_command(
                     "devops org show",
                     &AzureDevOpsOrganizationShowArgs {
-                        organization: organization.as_ref().clone(),
+                        organization: Some(organization.as_ref().clone()),
                         require_tenant: false,
                     },
                 )?));

@@ -39,7 +39,7 @@ impl RegistryEntryListArgs {
             }
             if self
                 .effect
-                .is_some_and(|effect| !function.effects.contains(&effect))
+                .is_some_and(|effect| !function.effects().contains(&effect))
             {
                 continue;
             }

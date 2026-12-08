@@ -1,27 +1,33 @@
 use crate::AgentApprovalRule;
 use crate::AgentApprovalStore;
-use crate::AgentApprovalTarget;
 use crate::AgentCommandRule;
+use crate::AgentRuleId;
+use crate::AgentRuleRecord;
 use crate::AgentShellCommand;
 use crate::CloudTerrastodonShellExpression;
 use crate::shell_token::ShellToken;
 use crate::shell_token_stream::ShellTokenStream;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_execution::ExecutionOrigin;
 use eyre::Result;
 use eyre::bail;
 use eyre::ensure;
 use facet::Facet;
 use facet::Shape;
+#[cfg(test)]
 use figue::ToArgs;
 use std::collections::BTreeMap;
 use teamy_cancellation::CancellationScope;
 
-/// Save a rule for a command, optionally matching named conditions or exact arguments.
+/// Propose a command rule or a replacement revision for review.
 #[derive(Debug, Facet)]
 pub struct AgentRuleAddArgs {
+    /// Stable rule ID. Omit to reuse a matching rule or generate an ID.
+    #[facet(figue::named)]
+    pub id: Option<AgentRuleId>,
     /// The registered command path. Quote command paths containing spaces.
     #[facet(figue::named)]
-    pub command: AgentApprovalTarget,
+    pub command: String,
     /// Named argument to match. Pair each --arg with one --arg-value.
     #[facet(figue::named, default)]
     pub arg: Vec<String>,
@@ -42,15 +48,15 @@ impl AgentRuleAddArgs {
     }
 
     pub fn rule(&self) -> Result<AgentCommandRule> {
-        let AgentApprovalTarget::Command(command) = &self.command else {
-            bail!("rule add requires a registered shell command");
-        };
+        if let Some(id) = &self.id {
+            id.require_user_id()?;
+        }
+        let command = AgentShellCommand::resolve(&self.command)?;
         if let Some(arguments) = &self.exact_arguments {
             ensure!(
                 self.arg.is_empty() && self.arg_value.is_empty(),
                 "--exact-arguments cannot be combined with --arg or --arg-value",
             );
-            let command = AgentShellCommand::resolve(command)?;
             let expression: CloudTerrastodonShellExpression =
                 format!("{} {arguments}", command.name).parse()?;
             let stage = expression.single_stage()?;
@@ -61,6 +67,10 @@ impl AgentRuleAddArgs {
             );
             return stage.exact_rule(self.action);
         }
+        AgentCommandRule::new(&command.name, self.named_conditions()?, self.action)
+    }
+
+    fn named_conditions(&self) -> Result<BTreeMap<String, String>> {
         ensure!(
             self.arg.len() == self.arg_value.len(),
             "each --arg must have a corresponding --arg-value",
@@ -72,23 +82,28 @@ impl AgentRuleAddArgs {
                 "argument {name} is specified more than once",
             );
         }
-        AgentCommandRule::new(command, arguments, self.action)
+        Ok(arguments)
     }
 
     pub fn invoke(self, scope: &CancellationScope) -> Result<CliOutput> {
-        self.invoke_with_store(scope, &AgentApprovalStore::app_home())
+        self.invoke_with_store(
+            scope,
+            &AgentApprovalStore::app_home(),
+            ExecutionOrigin::User,
+        )
     }
 
     pub(crate) fn invoke_with_store(
         self,
         scope: &CancellationScope,
         store: &AgentApprovalStore,
+        origin: ExecutionOrigin,
     ) -> Result<CliOutput> {
-        let rule = self.into_rule()?;
-        scope.with_deferral("saving an Agent Chat command rule", |_| {
-            store.add_command_rule(rule.clone())
+        let rule = self.rule()?;
+        let record = scope.with_deferral("saving an Agent Chat command rule proposal", |_| {
+            store.propose_command_rule_as(self.id.as_ref(), rule, origin)
         })?;
-        Ok(CliOutput::facet(rule))
+        Ok(CliOutput::facet(record))
     }
 
     pub(crate) fn prepare(
@@ -100,7 +115,7 @@ impl AgentRuleAddArgs {
     }
 
     pub(crate) fn static_source_shape(&self) -> &'static Shape {
-        AgentCommandRule::SHAPE
+        AgentRuleRecord::SHAPE
     }
 
     pub(crate) fn from_rule_line(line: &str) -> Result<Self> {
@@ -111,7 +126,15 @@ impl AgentRuleAddArgs {
                 "expected a rule add line",
             );
         }
-        let args = tokens
+        let args = Self::saved_tokens(tokens)?;
+        let config = figue::builder::<Self>()?
+            .cli(|cli| cli.args(args).strict())
+            .build();
+        Ok(figue::Driver::new(config).run().into_result()?.value)
+    }
+
+    fn saved_tokens(tokens: ShellTokenStream<'_>) -> Result<Vec<String>> {
+        tokens
             .map(|token| match token? {
                 ShellToken::Literal(argument) | ShellToken::Array(argument) => Ok(argument),
                 ShellToken::Splat(reference) => {
@@ -122,16 +145,33 @@ impl AgentRuleAddArgs {
                     bail!("a saved rule must describe one command");
                 }
             })
-            .collect::<Result<Vec<_>>>()?;
-        let config = figue::builder::<Self>()?
-            .cli(|cli| cli.args(args).strict())
-            .build();
-        Ok(figue::Driver::new(config).run().into_result()?.value)
+            .collect()
     }
 
+    pub(crate) fn into_saved_rule(self) -> Result<AgentCommandRule> {
+        if let Some(id) = &self.id {
+            id.require_user_id()?;
+        }
+        let conditions = self.named_conditions()?;
+        ensure!(
+            self.exact_arguments.is_none() || conditions.is_empty(),
+            "exact arguments cannot be combined with named conditions"
+        );
+        let exact_arguments = self
+            .exact_arguments
+            .as_ref()
+            .map(|text| Self::saved_tokens(ShellTokenStream::new(text)))
+            .transpose()?;
+        let rule =
+            AgentCommandRule::from_saved(self.command, conditions, exact_arguments, self.action);
+        Ok(rule.resolve().unwrap_or(rule))
+    }
+
+    #[cfg(test)]
     pub(crate) fn rule_line(rule: &AgentCommandRule) -> Result<String> {
         let args = Self {
-            command: AgentApprovalTarget::Command(rule.command().to_owned()),
+            id: None,
+            command: rule.command().to_owned(),
             arg: rule.arguments().keys().cloned().collect(),
             arg_value: rule.arguments().values().cloned().collect(),
             exact_arguments: rule.exact_arguments().map(|arguments| {
@@ -161,9 +201,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejects_a_typo_in_a_new_command_rule() {
+        let args = AgentRuleAddArgs {
+            id: None,
+            command: "ecoh".to_owned(),
+            arg: Vec::new(),
+            arg_value: Vec::new(),
+            exact_arguments: None,
+            action: AgentApprovalRule::Deny,
+        };
+        assert!(
+            args.rule()
+                .unwrap_err()
+                .to_string()
+                .contains("unknown agent shell command \"ecoh\"")
+        );
+    }
+
+    #[test]
     fn exact_arguments_cannot_redirect_a_rule_to_help() {
         let args = AgentRuleAddArgs {
-            command: AgentApprovalTarget::Command("agent rule add".to_owned()),
+            id: None,
+            command: "agent rule add".to_owned(),
             arg: Vec::new(),
             arg_value: Vec::new(),
             exact_arguments: Some("--help".to_owned()),

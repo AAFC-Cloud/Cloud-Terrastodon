@@ -1,5 +1,6 @@
 use super::list::AzureDevOpsBuildDefinitionFolderListArgs;
 use super::prune::AzureDevOpsBuildDefinitionFolderPruneArgs;
+use cloud_terrastodon_app::CliCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
@@ -33,7 +34,7 @@ impl AzureDevOpsBuildDefinitionFolderCommand {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         match self {
             Self::List(args) => Box::pin(args.invoke(executor)).await,
-            Self::Prune(args) => Box::pin(args.invoke(executor)).await,
+            Self::Prune(args) => args.invoke(executor).await,
         }
     }
 }

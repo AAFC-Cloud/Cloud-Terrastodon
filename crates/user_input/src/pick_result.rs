@@ -1,3 +1,4 @@
+use cloud_terrastodon_registry::InvocationDenied;
 use teamy_cancellation::CancellationError;
 
 pub type PickResult<T, S = T> = Result<T, PickError<S>>;
@@ -65,6 +66,11 @@ impl<S> From<CancellationError> for PickError<S> {
         // Scope cancellation has an execution cause; `Cancelled` describes a
         // picker keypress. Retain that cause even when no choices were returned.
         PickError::Eyre(value.into(), Vec::new())
+    }
+}
+impl<S> From<InvocationDenied> for PickError<S> {
+    fn from(error: InvocationDenied) -> Self {
+        Self::from(eyre::Report::new(error))
     }
 }
 impl<S> From<std::io::Error> for PickError<S> {

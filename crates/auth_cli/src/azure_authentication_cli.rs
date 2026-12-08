@@ -7,8 +7,12 @@ use cloud_terrastodon_azure::AzureTenantId;
 use cloud_terrastodon_azure::get_tracked_tenant;
 use cloud_terrastodon_azure::list_tracked_tenant_aliases_for;
 use cloud_terrastodon_cli_types::CloudTerrastodonAccountArgument;
+use cloud_terrastodon_execution::AgentArgumentRule;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_registry::CONTRACT_REGISTRATION_POINTS;
+use cloud_terrastodon_registry::ContractRegistration;
+use cloud_terrastodon_registry::RegistrationSite;
 use eyre::Result;
 use eyre::ensure;
 use facet::Facet;
@@ -31,6 +35,30 @@ pub struct AzureAuthenticationArgs {
     #[facet(figue::named, default)]
     pub auth_source: AuthSource,
 }
+
+cloud_terrastodon_registry::register_thing!(AzureAuthenticationArgs);
+
+#[linkme::distributed_slice(CONTRACT_REGISTRATION_POINTS)]
+static EXPLICIT_IDENTITY: ContractRegistration =
+    ContractRegistration::of::<AzureAuthenticationArgs, _>(
+        &AgentArgumentRule {
+            check: |rules, arguments| {
+                if rules.azure_explicit_identity {
+                    let arguments = arguments.get::<AzureAuthenticationArgs>()?;
+                    ensure!(
+                        arguments.tenant.is_some(),
+                        "agent Azure commands require an explicit --tenant"
+                    );
+                    ensure!(
+                        arguments.account.is_some(),
+                        "agent Azure commands require an explicit --account"
+                    );
+                }
+                Ok(())
+            },
+        },
+        RegistrationSite::new(file!(), line!()),
+    );
 
 impl AzureAuthenticationArgs {
     /// Resolve the explicit tenant, named account's tenant, or configured default.
@@ -92,16 +120,7 @@ impl AzureAuthenticationArgs {
         &self,
         executor: &CloudTerrastodonExecutor,
     ) -> Result<AzureBearerAuthenticationSelection> {
-        if executor.origin() == ExecutionOrigin::Agent {
-            ensure!(
-                self.tenant.is_some(),
-                "agent Azure commands require an explicit --tenant"
-            );
-            ensure!(
-                self.account.is_some(),
-                "agent Azure commands require an explicit --account"
-            );
-        }
+        executor.check_agent_arguments(Peek::new(self))?;
         ensure!(
             self.auth_source != AuthSource::None,
             "authentication is disabled by auth source none"

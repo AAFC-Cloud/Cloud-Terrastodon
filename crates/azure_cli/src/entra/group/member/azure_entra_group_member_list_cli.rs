@@ -1,6 +1,5 @@
-use crate::AzureShellCommand;
-use crate::AzureShellIdentity;
-use crate::azure_shell_command::prepare_azure_shell_identity;
+use crate::prepare_azure_invocation_constraints::prepare_azure_invocation_constraints;
+use cloud_terrastodon_app::CliCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_cli::AzureAuthenticationArgs;
 use cloud_terrastodon_azure::EntraGroupId;
@@ -8,6 +7,7 @@ use cloud_terrastodon_azure::EntraGroupMembersListRequest;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_registry::InvocationConstraints;
 use eyre::Result;
 use facet::Facet;
 use facet::Shape;
@@ -47,11 +47,7 @@ impl AzureEntraGroupMemberListArgs {
     }
 }
 
-impl AzureShellCommand for AzureEntraGroupMemberListArgs {
-    fn argument_shape(&self) -> &'static Shape {
-        Self::SHAPE
-    }
-
+impl CliCommand for AzureEntraGroupMemberListArgs {
     fn output_shape(&self) -> &'static Shape {
         Self::OUTPUT_SHAPE
     }
@@ -59,8 +55,8 @@ impl AzureShellCommand for AzureEntraGroupMemberListArgs {
     fn prepare<'a>(
         &'a mut self,
         executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, Option<AzureShellIdentity>> {
-        Box::pin(prepare_azure_shell_identity(
+    ) -> ExecutionFuture<'a, Option<InvocationConstraints>> {
+        Box::pin(prepare_azure_invocation_constraints(
             &mut self.authentication,
             executor,
         ))
@@ -74,9 +70,15 @@ impl AzureShellCommand for AzureEntraGroupMemberListArgs {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(
+cloud_terrastodon_registry::register_thing!(AzureEntraGroupMemberListArgs);
+
+cloud_terrastodon_app::register_cli_leaf!(
     AzureEntraGroupMemberListArgs,
-    ask_by_default: true,
-    requests = [EntraGroupMembersListRequest],
-    output_shape = AzureEntraGroupMemberListArgs::OUTPUT_SHAPE,
+    agent_review = {
+        ask_by_default: true,
+        local_effects: &[],
+        requests: &[EntraGroupMembersListRequest::REGISTERED_EXECUTABLE_REQUEST.descriptor()],
+        output_shape: Some(AzureEntraGroupMemberListArgs::OUTPUT_SHAPE),
+        read_only_usage: None,
+    },
 );

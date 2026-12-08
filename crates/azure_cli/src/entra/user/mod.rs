@@ -36,12 +36,7 @@ pub struct AzureEntraUserArgs {
 }
 
 impl AzureEntraUserArgs {
-    pub(crate) fn shell_command(&mut self) -> Option<&mut dyn AzureShellCommand> {
-        self.command.shell_command()
-    }
-
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         self.command.invoke(executor).await
     }
 }
-use crate::AzureShellCommand;

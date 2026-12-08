@@ -528,8 +528,7 @@ impl PortalShellCell {
             .source
             .parse::<CloudTerrastodonShellExpression>()
             .and_then(|mut expression| {
-                let read_only = expression.prepare_shape_inspection(variables)?.is_some()
-                    || expression.is_read_only()?;
+                let read_only = expression.is_read_only_with_variables(variables)?;
                 Ok(read_only.then_some(expression))
             });
         match expression {
@@ -578,11 +577,10 @@ impl PortalShellCell {
     }
 
     fn review(&mut self, variables: &ShellVariables) -> Result<bool> {
-        let mut expression = self.source.parse::<CloudTerrastodonShellExpression>()?;
-        if expression.prepare_shape_inspection(variables)?.is_some() {
+        let expression = self.source.parse::<CloudTerrastodonShellExpression>()?;
+        let Some(stages) = expression.review_notebook_with_variables(variables)? else {
             return Ok(false);
-        }
-        let stages = expression.review_notebook()?;
+        };
         self.review = Some(
             stages
                 .into_iter()
@@ -627,7 +625,7 @@ impl PortalShellCell {
     )]
     fn start_expression(
         &mut self,
-        mut expression: CloudTerrastodonShellExpression,
+        expression: CloudTerrastodonShellExpression,
         ctx: &Context,
         variables: &ShellVariables,
         executor: &CloudTerrastodonExecutor,
@@ -635,7 +633,6 @@ impl PortalShellCell {
         tracker: &AppWorkTracker,
         automatic: bool,
     ) -> Result<()> {
-        let shape_plan = expression.prepare_shape_inspection(variables)?;
         let (send, pending) = oneshot::channel();
         let job_executor = executor.clone();
         let cache = cache.clone();
@@ -650,13 +647,9 @@ impl PortalShellCell {
             async move |scope| {
                 let executor = job_executor.with_cancellation_scope(scope);
                 let result = async {
-                    let prepared = if let Some(plan) = shape_plan {
-                        plan
-                    } else if automatic {
-                        expression.prepare_read_only(&executor, None).await?
-                    } else {
-                        expression.prepare_notebook(&executor).await?
-                    };
+                    let prepared = expression
+                        .prepare_notebook_with_variables(&executor, Some(&variables), automatic)
+                        .await?;
                     let names = prepared
                         .assigned_variable_names()
                         .map(str::to_owned)
@@ -898,8 +891,10 @@ mod tests {
                     Arc::new(AnonymousAuthenticationProvider),
                     scope,
                 );
-                let mut expression = cell.source.parse::<CloudTerrastodonShellExpression>()?;
-                let plan = expression.prepare_shape_inspection(&variables)?.unwrap();
+                let expression = cell.source.parse::<CloudTerrastodonShellExpression>()?;
+                let plan = expression
+                    .prepare_notebook_with_variables(&executor, Some(&variables), false)
+                    .await?;
                 assert!(!plan.needs_work_cache());
                 assert_eq!(
                     plan.stages()
@@ -907,7 +902,7 @@ mod tests {
                         .filter(|stage| stage.will_execute)
                         .map(|stage| stage.command.as_str())
                         .collect::<Vec<_>>(),
-                    ["shape"]
+                    ["shape show"]
                 );
                 let output = plan.invoke_with_variables(&executor, &variables).await?;
                 let types = output.peek_facet().unwrap().get::<Vec<ShellShapeType>>()?;

@@ -2,6 +2,7 @@ use crate::AgentApprovalRule;
 use crate::AgentInvocationArguments;
 use crate::AgentShellCommand;
 use crate::AgentShellStage;
+use crate::CloudTerrastodonShellExpression;
 use eyre::Result;
 use eyre::ensure;
 use facet::Facet;
@@ -86,6 +87,43 @@ impl AgentCommandRule {
             exact_values,
             action,
         })
+    }
+
+    /// Retain a legacy rule's selector even when it cannot bind to the current CLI.
+    pub(crate) fn from_saved(
+        command: String,
+        arguments: BTreeMap<String, String>,
+        exact_arguments: Option<Vec<String>>,
+        action: AgentApprovalRule,
+    ) -> Self {
+        Self {
+            command,
+            arguments,
+            exact_arguments,
+            exact_values: None,
+            action,
+        }
+    }
+
+    pub(crate) fn resolve(&self) -> Result<Self> {
+        let Some(arguments) = &self.exact_arguments else {
+            return Self::new(&self.command, self.arguments.clone(), self.action);
+        };
+        let command = AgentShellCommand::resolve(&self.command)?;
+        let tokens = command
+            .name
+            .split_whitespace()
+            .map(str::to_owned)
+            .chain(arguments.iter().cloned())
+            .collect();
+        let parsed = CloudTerrastodonShellExpression::parse_command(tokens, 1)?;
+        let stage = parsed.approval()?;
+        ensure!(
+            stage.command == command.name,
+            "exact arguments must invoke {}",
+            command.name
+        );
+        stage.exact_rule(self.action)
     }
 
     pub fn command(&self) -> &str {

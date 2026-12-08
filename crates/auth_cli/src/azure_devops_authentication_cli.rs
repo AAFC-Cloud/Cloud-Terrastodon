@@ -4,8 +4,13 @@ use cloud_terrastodon_auth_types::AzureDevOpsAuthSelection;
 use cloud_terrastodon_azure::AzureTenantArgument;
 use cloud_terrastodon_azure_devops_types::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_cli_types::CloudTerrastodonAccountArgument;
+use cloud_terrastodon_execution::AgentArgumentRule;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_registry::CONTRACT_REGISTRATION_POINTS;
+use cloud_terrastodon_registry::ContractRegistration;
+use cloud_terrastodon_registry::InvocationConstraints;
+use cloud_terrastodon_registry::RegistrationSite;
 use eyre::Result;
 use eyre::ensure;
 use facet::Facet;
@@ -31,7 +36,47 @@ pub struct AzureDevOpsAuthenticationArgs {
     pub auth_source: AuthSource,
 }
 
+cloud_terrastodon_registry::register_thing!(AzureDevOpsAuthenticationArgs);
+
+#[linkme::distributed_slice(CONTRACT_REGISTRATION_POINTS)]
+static EXPLICIT_IDENTITY: ContractRegistration = ContractRegistration::of::<
+    AzureDevOpsAuthenticationArgs,
+    _,
+>(
+    &AgentArgumentRule {
+        check: |rules, arguments| {
+            if rules.azure_devops_explicit_identity {
+                let arguments = arguments.get::<AzureDevOpsAuthenticationArgs>()?;
+                ensure!(
+                    arguments.account.is_some(),
+                    "agent Azure DevOps commands require an explicit --account"
+                );
+                ensure!(
+                    arguments.tenant.is_some()
+                        || arguments.auth_source == AuthSource::PersonalAccessToken,
+                    "agent Azure DevOps commands require an explicit --tenant or --auth-source pat"
+                );
+            }
+            Ok(())
+        },
+    },
+    RegistrationSite::new(file!(), line!()),
+);
+
 impl AzureDevOpsAuthenticationArgs {
+    /// Pin the organization and resolved credential selection for command approval.
+    pub async fn pin_invocation_constraints(
+        &mut self,
+        organization: &AzureDevOpsOrganizationUrl,
+        executor: &CloudTerrastodonExecutor,
+    ) -> Result<InvocationConstraints> {
+        let authentication = self.resolve(organization, executor).await?;
+        *self = authentication.into();
+        Ok(InvocationConstraints::default()
+            .with(organization.clone())
+            .with(authentication))
+    }
+
     /// Resolve non-secret account metadata without loading credentials or
     /// changing the executor. The request retains the resolved identity.
     pub async fn resolve(
@@ -39,16 +84,7 @@ impl AzureDevOpsAuthenticationArgs {
         organization: &AzureDevOpsOrganizationUrl,
         executor: &CloudTerrastodonExecutor,
     ) -> Result<AzureDevOpsAuthSelection> {
-        if executor.origin() == ExecutionOrigin::Agent {
-            ensure!(
-                self.account.is_some(),
-                "agent Azure DevOps commands require an explicit --account"
-            );
-            ensure!(
-                self.tenant.is_some() || self.auth_source == AuthSource::PersonalAccessToken,
-                "agent Azure DevOps commands require an explicit --tenant or --auth-source pat"
-            );
-        }
+        executor.check_agent_arguments(Peek::new(self))?;
         ensure!(
             self.auth_source != AuthSource::None,
             "authentication is disabled by auth source none"

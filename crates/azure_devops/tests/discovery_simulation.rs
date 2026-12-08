@@ -62,7 +62,7 @@ fn fabricated_project_inventory_unlocks_project_scoped_folder_discovery() {
                     .chain(known_functions().iter().filter(|function| {
                         function.kind == FunctionKind::Constructor
                             && function.trait_contract == FunctionTraitContract::Arbitrary
-                            && function.effects.is_empty()
+                            && function.effects().is_empty()
                             && !function.is_async()
                             && function.input_shape.is_shape(ArbitraryBytes::SHAPE)
                             && (function
@@ -148,7 +148,7 @@ fn missing_project_conversion_blocks_folder_discovery_without_arbitrary_shortcut
                 .chain(known_functions().iter().filter(|function| {
                     function.kind == FunctionKind::Constructor
                         && function.trait_contract == FunctionTraitContract::Arbitrary
-                        && function.effects.is_empty()
+                        && function.effects().is_empty()
                         && !function.is_async()
                         && function.input_shape.is_shape(ArbitraryBytes::SHAPE)
                         && (function
@@ -191,7 +191,7 @@ fn bounded_simulation_reports_why_discovery_stopped_before_convergence() {
                 .chain(known_functions().iter().filter(|function| {
                     function.kind == FunctionKind::Constructor
                         && function.trait_contract == FunctionTraitContract::Arbitrary
-                        && function.effects.is_empty()
+                        && function.effects().is_empty()
                         && !function.is_async()
                         && function.input_shape.is_shape(ArbitraryBytes::SHAPE)
                         && (function

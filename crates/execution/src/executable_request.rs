@@ -1,6 +1,10 @@
 use crate::CloudTerrastodonExecutor;
 use crate::ExecutionFuture;
+use crate::InvocationDenied;
+use crate::InvocationPlan;
+use crate::Operation;
 use crate::RequestExecution;
+use facet_reflect::Peek;
 use teamy_cancellation::CancellationError;
 
 /// Operation data bound to explicit resources only when execution is awaited.
@@ -11,8 +15,23 @@ use teamy_cancellation::CancellationError;
 pub trait ExecutableRequest: Sized + Send {
     type Output: Send;
     /// Preserve operation-specific failures, including any recoverable result data.
-    /// The execution boundary converts scope cancellation into this type.
-    type Error: Send + From<CancellationError>;
+    /// The execution boundary converts scope cancellation and invocation denials into this type.
+    type Error: Send + From<CancellationError> + From<InvocationDenied>;
+
+    fn validate_arguments(&self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    /// The typed arguments supplied to this invocation, when reflectable.
+    fn reflected_arguments(&self) -> Option<Peek<'_, '_>> {
+        None
+    }
+
+    /// Describe this call's effects and possible immediate children from its
+    /// concrete arguments. Scoped approval requires a declaration.
+    fn invocation_plan(&self) -> Option<InvocationPlan> {
+        None
+    }
 
     /// Admit this request's authentication selection and retain its credential
     /// session through response handling and affected-cache invalidation.
@@ -51,5 +70,44 @@ pub trait ExecutableRequest: Sized + Send {
         Self::Error: 'a,
     {
         executor.execute(self)
+    }
+}
+
+impl<T: Operation> ExecutableRequest for T {
+    type Output = T::Output;
+    type Error = T::Error;
+
+    fn validate_arguments(&self) -> Result<(), Self::Error> {
+        T::validate(self.arguments())
+    }
+
+    fn reflected_arguments(&self) -> Option<Peek<'_, '_>> {
+        Some(Peek::new(self.arguments()))
+    }
+
+    fn invocation_plan(&self) -> Option<InvocationPlan> {
+        Some(T::describe(Some(T::describable_arguments(self.arguments()))).0)
+    }
+
+    fn bind_authentication(
+        &self,
+        executor: CloudTerrastodonExecutor,
+    ) -> Result<CloudTerrastodonExecutor, Self::Error> {
+        let Some(authentication) = self.authentication()? else {
+            return Ok(executor);
+        };
+        Ok(executor.admit_operation_authentication(authentication)?)
+    }
+
+    fn run<'a>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'a, Self::Output, Self::Error>
+    where
+        Self: 'a,
+        Self::Output: 'a,
+        Self::Error: 'a,
+    {
+        self.invoke(executor)
     }
 }

@@ -16,6 +16,7 @@ use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::InvocationDenied;
 use cloud_terrastodon_execution::TestAuthenticationProvider;
 use cloud_terrastodon_registry::ArbitraryBytes;
 use cloud_terrastodon_registry::FunctionKind;
@@ -753,6 +754,13 @@ enum CustomRequestFailure {
         source: io::Error,
     },
     Cancelled(CancellationError),
+    Denied(InvocationDenied),
+}
+
+impl From<InvocationDenied> for CustomRequestFailure {
+    fn from(error: InvocationDenied) -> Self {
+        Self::Denied(error)
+    }
 }
 
 impl From<CancellationError> for CustomRequestFailure {
@@ -772,6 +780,7 @@ impl From<CustomRequestFailure> for eyre::Report {
                     completed.into_inner()
                 )),
             CustomRequestFailure::Cancelled(error) => eyre::Report::new(error),
+            CustomRequestFailure::Denied(error) => eyre::Report::new(error),
         }
     }
 }

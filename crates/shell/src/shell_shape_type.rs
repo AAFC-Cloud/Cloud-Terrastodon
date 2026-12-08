@@ -17,6 +17,8 @@ pub struct ShellShapeType {
     pub members: Vec<ShellShapeMember>,
 }
 
+cloud_terrastodon_registry::register_thing!(ShellShapeType);
+
 #[cfg(test)]
 mod tests {
     use super::*;

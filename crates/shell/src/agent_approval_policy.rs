@@ -1,11 +1,16 @@
 use crate::AgentApprovalEntry;
 use crate::AgentApprovalRule;
 use crate::AgentApprovalTarget;
+use crate::AgentBuiltInRule;
 use crate::AgentChatSettings;
 use crate::AgentCommandRule;
 use crate::AgentCommandRuleEvaluation;
+use crate::AgentRuleDefinition;
+use crate::AgentRuleRecord;
 use crate::AgentShellCommand;
 use crate::AgentShellStage;
+use crate::agent_rule_catalog::AgentRuleCatalog;
+use cloud_terrastodon_auth_types::AgentDefaultRules;
 use eyre::Result;
 use eyre::eyre;
 use facet::Facet;
@@ -18,7 +23,10 @@ pub struct AgentApprovalPolicy {
     rules: BTreeMap<String, AgentApprovalRule>,
     #[facet(default)]
     pub settings: AgentChatSettings,
-    // These rules round-trip through the command-rules file's CLI argument schema.
+    /// Missing in a legacy policy. The store migrates the fixed baseline once.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub(crate) catalog: Option<AgentRuleCatalog>,
+    // Rebuilt from the enabled revisions so invocation matching has typed arguments.
     #[facet(skip)]
     command_rules: Vec<AgentCommandRule>,
 }
@@ -51,6 +59,57 @@ impl AgentApprovalPolicy {
         &self.command_rules
     }
 
+    pub fn rule_records(&self) -> &[AgentRuleRecord] {
+        self.catalog.as_ref().map_or(&[], AgentRuleCatalog::records)
+    }
+
+    pub(crate) fn reconcile_rules(&mut self, legacy: Vec<AgentCommandRule>) -> Result<()> {
+        // A former canonical name can become an alias when a command moves.
+        let aliases = self
+            .rules
+            .keys()
+            .filter_map(|name| {
+                let target = name.parse::<AgentApprovalTarget>().ok()?;
+                (target.name() != name).then(|| (name.clone(), target.name().to_owned()))
+            })
+            .collect::<Vec<_>>();
+        for (alias, canonical) in aliases {
+            if let Some(rule) = self.rules.remove(&alias) {
+                self.rules.entry(canonical).or_insert(rule);
+            }
+        }
+        let catalog = match &mut self.catalog {
+            Some(catalog) => catalog,
+            slot @ None => slot.insert(AgentRuleCatalog::migrate(
+                legacy,
+                self.settings.default_rules,
+            )?),
+        };
+        catalog.validate()?;
+        catalog.reconcile_shipped(AgentBuiltInRule::SHIPPED)?;
+        self.refresh_rules();
+        Ok(())
+    }
+
+    pub(crate) fn refresh_rules(&mut self) {
+        let Some(catalog) = &self.catalog else {
+            return;
+        };
+        self.command_rules.clear();
+        let mut defaults = AgentDefaultRules {
+            azure_explicit_identity: false,
+            azure_devops_explicit_identity: false,
+        };
+        for revision in catalog.records().iter().filter_map(AgentRuleRecord::active) {
+            match &revision.definition {
+                AgentRuleDefinition::Command(rule) => self.command_rules.push(rule.clone()),
+                AgentRuleDefinition::BuiltIn(rule) => rule.enable(&mut defaults),
+            }
+        }
+        self.settings.default_rules = defaults;
+    }
+
+    #[cfg(test)]
     pub(crate) fn add_command_rule(&mut self, rule: AgentCommandRule) {
         if let Some(previous) = self
             .command_rules

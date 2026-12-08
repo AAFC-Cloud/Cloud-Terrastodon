@@ -1,6 +1,9 @@
 use super::SourceHuntArgs;
+use cloud_terrastodon_app::CliFamily;
+use cloud_terrastodon_app::CliFamilyFuture;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_command::CancellationScope;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
 use facet::Facet;
 
@@ -35,3 +38,11 @@ impl SourceCommand {
 
 cloud_terrastodon_registry::register_thing!(SourceArgs);
 cloud_terrastodon_registry::register_thing!(SourceCommand);
+
+impl CliFamily for SourceArgs {
+    fn invoke_family<'a>(&'a self, executor: &'a CloudTerrastodonExecutor) -> CliFamilyFuture<'a> {
+        Box::pin(self.clone().invoke(executor.cancellation()))
+    }
+}
+
+cloud_terrastodon_app::register_cli_family!(SourceArgs, "source", &[]);

@@ -11,6 +11,7 @@ use crate::version::set_version;
 use crate::windows_shell_launch::launched_from_explorer;
 use cloud_terrastodon_app::App;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_app::ParsedCli;
 use cloud_terrastodon_auth::CredentialAuthenticationProvider;
 use cloud_terrastodon_cache::WorkCacheActivity;
 use eyre::Result;
@@ -52,13 +53,14 @@ pub fn entrypoint(
         .authentication_provider(Arc::new(CredentialAuthenticationProvider::configured()))
         .automatic_cancellation(false)
         .implementation_github("AAFC-Cloud/Cloud-Terrastodon", implementation_revision);
-    let cli: Cli = match app.parse_from(args).into_result() {
-        Ok(output) => output.get(),
-        Err(outcome) => {
-            let status = outcome.report();
-            std::process::exit(if status == ExitCode::SUCCESS { 0 } else { 1 });
-        }
-    };
+    let ParsedCli { host: cli, family } =
+        match app.parse_registered_from::<Cli>(args)?.into_result() {
+            Ok(output) => output.get(),
+            Err(outcome) => {
+                let status = outcome.report();
+                std::process::exit(if status == ExitCode::SUCCESS { 0 } else { 1 });
+            }
+        };
     let enable_egui = matches!(
         cli.command.as_ref(),
         Some(CloudTerrastodonCommand::Egui(args)) if args.launches_window()
@@ -68,9 +70,12 @@ pub fn entrypoint(
         Some(CloudTerrastodonCommand::Excalidraw(_))
     );
     app.log_capture(enable_egui || capture_canvas_logs)
-        .run_parsed(cli, |cli, context| async move {
+        .run_parsed(cli, move |cli, context| async move {
             let executor = context.executor();
             let log_capture = context.log_capture();
+            if let Some(family) = family {
+                return family.invoke(&executor).await;
+            }
             match cli {
                 Cli {
                     command: Some(CloudTerrastodonCommand::Egui(args)),
@@ -133,7 +138,8 @@ mod tests {
         let app = App::new("cloud_terrastodon", "test")
             .implementation_github("AAFC-Cloud/Cloud-Terrastodon", "test");
         match app
-            .parse_from::<Cli>(arguments.iter().copied())
+            .parse_registered_from::<Cli>(arguments.iter().copied())
+            .expect("expected a valid mounted CLI schema")
             .into_result()
         {
             Err(figue::DriverError::Help { text, .. }) => text,
@@ -149,8 +155,11 @@ mod tests {
             (vec!["egui", "demo-mode", "set", "demo-account"], false),
             (vec!["egui", "demo-mode", "clear"], false),
         ] {
-            let cli = app.parse_from::<Cli>(arguments).into_result()?.get();
-            let Some(CloudTerrastodonCommand::Egui(args)) = cli.command else {
+            let cli = app
+                .parse_registered_from::<Cli>(arguments)?
+                .into_result()?
+                .get();
+            let Some(CloudTerrastodonCommand::Egui(args)) = cli.host.command else {
                 eyre::bail!("expected an egui command");
             };
             assert_eq!(args.launches_window(), launch);
@@ -194,27 +203,32 @@ mod tests {
 
     #[test]
     fn tenant_leaf_parses_all_global_arguments_without_invocation() {
-        let cli: Cli = figue::from_slice(&[
-            "az",
-            "tenant",
-            "default",
-            "example-tenant",
-            "--debug",
-            "--log-level",
-            "trace",
-            "--log-file-filter",
-            "debug",
-            "--log-file",
-            "logs.ndjson",
-        ])
-        .into_result()
-        .expect("synthetic CLI arguments should parse")
-        .get();
-        assert!(cli.global_args.debug);
-        assert_eq!(cli.global_args.log_filter, "trace");
-        assert_eq!(cli.global_args.log_file_filter.as_deref(), Some("debug"));
+        let cli = App::new("ct", "test")
+            .parse_registered_from::<Cli>([
+                "az",
+                "tenant",
+                "default",
+                "example-tenant",
+                "--debug",
+                "--log-level",
+                "trace",
+                "--log-file-filter",
+                "debug",
+                "--log-file",
+                "logs.ndjson",
+            ])
+            .expect("expected a valid mounted CLI schema")
+            .into_result()
+            .expect("synthetic CLI arguments should parse")
+            .get();
+        assert!(cli.host.global_args.debug);
+        assert_eq!(cli.host.global_args.log_filter, "trace");
         assert_eq!(
-            cli.global_args.log_file.as_deref(),
+            cli.host.global_args.log_file_filter.as_deref(),
+            Some("debug")
+        );
+        assert_eq!(
+            cli.host.global_args.log_file.as_deref(),
             Some(std::path::Path::new("logs.ndjson"))
         );
     }
@@ -281,7 +295,7 @@ mod tests {
         let mut missing = known_functions()
             .iter()
             .filter(|function| function.kind == FunctionKind::AsyncInvoke)
-            .filter(|function| function.effects.is_empty())
+            .filter(|function| function.effects().is_empty())
             .map(|function| {
                 format!(
                     "{} at {}",
@@ -436,7 +450,7 @@ mod tests {
     fn format_function_registration(function: Function) -> String {
         format!(
             "effects: {} at {}",
-            format_effects(function.effects),
+            format_effects(function.effects()),
             function.registration_site,
         )
     }

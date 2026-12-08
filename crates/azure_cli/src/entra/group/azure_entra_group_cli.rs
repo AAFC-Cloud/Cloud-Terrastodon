@@ -7,7 +7,6 @@ use super::azure_entra_group_search_cli::AzureEntraGroupSearchArgs;
 use super::azure_entra_group_show_cli::AzureEntraGroupShowArgs;
 use super::member::AzureEntraGroupMemberArgs;
 use super::owner::AzureEntraGroupOwnerArgs;
-use crate::AzureShellCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
@@ -38,16 +37,6 @@ pub enum AzureEntraGroupCommand {
 }
 
 impl AzureEntraGroupCommand {
-    pub(crate) fn shell_command(&mut self) -> Option<&mut dyn AzureShellCommand> {
-        match self {
-            Self::List(args) => Some(args),
-            Self::Show(args) => Some(args),
-            Self::Member(args) => args.shell_command(),
-            Self::Owner(args) => Some(args.shell_command()),
-            _ => None,
-        }
-    }
-
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         match self {
             AzureEntraGroupCommand::List(args) => Box::pin(args.invoke(executor)).await,
