@@ -4,7 +4,7 @@ use cloud_terrastodon_app::CliOutput;
 use eyre::Result;
 use facet::Facet;
 
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct EchoCommand {
     /// Text to return. Omit to pass through the previous output.
     #[facet(figue::positional, default)]

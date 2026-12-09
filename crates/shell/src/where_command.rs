@@ -13,7 +13,7 @@ use eyre::ensure;
 use facet::Facet;
 
 /// Keep rows that satisfy a predicate on their fields.
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct WhereCommand {
     /// Use field paths, comparisons, or `field has key "name"`. Join conditions with a comma or `&&`.
     #[facet(figue::positional)]

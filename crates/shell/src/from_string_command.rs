@@ -19,7 +19,7 @@ use std::borrow::Cow;
 use teamy_cancellation::CancellationScope;
 
 /// Parse text using a registered type's reflected string parser.
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct FromStringCommand {
     /// The literal word `as` before the target type.
     #[facet(figue::positional, figue::label = "as")]

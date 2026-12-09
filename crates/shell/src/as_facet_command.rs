@@ -1,7 +1,7 @@
 use facet::Facet;
 
 /// Select Facet Pretty for the pipeline's display output.
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct AsFacetCommand {}
 
 cloud_terrastodon_registry::register_agent_command!(

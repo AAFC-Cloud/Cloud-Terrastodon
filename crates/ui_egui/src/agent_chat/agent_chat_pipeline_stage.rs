@@ -1,9 +1,14 @@
+use super::agent_chat_permit_draft::AgentChatPermitDraft;
+use super::agent_chat_permit_scope_choice::AgentChatPermitScopeChoice;
 use super::agent_chat_pipeline_permission::AgentChatPipelinePermission;
 use super::agent_chat_review_decision::AgentChatReviewDecision;
 use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
 use super::agent_chat_terminal_style::AgentChatTerminalStyle;
 use crate::capture_gui_failure::capture_gui_failure;
-use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use cloud_terrastodon_execution::OperationAuthorizationScope;
+use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
 use cloud_terrastodon_shell::AgentApprovalRule;
 use cloud_terrastodon_shell::AgentCommandRuleEvaluation;
 use cloud_terrastodon_shell::AgentShellCommand;
@@ -12,19 +17,23 @@ use cloud_terrastodon_shell::AgentShellStageEvaluation;
 use cloud_terrastodon_shell::ShellRuleExpression;
 use eframe::egui::Align;
 use eframe::egui::CollapsingHeader;
+use eframe::egui::ComboBox;
 use eframe::egui::Layout;
 use eframe::egui::RichText;
+use eframe::egui::Slider;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
 use eyre::Result;
+use jiff::Timestamp;
 use std::fmt::Write;
 use teamy_tracing::DiagnosticReport;
 use teamy_tracing::gui::escape_display;
 
-/// A stage's parsed command, rule evaluation, and inline approval interaction.
+/// A stage's parsed command, rule/log evaluation, and inline approval interaction.
 pub(super) struct AgentChatPipelineStage {
     stage: AgentShellStage,
     evaluation: AgentCommandRuleEvaluation,
+    draft: AgentChatPermitDraft,
     decision: Option<AgentChatReviewDecision<Option<AgentChatPipelinePermission>>>,
     rule_error: Option<DiagnosticReport>,
 }
@@ -32,10 +41,12 @@ pub(super) struct AgentChatPipelineStage {
 impl AgentChatPipelineStage {
     pub(super) fn new(
         AgentShellStageEvaluation { stage, evaluation }: AgentShellStageEvaluation,
+        scope_context: &OperationAuthorizationScopeContext,
     ) -> Self {
         Self {
             stage,
             evaluation,
+            draft: AgentChatPermitDraft::for_context(scope_context),
             decision: None,
             rule_error: None,
         }
@@ -53,20 +64,6 @@ impl AgentChatPipelineStage {
         &self,
     ) -> Option<&AgentChatReviewDecision<Option<AgentChatPipelinePermission>>> {
         self.decision.as_ref()
-    }
-
-    pub(super) fn read_scope(&self) -> Option<&ResolvedAuthenticationScope> {
-        self.stage.read_scope().ok().flatten()
-    }
-
-    pub(super) fn mark_read_permitted(&mut self, scopes: &[ResolvedAuthenticationScope]) {
-        if self.needs_decision()
-            && self
-                .read_scope()
-                .is_some_and(|scope| scopes.contains(scope))
-        {
-            self.evaluation.effective_rule = AgentApprovalRule::Allow;
-        }
     }
 
     pub(super) fn needs_decision(&self) -> bool {
@@ -89,7 +86,7 @@ impl AgentChatPipelineStage {
     pub(super) fn status(
         &self,
         saved: bool,
-        read_granted: bool,
+        permits_recorded: bool,
         cancelled: bool,
         pipeline_denied: bool,
     ) -> &'static str {
@@ -100,32 +97,39 @@ impl AgentChatPipelineStage {
             Some(_) if self.denied_by_rule() => "Denied by rule",
             Some(AgentChatReviewDecision::Approve(None)) => "Permitted once",
             Some(AgentChatReviewDecision::Approve(Some(
-                AgentChatPipelinePermission::GrantReadScope,
-            ))) if read_granted => "Read grant added for this thread",
+                AgentChatPipelinePermission::RecordPermit(_),
+            ))) if permits_recorded => "Permit recorded",
             Some(AgentChatReviewDecision::Approve(Some(
-                AgentChatPipelinePermission::GrantReadScope,
-            ))) if cancelled || pipeline_denied => "Read grant discarded",
+                AgentChatPipelinePermission::RecordPermit(_),
+            ))) if cancelled || pipeline_denied => "Permit discarded",
             Some(AgentChatReviewDecision::Approve(Some(
-                AgentChatPipelinePermission::GrantReadScope,
-            ))) => "Read grant requested",
-            Some(AgentChatReviewDecision::Approve(Some(_))) if saved => "Permit rule saved",
-            Some(AgentChatReviewDecision::Approve(Some(_))) if cancelled => "Permit rule cancelled",
-            Some(AgentChatReviewDecision::Approve(Some(_))) if pipeline_denied => {
-                "Permit rule discarded"
-            }
-            Some(AgentChatReviewDecision::Approve(Some(_))) => "Permit rule requested",
+                AgentChatPipelinePermission::RecordPermit(_),
+            ))) => "Permit requested",
+            Some(AgentChatReviewDecision::Approve(Some(
+                AgentChatPipelinePermission::SaveRule(_),
+            ))) if saved => "Permit rule saved",
+            Some(AgentChatReviewDecision::Approve(Some(
+                AgentChatPipelinePermission::SaveRule(_),
+            ))) if cancelled => "Permit rule cancelled",
+            Some(AgentChatReviewDecision::Approve(Some(
+                AgentChatPipelinePermission::SaveRule(_),
+            ))) if pipeline_denied => "Permit rule discarded",
+            Some(AgentChatReviewDecision::Approve(Some(
+                AgentChatPipelinePermission::SaveRule(_),
+            ))) => "Permit rule requested",
             Some(AgentChatReviewDecision::DenyAndContinue) => "Denied · continued",
             Some(AgentChatReviewDecision::DenyAndStop) => "Denied · reply stopped",
             None => match self.evaluation.effective_rule {
-                AgentApprovalRule::Allow
-                    if self.evaluation.configured_rule == AgentApprovalRule::Ask =>
-                {
-                    "Permitted by thread read grant"
+                AgentApprovalRule::Allow if self.evaluation.matched_permit.is_some() => {
+                    "Permitted by active grant"
                 }
                 AgentApprovalRule::Allow => "Permitted always",
                 AgentApprovalRule::Deny => "Denied by rule",
                 AgentApprovalRule::Ask if cancelled => "Cancelled",
                 AgentApprovalRule::Ask if pipeline_denied => "Blocked",
+                AgentApprovalRule::Ask if self.evaluation.stale_permit.is_some() => {
+                    "Ask · definition changed"
+                }
                 AgentApprovalRule::Ask if self.stage.rule_change.is_some() => {
                     "Rule change · approval required"
                 }
@@ -147,7 +151,8 @@ impl AgentChatPipelineStage {
         ui: &mut Ui,
         piped: bool,
         pending: bool,
-        offer_read_scope: bool,
+        offer_scoped_permits: bool,
+        scope_context: &OperationAuthorizationScopeContext,
         status: &str,
     ) -> Option<AgentChatRuleRefinement> {
         let can_decide = pending && self.needs_decision();
@@ -168,10 +173,35 @@ impl AgentChatPipelineStage {
         if let Some(rule) = &self.stage.rule_change {
             ui.label(escape_display(&format!("Propose rule · {}", rule.as_str())));
         }
+        if let Some(stale) = &self.evaluation.stale_permit {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                escape_display(&stale.format_notice()),
+            );
+        } else if let Some(granted_at) = self.evaluation.last_granted_at
+            && self.needs_decision()
+        {
+            ui.weak(format!(
+                "You permitted this {}",
+                AgentChatPermitDraft::format_relative_elapsed(granted_at, Timestamp::now())
+            ));
+        }
+        if can_decide {
+            self.show_presented_arguments(ui);
+            self.show_subspace_tree(ui);
+            if self.stage.rule_change.is_none()
+                && !self.requires_interactive_approval()
+                && offer_scoped_permits
+            {
+                self.show_permit_options(ui, scope_context);
+            }
+        }
         let refinement = can_decide
             .then(|| {
-                ui.horizontal_wrapped(|ui| self.show_decision_buttons(ui, offer_read_scope))
-                    .inner
+                ui.horizontal_wrapped(|ui| {
+                    self.show_decision_buttons(ui, offer_scoped_permits, scope_context)
+                })
+                .inner
             })
             .flatten();
         if let Some(error) = &self.rule_error {
@@ -186,11 +216,23 @@ impl AgentChatPipelineStage {
         if let Some(reason) = &self.evaluation.decision_reason {
             ui.weak(escape_display(reason));
         }
-        if let Some(AgentChatReviewDecision::Approve(Some(
-            AgentChatPipelinePermission::SaveRule(rule),
-        ))) = &self.decision
+        if let Some(permit) = &self.evaluation.matched_permit
+            && self.evaluation.effective_rule == AgentApprovalRule::Allow
         {
-            ui.weak(escape_display(rule.as_str()));
+            ui.weak(escape_display(&format_permit_summary(
+                permit,
+                self.evaluation.matched_permit_uses,
+            )));
+        }
+        if let Some(AgentChatReviewDecision::Approve(Some(permission))) = &self.decision {
+            match permission {
+                AgentChatPipelinePermission::SaveRule(rule) => {
+                    ui.weak(escape_display(rule.as_str()));
+                }
+                AgentChatPipelinePermission::RecordPermit(permit) => {
+                    ui.weak(escape_display(&format_permit_summary(permit, None)));
+                }
+            }
         }
         if !self.evaluation.matched_rule_ids.is_empty() {
             CollapsingHeader::new(format!(
@@ -213,18 +255,197 @@ impl AgentChatPipelineStage {
         if let Some(identity) = &self.stage.resolved_scope {
             let _ = writeln!(transcript, "  {identity}");
         }
+        if let Some(stale) = &self.evaluation.stale_permit {
+            let _ = writeln!(transcript, "  Drift · {}", stale.format_notice());
+        }
         for rule_id in &self.evaluation.matched_rule_ids {
             let _ = writeln!(transcript, "  Matched · {rule_id}");
         }
         if let Some(reason) = &self.evaluation.decision_reason {
             let _ = writeln!(transcript, "  Reason · {reason}");
         }
-        if let Some(AgentChatReviewDecision::Approve(Some(
-            AgentChatPipelinePermission::SaveRule(rule),
-        ))) = &self.decision
-        {
-            let _ = writeln!(transcript, "  Chosen rule · {}", rule.as_str());
+        if let Some(AgentChatReviewDecision::Approve(Some(permission))) = &self.decision {
+            match permission {
+                AgentChatPipelinePermission::SaveRule(rule) => {
+                    let _ = writeln!(transcript, "  Chosen rule · {}", rule.as_str());
+                }
+                AgentChatPipelinePermission::RecordPermit(permit) => {
+                    let _ = writeln!(
+                        transcript,
+                        "  Chosen permit · {}",
+                        format_permit_summary(permit, None)
+                    );
+                }
+            }
         }
+    }
+
+    fn show_presented_arguments(&mut self, ui: &mut Ui) {
+        let Some(presented) = &self.stage.presented_arguments else {
+            return;
+        };
+        if presented.slots.is_empty() {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (slot_index, slot) in presented.slots.iter().enumerate() {
+                let slot_key = slot.path.join(".");
+                let label = if slot_key.is_empty() {
+                    "argument".to_owned()
+                } else {
+                    slot_key.clone()
+                };
+                ui.weak(format!("{label}:"));
+                if slot.choices.len() > 1 {
+                    let selected = self
+                        .draft
+                        .presentation_choices
+                        .entry(slot_key.clone())
+                        .or_insert(0);
+                    if *selected >= slot.choices.len() {
+                        *selected = 0;
+                    }
+                    let current = &slot.choices[*selected];
+                    ComboBox::from_id_salt(("arg-presentation", slot_index, &slot_key))
+                        .selected_text(escape_display(&current.label))
+                        .show_ui(ui, |ui| {
+                            for (choice_index, choice) in slot.choices.iter().enumerate() {
+                                let suffix = if choice.is_canonical {
+                                    " (canonical)"
+                                } else {
+                                    " (alias)"
+                                };
+                                ui.selectable_value(
+                                    selected,
+                                    choice_index,
+                                    escape_display(&format!("{}{}", choice.label, suffix)),
+                                );
+                            }
+                        })
+                        .response
+                        .on_hover_text(escape_display(&format!(
+                            "Canonical value: {}",
+                            slot.canonical_value
+                        )));
+                } else {
+                    ui.label(RichText::new(escape_display(&slot.display)).monospace())
+                        .on_hover_text(escape_display(&format!(
+                            "Canonical value: {}",
+                            slot.canonical_value
+                        )));
+                }
+                if let Some(note) = &slot.unresolved_note {
+                    ui.colored_label(ui.visuals().warn_fg_color, escape_display(note));
+                }
+            }
+        });
+    }
+
+    fn show_subspace_tree(&self, ui: &mut Ui) {
+        let snapshot = self.stage.subspace_snapshot();
+        let transitive_effects = snapshot.transitive_effects();
+        if transitive_effects.is_empty() && snapshot.children.is_empty() {
+            return;
+        }
+        let header = format!(
+            "Action subspace · {} ({})",
+            snapshot.subspace,
+            format_effects(&transitive_effects)
+        );
+        CollapsingHeader::new(header)
+            .id_salt(("subspace-tree", &self.stage.operation_name))
+            .default_open(!snapshot.children.is_empty())
+            .show(ui, |ui| {
+                show_subspace_node(ui, &snapshot, 0);
+            });
+    }
+
+    fn show_permit_options(
+        &mut self,
+        ui: &mut Ui,
+        scope_context: &OperationAuthorizationScopeContext,
+    ) {
+        CollapsingHeader::new("Permit options")
+            .id_salt(("permit-options", &self.stage.operation_name))
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Scope");
+                    ComboBox::from_id_salt("permit-scope")
+                        .selected_text(self.draft.scope.label())
+                        .show_ui(ui, |ui| {
+                            for choice in AgentChatPermitScopeChoice::ALL {
+                                let available = choice.resolve(scope_context).is_ok();
+                                ui.add_enabled_ui(available, |ui| {
+                                    ui.selectable_value(
+                                        &mut self.draft.scope,
+                                        choice,
+                                        choice.label(),
+                                    );
+                                });
+                            }
+                        });
+
+                    ui.label("Arguments");
+                    let args_label = if self.draft.any_arguments {
+                        "Any arguments"
+                    } else {
+                        "Equivalent arguments"
+                    };
+                    ComboBox::from_id_salt("permit-arg-match")
+                        .selected_text(args_label)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.draft.any_arguments,
+                                false,
+                                "Equivalent arguments",
+                            );
+                            ui.selectable_value(
+                                &mut self.draft.any_arguments,
+                                true,
+                                "Any arguments",
+                            );
+                        });
+                });
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Valid for");
+                    ui.add(
+                        Slider::new(
+                            &mut self.draft.timespan_step,
+                            0..=AgentChatPermitDraft::MAX_TIMESPAN_STEP,
+                        )
+                        .custom_formatter(|value, _| {
+                            AgentChatPermitDraft::timespan_label(value.round() as usize).to_owned()
+                        })
+                        .show_value(true),
+                    );
+                });
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Timeout");
+                    ComboBox::from_id_salt("permit-timeout")
+                        .selected_text(self.draft.timeout_label())
+                        .show_ui(ui, |ui| {
+                            for (value, label) in AgentChatPermitDraft::TIMEOUT_PRESETS {
+                                ui.selectable_value(
+                                    &mut self.draft.execution_timeout_secs,
+                                    value,
+                                    label,
+                                );
+                            }
+                        });
+
+                    ui.label("Call budget");
+                    ComboBox::from_id_salt("permit-max-uses")
+                        .selected_text(self.draft.max_uses_label())
+                        .show_ui(ui, |ui| {
+                            for (value, label) in AgentChatPermitDraft::MAX_USES_PRESETS {
+                                ui.selectable_value(&mut self.draft.max_uses, value, label);
+                            }
+                        });
+                });
+            });
     }
 
     fn show_status(&self, ui: &mut Ui, status: &str, pending: bool) {
@@ -241,28 +462,67 @@ impl AgentChatPipelineStage {
     fn show_decision_buttons(
         &mut self,
         ui: &mut Ui,
-        offer_read_scope: bool,
+        offer_scoped_permits: bool,
+        scope_context: &OperationAuthorizationScopeContext,
     ) -> Option<AgentChatRuleRefinement> {
         if ui.button("Permit once").clicked() {
-            self.decision = Some(AgentChatReviewDecision::Approve(None));
+            if self.draft.execution_timeout().is_some()
+                && self.stage.rule_change.is_none()
+                && !self.requires_interactive_approval()
+            {
+                match self
+                    .draft
+                    .build_once_permit(&self.stage, scope_context, Timestamp::now())
+                {
+                    Ok(permit) => {
+                        self.decision = Some(AgentChatReviewDecision::Approve(Some(
+                            AgentChatPipelinePermission::RecordPermit(Box::new(permit)),
+                        )));
+                        self.rule_error = None;
+                    }
+                    Err(error) => {
+                        self.rule_error =
+                            Some(capture_gui_failure(error, "Could not create a permit"));
+                    }
+                }
+            } else {
+                self.decision = Some(AgentChatReviewDecision::Approve(None));
+            }
         }
         let mut refinement = None;
         if self.stage.rule_change.is_none() && !self.requires_interactive_approval() {
-            if offer_read_scope
-                && let Some(scope) = self.read_scope()
+            if offer_scoped_permits
                 && ui
-                    .button("Permit reads for this scope in this thread")
-                    .on_hover_text(escape_display(&scope.to_string()))
+                    .button(format!(
+                        "Grant permit ({}, {})",
+                        self.draft.scope.label(),
+                        AgentChatPermitDraft::timespan_label(self.draft.timespan_step)
+                    ))
+                    .on_hover_text(
+                        "Record a scoped permit in the decision log using the selected options.",
+                    )
                     .clicked()
             {
-                self.decision = Some(AgentChatReviewDecision::Approve(Some(
-                    AgentChatPipelinePermission::GrantReadScope,
-                )));
+                match self
+                    .draft
+                    .build_permit(&self.stage, scope_context, Timestamp::now())
+                {
+                    Ok(permit) => {
+                        self.decision = Some(AgentChatReviewDecision::Approve(Some(
+                            AgentChatPipelinePermission::RecordPermit(Box::new(permit)),
+                        )));
+                        self.rule_error = None;
+                    }
+                    Err(error) => {
+                        self.rule_error =
+                            Some(capture_gui_failure(error, "Could not create a permit"));
+                    }
+                }
             }
             if ui
                 .button("Permit always with these arguments")
                 .on_hover_text(
-                    "Match this command's parsed arguments, including positional arguments.",
+                    "Save a shell rule matching this command's canonical arguments.",
                 )
                 .clicked()
             {
@@ -312,16 +572,93 @@ impl AgentChatPipelineStage {
     }
 }
 
+fn show_subspace_node(ui: &mut Ui, node: &TransitiveActionSubspaceSnapshot, depth: usize) {
+    let short_name = node
+        .operation
+        .rsplit("::")
+        .next()
+        .unwrap_or(node.operation.as_str());
+    let effects = format_effects(&node.direct_effects);
+    let prefix = if depth == 0 { "" } else { "→ " };
+    let indent = depth as f32 * 14.0;
+    ui.horizontal_wrapped(|ui| {
+        if indent > 0.0 {
+            ui.add_space(indent);
+        }
+        ui.label(RichText::new(format!("{prefix}{short_name}")).monospace())
+            .on_hover_text(escape_display(&node.operation));
+        ui.weak(format!("{} · {effects}", node.subspace));
+    });
+    for child in &node.children {
+        show_subspace_node(ui, child, depth + 1);
+    }
+}
+
+fn format_effects(effects: &[Effect]) -> String {
+    if effects.is_empty() {
+        return "pure".to_owned();
+    }
+    effects
+        .iter()
+        .map(|effect| format!("{effect:?}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn format_permit_summary(
+    permit: &cloud_terrastodon_execution::OperationAuthorizationPermitDetails,
+    uses: Option<u64>,
+) -> String {
+    let scope = match &permit.scope {
+        OperationAuthorizationScope::Global => "Global",
+        OperationAuthorizationScope::Thread(_) => "This thread",
+        OperationAuthorizationScope::Turn(_) => "This turn",
+        OperationAuthorizationScope::ToolCall(_) => "Single tool call",
+    };
+    let mut parts = vec![scope.to_owned()];
+    if let Some(limit) = permit.max_uses {
+        if let Some(used) = uses {
+            parts.push(format!("{used}/{limit} used"));
+        } else {
+            parts.push(format!("max {limit} use(s)"));
+        }
+    }
+    if let Some(timeout) = permit.execution_timeout {
+        parts.push(format!("timeout {}s", timeout.as_secs()));
+    }
+    if let Ok(Some(expiry)) = permit.expires_at() {
+        parts.push(format!("until {}", expiry.strftime("%Y-%m-%d %H:%M UTC")));
+    }
+    parts.join(" · ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cloud_terrastodon_execution::ArgumentPresentationChoice;
+    use cloud_terrastodon_execution::OperationAuthorizationStalePermit;
+    use cloud_terrastodon_execution::PresentedArgumentSlot;
+    use cloud_terrastodon_execution::PresentedOperationArguments;
     use cloud_terrastodon_shell::AgentApprovalPolicy;
     use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
     use eframe::egui::Context;
     use eframe::egui::Pos2;
     use eframe::egui::RawInput;
     use eframe::egui::Rect;
+    use eframe::egui::Shape;
     use eyre::Result;
+
+    fn collect_shape_texts(shape: &Shape, out: &mut Vec<String>) {
+        match shape {
+            Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            Shape::Vec(shapes) => {
+                for nested in shapes {
+                    collect_shape_texts(nested, out);
+                }
+            }
+            _ => {}
+        }
+    }
 
     #[test]
     fn a_short_approved_command_uses_one_row_in_a_tall_transcript() -> Result<()> {
@@ -329,7 +666,8 @@ mod tests {
             .parse::<CloudTerrastodonShellExpression>()?
             .approval_evaluations(&AgentApprovalPolicy::default())?
             .remove(0);
-        let mut stage = AgentChatPipelineStage::new(evaluation);
+        let scope_context = OperationAuthorizationScopeContext::default();
+        let mut stage = AgentChatPipelineStage::new(evaluation, &scope_context);
         let output = Context::default().run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 480.0))),
@@ -338,7 +676,7 @@ mod tests {
             |ui| {
                 let status = stage.status(false, false, false, false);
                 let top = ui.cursor().min.y;
-                stage.show(ui, false, false, false, status);
+                stage.show(ui, false, false, false, &scope_context, status);
                 let consumed_height = ui.cursor().min.y - top;
                 assert!(
                     (0.0..64.0).contains(&consumed_height),
@@ -347,6 +685,119 @@ mod tests {
             },
         );
         output.drop_without_applying_deltas();
+        Ok(())
+    }
+
+    #[test]
+    fn renders_presented_argument_dropdowns_subspace_tree_and_drift_banner() -> Result<()> {
+        let mut evaluation = "az rg list --account personal --tenant personal"
+            .parse::<CloudTerrastodonShellExpression>()?
+            .approval_evaluations(&AgentApprovalPolicy::default())?
+            .remove(0);
+        evaluation.stage.presented_arguments = Some(PresentedOperationArguments {
+            slots: vec![
+                PresentedArgumentSlot {
+                    path: vec!["tenant".to_owned()],
+                    display: "personal".to_owned(),
+                    canonical_value: "00000000-0000-0000-0000-000000000001".to_owned(),
+                    choices: vec![
+                        ArgumentPresentationChoice {
+                            label: "personal".to_owned(),
+                            value: "personal".to_owned(),
+                            is_canonical: false,
+                        },
+                        ArgumentPresentationChoice {
+                            label: "00000000-0000-0000-0000-000000000001".to_owned(),
+                            value: "00000000-0000-0000-0000-000000000001".to_owned(),
+                            is_canonical: true,
+                        },
+                    ],
+                    unresolved_note: None,
+                },
+                PresentedArgumentSlot {
+                    path: vec!["account".to_owned()],
+                    display: "work".to_owned(),
+                    canonical_value: "00000000-0000-0000-0000-000000000002".to_owned(),
+                    choices: vec![
+                        ArgumentPresentationChoice {
+                            label: "work".to_owned(),
+                            value: "work".to_owned(),
+                            is_canonical: false,
+                        },
+                        ArgumentPresentationChoice {
+                            label: "00000000-0000-0000-0000-000000000002".to_owned(),
+                            value: "00000000-0000-0000-0000-000000000002".to_owned(),
+                            is_canonical: true,
+                        },
+                    ],
+                    unresolved_note: None,
+                },
+            ],
+        });
+        evaluation.evaluation.stale_permit = Some(OperationAuthorizationStalePermit {
+            permit_id: cloud_terrastodon_execution::OperationAuthorizationPermitDetails::new_permit_id(),
+            granted_at: Timestamp::UNIX_EPOCH,
+            drift_diagnostic: "child operation added Write effect".to_owned(),
+        });
+
+        let scope_context = OperationAuthorizationScopeContext::default()
+            .with_thread_id("thread-1")
+            .with_turn_id("turn-1")
+            .with_tool_call_id("call-1");
+        let mut stage = AgentChatPipelineStage::new(evaluation, &scope_context);
+        let context = Context::default();
+        context.enable_accesskit();
+        let mut output = context.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let status = stage.status(false, false, false, false);
+                stage.show(ui, false, true, true, &scope_context, status);
+            },
+        );
+        output.textures_delta.clear();
+        let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+        let labels: Vec<&str> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label())
+            .collect();
+        let mut rendered_texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_shape_texts(&clipped.shape, &mut rendered_texts);
+        }
+        assert!(
+            rendered_texts.iter().any(|text| {
+                text.contains("Operation definition changed since you permitted this on")
+            }),
+            "expected drift banner in rendered text: {rendered_texts:?}"
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.contains("Action subspace · default (Read)")),
+            "expected transitive action subspace header in labels: {labels:?}"
+        );
+        assert!(
+            rendered_texts
+                .iter()
+                .any(|text| text.contains("AzureResourceGroupListRequest")),
+            "expected child operation in rendered subspace tree: {rendered_texts:?}"
+        );
+        assert!(
+            labels.iter().any(|label| label.contains("Grant permit")),
+            "expected Grant permit button in labels: {labels:?}"
+        );
+        assert!(
+            rendered_texts.iter().any(|text| text == "personal"),
+            "expected tenant alias presentation dropdown in rendered text: {rendered_texts:?}"
+        );
+        assert!(
+            rendered_texts.iter().any(|text| text == "work"),
+            "expected account alias presentation dropdown in rendered text: {rendered_texts:?}"
+        );
         Ok(())
     }
 }

@@ -3,7 +3,7 @@ use eyre::Result;
 use facet::Facet;
 
 /// Add or replace named fields on each input record.
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct ExtendCommand {
     /// Comma-separated fields using `=` or `:`, for example { label: $_.name, count = 4 }.
     #[facet(figue::positional)]

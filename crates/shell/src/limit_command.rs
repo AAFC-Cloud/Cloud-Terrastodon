@@ -14,7 +14,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use teamy_cancellation::CancellationScope;
 
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct LimitCommand {
     /// Maximum number of rows to return from the start of the collection, defaulting to one.
     #[facet(figue::positional, default = NonZeroUsize::MIN)]

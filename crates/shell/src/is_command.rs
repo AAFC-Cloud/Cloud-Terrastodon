@@ -8,7 +8,7 @@ use facet_value::Value;
 use facet_value::peek_to_value;
 use teamy_cancellation::CancellationScope;
 
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct IsCommand {
     /// The JSON value to compare with the previous result.
     #[facet(figue::positional)]

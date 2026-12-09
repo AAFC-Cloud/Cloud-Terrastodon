@@ -7,6 +7,7 @@ use super::agent_chat_model_status::show_model_status;
 use super::agent_chat_prompt_ui::show_system_prompt;
 use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
 use super::agent_chat_rule_reviews::show_rule_reviews;
+use super::agent_chat_rule_reviews::show_shell_rule_authoring;
 use super::agent_chat_thread::AgentChatThread;
 use super::agent_chat_thread_options::show_thread_options;
 use super::agent_chat_transcript::conversation_text;
@@ -301,6 +302,8 @@ fn show_new_thread(
         ui.colored_label(ui.visuals().error_fg_color, error);
     }
     show_model_status(ui, app);
+    let prompt_store = app.agent_chat.approval_store().prompt_store();
+    let decision_log = app.agent_chat.decision_log();
     let catalogue = &app.agent_chat.models;
     let server = catalogue.server.as_ref()?;
     if !pending_images.is_empty() {
@@ -338,7 +341,8 @@ fn show_new_thread(
                                 server.clone(),
                                 model.clone(),
                                 catalogue.loaded_context_length(&model.name),
-                                &app.agent_chat.approval_store().prompt_store(),
+                                &prompt_store,
+                                decision_log.clone(),
                             ) {
                                 Ok(thread) => {
                                     ui.data_mut(|data| data.remove::<String>(error_id));
@@ -745,6 +749,8 @@ fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
         .changed();
     let rule_review = show_rule_reviews(ui, rules.rule_records())
         .map(|(record, enabled)| (record.id.clone(), record.current.revision, enabled));
+    ui.add_space(6.0);
+    let proposed_rule = show_shell_rule_authoring(ui, &mut chat.shell_rule_draft);
     ui.add_space(8.0);
     let commands = match AgentShellCommand::catalogue() {
         Ok(commands) => commands,
@@ -921,6 +927,22 @@ fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
                 // Refresh the revision after a concurrent CLI or window change.
                 chat.reload_approvals();
                 chat.rules_error = Some(capture_gui_failure(error, "Could not save rule review"));
+            }
+        }
+    }
+    if let Some((id, expression, description)) = proposed_rule {
+        match chat
+            .approval_store()
+            .propose_shell_rule(id.as_ref(), expression, description)
+        {
+            Ok(_) => {
+                chat.reload_approvals();
+            }
+            Err(error) => {
+                chat.rules_error = Some(capture_gui_failure(
+                    error,
+                    "Could not save shell rule proposal",
+                ));
             }
         }
     }

@@ -12,7 +12,7 @@ use eyre::eyre;
 use facet::Facet;
 use facet_value::Value;
 
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct VariableSetCommand {
     /// Workspace variable name.
     #[facet(figue::positional)]

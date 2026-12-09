@@ -8,7 +8,7 @@ use facet_value::Value;
 use teamy_cancellation::CancellationScope;
 
 /// Count the rows in a list.
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct CountCommand {}
 
 impl CountCommand {

@@ -6,6 +6,7 @@ use crate::OperationAuthorizationDecisionRequest;
 use crate::OperationAuthorizationDecisionResponse;
 use crate::OperationAuthorizationPermitDetails;
 use crate::OperationAuthorizationPolicy;
+use crate::OperationAuthorizationScopeContext;
 use crate::OperationAuthorizationStalePermit;
 use crate::operation_authorization_decision_log_state::OperationAuthorizationDecisionLogState;
 use eyre::Context;
@@ -184,6 +185,59 @@ impl OperationAuthorizationDecisionLog {
         Ok(Self::last_granted_at_locked(&state, request))
     }
 
+    /// Inspect `request` against recorded decisions at instant `now` without
+    /// consuming a permit use.
+    ///
+    /// Suitable for approval review previews, historical context lookups, and
+    /// drift banners before an operation executes.
+    pub fn inspect_at(
+        &self,
+        request: &OperationAuthorizationDecisionRequest,
+        now: Timestamp,
+    ) -> Result<OperationAuthorizationDecision> {
+        let state = self.lock_state()?;
+        Self::evaluate_locked(&state, request, now)
+    }
+
+    /// Return all active (unrevoked, unexpired, non-exhausted) permits whose
+    /// scope matches `scope_context` at instant `now`, newest first, paired
+    /// with each permit's recorded usage count.
+    pub fn active_permits_for_scope(
+        &self,
+        scope_context: &OperationAuthorizationScopeContext,
+        now: Timestamp,
+    ) -> Result<Vec<(OperationAuthorizationPermitDetails, u64)>> {
+        let state = self.lock_state()?;
+        let mut active = Vec::new();
+        for entry in state.entries.iter().rev() {
+            let OperationAuthorizationDecisionLogEntry::DecisionRecorded(
+                OperationAuthorizationDecisionResponse::Permit(permit),
+            ) = entry
+            else {
+                continue;
+            };
+            if !permit.scope.matches(scope_context) {
+                continue;
+            }
+            if state.revoked_permits.contains(&permit.permit_id) {
+                continue;
+            }
+            if permit.is_expired_at(now)? {
+                continue;
+            }
+            let uses = state
+                .permit_uses
+                .get(&permit.permit_id)
+                .copied()
+                .unwrap_or(0);
+            if permit.max_uses.is_some_and(|limit| uses >= limit) {
+                continue;
+            }
+            active.push(((**permit).clone(), uses));
+        }
+        Ok(active)
+    }
+
     /// Evaluate `request` against recorded decisions at instant `now`.
     ///
     /// Explicit denials matching scope take precedence over permits and parent
@@ -197,7 +251,27 @@ impl OperationAuthorizationDecisionLog {
         now: Timestamp,
     ) -> Result<OperationAuthorizationDecision> {
         let mut state = self.lock_state()?;
+        let decision = Self::evaluate_locked(&state, request, now)?;
+        if let OperationAuthorizationDecision::Permit(permit) = &decision {
+            let persist = permit.scope.is_persistent();
+            self.append_entry_locked(
+                &mut state,
+                OperationAuthorizationDecisionLogEntry::PermitUsed {
+                    permit_id: permit.permit_id,
+                    used_at: now,
+                    operation: request.operation.clone(),
+                },
+                persist,
+            )?;
+        }
+        Ok(decision)
+    }
 
+    fn evaluate_locked(
+        state: &OperationAuthorizationDecisionLogState,
+        request: &OperationAuthorizationDecisionRequest,
+        now: Timestamp,
+    ) -> Result<OperationAuthorizationDecision> {
         if let Some(decisions) = state.decisions_by_operation.get(&request.operation) {
             for decision in decisions.iter().rev() {
                 if let OperationAuthorizationDecisionResponse::Deny(deny) = decision
@@ -288,20 +362,10 @@ impl OperationAuthorizationDecisionLog {
         }
 
         if let Some(granted) = granted_permit {
-            let persist = granted.scope.is_persistent();
-            self.append_entry_locked(
-                &mut state,
-                OperationAuthorizationDecisionLogEntry::PermitUsed {
-                    permit_id: granted.permit_id,
-                    used_at: now,
-                    operation: request.operation.clone(),
-                },
-                persist,
-            )?;
             return Ok(OperationAuthorizationDecision::permit(granted));
         }
 
-        let last_granted_at = Self::last_granted_at_locked(&state, request);
+        let last_granted_at = Self::last_granted_at_locked(state, request);
         let reason = if stale_permit.is_some() {
             None
         } else {
@@ -971,6 +1035,99 @@ mod tests {
         );
         let decision = log.evaluate(&request).await?;
         assert!(matches!(decision, OperationAuthorizationDecision::Ask(_)));
+        Ok(())
+    }
+
+    #[test]
+    fn inspect_does_not_consume_uses_and_active_permits_filter_by_scope() -> Result<()> {
+        let log = OperationAuthorizationDecisionLog::in_memory();
+        let now = Timestamp::from_second(1_700_000_000)?;
+        let thread_a = OperationAuthorizationScopeContext::default().with_thread_id("thread-a");
+        let thread_b = OperationAuthorizationScopeContext::default().with_thread_id("thread-b");
+
+        let single_use = OperationAuthorizationPermitDetails {
+            permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
+            operation: "example::InspectOp".to_owned(),
+            granted_at: now,
+            grant_timespan: Some(8.hours()),
+            execution_timeout: None,
+            max_uses: Some(1),
+            scope: OperationAuthorizationScope::Thread("thread-a".to_owned()),
+            argument_match: OperationAuthorizationArgumentMatch::AnyArguments,
+            approved_subspace_snapshot: read_snapshot("example::InspectOp"),
+            rule_id: None,
+            note: Some("one-shot".to_owned()),
+        };
+        let expired = OperationAuthorizationPermitDetails {
+            permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
+            operation: "example::ExpiredOp".to_owned(),
+            granted_at: now - 2.hours(),
+            grant_timespan: Some(1.hour()),
+            execution_timeout: None,
+            max_uses: None,
+            scope: OperationAuthorizationScope::Global,
+            argument_match: OperationAuthorizationArgumentMatch::AnyArguments,
+            approved_subspace_snapshot: read_snapshot("example::ExpiredOp"),
+            rule_id: None,
+            note: None,
+        };
+        let global_active = OperationAuthorizationPermitDetails {
+            permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
+            operation: "example::GlobalOp".to_owned(),
+            granted_at: now,
+            grant_timespan: None,
+            execution_timeout: None,
+            max_uses: None,
+            scope: OperationAuthorizationScope::Global,
+            argument_match: OperationAuthorizationArgumentMatch::AnyArguments,
+            approved_subspace_snapshot: read_snapshot("example::GlobalOp"),
+            rule_id: None,
+            note: None,
+        };
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(
+            single_use.clone(),
+        ))?;
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(expired))?;
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(
+            global_active.clone(),
+        ))?;
+
+        let request = sample_request(
+            "example::InspectOp",
+            Some(read_snapshot("example::InspectOp")),
+            thread_a.clone(),
+        );
+        // Repeated inspect calls never consume max_uses.
+        for _ in 0..3 {
+            assert!(matches!(
+                log.inspect_at(&request, now)?,
+                OperationAuthorizationDecision::Permit(_)
+            ));
+        }
+        assert_eq!(log.usage_count(single_use.permit_id)?, 0);
+
+        let active_a = log.active_permits_for_scope(&thread_a, now)?;
+        assert_eq!(active_a.len(), 2);
+        assert_eq!(active_a[0].0.permit_id, global_active.permit_id);
+        assert_eq!(active_a[1].0.permit_id, single_use.permit_id);
+
+        let active_b = log.active_permits_for_scope(&thread_b, now)?;
+        assert_eq!(active_b.len(), 1);
+        assert_eq!(active_b[0].0.permit_id, global_active.permit_id);
+
+        // One real evaluate consumes the single use and removes it from active permits.
+        assert!(matches!(
+            log.evaluate_at(&request, now)?,
+            OperationAuthorizationDecision::Permit(_)
+        ));
+        assert_eq!(log.usage_count(single_use.permit_id)?, 1);
+        let active_a_after = log.active_permits_for_scope(&thread_a, now)?;
+        assert_eq!(active_a_after.len(), 1);
+        assert_eq!(active_a_after[0].0.permit_id, global_active.permit_id);
+
+        // Revoking the global permit empties the active list.
+        log.revoke_permit(global_active.permit_id, now, None)?;
+        assert!(log.active_permits_for_scope(&thread_a, now)?.is_empty());
         Ok(())
     }
 }

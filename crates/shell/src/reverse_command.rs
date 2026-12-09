@@ -8,7 +8,7 @@ use facet::Facet;
 use teamy_cancellation::CancellationScope;
 
 /// Reverse the order of a list's rows.
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct ReverseCommand {}
 
 impl ReverseCommand {

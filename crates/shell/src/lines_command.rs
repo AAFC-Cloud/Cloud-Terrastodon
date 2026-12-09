@@ -8,7 +8,7 @@ use facet_value::Value;
 use teamy_cancellation::CancellationScope;
 
 /// Split text into trimmed, nonempty lines.
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct LinesCommand {}
 
 impl LinesCommand {

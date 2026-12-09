@@ -1,8 +1,9 @@
+use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
 use cloud_terrastodon_shell::ShellRuleExpression;
 
-/// An approval that also changes how future commands in a pipeline are reviewed.
+/// An approval that records a scoped permit or saves a `ct` shell authorization rule.
 #[derive(Clone)]
 pub(super) enum AgentChatPipelinePermission {
     SaveRule(ShellRuleExpression),
-    GrantReadScope,
+    RecordPermit(Box<OperationAuthorizationPermitDetails>),
 }

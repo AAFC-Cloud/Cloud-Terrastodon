@@ -1,6 +1,6 @@
 use facet::Facet;
 
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct AsJsonCommand {}
 
 cloud_terrastodon_registry::register_agent_command!(

@@ -8,7 +8,7 @@ use facet_value::peek_to_value;
 use teamy_cancellation::CancellationScope;
 
 /// Expose a singleton's item or splice one layer of nested lists.
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct FlattenCommand {}
 
 impl FlattenCommand {

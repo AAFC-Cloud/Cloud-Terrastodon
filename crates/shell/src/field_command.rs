@@ -14,7 +14,7 @@ use facet_value::peek_to_value;
 use teamy_cancellation::CancellationScope;
 
 /// Extract one record field, including a field from a flattened property bag.
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct FieldCommand {
     /// Field name, such as a work item field reference name.
     #[facet(figue::positional)]

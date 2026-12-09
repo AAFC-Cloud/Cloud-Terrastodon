@@ -4,7 +4,6 @@ use super::agent_chat_output_buffer::AgentChatOutputBuffer;
 use super::agent_chat_pipeline_permission::AgentChatPipelinePermission;
 use super::agent_chat_pipeline_review::AgentChatPipelineReview;
 use super::agent_chat_pipeline_review_action::AgentChatPipelineReviewAction;
-use super::agent_chat_read_grants::AgentChatReadGrants;
 use super::agent_chat_reply_stopped::AgentChatReplyStopped;
 use super::agent_chat_review::AgentChatReview;
 use super::agent_chat_review_decision::AgentChatReviewDecision;
@@ -21,6 +20,12 @@ use cloud_terrastodon_auth_cli::AgentAccountSignIn;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_execution::OperationAuthorizationArgumentMatch;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
+use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
+use cloud_terrastodon_execution::OperationAuthorizationScope;
+use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_ollama::OllamaToolHandler;
 use cloud_terrastodon_ollama_types::OllamaToolCall;
 use cloud_terrastodon_ollama_types::OllamaToolDefinition;
@@ -42,6 +47,8 @@ use eframe::egui::Context;
 use eyre::Result;
 use eyre::WrapErr;
 use eyre::ensure;
+use jiff::Timestamp;
+use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::sync::Arc;
 use teamy_cancellation::CancellationScope;
@@ -53,7 +60,8 @@ use tokio::sync::oneshot;
 pub(super) struct AgentChatToolHandler {
     pub rules: AgentApprovalPolicy,
     pub rule_store: AgentApprovalStore,
-    pub read_grants: AgentChatReadGrants,
+    pub decision_log: OperationAuthorizationDecisionLog,
+    pub scope_context: OperationAuthorizationScopeContext,
     pub rule_refinement: Option<String>,
     pub thread_id: Option<AgentChatThreadId>,
     pub supports_tools: bool,
@@ -107,7 +115,8 @@ impl AgentChatToolHandler {
         prepared: &[AgentShellStage],
         executor: &CloudTerrastodonExecutor,
     ) -> Result<bool> {
-        let stages = self.evaluate_pipeline(prepared)?;
+        let scope_context = executor.scope_context();
+        let stages = self.evaluate_pipeline(prepared, scope_context)?;
         let denied = stages.iter().any(|stage| {
             stage.stage.will_execute && stage.evaluation.effective_rule == AgentApprovalRule::Deny
         });
@@ -115,16 +124,24 @@ impl AgentChatToolHandler {
             stage.stage.will_execute && stage.evaluation.effective_rule == AgentApprovalRule::Ask
         });
         if denied || !asks {
+            if !denied {
+                self.finalize_approved_stages(&stages, &BTreeSet::new(), scope_context)?;
+            }
             self.publish(AgentChatTurnEvent::PipelineReview(
-                AgentChatPipelineReview::new(stages, None, false),
+                AgentChatPipelineReview::new(stages, None, scope_context.clone(), false),
             ))?;
             return Ok(!denied);
         }
 
         let (actions, mut receive) = unbounded_channel();
-        let offer_read_scopes = !self.rules.settings.force_approval;
+        let offer_scoped_permits = !self.rules.settings.force_approval;
         self.publish(AgentChatTurnEvent::PipelineReview(
-            AgentChatPipelineReview::new(stages, Some(actions), offer_read_scopes),
+            AgentChatPipelineReview::new(
+                stages,
+                Some(actions),
+                scope_context.clone(),
+                offer_scoped_permits,
+            ),
         ))?;
         let decision = loop {
             let action = receive
@@ -134,7 +151,9 @@ impl AgentChatToolHandler {
             executor.cancellation().bail_if_cancelled()?;
             match action {
                 AgentChatPipelineReviewAction::Retry => self.publish(
-                    AgentChatTurnEvent::PipelineReviewRefreshed(self.evaluate_pipeline(prepared)?),
+                    AgentChatTurnEvent::PipelineReviewRefreshed(
+                        self.evaluate_pipeline(prepared, scope_context)?,
+                    ),
                 )?,
                 AgentChatPipelineReviewAction::Decide(decision) => break decision,
             }
@@ -142,32 +161,25 @@ impl AgentChatToolHandler {
         let Some(permissions) = decision.into_permission()? else {
             return Ok(false);
         };
-        let refreshed = self.evaluate_pipeline(prepared)?;
+        let refreshed = self.evaluate_pipeline(prepared, scope_context)?;
         if refreshed.iter().any(|stage| {
             stage.stage.will_execute && stage.evaluation.effective_rule == AgentApprovalRule::Deny
         }) {
             return Ok(false);
         }
         let mut rules = Vec::new();
-        let mut read_scopes = Vec::new();
+        let mut permits = Vec::new();
+        let mut explicit_stage_indexes = BTreeSet::new();
         for (index, permission) in permissions {
+            explicit_stage_indexes.insert(index);
             match permission {
                 AgentChatPipelinePermission::SaveRule(rule) => rules.push(rule),
-                AgentChatPipelinePermission::GrantReadScope => {
+                AgentChatPipelinePermission::RecordPermit(permit) => {
                     ensure!(
-                        offer_read_scopes,
-                        "read grants are unavailable during forced review"
+                        offer_scoped_permits || matches!(permit.scope, OperationAuthorizationScope::ToolCall(_)),
+                        "scoped permits are unavailable during forced review"
                     );
-                    let Some(stage) = refreshed
-                        .get(index)
-                        .filter(|stage| stage.stage.will_execute)
-                    else {
-                        eyre::bail!("a read grant must refer to an executing pipeline stage");
-                    };
-                    let Some(scope) = stage.stage.read_scope()? else {
-                        eyre::bail!("a read grant must refer to a scoped read command");
-                    };
-                    read_scopes.push(scope.clone());
+                    permits.push(*permit);
                 }
             }
         }
@@ -177,32 +189,104 @@ impl AgentChatToolHandler {
                 .wrap_err("saving agent shell rules")?;
             self.publish(AgentChatTurnEvent::PipelineRulesSaved)?;
         }
-        if !read_scopes.is_empty() {
-            self.read_grants.grant(read_scopes)?;
-            self.publish(AgentChatTurnEvent::PipelineReadGrantsAdded)?;
+        if !permits.is_empty() {
+            for permit in permits {
+                self.decision_log
+                    .record_decision(OperationAuthorizationDecisionResponse::permit(permit))
+                    .wrap_err("recording operation authorization permit")?;
+            }
+            self.publish(AgentChatTurnEvent::PipelinePermitsRecorded)?;
         }
+        self.finalize_approved_stages(&refreshed, &explicit_stage_indexes, scope_context)?;
         Ok(true)
+    }
+
+    fn finalize_approved_stages(
+        &self,
+        stages: &[AgentShellStageEvaluation],
+        explicit_stage_indexes: &BTreeSet<usize>,
+        scope_context: &OperationAuthorizationScopeContext,
+    ) -> Result<()> {
+        let now = Timestamp::now();
+        for (index, evaluated) in stages.iter().enumerate() {
+            if !evaluated.stage.will_execute {
+                continue;
+            }
+            let covered_by_rule = !evaluated.evaluation.matched_rule_ids.is_empty();
+            let covered_by_log = evaluated.evaluation.matched_permit.is_some()
+                && evaluated.evaluation.matched_permit_uses.is_some();
+            if covered_by_log
+                && evaluated.stage.subspace_snapshot().children.is_empty()
+                && evaluated.stage.read_scope()?.is_none()
+                && let Some(permit) = &evaluated.evaluation.matched_permit
+            {
+                // Non-Operation shell commands do not pass through executor.execute(),
+                // so record their permit use here to enforce call budgets uniformly.
+                self.decision_log.record_use(
+                    permit.permit_id,
+                    evaluated.stage.operation_name.clone(),
+                    now,
+                )?;
+                continue;
+            }
+            if covered_by_rule || covered_by_log || explicit_stage_indexes.contains(&index) {
+                continue;
+            }
+            let scope = if let Some(tool_call_id) = &scope_context.tool_call_id {
+                OperationAuthorizationScope::ToolCall(tool_call_id.clone())
+            } else if let Some(turn_id) = &scope_context.turn_id {
+                OperationAuthorizationScope::Turn(turn_id.clone())
+            } else if let Some(thread_id) = &scope_context.thread_id {
+                OperationAuthorizationScope::Thread(thread_id.clone())
+            } else {
+                OperationAuthorizationScope::Global
+            };
+            let argument_match = match &evaluated.stage.canonical_arguments {
+                Some(canonical) => {
+                    OperationAuthorizationArgumentMatch::StructurallyEquivalent(canonical.clone())
+                }
+                None => OperationAuthorizationArgumentMatch::AnyArguments,
+            };
+            let ephemeral = OperationAuthorizationPermitDetails {
+                permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
+                operation: evaluated.stage.operation_name.clone(),
+                granted_at: now,
+                grant_timespan: None,
+                execution_timeout: None,
+                max_uses: Some(1),
+                scope,
+                argument_match,
+                approved_subspace_snapshot: evaluated.stage.subspace_snapshot(),
+                rule_id: None,
+                note: Some("Ephemeral approval for this tool call".to_owned()),
+            };
+            self.decision_log
+                .record_decision(OperationAuthorizationDecisionResponse::permit(ephemeral))
+                .wrap_err("recording ephemeral tool-call authorization permit")?;
+        }
+        Ok(())
     }
 
     fn evaluate_pipeline(
         &self,
         prepared: &[AgentShellStage],
+        scope_context: &OperationAuthorizationScopeContext,
     ) -> Result<Vec<AgentShellStageEvaluation>> {
-        // Read the latest saved command rules. This turn keeps its original settings
+        // Read the latest saved shell rules. This turn keeps its original settings
         // and separate tool and result gates.
         let mut policy = self
             .rule_store
             .load()
-            .wrap_err("loading agent command rules")?;
+            .wrap_err("loading agent shell rules")?;
         policy.settings = self.rules.settings;
-        let mut stages = prepared
+        let now = Timestamp::now();
+        prepared
             .iter()
             .filter(|stage| !stage.will_execute || !stage.needs_pipeline_input)
-            .map(|stage| stage.evaluate(&policy))
-            .collect::<Result<Vec<_>>>()?;
-        self.read_grants
-            .apply(&mut stages, policy.settings.force_approval)?;
-        Ok(stages)
+            .map(|stage| {
+                stage.evaluate_with_log(&policy, scope_context, Some(&self.decision_log), now)
+            })
+            .collect()
     }
 
     fn check_rule_access(&self, prepared: &[AgentShellStage]) -> Result<bool> {
@@ -501,20 +585,25 @@ impl OllamaToolHandler for AgentChatToolHandler {
                 Ok(expression) => expression,
                 Err(error) => return self.reject(format!("Command rejected: {error:#}")),
             };
+            let call_scope = self.scope_context.clone().with_fresh_tool_call_id();
             let rule_engine = match self.rules.shell_rule_engine() {
                 Ok(engine) => Arc::new(engine),
                 Err(error) => return self.reject(format!("Command rejected: {error:#}")),
             };
-            let executor = executor
+            let mut executor = executor
                 .with_origin(ExecutionOrigin::Agent)
-                .with_authorization_policy(rule_engine);
+                .with_scope_context(call_scope);
+            if self.rules.settings.read_only {
+                executor = executor.with_read_only_policy();
+            }
+            let prepare_executor = executor.with_authorization_policy(rule_engine);
             let preparation = if self.rules.settings.read_only {
                 expression
-                    .prepare_read_only(&executor, Some(&self.tool_results))
+                    .prepare_read_only(&prepare_executor, Some(&self.tool_results))
                     .await
             } else {
                 expression
-                    .prepare_with_tool_results(&executor, &self.tool_results)
+                    .prepare_with_tool_results(&prepare_executor, &self.tool_results)
                     .await
             };
             let prepared = match preparation {
@@ -583,6 +672,21 @@ impl ShellInvocationApproval for AgentChatToolHandler {
             );
             Ok(())
         })
+    }
+
+    fn stage_executor(
+        &self,
+        _stage: &AgentShellStage,
+        executor: &CloudTerrastodonExecutor,
+    ) -> Result<CloudTerrastodonExecutor> {
+        let policy = self
+            .rule_store
+            .load()
+            .wrap_err("loading agent shell rules for stage execution")?;
+        let engine = policy
+            .shell_rule_engine()?
+            .with_decision_log(self.decision_log.clone());
+        Ok(executor.with_authorization_policy(Arc::new(engine)))
     }
 }
 

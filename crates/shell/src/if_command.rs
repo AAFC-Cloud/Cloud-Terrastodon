@@ -8,6 +8,7 @@ use eyre::ensure;
 use facet::Facet;
 use facet_value::Destructured;
 use facet_value::peek_to_value;
+use std::sync::Arc;
 
 /// Conditionally execute one shell expression branch based on the truthiness of a condition.
 #[derive(Debug, Clone, Facet)]
@@ -31,6 +32,46 @@ impl IfCommand {
             .strip_prefix('{')
             .and_then(|rest| rest.strip_suffix('}'))
             .map_or(trimmed, str::trim)
+    }
+
+    /// Parse only the condition expression from the cached rule-expression AST store.
+    pub(crate) fn parse_cached_condition(&self) -> Result<Arc<CloudTerrastodonShellExpression>> {
+        let condition_source = Self::strip_braces(&self.condition);
+        ensure!(!condition_source.is_empty(), "if condition cannot be empty");
+        CloudTerrastodonShellExpression::parse_cached_rule_expression(condition_source)
+            .wrap_err("parsing if condition expression")
+    }
+
+    /// Parse only the `then` branch expression from the cached rule-expression AST store.
+    pub(crate) fn parse_cached_then_branch(
+        &self,
+    ) -> Result<Option<Arc<CloudTerrastodonShellExpression>>> {
+        let then_source = Self::strip_braces(&self.then_branch);
+        if then_source.is_empty() {
+            return Ok(None);
+        }
+        CloudTerrastodonShellExpression::parse_cached_rule_expression(then_source)
+            .wrap_err("parsing if then-branch expression")
+            .map(Some)
+    }
+
+    /// Parse only the `else` branch expression from the cached rule-expression AST store.
+    pub(crate) fn parse_cached_else_branch(
+        &self,
+    ) -> Result<Option<Arc<CloudTerrastodonShellExpression>>> {
+        match &self.else_branch {
+            Some(raw) => {
+                let else_source = Self::strip_braces(raw);
+                if else_source.is_empty() {
+                    Ok(None)
+                } else {
+                    CloudTerrastodonShellExpression::parse_cached_rule_expression(else_source)
+                        .wrap_err("parsing if else-branch expression")
+                        .map(Some)
+                }
+            }
+            None => Ok(None),
+        }
     }
 
     /// Parse the condition expression and optional `then` and `else` branch expressions.

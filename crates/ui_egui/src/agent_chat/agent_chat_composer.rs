@@ -3,6 +3,8 @@ use super::agent_chat_attachment::AgentChatAttachment;
 use super::agent_chat_thread::AgentChatThread;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::portal_tab_open::PortalTabOpen;
+use cloud_terrastodon_execution::OperationAuthorizationScope;
+use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::Color32;
@@ -21,6 +23,7 @@ use eframe::egui::TextEdit;
 use eframe::egui::TextureHandle;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
+use jiff::Timestamp;
 use std::path::PathBuf;
 use teamy_cancellation::CancellationScope;
 use teamy_tracing::gui::escape_display;
@@ -175,7 +178,7 @@ pub(super) fn show_composer(
                     })
                     .response
                     .on_hover_text(thread.approval_mode.description());
-                show_read_grants(ui, thread);
+                show_active_permits(ui, thread);
                 can_send && (send || keyboard_send)
             })
             .inner
@@ -183,24 +186,49 @@ pub(super) fn show_composer(
         .inner
 }
 
-fn show_read_grants(ui: &mut Ui, thread: &mut AgentChatThread) {
-    let grants = match thread.read_grants.list() {
-        Ok(grants) if grants.is_empty() => return,
-        Ok(grants) => grants,
+fn show_active_permits(ui: &mut Ui, thread: &mut AgentChatThread) {
+    let now = Timestamp::now();
+    let scope_context =
+        OperationAuthorizationScopeContext::default().with_thread_id(thread.id().to_string());
+    let permits = match thread
+        .decision_log
+        .active_permits_for_scope(&scope_context, now)
+    {
+        Ok(permits) if permits.is_empty() => return,
+        Ok(permits) => permits,
         Err(error) => {
             ui.weak(format!("{error:#}"));
             return;
         }
     };
     let mut revoke = None;
-    ui.menu_button(format!("Read grants · {}", grants.len()), |ui| {
+    ui.menu_button(format!("Active permits · {}", permits.len()), |ui| {
         ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-            for (index, grant) in grants.iter().enumerate() {
+            for (index, (permit, uses)) in permits.iter().enumerate() {
                 ui.push_id(index, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(escape_display(&grant.to_string()));
+                        let short_op = permit
+                            .operation
+                            .rsplit("::")
+                            .next()
+                            .unwrap_or(permit.operation.as_str());
+                        let scope_label = match &permit.scope {
+                            OperationAuthorizationScope::Global => "Global",
+                            OperationAuthorizationScope::Thread(_) => "This thread",
+                            OperationAuthorizationScope::Turn(_) => "This turn",
+                            OperationAuthorizationScope::ToolCall(_) => "Tool call",
+                        };
+                        let mut summary = format!("{short_op} · {scope_label}");
+                        if let Some(limit) = permit.max_uses {
+                            summary.push_str(&format!(" · {uses}/{limit} used"));
+                        }
+                        if let Ok(Some(expiry)) = permit.expires_at() {
+                            summary.push_str(&format!(" · until {}", expiry.strftime("%H:%M UTC")));
+                        }
+                        ui.label(escape_display(&summary))
+                            .on_hover_text(escape_display(&permit.operation));
                         if ui.button("Revoke").clicked() {
-                            revoke = Some(grant);
+                            revoke = Some(permit.permit_id);
                         }
                     });
                 });
@@ -208,13 +236,17 @@ fn show_read_grants(ui: &mut Ui, thread: &mut AgentChatThread) {
         });
     })
     .response
-    .on_hover_text("Review or revoke read access for this thread");
-    if let Some(grant) = revoke
-        && let Err(error) = thread.read_grants.revoke(grant)
+    .on_hover_text("Inspect or revoke active permits covering this thread");
+    if let Some(permit_id) = revoke
+        && let Err(error) = thread.decision_log.revoke_permit(
+            permit_id,
+            Timestamp::now(),
+            Some("Revoked from Agent Chat composer".to_owned()),
+        )
     {
         thread.record_error(capture_gui_failure(
             error,
-            "Could not revoke a thread read grant",
+            "Could not revoke authorization permit",
         ));
     }
 }

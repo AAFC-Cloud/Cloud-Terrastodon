@@ -10,7 +10,7 @@ use std::num::NonZeroUsize;
 use teamy_cancellation::CancellationScope;
 
 /// Take rows from the end of a list in their original order.
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct LastCommand {
     /// Maximum number of rows to return from the end of the list.
     #[facet(figue::positional, default = NonZeroUsize::MIN)]

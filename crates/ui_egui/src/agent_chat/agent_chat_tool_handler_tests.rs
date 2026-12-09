@@ -19,6 +19,11 @@ use cloud_terrastodon_cache::WorkCache;
 use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_execution::OperationAuthorizationArgumentMatch;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
+use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
+use cloud_terrastodon_execution::OperationAuthorizationScope;
+use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_ollama::OllamaToolHandler;
 use cloud_terrastodon_ollama_types::OllamaToolCall;
 use cloud_terrastodon_ollama_types::OllamaToolCallFunction;
@@ -75,7 +80,10 @@ async fn account_sign_in_reports_the_windows_launch_decision() -> Result<()> {
                 rule_refinement: None,
                 thread_id: None,
                 rule_store: AgentApprovalStore::new(cache.root().join("agent-chat")),
-                read_grants: Default::default(),
+                decision_log: OperationAuthorizationDecisionLog::in_memory(),
+                scope_context: OperationAuthorizationScopeContext::default()
+                    .with_thread_id("test-thread")
+                    .with_fresh_turn_id(),
                 result_budget: AgentToolResultBudget::new(None, rules.settings),
                 rules,
                 supports_tools: true,
@@ -160,7 +168,10 @@ async fn forced_approval_reviews_the_tool_command_and_result_separately() -> Res
                     rule_store: AgentApprovalStore::new(
                         executor.cache()?.root().join("agent-chat"),
                     ),
-                    read_grants: Default::default(),
+                    decision_log: OperationAuthorizationDecisionLog::in_memory(),
+                    scope_context: OperationAuthorizationScopeContext::default()
+                        .with_thread_id("test-thread")
+                        .with_fresh_turn_id(),
                     result_budget: AgentToolResultBudget::new(None, rules.settings),
                     rules,
                     supports_tools: true,
@@ -300,7 +311,10 @@ async fn read_only_thread_denies_prompt_changes_with_a_saved_allow_rule() -> Res
                 rule_refinement: None,
                 thread_id: None,
                 rule_store,
-                read_grants: Default::default(),
+                decision_log: OperationAuthorizationDecisionLog::in_memory(),
+                scope_context: OperationAuthorizationScopeContext::default()
+                    .with_thread_id("test-thread")
+                    .with_fresh_turn_id(),
                 result_budget: AgentToolResultBudget::new(None, rules.settings),
                 rules,
                 supports_tools: true,
@@ -343,7 +357,10 @@ async fn an_invalid_projection_returns_field_names_before_pipeline_approval() ->
                 rule_refinement: None,
                 thread_id: None,
                 rule_store: AgentApprovalStore::new(executor.cache()?.root().join("agent-chat")),
-                read_grants: Default::default(),
+                decision_log: OperationAuthorizationDecisionLog::in_memory(),
+                scope_context: OperationAuthorizationScopeContext::default()
+                    .with_thread_id("test-thread")
+                    .with_fresh_turn_id(),
                 result_budget: AgentToolResultBudget::new(None, rules.settings),
                 rules,
                 supports_tools: true,
@@ -388,7 +405,10 @@ async fn piped_organization_gets_its_own_agent_review_before_lookup() -> Result<
                     rule_refinement: None,
                     thread_id: None,
                     rule_store: AgentApprovalStore::new(executor.cache()?.root().join("agent-chat")),
-                    read_grants: Default::default(),
+                    decision_log: OperationAuthorizationDecisionLog::in_memory(),
+                    scope_context: OperationAuthorizationScopeContext::default()
+                        .with_thread_id("test-thread")
+                        .with_fresh_turn_id(),
                     result_budget: AgentToolResultBudget::new(None, rules.settings),
                     rules,
                     supports_tools: true,
@@ -443,7 +463,10 @@ async fn large_tool_result_stays_local_without_a_share_review() -> Result<()> {
                 rule_refinement: None,
                 thread_id: None,
                 rule_store: AgentApprovalStore::new(executor.cache()?.root().join("agent-chat")),
-                read_grants: Default::default(),
+                decision_log: OperationAuthorizationDecisionLog::in_memory(),
+                scope_context: OperationAuthorizationScopeContext::default()
+                    .with_thread_id("test-thread")
+                    .with_fresh_turn_id(),
                 result_budget: AgentToolResultBudget::new(None, rules.settings),
                 rules,
                 supports_tools: true,
@@ -538,7 +561,10 @@ async fn failed_pipeline_diagnostics_follow_the_result_sharing_rules() -> Result
                     rule_store: AgentApprovalStore::new(
                         executor.cache()?.root().join("agent-chat"),
                     ),
-                    read_grants: Default::default(),
+                    decision_log: OperationAuthorizationDecisionLog::in_memory(),
+                    scope_context: OperationAuthorizationScopeContext::default()
+                        .with_thread_id("test-thread")
+                        .with_fresh_turn_id(),
                     result_budget: AgentToolResultBudget::new(None, rules.settings),
                     rules,
                     supports_tools: true,
@@ -938,7 +964,10 @@ async fn a_permit_saved_in_chat_applies_to_the_next_tool_call() -> Result<()> {
                 result_budget: AgentToolResultBudget::new(None, rules.settings),
                 rules,
                 rule_store: store.clone(),
-                read_grants: Default::default(),
+                decision_log: OperationAuthorizationDecisionLog::in_memory(),
+                scope_context: OperationAuthorizationScopeContext::default()
+                    .with_thread_id("test-thread")
+                    .with_fresh_turn_id(),
                 supports_tools: true,
                 work_cache: GuiWorkCache::CallerOwned,
                 tool_results: Default::default(),
@@ -1037,7 +1066,10 @@ async fn retry_reevaluates_a_waiting_pipeline_with_saved_rules() -> Result<()> {
                     result_budget: AgentToolResultBudget::new(None, rules.settings),
                     rules,
                     rule_store: store.clone(),
-                    read_grants: Default::default(),
+                    decision_log: OperationAuthorizationDecisionLog::in_memory(),
+                    scope_context: OperationAuthorizationScopeContext::default()
+                        .with_thread_id("test-thread")
+                        .with_fresh_turn_id(),
                     supports_tools: true,
                     work_cache: GuiWorkCache::CallerOwned,
                     tool_results: Default::default(),
@@ -1106,7 +1138,10 @@ async fn refinement_allows_speculation_and_requires_approval_to_save_a_scoped_ru
                 result_budget: AgentToolResultBudget::new(None, rules.settings),
                 rules,
                 rule_store: store.clone(),
-                read_grants: Default::default(),
+                decision_log: OperationAuthorizationDecisionLog::in_memory(),
+                scope_context: OperationAuthorizationScopeContext::default()
+                    .with_thread_id("test-thread")
+                    .with_fresh_turn_id(),
                 rule_refinement: None,
                 thread_id: None,
                 supports_tools: true,
@@ -1227,6 +1262,146 @@ async fn refinement_allows_speculation_and_requires_approval_to_save_a_scoped_ru
                 received.try_recv()?,
                 AgentChatTurnEvent::ToolResult(_)
             ));
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn thread_scoped_permit_applies_within_budget_and_stops_after_revocation() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            let store = AgentApprovalStore::new(executor.cache()?.root().join("agent-chat"));
+            let rules = store.set(&"echo".parse()?, AgentApprovalRule::Ask)?;
+            let decision_log = OperationAuthorizationDecisionLog::in_memory();
+            let scope_context = OperationAuthorizationScopeContext::default()
+                .with_thread_id("thread-budget")
+                .with_fresh_turn_id();
+            let (events, mut received) = mpsc::unbounded_channel();
+            let handler = AgentChatToolHandler {
+                rule_refinement: None,
+                thread_id: None,
+                result_budget: AgentToolResultBudget::new(None, rules.settings),
+                rules,
+                rule_store: store.clone(),
+                decision_log: decision_log.clone(),
+                scope_context,
+                supports_tools: true,
+                work_cache: GuiWorkCache::CallerOwned,
+                tool_results: Default::default(),
+                events,
+                ctx: Context::default(),
+            };
+
+            let stage = "echo hello"
+                .parse::<CloudTerrastodonShellExpression>()?
+                .review_read_only()?
+                .remove(0);
+            let permit = OperationAuthorizationPermitDetails {
+                permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
+                operation: stage.operation_name.clone(),
+                granted_at: jiff::Timestamp::now(),
+                grant_timespan: None,
+                execution_timeout: None,
+                max_uses: Some(2),
+                scope: OperationAuthorizationScope::Thread("thread-budget".to_owned()),
+                argument_match: OperationAuthorizationArgumentMatch::StructurallyEquivalent(
+                    stage.canonical_arguments.clone().unwrap(),
+                ),
+                approved_subspace_snapshot: stage.subspace_snapshot(),
+                rule_id: None,
+                note: Some("Allow twice in this thread".to_owned()),
+            };
+            let permit_id = permit.permit_id;
+            let call = shell_call("echo hello")?;
+
+            // First call prompts; user grants a 2-use thread permit.
+            let (first_output, ()) = timeout(Duration::from_secs(5), async {
+                tokio::join!(handler.invoke(&call, &executor), async {
+                    assert!(matches!(
+                        received.recv().await,
+                        Some(AgentChatTurnEvent::ToolCommand(_))
+                    ));
+                    let Some(AgentChatTurnEvent::PipelineReview(mut review)) =
+                        received.recv().await
+                    else {
+                        panic!("expected inline review");
+                    };
+                    assert!(
+                        review
+                            .take_actions()
+                            .unwrap()
+                            .send(AgentChatPipelineReviewAction::Decide(
+                                AgentChatReviewDecision::Approve(vec![(
+                                    0,
+                                    AgentChatPipelinePermission::RecordPermit(Box::new(permit))
+                                )])
+                            ))
+                            .is_ok()
+                    );
+                    assert!(matches!(
+                        received.recv().await,
+                        Some(AgentChatTurnEvent::PipelinePermitsRecorded)
+                    ));
+                })
+            })
+            .await?;
+            assert_eq!(facet_json::from_str::<String>(&first_output?)?, "hello");
+            assert!(matches!(
+                received.try_recv()?,
+                AgentChatTurnEvent::ToolResult(_)
+            ));
+
+            // Second call runs automatically under the recorded thread permit.
+            let second_output =
+                timeout(Duration::from_secs(5), handler.invoke(&call, &executor)).await??;
+            assert_eq!(facet_json::from_str::<String>(&second_output)?, "hello");
+            assert!(matches!(
+                received.try_recv()?,
+                AgentChatTurnEvent::ToolCommand(_)
+            ));
+            let AgentChatTurnEvent::PipelineReview(auto_review) = received.try_recv()? else {
+                panic!("expected non-pending review under thread permit");
+            };
+            assert!(!auto_review.is_pending());
+            assert!(matches!(
+                received.try_recv()?,
+                AgentChatTurnEvent::ToolResult(_)
+            ));
+
+            // Revoking the permit forces review again on the next call.
+            decision_log.revoke_permit(permit_id, jiff::Timestamp::now(), None)?;
+            let (third_output, ()) = timeout(Duration::from_secs(5), async {
+                tokio::join!(handler.invoke(&call, &executor), async {
+                    assert!(matches!(
+                        received.recv().await,
+                        Some(AgentChatTurnEvent::ToolCommand(_))
+                    ));
+                    let Some(AgentChatTurnEvent::PipelineReview(mut review)) =
+                        received.recv().await
+                    else {
+                        panic!("expected fresh review after permit revocation");
+                    };
+                    assert!(review.is_pending());
+                    assert!(
+                        review
+                            .take_actions()
+                            .unwrap()
+                            .send(AgentChatPipelineReviewAction::Decide(
+                                AgentChatReviewDecision::DenyAndContinue
+                            ))
+                            .is_ok()
+                    );
+                    expect_tool_event(&mut received, "Parsed pipeline denied").await;
+                })
+            })
+            .await?;
+            assert_eq!(third_output?, "Parsed pipeline denied");
             Ok(())
         })
         .await

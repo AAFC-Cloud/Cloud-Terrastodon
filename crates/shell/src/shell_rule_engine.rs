@@ -88,11 +88,10 @@ impl ShellRuleEngine {
                 now,
             );
             let mut variables = rule_context.seed_variables()?;
-            let expression: CloudTerrastodonShellExpression = entry
-                .expression
-                .as_str()
-                .parse()
-                .wrap_err_with(|| format!("parsing authorization rule `{}`", entry.id))?;
+            let expression = CloudTerrastodonShellExpression::parse_cached_rule_expression(
+                entry.expression.as_str(),
+            )
+            .wrap_err_with(|| format!("parsing authorization rule `{}`", entry.id))?;
             expression
                 .invoke_in_rule_evaluation(cancellation, &mut variables, &rule_context)
                 .await

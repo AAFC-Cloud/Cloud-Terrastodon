@@ -2,11 +2,13 @@ use super::agent_chat_account_sign_in::AgentChatAccountSignIn;
 use super::agent_chat_model_catalogue::AgentChatModelCatalogue;
 use super::agent_chat_model_load::AgentChatModelLoad;
 use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
+use super::agent_chat_shell_rule_draft::AgentChatShellRuleDraft;
 use super::agent_chat_thread::AgentChatThread;
 use crate::app::MyApp;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::portal_tab_id::PortalTabId;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_shell::AgentApprovalPolicy;
 use cloud_terrastodon_shell::AgentApprovalStore;
 use eframe::egui::Context;
@@ -24,6 +26,8 @@ pub(crate) struct AgentChat {
     pub(super) models: AgentChatModelCatalogue,
     pub(super) rules: Option<AgentApprovalPolicy>,
     pub(super) rules_error: Option<DiagnosticReport>,
+    pub(super) decision_log: Option<OperationAuthorizationDecisionLog>,
+    pub(super) shell_rule_draft: AgentChatShellRuleDraft,
     pub(super) max_result_bytes_edit: Option<usize>,
     pub(super) unknown_context_bytes_edit: Option<usize>,
     pub(super) prompt_draft: Option<String>,
@@ -42,6 +46,25 @@ impl AgentChat {
 
     pub(super) fn approval_store(&self) -> AgentApprovalStore {
         AgentApprovalStore::for_demo_scope(self.demo_account)
+    }
+
+    pub(super) fn decision_log(&mut self) -> OperationAuthorizationDecisionLog {
+        if let Some(log) = &self.decision_log {
+            return log.clone();
+        }
+        let path = self.approval_store().decision_log_path();
+        let log = match OperationAuthorizationDecisionLog::open(path) {
+            Ok(log) => log,
+            Err(error) => {
+                self.rules_error = Some(capture_gui_failure(
+                    error,
+                    "Could not open authorization decision log",
+                ));
+                OperationAuthorizationDecisionLog::in_memory()
+            }
+        };
+        self.decision_log = Some(log.clone());
+        log
     }
 
     pub(crate) fn reload_approvals(&mut self) {

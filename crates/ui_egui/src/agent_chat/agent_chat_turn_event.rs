@@ -18,7 +18,7 @@ pub(super) enum AgentChatTurnEvent {
     PipelineReview(AgentChatPipelineReview),
     PipelineReviewRefreshed(Vec<AgentShellStageEvaluation>),
     PipelineRulesSaved,
-    PipelineReadGrantsAdded,
+    PipelinePermitsRecorded,
     AccountSignIn(AgentChatAccountSignIn),
     ToolResult(AgentChatToolResult),
     ToolResultStatus {

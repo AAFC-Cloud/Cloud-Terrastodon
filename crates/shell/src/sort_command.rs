@@ -14,7 +14,7 @@ use std::cmp::Ordering;
 use teamy_cancellation::CancellationScope;
 
 /// Order a collection by its scalar values or a field in each row.
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct SortCommand {
     /// Field or dotted field path. Omit it to sort scalar rows by value.
     #[facet(figue::positional)]

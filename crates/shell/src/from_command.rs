@@ -9,13 +9,13 @@ use facet::Facet;
 use teamy_cancellation::CancellationScope;
 
 /// Convert the preceding value from a source format.
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct FromCommand {
     #[facet(figue::subcommand)]
     pub command: FromSubcommand,
 }
 
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 #[repr(u8)]
 pub enum FromSubcommand {
     /// Extract plain text and line breaks from an HTML fragment.

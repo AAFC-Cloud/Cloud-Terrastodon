@@ -32,7 +32,7 @@ use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use teamy_cancellation::CancellationScope;
 
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct SelectCommand {
     /// Fields such as `groups[0]`, search text, a zero-based list index, or `*`/`**` to flatten lists.
     #[facet(figue::positional, default)]

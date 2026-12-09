@@ -8,13 +8,13 @@ use eyre::Result;
 use facet::Facet;
 
 /// Read or assign a typed value in the current shell workspace.
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct VariableCommand {
     #[facet(figue::subcommand)]
     pub command: VariableSubcommand,
 }
 
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 #[repr(u8)]
 pub enum VariableSubcommand {
     /// Store a value or the preceding pipeline's typed result.

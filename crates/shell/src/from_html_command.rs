@@ -7,7 +7,7 @@ use facet::Facet;
 use teamy_cancellation::CancellationScope;
 
 /// Convert HTML text into plain text without loading its embedded content.
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct FromHtmlCommand {}
 
 impl FromHtmlCommand {

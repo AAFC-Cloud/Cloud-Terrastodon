@@ -436,7 +436,29 @@ cargo test -p cloud_terrastodon_entrypoint
 
 ### Phase 4: Agent Chat approval UX upgrades (`crates/ui_egui`)
 
-#### [ ] 4.1 Wire `AgentChatToolHandler` and approval dialog to `OperationAuthorizationDecisionRequest` / `Response`
+#### [x] 4.1 Wire `AgentChatToolHandler` and approval dialog to `OperationAuthorizationDecisionRequest` / `Response`
+
+**Completion notes (2026-12-08):**
+- Added execution and shell support hooks for UI decision-log inspection, permit recording, and stage-level policy narrowing:
+  - `crates/execution/src/operation_authorization_scope_context.rs`: `with_fresh_turn_id()` and `with_fresh_tool_call_id()`.
+  - `crates/execution/src/operation_authorization_permit_details.rs`: `OperationAuthorizationPermitDetails::new_permit_id()`.
+  - `crates/execution/src/operation_authorization_decision_log.rs`: read-only `inspect_at(...)` (does not consume `max_uses`), `active_permits_for_scope(...)`, and unit test `inspect_does_not_consume_uses_and_active_permits_filter_by_scope`.
+  - `crates/shell/src/{agent_command_rule_evaluation.rs,agent_approval_policy.rs,agent_shell_stage.rs,agent_rule_id.rs,shell_invocation_approval.rs,cloud_terrastodon_prepared_shell_expression.rs}`: `evaluate_with_log(...)` surfacing `last_granted_at`, `stale_permit`, `matched_permit`, and `matched_permit_uses`; `subspace_snapshot()`; `ShellInvocationApproval::stage_executor(...)` attaching `ShellRuleEngine::with_decision_log(...)` per stage; and public `AgentRuleId::require_user_id`.
+  - `crates/shell/src/{cloud_terrastodon_shell_expression.rs,shell_rule_expression.rs,shell_rule_engine.rs,if_command.rs,shell_command.rs,shell_stage_command.rs}`: added process-local AST caching (`parse_cached_rule_expression`), validated rule-expression / `shipped_built_ins()` caching, lazy `IfCommand` branch resolution, and shared `rule_evaluation_cache()` (cutting `entrypoint`, `shell`, and `ui_egui` test suites by 4–6×).
+- Retired `AgentChatReadGrants` (`crates/ui_egui/src/agent_chat/agent_chat_read_grants.rs` deleted; zero references remain in `crates/`) and replaced it with event-sourced `OperationAuthorizationDecisionLog` permits in `AgentChat`, `AgentChatThread`, `AgentChatComposer` (`show_active_permits` with per-permit Revoke), and `AgentChatToolHandler` (recording permits and enforcing `max_uses` uniformly across `Operation` and non-`Operation` shell commands, with turn-start rules scoped to preparation so `Retry` picks up edited rules).
+- Added one-type-per-file Agent Chat permit and rule-draft models in `crates/ui_egui/src/agent_chat/`:
+  - `agent_chat_permit_scope_choice.rs` (`AgentChatPermitScopeChoice`: `Single tool call`, `This turn`, `This thread`, `Global`)
+  - `agent_chat_permit_draft.rs` (`AgentChatPermitDraft`: default 8-hour `grant_timespan` slider up to `Unlimited`, `execution_timeout`, `max_uses`, `Equivalent arguments` / `Any arguments`, per-slot presentation choices, relative history formatting)
+  - `agent_chat_shell_rule_draft.rs` (`AgentChatShellRuleDraft`: user rule ID and expression draft with live static pre-flight validation)
+- Upgraded `agent_chat_pipeline_stage.rs` and `agent_chat_pipeline_review.rs` to render crawled transitive `ActionSubspace` trees with transitive effects on the header, per-argument alias/GUID dropdowns backed by `PresentedOperationArguments`, drift warning banners, relative grant history (*"You permitted this ..."*), collapsible `Permit options`, and `Grant permit`, plus new UI/end-to-end tests (`renders_presented_argument_dropdowns_subspace_tree_and_drift_banner`, `inline_approval_can_grant_a_thread_scoped_eight_hour_permit`, `thread_scoped_permit_applies_within_budget_and_stops_after_revocation`).
+- Upgraded `agent_chat_rule_reviews.rs` and `agent_chat_ui.rs` to show `Built-in` / `User` / `Legacy` rule kind, expression preview, inline diagnostics, Enable/Disable toggles, and an inline **"Add shell rule"** form with live static validation.
+- Updated `docs/cli-egui-parity.md` and `docs/auth-execution-migration.md` to reflect the unified `Operation`, `ActionSubspace`, `ShellRuleEngine`, `OperationAuthorizationDecisionLog`, and `CloudTerrastodonShellContext` architecture.
+- **Verified offline:**
+  - `cargo clippy -p cloud_terrastodon_execution -p cloud_terrastodon_shell -p cloud_terrastodon_ui_egui -p cloud_terrastodon_entrypoint --all-targets --offline`: 0 warnings on all touched files.
+  - `cargo test -p cloud_terrastodon_execution --lib --offline`: 23/23 passed (0.02s).
+  - `cargo test -p cloud_terrastodon_shell --lib --offline`: 100/100 passed (0.81s).
+  - `cargo test -p cloud_terrastodon_ui_egui --lib --offline`: 218/218 passed (1.62s).
+  - `cargo test -p cloud_terrastodon_entrypoint --lib --offline -- --skip async_request_outputs_have_fake_response_generators`: 89/89 passed (1.31s).
 
 **Work:**
 - Update `crates/ui_egui/src/agent_chat/agent_chat_tool_handler.rs` to drive agent execution through the async `OperationAuthorizationPolicy` stack (rules engine + `OperationAuthorizationDecisionLog` + interactive `Ask` channel) and retire the ad-hoc `AgentChatReadGrants(Vec<InvocationConstraints>)` side-channel in favor of scoped read-only permits/rules in the unified model.

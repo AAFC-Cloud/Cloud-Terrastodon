@@ -213,7 +213,7 @@ impl ShellStageCommand {
         }
     }
 
-    pub(crate) fn static_source_shape(&mut self) -> Option<ShellPipelineShape> {
+    pub(crate) fn static_source_shape(&self) -> Option<ShellPipelineShape> {
         match self {
             Self::Shell(args) => args.static_source_shape(),
             Self::Registered(leaf) => Some(ShellPipelineShape::reflected(leaf.output_shape())),

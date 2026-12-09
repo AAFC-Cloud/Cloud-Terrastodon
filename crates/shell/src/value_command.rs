@@ -7,7 +7,7 @@ use facet::Facet;
 use facet_value::Value;
 
 /// Use a JSON literal as pipeline input. A bare JSON number or array is shorthand for this command.
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct ValueCommand {
     #[facet(figue::positional)]
     pub json: String,

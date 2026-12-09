@@ -172,8 +172,8 @@ impl ShellCommand {
 
 impl ShellCommandArgs {
     /// The source schema is available without opening any account or service state.
-    pub(crate) fn static_source_shape(&mut self) -> Option<ShellPipelineShape> {
-        match self.command.as_mut()? {
+    pub(crate) fn static_source_shape(&self) -> Option<ShellPipelineShape> {
+        match self.command.as_ref()? {
             ShellCommand::Account(args) => args.static_source_shape(),
             ShellCommand::Agent(args) => args.static_source_shape(),
             ShellCommand::Deny(_) => Some(ShellPipelineShape::reflected(
@@ -376,7 +376,7 @@ impl ShellCommandArgs {
 
     /// Invoke one pure or rule-local command inside the isolated rule-evaluation subshell.
     pub(crate) fn invoke_in_rule_evaluation<'a>(
-        self,
+        &'a self,
         executor: &'a CloudTerrastodonExecutor,
         input: Option<CliOutput>,
         variables: &'a mut ShellVariables,
@@ -386,31 +386,35 @@ impl ShellCommandArgs {
             let cancellation = executor.cancellation();
             match self
                 .command
+                .as_ref()
                 .ok_or_else(|| eyre::eyre!("missing shell command"))?
             {
-                ShellCommand::Request(args) => Ok(args.invoke_in_rule_context(rule_eval)),
-                ShellCommand::Permit(args) => args.invoke_in_rule_context(rule_eval),
-                ShellCommand::Deny(args) => args.invoke_in_rule_context(rule_eval),
+                ShellCommand::Request(args) => Ok(args.clone().invoke_in_rule_context(rule_eval)),
+                ShellCommand::Permit(args) => args.clone().invoke_in_rule_context(rule_eval),
+                ShellCommand::Deny(args) => args.clone().invoke_in_rule_context(rule_eval),
                 ShellCommand::If(args) => {
-                    let (condition, then_branch, else_branch) = args.parse_branches()?;
+                    let condition = args.parse_cached_condition()?;
                     let condition_output = condition
-                        .with_input(input.as_ref().map(CliOutput::clone_value))
-                        .invoke_in_rule_evaluation_with_executor(executor, variables, rule_eval)
+                        .invoke_in_rule_evaluation_with_executor(
+                            executor,
+                            input.as_ref().map(CliOutput::clone_value),
+                            variables,
+                            rule_eval,
+                        )
                         .await?;
                     if rule_eval.has_decision() {
                         return Ok(condition_output);
                     }
                     let chosen = if IfCommand::is_truthy(&condition_output)? {
-                        then_branch
+                        args.parse_cached_then_branch()?
                     } else {
-                        else_branch
+                        args.parse_cached_else_branch()?
                     };
                     match chosen {
                         Some(branch) => {
                             branch
-                                .with_input(input)
                                 .invoke_in_rule_evaluation_with_executor(
-                                    executor, variables, rule_eval,
+                                    executor, input, variables, rule_eval,
                                 )
                                 .await
                         }
@@ -418,39 +422,41 @@ impl ShellCommandArgs {
                     }
                 }
                 ShellCommand::Variable(args) => {
-                    args.invoke(input, &mut ShellVariableAccess::Writable(variables))
+                    args.clone()
+                        .invoke(input, &mut ShellVariableAccess::Writable(variables))
                 }
-                ShellCommand::As(args) => args.invoke(input),
-                ShellCommand::Count(args) => args.invoke(input, cancellation),
-                ShellCommand::Echo(args) => args.invoke(input),
+                ShellCommand::As(args) => args.clone().invoke(input),
+                ShellCommand::Count(args) => args.clone().invoke(input, cancellation),
+                ShellCommand::Echo(args) => args.clone().invoke(input),
                 ShellCommand::Extend(args) => {
                     ShellRowOperation::Extend
                         .invoke(input, args.program()?, executor, Some(variables), None)
                         .await
                 }
-                ShellCommand::Field(args) => args.invoke(input, cancellation),
-                ShellCommand::Flatten(args) => args.invoke(input, cancellation),
-                ShellCommand::From(args) => args.invoke(input, cancellation),
-                ShellCommand::Help(args) => args.invoke(cancellation),
-                ShellCommand::Is(args) => args.invoke(input, cancellation),
-                ShellCommand::Last(args) => args.invoke(input, cancellation),
-                ShellCommand::Limit(args) => args.invoke(input, cancellation),
-                ShellCommand::Lines(args) => args.invoke(input, cancellation),
-                ShellCommand::Map(args) => args.invoke(input, executor, Some(variables)).await,
-                ShellCommand::Reverse(args) => args.invoke(input, cancellation),
+                ShellCommand::Field(args) => args.clone().invoke(input, cancellation),
+                ShellCommand::Flatten(args) => args.clone().invoke(input, cancellation),
+                ShellCommand::From(args) => args.clone().invoke(input, cancellation),
+                ShellCommand::Help(args) => args.clone().invoke(cancellation),
+                ShellCommand::Is(args) => args.clone().invoke(input, cancellation),
+                ShellCommand::Last(args) => args.clone().invoke(input, cancellation),
+                ShellCommand::Limit(args) => args.clone().invoke(input, cancellation),
+                ShellCommand::Lines(args) => args.clone().invoke(input, cancellation),
+                ShellCommand::Map(args) => args.clone().invoke(input, executor, Some(variables)).await,
+                ShellCommand::Reverse(args) => args.clone().invoke(input, cancellation),
                 ShellCommand::Select(args) => {
-                    args.invoke_in(input, executor, Some(variables), ShellRowOperation::Map)
+                    args.clone()
+                        .invoke_in(input, executor, Some(variables), ShellRowOperation::Map)
                         .await
                 }
-                ShellCommand::Sort(args) => args.invoke(input, cancellation),
-                ShellCommand::Unique(args) => args.invoke(input, cancellation),
-                ShellCommand::Value(args) => args.invoke(),
+                ShellCommand::Sort(args) => args.clone().invoke(input, cancellation),
+                ShellCommand::Unique(args) => args.clone().invoke(input, cancellation),
+                ShellCommand::Value(args) => args.clone().invoke(),
                 ShellCommand::Where(args) => {
                     ShellRowOperation::Filter
                         .invoke(input, args.program()?, executor, Some(variables), None)
                         .await
                 }
-                ShellCommand::WhereVariant(args) => args.invoke(input, cancellation),
+                ShellCommand::WhereVariant(args) => args.clone().invoke(input, cancellation),
                 ShellCommand::Shape(_) => {
                     bail!("shape must be resolved during pipeline planning");
                 }

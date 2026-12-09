@@ -285,9 +285,16 @@ impl CloudTerrastodonPreparedShellExpression {
                     .clone()
                     .map(|plan| executor.with_approved_invocation(plan))
                     .transpose()?;
+                let stage_executor = match reviewer {
+                    Some(reviewer) if executor.origin() == ExecutionOrigin::Agent => Some(
+                        reviewer
+                            .stage_executor(&stage, invocation_executor.as_ref().unwrap_or(executor))?,
+                    ),
+                    _ => invocation_executor,
+                };
                 let output = command
                     .invoke(
-                        invocation_executor.as_ref().unwrap_or(executor),
+                        stage_executor.as_ref().unwrap_or(executor),
                         input,
                         tool_results.as_ref(),
                         rule_store,

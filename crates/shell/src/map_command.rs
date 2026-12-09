@@ -12,7 +12,7 @@ use eyre::ensure;
 use facet::Facet;
 
 /// Associate each source item with the value produced by a row expression.
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct MapCommand {
     #[facet(flatten)]
     pub selection: SelectCommand,

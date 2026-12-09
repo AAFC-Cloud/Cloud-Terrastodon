@@ -10,7 +10,7 @@ use facet::Facet;
 use teamy_cancellation::CancellationScope;
 
 /// Show the commands available in the shell.
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct HelpCommand {
     /// Command path, or `list` followed by an optional command path to list available commands.
     #[facet(figue::positional, default)]

@@ -4,7 +4,6 @@ use super::agent_chat_attachment::AgentChatAttachment;
 use super::agent_chat_context_usage::AgentChatContextUsage;
 use super::agent_chat_entry::AgentChatEntry;
 use super::agent_chat_pipeline_review::AgentChatPipelineReview;
-use super::agent_chat_read_grants::AgentChatReadGrants;
 use super::agent_chat_reply_stopped::AgentChatReplyStopped;
 use super::agent_chat_review_decision::AgentChatReviewDecision;
 use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
@@ -21,6 +20,8 @@ use crate::gui_work_cache::GuiWorkCache;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
+use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_ollama::OllamaConversation;
 use cloud_terrastodon_ollama::OllamaRunningModelListRequest;
 use cloud_terrastodon_ollama_types::OllamaMessage;
@@ -67,7 +68,7 @@ pub(super) struct AgentChatThread {
     pub preview: String,
     pub turn: Option<AgentChatTurn>,
     pub approval_mode: AgentChatApprovalMode,
-    pub read_grants: AgentChatReadGrants,
+    pub decision_log: OperationAuthorizationDecisionLog,
     server: OllamaServerUrl,
     rule_refinement: Option<String>,
     conversation: Arc<Mutex<OllamaConversation>>,
@@ -85,22 +86,43 @@ impl AgentChatThread {
         model: OllamaModel,
         loaded_context_tokens: Option<u64>,
         prompt_store: &AgentPromptStore,
+        decision_log: OperationAuthorizationDecisionLog,
     ) -> Result<Self> {
-        Self::new_in_store(
+        Self::new_in_store_with_log(
             server,
             model,
             loaded_context_tokens,
             &AgentChatThreadTitleStore::app_home(),
             prompt_store,
+            decision_log,
         )
     }
 
+    #[cfg(test)]
     pub(super) fn new_in_store(
         server: OllamaServerUrl,
         model: OllamaModel,
         loaded_context_tokens: Option<u64>,
         store: &AgentChatThreadTitleStore,
         prompt_store: &AgentPromptStore,
+    ) -> Result<Self> {
+        Self::new_in_store_with_log(
+            server,
+            model,
+            loaded_context_tokens,
+            store,
+            prompt_store,
+            OperationAuthorizationDecisionLog::in_memory(),
+        )
+    }
+
+    pub(super) fn new_in_store_with_log(
+        server: OllamaServerUrl,
+        model: OllamaModel,
+        loaded_context_tokens: Option<u64>,
+        store: &AgentChatThreadTitleStore,
+        prompt_store: &AgentPromptStore,
+        decision_log: OperationAuthorizationDecisionLog,
     ) -> Result<Self> {
         let base_system_prompt = prompt_store.load()?;
         let conversation = OllamaConversation::new(server.clone(), model.name.clone());
@@ -119,7 +141,7 @@ impl AgentChatThread {
             preview: String::new(),
             turn: None,
             approval_mode: AgentChatApprovalMode::default(),
-            read_grants: AgentChatReadGrants::default(),
+            decision_log,
             server,
             rule_refinement: None,
             conversation: Arc::new(Mutex::new(conversation)),
@@ -181,12 +203,13 @@ impl AgentChatThread {
         scope: &CancellationScope,
         prompt_store: &AgentPromptStore,
     ) -> Result<Self> {
-        let mut thread = Self::new_in_store(
+        let mut thread = Self::new_in_store_with_log(
             self.server.clone(),
             self.model.clone(),
             self.loaded_context_tokens,
             self.title_owner.store(),
             prompt_store,
+            self.decision_log.clone(),
         )?;
         thread.rename(format!("Refine permissions · {}", refinement.command))?;
         thread.draft = refinement.initial_message(scope)?;
@@ -279,11 +302,15 @@ impl AgentChatThread {
         let worker_executor = executor.clone();
         let (tx, events) = mpsc::unbounded_channel();
         let (send_context, receive_context) = oneshot::channel();
+        let scope_context = OperationAuthorizationScopeContext::default()
+            .with_thread_id(self.id().to_string())
+            .with_fresh_turn_id();
         let handler = AgentChatToolHandler {
             result_budget: AgentToolResultBudget::new(self.loaded_context_tokens, rules.settings),
             rules,
             rule_store,
-            read_grants: self.read_grants.clone(),
+            decision_log: self.decision_log.clone(),
+            scope_context,
             rule_refinement: self.rule_refinement.clone(),
             thread_id: can_choose_title.then_some(self.id()),
             supports_tools: self.supports(OllamaModelCapability::Tools),
@@ -509,14 +536,14 @@ impl AgentChatThread {
                         review.mark_rules_saved();
                     }
                 }
-                Ok(AgentChatTurnEvent::PipelineReadGrantsAdded) => {
+                Ok(AgentChatTurnEvent::PipelinePermitsRecorded) => {
                     if let Some(review) = self
                         .entries
                         .iter_mut()
                         .rev()
                         .find_map(|entry| entry.pipeline_review.as_mut())
                     {
-                        review.mark_read_grants_added();
+                        review.mark_permits_recorded();
                     }
                 }
                 Ok(AgentChatTurnEvent::PipelineReviewRefreshed(stages)) => {

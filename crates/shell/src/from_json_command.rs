@@ -18,7 +18,7 @@ use teamy_cancellation::CancellableWriter;
 use teamy_cancellation::CancellationScope;
 
 /// Decode JSON into a structured value. Use `from json as <type>` for a registered Facet type.
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct FromJsonCommand {
     /// The literal word `as` when specifying a type.
     #[facet(figue::positional)]

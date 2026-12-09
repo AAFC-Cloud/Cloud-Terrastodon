@@ -11,7 +11,7 @@ use facet_value::peek_to_value;
 use teamy_cancellation::CancellationScope;
 
 /// Find a named enum variant in a collection and return its payloads.
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct WhereVariantCommand {
     /// Variant name, matched case-insensitively.
     #[facet(figue::positional)]

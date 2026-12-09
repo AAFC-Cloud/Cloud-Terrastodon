@@ -12,13 +12,13 @@ use eyre::bail;
 use facet::Facet;
 
 /// Choose how to display the preceding value.
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct AsCommand {
     #[facet(figue::subcommand)]
     pub command: AsSubcommand,
 }
 
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 #[repr(u8)]
 pub enum AsSubcommand {
     /// Display the preceding value as pretty-printed JSON.

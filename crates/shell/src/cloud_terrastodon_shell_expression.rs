@@ -51,8 +51,12 @@ use eyre::bail;
 use eyre::ensure;
 use facet::Facet;
 use facet_value::Value;
+use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::sync::RwLock;
 use teamy_cancellation::CancellationScope;
 
 /// A nonempty sequence of typed shell commands connected by pipes and optional `;` statements.
@@ -501,48 +505,85 @@ impl CloudTerrastodonShellExpression {
         Ok(())
     }
 
+    /// Parse a pure rule-evaluation expression with process-local AST caching so
+    /// repeated rule evaluations do not rebuild Figue schemas on every stage.
+    pub(crate) fn parse_cached_rule_expression(source: &str) -> Result<Arc<Self>> {
+        static CACHE: OnceLock<RwLock<HashMap<String, Arc<CloudTerrastodonShellExpression>>>> =
+            OnceLock::new();
+        let cache = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+        if let Ok(guard) = cache.read()
+            && let Some(parsed) = guard.get(source)
+        {
+            return Ok(Arc::clone(parsed));
+        }
+        let parsed = Arc::new(source.parse::<Self>()?);
+        if let Ok(mut guard) = cache.write() {
+            guard.insert(source.to_owned(), Arc::clone(&parsed));
+        }
+        Ok(parsed)
+    }
+
+    fn rule_evaluation_cache() -> Result<WorkCache> {
+        static CACHE: Mutex<Option<WorkCache>> = Mutex::new(None);
+        let mut guard = CACHE
+            .lock()
+            .map_err(|_| eyre::eyre!("rule evaluation cache lock poisoned"))?;
+        if let Some(cache) = guard.as_ref() {
+            return Ok(cache.clone());
+        }
+        let cache = WorkCache::temporary()?;
+        *guard = Some(cache.clone());
+        Ok(cache)
+    }
+
     /// Evaluate this expression inside the isolated rule-evaluation subshell.
     ///
     /// Stops early as soon as a `permit` or `deny` decision is emitted into `rule_eval`.
     pub(crate) fn invoke_in_rule_evaluation<'a>(
-        self,
+        &'a self,
         cancellation: &'a CancellationScope,
         variables: &'a mut ShellVariables,
         rule_eval: &'a RuleEvaluationContext,
     ) -> ExecutionFuture<'a, CliOutput> {
         Box::pin(async move {
             let executor = CloudTerrastodonExecutor::new(
-                WorkCache::temporary()?,
+                Self::rule_evaluation_cache()?,
                 Arc::new(AnonymousAuthenticationProvider),
                 cancellation.clone(),
             );
-            self.invoke_in_rule_evaluation_with_executor(&executor, variables, rule_eval)
-                .await
+            self.invoke_in_rule_evaluation_with_executor(
+                &executor,
+                self.input.as_ref().map(CliOutput::clone_value),
+                variables,
+                rule_eval,
+            )
+            .await
         })
     }
 
     pub(crate) fn invoke_in_rule_evaluation_with_executor<'a>(
-        mut self,
+        &'a self,
         executor: &'a CloudTerrastodonExecutor,
+        initial_input: Option<CliOutput>,
         variables: &'a mut ShellVariables,
         rule_eval: &'a RuleEvaluationContext,
     ) -> ExecutionFuture<'a, CliOutput> {
         Box::pin(async move {
-            let rewrite = self.preflight(Some(variables), None)?;
+            let rewrite = self.preflight_with_input(initial_input.as_ref(), Some(variables), None)?;
             let first_command = rewrite.as_ref().map_or(0, |rewrite| rewrite.position);
             let mut input = match rewrite {
                 Some(rewrite) => {
                     executor.cancellation().bail_if_cancelled()?;
                     Some((rewrite.evaluate)(executor.cancellation())?)
                 }
-                None => self.input,
+                None => initial_input,
             };
-            for stage in self.commands.into_iter().skip(first_command) {
+            for stage in self.commands.iter().skip(first_command) {
                 executor.cancellation().bail_if_cancelled()?;
                 if rule_eval.has_decision() {
                     break;
                 }
-                let output = match stage.args {
+                let output = match &stage.args {
                     ShellStageCommand::Shell(args) => args
                         .invoke_in_rule_evaluation(executor, input, variables, rule_eval)
                         .await
@@ -566,13 +607,18 @@ impl CloudTerrastodonShellExpression {
                 }
             }
             let mut last = input.unwrap_or_else(CliOutput::none);
-            for statement in self.following_statements {
+            for statement in &self.following_statements {
                 if rule_eval.has_decision() {
                     break;
                 }
                 executor.cancellation().bail_if_cancelled()?;
                 last = statement
-                    .invoke_in_rule_evaluation_with_executor(executor, variables, rule_eval)
+                    .invoke_in_rule_evaluation_with_executor(
+                        executor,
+                        statement.input.as_ref().map(CliOutput::clone_value),
+                        variables,
+                        rule_eval,
+                    )
                     .await?;
             }
             Ok(last)
@@ -650,7 +696,7 @@ impl CloudTerrastodonShellExpression {
 
     /// Review a notebook cell. Schema inspection followed only by presentation needs no review.
     pub fn review_notebook_with_variables(
-        mut self,
+        self,
         variables: &ShellVariables,
     ) -> Result<Option<Vec<AgentShellStage>>> {
         let rewrite = self.preflight(Some(variables), None)?;
@@ -800,7 +846,7 @@ impl CloudTerrastodonShellExpression {
     }
 
     fn prepare_in<'a>(
-        mut self,
+        self,
         executor: &'a CloudTerrastodonExecutor,
         tool_results: Option<&'a ShellToolResults>,
         variables: Option<&'a ShellVariables>,
@@ -921,16 +967,25 @@ impl CloudTerrastodonShellExpression {
     }
 
     fn preflight(
-        &mut self,
+        &self,
         variables: Option<&ShellVariables>,
         tool_results: Option<&ShellToolResults>,
     ) -> Result<Option<PipelineRewrite>> {
-        let mut input = match &self.input {
+        self.preflight_with_input(self.input.as_ref(), variables, tool_results)
+    }
+
+    fn preflight_with_input(
+        &self,
+        initial_input: Option<&CliOutput>,
+        variables: Option<&ShellVariables>,
+        tool_results: Option<&ShellToolResults>,
+    ) -> Result<Option<PipelineRewrite>> {
+        let mut input = match initial_input {
             Some(input) => PipelineInput::from_output_shape(ShellPipelineShape::from_output(input)),
             None => PipelineInput::Absent,
         };
         let mut rewrite = None;
-        for stage in &mut self.commands {
+        for stage in &self.commands {
             stage
                 .args
                 .validate_pipeline_input(&input)
@@ -1598,7 +1653,7 @@ mod tests {
 
         CancellationToken::new().with_scope(|scope| {
             let invocation = "agent rule add --help | select arguments";
-            let mut valid: CloudTerrastodonShellExpression =
+            let valid: CloudTerrastodonShellExpression =
                 format!("{invocation} | shape").parse()?;
             let PipelineRewrite { evaluate, .. } = valid.preflight(None, None)?.unwrap();
             let described = evaluate(&scope)?;
@@ -1629,7 +1684,7 @@ mod tests {
                 .get::<Vec<ShellHelpArgument>>()?;
             assert!(arguments.iter().any(|arg| arg.name == "exact_arguments"));
 
-            let mut unknown: CloudTerrastodonShellExpression =
+            let unknown: CloudTerrastodonShellExpression =
                 "help nonexistent | shape".parse()?;
             assert!(unknown.preflight(None, None).is_err());
             Ok(())
@@ -1674,7 +1729,7 @@ mod tests {
                 ("account list | limit 3", "CloudTerrastodonAccountListEntry"),
                 ("az tenant list | select tenant_id", "AzureTenantId"),
             ] {
-                let mut expression: CloudTerrastodonShellExpression =
+                let expression: CloudTerrastodonShellExpression =
                     format!("{prefix} | shape --depth 2").parse()?;
                 let rewrite = expression.preflight(None, None)?.unwrap();
                 assert_eq!(
@@ -1759,7 +1814,7 @@ mod tests {
                 "select name,subscription_name",
                 "map name , subscription_name",
             ] {
-                let mut expression: CloudTerrastodonShellExpression =
+                let expression: CloudTerrastodonShellExpression =
                     format!("az resource-group list | {projection} | limit 2 | shape --depth 2")
                         .parse()?;
                 let PipelineRewrite { evaluate, .. } = expression.preflight(None, None)?.unwrap();
@@ -1785,7 +1840,7 @@ mod tests {
     fn searches_scoped_help_for_a_literal_flag() -> Result<()> {
         CancellationToken::new().with_scope(|scope| {
             let invocation = "help agent rule add --text | select -- --exact-arguments";
-            let mut schema: CloudTerrastodonShellExpression =
+            let schema: CloudTerrastodonShellExpression =
                 format!("{invocation} | shape").parse()?;
             let PipelineRewrite { evaluate, .. } = schema.preflight(None, None)?.unwrap();
             let described = evaluate(&scope)?;
@@ -1825,7 +1880,7 @@ mod tests {
             "az resource-group list | limit 3 | map missing, subscription_id | shape",
             "az resource-group list | where { echo true } | select missing, subscription_id | shape",
         ] {
-            let mut expression: CloudTerrastodonShellExpression = input.parse()?;
+            let expression: CloudTerrastodonShellExpression = input.parse()?;
             let error = match expression.preflight(None, None) {
                 Err(error) => format!("{error:#}"),
                 Ok(_) => panic!("expected invalid projection to fail before approval"),
@@ -1838,7 +1893,7 @@ mod tests {
             assert!(error.contains("\"name\""), "{error}");
         }
 
-        let mut expression: CloudTerrastodonShellExpression =
+        let expression: CloudTerrastodonShellExpression =
             "az resource-group list | select name, location | map subscription_name".parse()?;
         let error = match expression.preflight(None, None) {
             Err(error) => format!("{error:#}"),
@@ -1862,7 +1917,7 @@ mod tests {
         let error = expression.review_read_only().unwrap_err();
         assert!(format!("{error:#}").contains("requires input from a previous command"));
 
-        let mut expression = "select name | shape"
+        let expression = "select name | shape"
             .parse::<CloudTerrastodonShellExpression>()?
             .with_input(Some(CliOutput::none()));
         let Err(error) = expression.preflight(None, None) else {

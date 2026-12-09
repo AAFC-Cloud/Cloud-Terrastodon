@@ -53,42 +53,51 @@ before any command runs.
 Approval uses the rewritten pipeline, so skipped stages need neither identity
 resolution nor approval for their effects.
 
-Register the effects of each admitted shell leaf. Agent approval reviews the
-parsed operation and its resolved identity before execution. Shipped argument
-rules require explicit account and tenant selectors for Azure bearer auth, or
-explicit account and PAT selection for Azure DevOps PAT auth. Evaluate these
-rules before resolving defaults. Users can review and toggle shipped rules in
-Agent Chat's Tools settings or with `ct agent rule review`. Thread
-read grants use the resolved identity. Deny and forced review take precedence,
-and tool invocation and result sharing retain their own checks.
+Register each admitted shell leaf's `Operation` and `ActionSubspace` (or legacy
+effect metadata for leaves awaiting cutover) alongside its declarative
+`ShellCommandContextRequirement` contract. `CloudTerrastodonShellContext`
+governs command visibility and admission across terminal, notebook, Agent Chat,
+and the isolated rule-evaluation subshell (`request`, `permit`, `deny`, `if`,
+`;`, and pure transforms).
+
+Agent approval canonicalizes arguments locally through `ArgumentCanonicalizer`
+contracts before default resolution or execution, producing both a structural
+`CanonicalOperationArguments` value (where aliases and GUIDs compare equal) and
+`PresentedOperationArguments` (per-argument alias/GUID dropdown choices).
+Shipped `built-in:` `ct` shell rules (`built-in:azure-explicit-identity` and
+`built-in:azure-devops-explicit-identity`) require explicit account and tenant
+selectors for Azure bearer auth, or an explicit account plus tenant or PAT
+selection for Azure DevOps. Users can inspect, author, validate, and toggle
+built-in and user `ct` shell rules in Agent Chat's Tools settings or via
+`ct agent rule list`, `add`, `review`, and `test`.
+
+Execution runs through an async, monotonically stackable
+`OperationAuthorizationPolicy` chain combining `ShellRuleEngine`, the
+append-only `OperationAuthorizationDecisionLog` (NDJSON-backed for `Global` and
+`Thread` scopes; memory-only for `Turn` and `ToolCall`), and
+`ReadOnlyAuthorizationPolicy` in read-only mode. Inline Agent Chat reviews show
+the crawled transitive `ActionSubspace` tree, per-argument alias/GUID dropdowns,
+scope (`Single tool call`, `This turn`, `This thread`, `Global`), grant
+timespan (defaulting to 8 hours up to unlimited), execution timeout, call-count
+budget, argument matching (`Equivalent arguments` vs `Any arguments`), prior
+grant history, and subspace drift notices. Active permits can be inspected and
+revoked from the thread composer. Deny rules and forced review take precedence,
+and tool invocation and result sharing retain separate gates.
 
 The organization list, resource-group list, project list and show, work-item
-show, and build-folder prune leaves declare invocation plans. Approval shows
-each plan's reachable effects. `azdo work-item show` binds its work item ID,
-organization, project, and resolved authentication to the child read. Project
-list and show bind the organization and resolved authentication to the project
-inventory read. Show filters that inventory by the requested project ID or name.
+show, and build-folder prune leaves declare `Operation` subspaces and child
+dependencies. `azdo work-item show` binds its work item ID, organization,
+project, and resolved authentication to the child read. Project list and show
+bind the organization and resolved authentication to the project inventory read.
 Team and group list bind the organization, project selector, and resolved
-authentication. Group list includes an organization-wide project inventory read
-when it needs to resolve a project name to an ID.
-An ordinary prune can delete folders found during execution, so it requires
-write approval before the inventory read. A dry run declares only the inventory
-reads. Group list and prune use the same dependency declarations to derive the
-catalogue's possible effects and the approval plan for the supplied arguments.
-Group list uses `Operation` and `register_operation!` for both its CLI leaf and
-its SDK request. The registration derives the output shape from the typed
-result and the catalogue effects from the operation's dependency contract.
-The executor checks each request against its immediate parent's plan
-before authentication, cache invalidation, or execution. The check uses the
-concrete request's effects and typed scope bindings. Existing account selections,
-organization URLs, and project selectors provide those bindings through registry
-contracts.
-
-An executor can also apply an `InvocationPolicy` to the call at admission. The
-policy can inspect all reflected arguments of an `Operation` and its concrete
-plan. The shell applies shipped argument rules to submitted values before it
-binds defaults, including authentication argument records nested in CLI leaves.
-Organization list declares its own read and lists the local store directly.
+authentication; group list declares `ById` and `ByName` subspaces so name
+resolution includes the project inventory read. An ordinary prune selects the
+`Prune` subspace (`[Read, Write]`), while `--dry-run` selects the read-only
+`DryRun` subspace. Every nested `executor.execute(child)` call verifies its
+effects and subspace against the active parent permit's snapshotted
+`TransitiveActionSubspaceSnapshot` before authentication, cache invalidation, or
+execution, and fails closed if an operation's declared subspace has drifted
+since a permit was granted.
 
 `azdo org show` accepts an organization argument or one typed
 `AzureDevOpsOrganizationUrl` from the pipeline. For example, use

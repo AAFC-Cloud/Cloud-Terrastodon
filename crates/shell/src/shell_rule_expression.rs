@@ -26,8 +26,12 @@ use eyre::bail;
 use eyre::ensure;
 use facet::Facet;
 use facet_value::Value;
+use std::collections::HashSet;
 use std::fmt;
 use std::str::FromStr;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::sync::RwLock;
 
 /// A statically validated `ct` shell expression evaluated as an authorization rule.
 ///
@@ -99,7 +103,15 @@ impl ShellRuleExpression {
 
     /// Return the shipped built-in authorization rules as `(id, revision, description, expression)`.
     pub fn shipped_built_ins() -> Result<Vec<(&'static str, u32, &'static str, Self)>> {
-        Ok(vec![
+        type ShippedBuiltIn = (&'static str, u32, &'static str, ShellRuleExpression);
+        static SHIPPED: Mutex<Option<Vec<ShippedBuiltIn>>> = Mutex::new(None);
+        let mut guard = SHIPPED
+            .lock()
+            .map_err(|_| eyre::eyre!("shipped built-in rule cache lock poisoned"))?;
+        if let Some(cached) = guard.as_ref() {
+            return Ok(cached.clone());
+        }
+        let built_ins = vec![
             (
                 Self::BUILT_IN_AZURE_EXPLICIT_IDENTITY_ID,
                 1,
@@ -116,7 +128,9 @@ impl ShellRuleExpression {
                     .parse()
                     .wrap_err("validating built-in:azure-devops-explicit-identity expression")?,
             ),
-        ])
+        ];
+        *guard = Some(built_ins.clone());
+        Ok(built_ins)
     }
 
     /// Construct a validated `ct` shell rule expression matching `operation` and optional
@@ -210,14 +224,24 @@ pub(crate) fn validate_stage_for_rule_evaluation(stage: &ShellPipelineStage) -> 
             )
         })?;
     } else if let Ok(if_command) = args.get::<IfCommand>() {
-        let (condition, then_branch, else_branch) = if_command.parse_branches().wrap_err_with(
-            || {
-                format!(
-                    "parsing branches for shell stage {} (`{}`)",
-                    stage.position, stage.command_path
-                )
-            },
-        )?;
+        let condition = if_command.parse_cached_condition().wrap_err_with(|| {
+            format!(
+                "parsing condition for shell stage {} (`{}`)",
+                stage.position, stage.command_path
+            )
+        })?;
+        let then_branch = if_command.parse_cached_then_branch().wrap_err_with(|| {
+            format!(
+                "parsing then-branch for shell stage {} (`{}`)",
+                stage.position, stage.command_path
+            )
+        })?;
+        let else_branch = if_command.parse_cached_else_branch().wrap_err_with(|| {
+            format!(
+                "parsing else-branch for shell stage {} (`{}`)",
+                stage.position, stage.command_path
+            )
+        })?;
         condition
             .validate_for_rule_evaluation()
             .wrap_err("validating if condition for rule evaluation")?;
@@ -288,12 +312,21 @@ impl FromStr for ShellRuleExpression {
     fn from_str(value: &str) -> Result<Self> {
         let trimmed = value.trim();
         ensure!(!trimmed.is_empty(), "shell rule expression cannot be empty");
-        let expression: CloudTerrastodonShellExpression = trimmed
-            .parse()
+        static VALIDATED: OnceLock<RwLock<HashSet<String>>> = OnceLock::new();
+        let validated = VALIDATED.get_or_init(|| RwLock::new(HashSet::new()));
+        if let Ok(guard) = validated.read()
+            && guard.contains(trimmed)
+        {
+            return Ok(Self(trimmed.to_owned()));
+        }
+        let expression = CloudTerrastodonShellExpression::parse_cached_rule_expression(trimmed)
             .wrap_err("parsing shell rule expression")?;
         expression
             .validate_for_rule_evaluation()
             .wrap_err("validating shell rule expression for rule evaluation")?;
+        if let Ok(mut guard) = validated.write() {
+            guard.insert(trimmed.to_owned());
+        }
         Ok(Self(trimmed.to_owned()))
     }
 }

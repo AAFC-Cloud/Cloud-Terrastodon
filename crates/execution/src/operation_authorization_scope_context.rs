@@ -1,4 +1,5 @@
 use facet::Facet;
+use uuid::Uuid;
 
 /// Ambient thread, turn, and tool-call identifiers evaluated against scoped
 /// authorization decisions.
@@ -25,10 +26,20 @@ impl OperationAuthorizationScopeContext {
         self
     }
 
+    /// Attach a fresh unique turn identifier to this scope context.
+    pub fn with_fresh_turn_id(self) -> Self {
+        self.with_turn_id(Uuid::new_v4().to_string())
+    }
+
     /// Attach the active tool-call identifier to this scope context.
     pub fn with_tool_call_id(mut self, tool_call_id: impl Into<String>) -> Self {
         self.tool_call_id = Some(tool_call_id.into());
         self
+    }
+
+    /// Attach a fresh unique tool-call identifier to this scope context.
+    pub fn with_fresh_tool_call_id(self) -> Self {
+        self.with_tool_call_id(Uuid::new_v4().to_string())
     }
 }
 

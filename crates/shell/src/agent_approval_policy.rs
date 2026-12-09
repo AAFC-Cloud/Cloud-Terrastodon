@@ -12,6 +12,7 @@ use crate::ShellRuleExpression;
 use crate::agent_rule_catalog::AgentRuleCatalog;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::OperationAuthorizationDecision;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use eyre::Result;
 use eyre::eyre;
@@ -133,6 +134,27 @@ impl AgentApprovalPolicy {
         command: &AgentShellCommand,
         stage: &AgentShellStage,
     ) -> Result<AgentCommandRuleEvaluation> {
+        self.evaluate_stage_with_log(
+            command,
+            stage,
+            &OperationAuthorizationScopeContext::default(),
+            None,
+            Timestamp::now(),
+        )
+    }
+
+    /// Evaluate a parsed stage against active `ct` shell rules, an optional
+    /// event-sourced [`OperationAuthorizationDecisionLog`], and command defaults.
+    ///
+    /// Decision log inspection is read-only and does not consume permit uses.
+    pub(crate) fn evaluate_stage_with_log(
+        &self,
+        command: &AgentShellCommand,
+        stage: &AgentShellStage,
+        scope_context: &OperationAuthorizationScopeContext,
+        decision_log: Option<&OperationAuthorizationDecisionLog>,
+        now: Timestamp,
+    ) -> Result<AgentCommandRuleEvaluation> {
         let fallback_rule = self
             .rules
             .get(command.name.as_str())
@@ -145,19 +167,24 @@ impl AgentApprovalPolicy {
                 effective_rule: self.effective_command_rule(command, AgentApprovalRule::Deny),
                 matched_rule_ids: Vec::new(),
                 decision_reason: Some(format!("{} is denied by command gate", command.name)),
+                last_granted_at: None,
+                stale_permit: None,
+                matched_permit: None,
+                matched_permit_uses: None,
             });
         }
 
         let engine = self.shell_rule_engine()?;
-        let request = stage.to_decision_request(
-            ExecutionOrigin::Agent,
-            OperationAuthorizationScopeContext::default(),
-        );
-        let now = Timestamp::now();
+        let request = stage.to_decision_request(ExecutionOrigin::Agent, scope_context.clone());
         let decision = futures::executor::block_on(
             CancellationToken::new()
-                .with_async_scope(|scope| async move { engine.evaluate_at(&request, now, &scope).await }),
+                .with_async_scope(async |scope| engine.evaluate_at(&request, now, &scope).await),
         )?;
+
+        let mut last_granted_at = None;
+        let mut stale_permit = None;
+        let mut matched_permit = None;
+        let mut matched_permit_uses = None;
 
         let (configured_rule, matched_rule_ids, decision_reason) = match decision {
             OperationAuthorizationDecision::Deny(deny) => (
@@ -165,17 +192,53 @@ impl AgentApprovalPolicy {
                 deny.rule_id.into_iter().collect(),
                 Some(deny.reason),
             ),
-            OperationAuthorizationDecision::Permit(permit) => (
-                AgentApprovalRule::Allow,
-                permit.rule_id.into_iter().collect(),
-                permit.note,
-            ),
-            OperationAuthorizationDecision::Ask(ask) => (
-                AgentApprovalRule::Ask,
-                Vec::new(),
-                ask.reason,
-            ),
-            OperationAuthorizationDecision::Abstain => (fallback_rule, Vec::new(), None),
+            OperationAuthorizationDecision::Permit(permit) => {
+                let ids = permit.rule_id.clone().into_iter().collect();
+                let note = permit.note.clone();
+                matched_permit = Some(*permit);
+                (AgentApprovalRule::Allow, ids, note)
+            }
+            OperationAuthorizationDecision::Ask(ask) => {
+                last_granted_at = ask.last_granted_at;
+                stale_permit = ask.stale_permit;
+                (AgentApprovalRule::Ask, Vec::new(), ask.reason)
+            }
+            OperationAuthorizationDecision::Abstain => {
+                if let Some(log) = decision_log {
+                    match log.inspect_at(&request, now)? {
+                        OperationAuthorizationDecision::Deny(deny) => (
+                            AgentApprovalRule::Deny,
+                            deny.rule_id.into_iter().collect(),
+                            Some(deny.reason),
+                        ),
+                        OperationAuthorizationDecision::Permit(permit) => {
+                            let uses = log.usage_count(permit.permit_id)?;
+                            last_granted_at = Some(permit.granted_at);
+                            let note = permit.note.clone();
+                            matched_permit = Some(*permit);
+                            matched_permit_uses = Some(uses);
+                            (AgentApprovalRule::Allow, Vec::new(), note)
+                        }
+                        OperationAuthorizationDecision::Ask(ask) => {
+                            last_granted_at = ask.last_granted_at;
+                            stale_permit = ask.stale_permit;
+                            let rule = if stale_permit.is_some()
+                                && fallback_rule == AgentApprovalRule::Allow
+                            {
+                                AgentApprovalRule::Ask
+                            } else {
+                                fallback_rule
+                            };
+                            (rule, Vec::new(), ask.reason)
+                        }
+                        OperationAuthorizationDecision::Abstain => {
+                            (fallback_rule, Vec::new(), None)
+                        }
+                    }
+                } else {
+                    (fallback_rule, Vec::new(), None)
+                }
+            }
         };
 
         Ok(AgentCommandRuleEvaluation {
@@ -184,6 +247,10 @@ impl AgentApprovalPolicy {
             effective_rule: self.effective_command_rule(command, configured_rule),
             matched_rule_ids,
             decision_reason,
+            last_granted_at,
+            stale_permit,
+            matched_permit,
+            matched_permit_uses,
         })
     }
 

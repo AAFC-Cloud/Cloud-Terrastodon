@@ -6,6 +6,7 @@ use crate::ShellRuleExpression;
 use cloud_terrastodon_execution::CanonicalOperationArguments;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::InvocationPlan;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_execution::PresentedOperationArguments;
@@ -14,6 +15,7 @@ use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
 use eyre::Result;
 use eyre::ensure;
 use facet::Facet;
+use jiff::Timestamp;
 use std::collections::BTreeMap;
 
 /// The command and explicit arguments considered at a pipeline's approval boundary.
@@ -110,34 +112,38 @@ impl AgentShellStage {
         Ok(())
     }
 
+    /// Return the crawled transitive action subspace snapshot for this stage,
+    /// falling back to a leaf snapshot synthesized from registered command effects.
+    pub fn subspace_snapshot(&self) -> TransitiveActionSubspaceSnapshot {
+        self.invocation_plan
+            .as_ref()
+            .map(InvocationPlan::to_snapshot)
+            .unwrap_or_else(|| {
+                let direct_effects = AgentShellCommand::resolve(&self.command)
+                    .ok()
+                    .map(|command| command.registration.effects().collect())
+                    .unwrap_or_default();
+                TransitiveActionSubspaceSnapshot {
+                    operation: self.operation_name.clone(),
+                    subspace: "default".to_owned(),
+                    direct_effects,
+                    children: Vec::new(),
+                }
+            })
+    }
+
     /// Build the typed authorization decision request representing this stage.
     pub fn to_decision_request(
         &self,
         origin: ExecutionOrigin,
         scope_context: OperationAuthorizationScopeContext,
     ) -> OperationAuthorizationDecisionRequest {
-        let subspace_snapshot = self
-            .invocation_plan
-            .as_ref()
-            .map(InvocationPlan::to_snapshot)
-            .or_else(|| {
-                let direct_effects = AgentShellCommand::resolve(&self.command)
-                    .ok()
-                    .map(|command| command.registration.effects().collect())
-                    .unwrap_or_default();
-                Some(TransitiveActionSubspaceSnapshot {
-                    operation: self.operation_name.clone(),
-                    subspace: "default".to_owned(),
-                    direct_effects,
-                    children: Vec::new(),
-                })
-            });
         OperationAuthorizationDecisionRequest {
             operation: self.operation_name.clone(),
             argument_shapes: self.argument_shapes.clone(),
             canonical_arguments: self.canonical_arguments.clone(),
             presented_arguments: self.presented_arguments.clone(),
-            subspace_snapshot,
+            subspace_snapshot: Some(self.subspace_snapshot()),
             origin,
             scope_context,
             parent_permit: None,
@@ -174,6 +180,28 @@ impl AgentShellStage {
         let command = AgentShellCommand::resolve(&self.command)?;
         Ok(AgentShellStageEvaluation {
             evaluation: policy.evaluate_stage(command, self)?,
+            stage: self.clone(),
+        })
+    }
+
+    /// Evaluate this stage against `policy` and an optional [`OperationAuthorizationDecisionLog`]
+    /// at deterministic instant `now` without consuming permit uses.
+    pub fn evaluate_with_log(
+        &self,
+        policy: &AgentApprovalPolicy,
+        scope_context: &OperationAuthorizationScopeContext,
+        decision_log: Option<&OperationAuthorizationDecisionLog>,
+        now: Timestamp,
+    ) -> Result<AgentShellStageEvaluation> {
+        let command = AgentShellCommand::resolve(&self.command)?;
+        Ok(AgentShellStageEvaluation {
+            evaluation: policy.evaluate_stage_with_log(
+                command,
+                self,
+                scope_context,
+                decision_log,
+                now,
+            )?,
             stage: self.clone(),
         })
     }

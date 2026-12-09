@@ -22,7 +22,7 @@ impl AgentRuleId {
         &self.0
     }
 
-    pub(crate) fn require_user_id(&self) -> Result<()> {
+    pub fn require_user_id(&self) -> Result<()> {
         ensure!(
             !self.0.starts_with(Self::BUILT_IN_PREFIX),
             "rule ID {self} uses the reserved built-in: prefix"

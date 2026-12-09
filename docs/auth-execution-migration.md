@@ -50,8 +50,44 @@ request.execute(&executor).with_invalidation(clean).await
 
 `executor.execute(request)` remains equivalent. Meaningful workflows compose
 request objects directly; forwarding functions that only construct them are
-removed. Requests declare their canonical output and error types through
-`ExecutableRequest`, retaining domain errors such as selection errors.
+removed. Operations declare their canonical output, error type, and Facet
+unit-variant `ActionSubspace` through the unified `Operation` trait (with
+`ExecutableRequest` bridging legacy requests still awaiting cutover).
+
+## Authorization, canonicalization, and decision log
+
+Before execution, `CloudTerrastodonExecutor` canonicalizes an operation's
+reflected arguments locally through `ArgumentCanonicalizer` contracts registered
+on selector `Thing`s (`AzureTenantArgument`, `CloudTerrastodonAccountArgument`,
+`AzureAuthenticationArgs`, `AzureDevOpsAuthenticationArgs`, and
+`AzureDevOpsOrganizationUrl`). Canonicalization reads local non-secret metadata
+only and never acquires credentials or contacts remote services. It produces
+`CanonicalOperationArguments` for structural equivalence checks and
+`PresentedOperationArguments` for per-argument alias/GUID presentation.
+
+Each `executor.execute(op)` builds an `OperationAuthorizationDecisionRequest`
+carrying the canonical operation name, transitive argument shapes, canonical and
+presented arguments, resolved `TransitiveActionSubspaceSnapshot`, origin, scope
+context (`thread_id`, `turn_id`, `tool_call_id`), and any active parent permit.
+Async `OperationAuthorizationPolicy` layers evaluate monotonically in stack
+order:
+
+- `ShellRuleEngine` runs validated `ct` shell rules (`built-in:` and user rules)
+  inside an isolated subshell with deny-overrides-permit semantics.
+- `OperationAuthorizationDecisionLog` records append-only `Permit`, `Deny`,
+  `PermitUsed`, and `PermitRevoked` entries (NDJSON-backed for `Global` and
+  `Thread` scopes; memory-only for `Turn` and `ToolCall`), enforces `max_uses`
+  call budgets and `jiff::Span` grant expiry, and fails closed with a drift
+  diagnostic if an operation's current subspace exceeds a stored permit's
+  `approved_subspace_snapshot`.
+- `ReadOnlyAuthorizationPolicy` blocks non-read effects in read-only subshells
+  and cannot be widened by child executors.
+
+When a matching permit specifies `execution_timeout`, the executor wires a
+deadline into a child `teamy-cancellation` scope so timed-out operations cancel
+cooperatively. Nested child calls narrow every active parent permit to the
+matched child subtree in `approved_subspace_snapshot` and fail closed on
+undeclared children or effect escalation.
 
 Cached decoded results use `Arc` ownership. Collection consumers borrow or
 clone elements deliberately rather than forcing the SDK to copy entire cached

@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use teamy_cancellation::CancellationScope;
 
 /// Remove duplicate rows while preserving the order of their first occurrences.
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct UniqueCommand {}
 
 impl UniqueCommand {

@@ -6,7 +6,7 @@ use eyre::Result;
 use eyre::eyre;
 use facet::Facet;
 
-#[derive(Facet)]
+#[derive(Clone, Facet)]
 pub struct VariableShowCommand {
     /// Variable name.
     #[facet(figue::positional)]

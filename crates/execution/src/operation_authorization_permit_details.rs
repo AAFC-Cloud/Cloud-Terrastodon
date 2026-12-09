@@ -54,6 +54,12 @@ impl PartialEq for OperationAuthorizationPermitDetails {
 impl Eq for OperationAuthorizationPermitDetails {}
 
 impl OperationAuthorizationPermitDetails {
+    /// Allocate a fresh unique permit identifier.
+    #[must_use]
+    pub fn new_permit_id() -> Uuid {
+        Uuid::new_v4()
+    }
+
     /// Compute the UTC expiration instant when [`Self::grant_timespan`] is set.
     ///
     /// Calendar spans (such as `P7D`) and time spans (such as `PT8H`) are
