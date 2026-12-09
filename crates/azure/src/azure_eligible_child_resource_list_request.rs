@@ -14,8 +14,15 @@ use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::action_subspace_ref;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
 use facet::Facet;
+use facet::Shape;
 use std::sync::Arc;
 
 #[must_use = "This is a future request, you must .execute it"]
@@ -44,21 +51,43 @@ impl CacheInvalidationKeys for AzureEligibleChildResourceListRequest {
     }
 }
 
-impl ExecutableRequest for AzureEligibleChildResourceListRequest {
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> eyre::Result<CloudTerrastodonExecutor, Self::Error> {
-        executor.with_authentication_lease(&self.authentication.into())
-    }
+impl Operation for AzureEligibleChildResourceListRequest {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = Vec<Arc<EligibleChildResource>>;
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+
+    const OPERATION_SHAPE: &'static Shape = <Self as Facet<'_>>::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[],
+            [
+                legacy_request_subspace_ref::<AzureEligibleChildResourcesAtScopeRequest>(),
+                action_subspace_ref::<AzureResourceGroupListRequest>(
+                    SingleActionSubspace::Default,
+                ),
+            ],
+        )
+    }
+
+    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
     {
         Box::pin(async move {
+            let executor = executor.with_authentication_lease(&self.authentication.into())?;
             // Azure defines the tenant root management-group ID as the tenant ID:
             // https://learn.microsoft.com/en-us/azure/governance/management-groups/overview
             let mut resource_containers = AzureEligibleChildResourcesAtScopeRequest {
@@ -94,7 +123,7 @@ impl ExecutableRequest for AzureEligibleChildResourceListRequest {
 
 cloud_terrastodon_registry::register_thing!(AzureEligibleChildResourceListRequest);
 cloud_terrastodon_registry::register_arbitrary!(AzureEligibleChildResourceListRequest);
-cloud_terrastodon_registry_execution::register_executable_request!(AzureEligibleChildResourceListRequest => Vec<Arc<EligibleChildResource>>, effects = [Read]);
+cloud_terrastodon_registry::register_operation!(AzureEligibleChildResourceListRequest);
 
 cloud_terrastodon_registry_execution::register_runtime_test!(
     AzureEligibleChildResourceListRequest,

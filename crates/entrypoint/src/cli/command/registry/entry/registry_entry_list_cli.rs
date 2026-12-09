@@ -1,15 +1,22 @@
 use arbitrary::Arbitrary;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_command::CancellationScope;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_registry::FunctionKind;
 use cloud_terrastodon_registry::RegistryFunctionEntry;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_registry_execution::known_functions;
 use color_eyre::owo_colors::OwoColorize;
 use color_eyre::owo_colors::Stream;
 use color_eyre::owo_colors::Style;
 use eyre::Result;
 use facet::Facet;
+use facet::Shape;
 use std::io::Write;
 
 /// List registry metadata without invoking any registered operation.
@@ -30,6 +37,16 @@ pub struct RegistryEntryListArgs {
 
 impl RegistryEntryListArgs {
     pub async fn invoke(self, cancellation: &CancellationScope) -> Result<CliOutput> {
+        Ok(CliOutput::facet_with_text(
+            self.collect_entries(cancellation)?,
+            write_registry_entries,
+        ))
+    }
+
+    fn collect_entries(
+        self,
+        cancellation: &CancellationScope,
+    ) -> Result<Vec<RegistryFunctionEntry>> {
         let filter = self.filter.map(|filter| filter.to_lowercase());
         let mut entries = Vec::new();
         for function in known_functions() {
@@ -75,15 +92,43 @@ impl RegistryEntryListArgs {
             )
         });
         cancellation.bail_if_cancelled()?;
-        Ok(CliOutput::facet_with_text(
-            entries,
-            |entries, writer, cancellation| write_registry_entries(entries, writer, cancellation),
-        ))
+        Ok(entries)
     }
 }
 
+impl Operation for RegistryEntryListArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = Vec<RegistryFunctionEntry>;
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move { self.collect_entries(executor.cancellation()) })
+    }
+}
+
+#[allow(clippy::ptr_arg)]
 fn write_registry_entries(
-    entries: &[RegistryFunctionEntry],
+    entries: &Vec<RegistryFunctionEntry>,
     writer: &mut dyn Write,
     cancellation: &CancellationScope,
 ) -> Result<()> {
@@ -174,3 +219,16 @@ fn write_registry_entries(
 
 cloud_terrastodon_registry::register_thing!(RegistryEntryListArgs);
 cloud_terrastodon_registry::register_arbitrary!(RegistryEntryListArgs);
+
+cloud_terrastodon_registry::register_operation!(
+    RegistryEntryListArgs,
+    cli {
+        ask_by_default: true,
+    },
+);
+
+cloud_terrastodon_app::register_cli_text_formatter!(
+    RegistryEntryListArgs,
+    Vec<RegistryFunctionEntry>,
+    write_registry_entries
+);

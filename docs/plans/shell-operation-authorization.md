@@ -1,6 +1,6 @@
 # Shell, Operation, and Authorization Revamp Plan
 
-**Status:** Active  
+**Status:** Complete  
 **Primary root:** Repository root (`.`), working branch `revamp/shell-operation-authorization`  
 **Base reviewed branch:** `main` (`ca43c85c`, untouched; review via `git diff main..revamp/shell-operation-authorization`)  
 **Reference checkpoint:** `wip/shell-revamp-checkpoint` (`05fb20a1`, preserves the pre-revamp uncommitted working tree)  
@@ -483,7 +483,27 @@ cargo clippy --workspace --all-targets
 
 ### Phase 5: Full CT CLI surface cutover via lightweight worker fan-out
 
-#### [ ] 5.1 Cut over remaining CLI families and leaves onto `Operation` + `ActionSubspace` + context visibility
+#### [x] 5.1 Cut over remaining CLI families and leaves onto `Operation` + `ActionSubspace` + context visibility
+
+**Completion notes (2026-12-08):**
+- Added the legacy `ExecutableRequest` transitive-subspace runtime bridge so migrated CLI `Operation`s can declare and execute unmigrated leaf `ExecutableRequest`s under `OperationAuthorizationDecisionLog` and `ReadOnlyAuthorizationPolicy`:
+  - `crates/registry/src/registered_operation.rs`: `RegisteredOperation::legacy_snapshot_for_name` backed by `KNOWN_FUNCTION_DESCRIPTORS`.
+  - `crates/execution/src/{operation.rs,lib.rs,request_execution.rs}`: exported `legacy_request_subspace_ref<T>()` and fallback snapshot resolution in `RequestExecution`.
+- Migrated all **36** composite `ExecutableRequest`s (including lifetime-parameterized Azure DevOps composites) onto `Operation` + `ActionSubspace` + `register_operation!` across `crates/azure` (20), `crates/azure_cli` (5 audits), `crates/azure_devops` (9), and `crates/gitea` (2) so every transitive child edge is declared and statically crawled.
+- Cut over **247** non-interactive CLI leaves onto `impl Operation` + `register_operation!(..., cli { ask_by_default: true })` (bringing the workspace total to **295** `register_operation!` files across SDK and CLI crates):
+  - `crates/auth_cli` (1 leaf; `AccountLoginAzureArgs` kept on its `AgentAccountSignIn` window-handoff path), `crates/bmc_helix_cli` (12 leaves), `crates/ollama_cli` (6 leaves), `crates/azure_devops_cli` (74 leaves), `crates/azure_cli` (97 leaves), and `crates/entrypoint/src/cli/command` (57 host leaves across `account`, `gitea`/`tea`, `terraform`/`tf`, `rest`, `outage`, `dump`, `dump-azure-dev-ops`, `jwt`, `nslookup`, `cache`, `clean`, `registry`, `test`, `egui demo-mode`, `excalidraw`, and local utilities).
+  - Kept the 4 existing custom `CliCommand` leaves (`SourceHuntArgs`, `AzureDevOpsOrganizationShowArgs`, `AzureEntraGroupShowArgs`, `AzureEntraUserLookupAddressArgs`) on their existing `CliCommand` overrides (already exposed in shell and Agent Chat).
+  - Kept genuinely interactive, TUI, GUI, browser-login, secret-stdin, and recursive-shell commands excluded from Agent Chat (`*browse*`, `*tui*`, `egui`, `ratatui`, `pick`, `shell`, `excalidraw interactive`, `ollama run`, `ollama shell`, `account add browser`, `account login azure-devops`, `account login helix`, `account logout *`, `azure pim activate`, `azure role assignment create`, `azure tag for-cleanup`, `terraform apply`, `terraform source generate`, `dump-everything`, `echo` logging).
+- Modeled multi-mode CLI commands with dedicated one-type-per-file `ActionSubspace` enums separating read-only from mutating invocations (plus typed one-type-per-file output enums where needed):
+  - `RestSubspace` (`ReadOnly` / `Mutate`), `AzureDevOpsRestSubspace` (`ReadOnly` / `Mutate`), `AzureDevOpsWorkItemCopySubspace` (`DryRun` / `Copy` / `Resume`), `OllamaApprovalsSettingsSubspace` (`Show` / `Update`), `AzureEntraUserShowSubspace` (`Summary` / `Deep`), `AzurePimSetupSubspace` (`ClientId` / `Discover`), `OutageInvestigateSubspace` (`ReadOnly` / `WriteArtifacts`), `DumpPlanSubspace` (`PlanOnly` / `WriteDiagram`).
+- Updated and expanded offline catalog, `ActionSpace`, and policy verification tests in `crates/shell/src/{agent_shell_command.rs,cloud_terrastodon_shell_expression.rs}`, `crates/ui_egui/src/agent_chat/agent_chat_tool_handler_tests.rs`, and `crates/entrypoint/src/entrypoint.rs` (including `all_registered_operations_expand_valid_acyclic_action_spaces` >= 250 operations, `agent_chat_catalogue_exposes_full_non_interactive_cli_surface_and_hides_interactive_commands`, and `migrated_cli_operation_enforces_read_only_policy_across_legacy_children`). Also updated `tools/iconography-cli/tests/linked_icon_registry.rs` to call `function.effects()`.
+- **Verified offline:**
+  - `cargo clippy --workspace --exclude cloud-terrastodon-group-management --lib --bins --tests --offline`: passed with 0 errors and 0 new warnings across all touched crates (`examples/group-management` has pre-existing unrelated compile errors on `main`).
+  - `cargo test -p cloud_terrastodon_registry --lib --offline`: 11/11 passed.
+  - `cargo test -p cloud_terrastodon_execution --lib --test operation_authorization_tests --test typed_error_tests --offline`: 33/33 passed (23 unit + 5 authorization + 5 typed error).
+  - `cargo test -p cloud_terrastodon_shell --lib --offline`: 100/100 passed.
+  - `cargo test -p cloud_terrastodon_ui_egui --lib --offline`: 218/218 passed.
+  - `cargo test -p cloud_terrastodon_entrypoint --lib --offline -- --skip async_request_outputs_have_fake_response_generators`: 91/91 passed (1 pre-existing unrelated failure on `main` skipped).
 
 **Execution strategy:** Once Phases 1–4 lock down the `Operation` + `ActionSubspace` + `register_operation!` + context-visibility contracts and `ActionSpace` workspace crawl guardrails, fan out the mechanical leaf migrations across CLI crates/command groups using `run_workflow` with lighter model tiers (`model="flash"`, or `model="flash_lite"` for pure boilerplate single-subspace leaves), then run workspace compile, `ActionSpace` crawl, and clippy fixup passes on the primary model.
 

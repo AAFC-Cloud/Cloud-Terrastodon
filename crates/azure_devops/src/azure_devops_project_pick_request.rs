@@ -10,11 +10,19 @@ use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::OperationAuthentication;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::action_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_user_input::Choice;
 use cloud_terrastodon_user_input::PickerEvent;
 use cloud_terrastodon_user_input::PickerTui;
 use eyre::Result;
 use facet::Facet;
+use facet::Shape;
 use std::borrow::Cow;
 use std::sync::Arc;
 use tracing::info;
@@ -53,22 +61,44 @@ impl CacheInvalidationKeys for AzureDevOpsProjectPickRequest<'_> {
     }
 }
 
-impl ExecutableRequest for AzureDevOpsProjectPickRequest<'_> {
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> Result<CloudTerrastodonExecutor, Self::Error> {
-        executor.validate_authentication_target(
-            &self.auth_selection.into(),
-            &self.org_url.api_url("dev.azure.com", "_apis", &[])?,
-        )?;
-        executor.with_authentication_lease(&self.auth_selection.into())
-    }
-
+impl Operation for AzureDevOpsProjectPickRequest<'_> {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = AzureDevOpsProjectArgument<'static>;
 
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    const OPERATION_SHAPE: &'static Shape = <Self as Facet<'_>>::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[Effect::Solicit],
+            [action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(
+                SingleActionSubspace::Default,
+            )],
+        )
+    }
+
+    fn authentication(&self) -> Result<Option<OperationAuthentication>, Self::Error> {
+        Ok(Some(OperationAuthentication {
+            selection: self.auth_selection.into(),
+            target: self.org_url.api_url("dev.azure.com", "_apis", &[])?,
+        }))
+    }
+
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
@@ -103,10 +133,7 @@ fn project_choice(project: Arc<AzureDevOpsProject>) -> Choice<Arc<AzureDevOpsPro
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsProjectPickRequest<'static>);
 cloud_terrastodon_registry::register_arbitrary!(AzureDevOpsProjectPickRequest<'static>);
-cloud_terrastodon_registry_execution::register_executable_request!(
-    AzureDevOpsProjectPickRequest<'static> => AzureDevOpsProjectArgument<'static>,
-    effects = [Read, Solicit]
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsProjectPickRequest<'static>);
 
 #[cfg(test)]
 mod test {

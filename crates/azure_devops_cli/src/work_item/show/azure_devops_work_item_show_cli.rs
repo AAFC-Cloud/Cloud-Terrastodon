@@ -1,16 +1,21 @@
-use cloud_terrastodon_app::CliCommand;
-use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_cli::AzureDevOpsAuthenticationArgs;
 use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_azure_devops::AzureDevOpsProjectArgument;
+use cloud_terrastodon_azure_devops::AzureDevOpsWorkItem;
 use cloud_terrastodon_azure_devops::AzureDevOpsWorkItemExpand;
 use cloud_terrastodon_azure_devops::AzureDevOpsWorkItemGetRequest;
 use cloud_terrastodon_azure_devops::AzureDevOpsWorkItemId;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
-use cloud_terrastodon_execution::InvocationPlan;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
+use eyre::Result;
+use eyre::WrapErr;
 use facet::Facet;
 use facet::Shape;
 use jiff::Timestamp;
@@ -42,41 +47,42 @@ pub struct AzureDevOpsWorkItemShowArgs {
     pub no_cache: bool,
 }
 
-impl CliCommand for AzureDevOpsWorkItemShowArgs {
-    fn output_shape(&self) -> &'static Shape {
-        AzureDevOpsWorkItemGetRequest::REGISTERED_EXECUTABLE_REQUEST
-            .descriptor()
-            .output_shape
+impl Operation for AzureDevOpsWorkItemShowArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = AzureDevOpsWorkItem;
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
     }
 
-    fn invocation_plan(&self) -> Option<InvocationPlan> {
-        Some(InvocationPlan::for_operation::<Self>(
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
             &[],
-            vec![AzureDevOpsWorkItemGetRequest::plan()],
-        ))
+            [legacy_request_subspace_ref::<
+                AzureDevOpsWorkItemGetRequest<'static>,
+            >()],
+        )
     }
 
-    fn prepare<'a>(
-        &'a mut self,
-        executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, Option<ResolvedAuthenticationScope>> {
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
         Box::pin(async move {
-            self.authentication
-                .pin_authentication_scope(&self.org, executor)
-                .await
-                .map(Some)
-        })
-    }
-
-    fn invoke<'a>(
-        &'a self,
-        executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, CliOutput> {
-        Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.org, executor).await?;
-            let item = AzureDevOpsWorkItemGetRequest {
+            let auth_selection = self.authentication.resolve(&self.org, &executor).await?;
+            AzureDevOpsWorkItemGetRequest {
                 org_url: Cow::Borrowed(&self.org),
-                project: Some(self.project.clone()),
+                project: Some(self.project),
                 auth_selection,
                 id: self.id,
                 expand: self.expand,
@@ -92,36 +98,47 @@ impl CliCommand for AzureDevOpsWorkItemShowArgs {
                     .unwrap_or_default(),
                 as_of: self.as_of,
             }
-            .execute(executor)
+            .execute(&executor)
             .with_invalidation(self.no_cache)
-            .await?;
-            Ok(CliOutput::facet(item))
+            .await
         })
     }
 }
 
+async fn prepare_work_item_show(
+    args: &mut AzureDevOpsWorkItemShowArgs,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<Option<ResolvedAuthenticationScope>> {
+    args.authentication
+        .pin_authentication_scope(&args.org, executor)
+        .await
+        .wrap_err("resolving the standalone shell's Azure DevOps identity")
+        .map(Some)
+}
+
 cloud_terrastodon_registry::register_thing!(AzureDevOpsWorkItemShowArgs);
 
-cloud_terrastodon_app::register_cli_leaf!(
+cloud_terrastodon_registry::register_operation!(
     AzureDevOpsWorkItemShowArgs,
-    agent_review = {
+    cli {
         ask_by_default: true,
-        local_effects: &[],
-        requests: &[AzureDevOpsWorkItemGetRequest::REGISTERED_EXECUTABLE_REQUEST.descriptor()],
-        output_shape: None,
-        read_only_usage: None,
     },
+);
+
+cloud_terrastodon_app::register_cli_prepare!(
+    AzureDevOpsWorkItemShowArgs,
+    prepare_work_item_show
 );
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cloud_terrastodon_app::CliCommand;
     use cloud_terrastodon_auth_types::AzureDevOpsAuthSelection;
     use cloud_terrastodon_cache::WorkCache;
     use cloud_terrastodon_command::CancellationToken;
     use cloud_terrastodon_execution::InvocationDenied;
     use cloud_terrastodon_execution::TestAuthenticationProvider;
-    use eyre::Result;
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
 
@@ -140,7 +157,7 @@ mod tests {
             as_of: None,
             no_cache: true,
         };
-        let plan = args.invocation_plan().unwrap();
+        let plan = CliCommand::invocation_plan(&args).unwrap();
         assert!(plan.is_read_only());
         let undeclared = cloud_terrastodon_azure_devops::AzureDevOpsProjectsListRequest {
             org_url: Cow::Owned(args.org.clone()),

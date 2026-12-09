@@ -11,10 +11,19 @@ use cloud_terrastodon_azure_devops::AzureDevOpsWorkItemRelationInput;
 use cloud_terrastodon_azure_devops::AzureDevOpsWorkItemType;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
 use eyre::WrapErr;
 use eyre::ensure;
 use facet::Facet;
+use facet::Shape;
 use std::borrow::Cow;
 
 #[derive(Debug, Clone, Facet)]
@@ -48,52 +57,113 @@ pub struct AzureDevOpsWorkItemCreateArgs {
     pub suppress_notifications: bool,
 }
 
-impl AzureDevOpsWorkItemCreateArgs {
-    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
-        let mut fields: AzureDevOpsWorkItemPatchFields = match self.fields {
-            Some(input) => {
-                let body = cloud_terrastodon_rest::read_optional_body(Some(input))
-                    .await?
-                    .ok_or_else(|| eyre::eyre!("Missing JSON input"))?;
-                facet_json::from_str(&body).wrap_err("Invalid JSON input")?
+impl Operation for AzureDevOpsWorkItemCreateArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = ArbitraryJson;
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[Effect::Read],
+            [legacy_request_subspace_ref::<
+                AzureDevOpsWorkItemCreateRequest<'static>,
+            >()],
+        )
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            let mut fields: AzureDevOpsWorkItemPatchFields = match self.fields {
+                Some(input) => {
+                    let body = cloud_terrastodon_rest::read_optional_body(Some(input))
+                        .await?
+                        .ok_or_else(|| eyre::eyre!("Missing JSON input"))?;
+                    facet_json::from_str(&body).wrap_err("Invalid JSON input")?
+                }
+                None => Default::default(),
+            };
+            if let Some(title) = self.title {
+                ensure!(
+                    !fields.contains_key("System.Title"),
+                    "Supply the title once, through --title or --fields"
+                );
+                fields.insert(
+                    "System.Title".parse()?,
+                    ArbitraryJson::try_from_facet(&title)?,
+                );
             }
-            None => Default::default(),
-        };
-        if let Some(title) = self.title {
-            ensure!(
-                !fields.contains_key("System.Title"),
-                "Supply the title once, through --title or --fields"
-            );
-            fields.insert(
-                "System.Title".parse()?,
-                ArbitraryJson::try_from_facet(&title)?,
-            );
-        }
-        let mut relations: Vec<AzureDevOpsWorkItemRelationInput> = match self.relations {
-            Some(input) => {
-                let body = cloud_terrastodon_rest::read_optional_body(Some(input))
-                    .await?
-                    .ok_or_else(|| eyre::eyre!("Missing JSON input"))?;
-                facet_json::from_str(&body).wrap_err("Invalid JSON input")?
+            let mut relations: Vec<AzureDevOpsWorkItemRelationInput> = match self.relations {
+                Some(input) => {
+                    let body = cloud_terrastodon_rest::read_optional_body(Some(input))
+                        .await?
+                        .ok_or_else(|| eyre::eyre!("Missing JSON input"))?;
+                    facet_json::from_str(&body).wrap_err("Invalid JSON input")?
+                }
+                None => Vec::new(),
+            };
+            let auth_selection = self.authentication.resolve(&self.org, &executor).await?;
+            if let Some(parent) = self.parent {
+                relations.push(AzureDevOpsWorkItemRelationInput::parent(&self.org, parent)?);
             }
-            None => Vec::new(),
-        };
-        let auth_selection = self.authentication.resolve(&self.org, executor).await?;
-        if let Some(parent) = self.parent {
-            relations.push(AzureDevOpsWorkItemRelationInput::parent(&self.org, parent)?);
-        }
-        let patch = AzureDevOpsJsonPatch::work_item_create_patch(fields, &relations)?;
-        let item = AzureDevOpsWorkItemCreateRequest {
-            org_url: Cow::Owned(self.org),
-            project: self.project,
-            auth_selection,
-            work_item_type: self.work_item_type,
-            patch,
-            validate_only: self.validate_only,
-            suppress_notifications: self.suppress_notifications,
-        }
-        .execute(executor)
-        .await?;
-        Ok(CliOutput::facet(item))
+            let patch = AzureDevOpsJsonPatch::work_item_create_patch(fields, &relations)?;
+            AzureDevOpsWorkItemCreateRequest {
+                org_url: Cow::Owned(self.org),
+                project: self.project,
+                auth_selection,
+                work_item_type: self.work_item_type,
+                patch,
+                validate_only: self.validate_only,
+                suppress_notifications: self.suppress_notifications,
+            }
+            .execute(&executor)
+            .await
+        })
     }
 }
+
+impl AzureDevOpsWorkItemCreateArgs {
+    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+        Ok(CliOutput::facet(self.execute(executor).await?))
+    }
+}
+
+async fn prepare_work_item_create(
+    args: &mut AzureDevOpsWorkItemCreateArgs,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<Option<ResolvedAuthenticationScope>> {
+    args.authentication
+        .pin_authentication_scope(&args.org, executor)
+        .await
+        .wrap_err("resolving the standalone shell's Azure DevOps identity")
+        .map(Some)
+}
+
+cloud_terrastodon_registry::register_thing!(AzureDevOpsWorkItemCreateArgs);
+
+cloud_terrastodon_registry::register_operation!(
+    AzureDevOpsWorkItemCreateArgs,
+    cli {
+        ask_by_default: true,
+    },
+);
+
+cloud_terrastodon_app::register_cli_prepare!(
+    AzureDevOpsWorkItemCreateArgs,
+    prepare_work_item_create
+);

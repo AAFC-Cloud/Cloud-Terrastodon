@@ -14,9 +14,16 @@ use cloud_terrastodon_azure_devops_types::WORK_ITEM_CHILD_RELATION;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::OperationAuthentication;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
 use eyre::ensure;
 use facet::Facet;
+use facet::Shape;
 use jiff::Timestamp;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -45,22 +52,50 @@ impl<'a> Arbitrary<'a> for AzureDevOpsWorkItemCopyPlanRequest<'static> {
     }
 }
 
-impl<'a> ExecutableRequest for AzureDevOpsWorkItemCopyPlanRequest<'a> {
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> Result<CloudTerrastodonExecutor, Self::Error> {
-        executor.validate_authentication_target(
-            &self.auth_selection.into(),
-            &self.org_url.api_url("dev.azure.com", "_apis", &[])?,
-        )?;
-        executor.with_authentication_lease(&self.auth_selection.into())
-    }
-
+impl Operation for AzureDevOpsWorkItemCopyPlanRequest<'_> {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = AzureDevOpsWorkItemCopyPlan;
 
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    const OPERATION_SHAPE: &'static Shape = <Self as Facet<'_>>::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[],
+            [
+                legacy_request_subspace_ref::<AzureDevOpsWorkItemsGetRequest<'static>>(),
+                legacy_request_subspace_ref::<
+                    AzureDevOpsWorkItemFieldDefinitionListRequest<'static>,
+                >(),
+                legacy_request_subspace_ref::<AzureDevOpsWorkItemRelationTypeListRequest<'static>>(
+                ),
+                legacy_request_subspace_ref::<AzureDevOpsWorkItemTypeFieldListRequest<'static>>(),
+            ],
+        )
+    }
+
+    fn authentication(&self) -> Result<Option<OperationAuthentication>, Self::Error> {
+        Ok(Some(OperationAuthentication {
+            selection: self.auth_selection.into(),
+            target: self.org_url.api_url("dev.azure.com", "_apis", &[])?,
+        }))
+    }
+
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
@@ -167,7 +202,4 @@ impl<'a> ExecutableRequest for AzureDevOpsWorkItemCopyPlanRequest<'a> {
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsWorkItemCopyPlanRequest<'static>);
 cloud_terrastodon_registry::register_arbitrary!(AzureDevOpsWorkItemCopyPlanRequest<'static>);
-cloud_terrastodon_registry_execution::register_executable_request!(
-    AzureDevOpsWorkItemCopyPlanRequest<'static> => AzureDevOpsWorkItemCopyPlan,
-    effects = [Read]
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsWorkItemCopyPlanRequest<'static>);

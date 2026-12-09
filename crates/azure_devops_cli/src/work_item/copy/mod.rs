@@ -1,3 +1,7 @@
 mod azure_devops_work_item_copy_cli;
+mod azure_devops_work_item_copy_output;
+mod azure_devops_work_item_copy_subspace;
 
 pub use azure_devops_work_item_copy_cli::*;
+pub use azure_devops_work_item_copy_output::AzureDevOpsWorkItemCopyOutput;
+pub use azure_devops_work_item_copy_subspace::AzureDevOpsWorkItemCopySubspace;

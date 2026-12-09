@@ -6,6 +6,7 @@ use crate::KNOWN_FUNCTION_DESCRIPTORS;
 use crate::SingleActionSubspace;
 use crate::Thing;
 use crate::TransitiveActionSubspaceSnapshot;
+use crate::canonical_operation_name;
 use crate::describe_shape;
 use crate::registered_contracts;
 use eyre::Result;
@@ -126,6 +127,31 @@ impl RegisteredOperation {
             Ok(legacy)
         });
         LEGACY.as_ref().map_err(|error| eyre!("{error:#}"))
+    }
+
+    /// Resolve a synthetic leaf snapshot for a legacy `register_executable_request!`
+    /// operation by its canonical or `std::any::type_name` operation identifier.
+    pub fn legacy_snapshot_for_name(name: &str) -> Option<TransitiveActionSubspaceSnapshot> {
+        static BY_NAME: LazyLock<HashMap<String, TransitiveActionSubspaceSnapshot>> =
+            LazyLock::new(|| {
+                let mut map = HashMap::new();
+                for descriptor in KNOWN_FUNCTION_DESCRIPTORS {
+                    if descriptor.kind != FunctionKind::AsyncInvoke {
+                        continue;
+                    }
+                    let operation = canonical_operation_name(descriptor.input_shape);
+                    map.entry(operation.clone()).or_insert_with(|| {
+                        TransitiveActionSubspaceSnapshot {
+                            operation,
+                            subspace: "default".to_owned(),
+                            direct_effects: descriptor.effects().to_vec(),
+                            children: Vec::new(),
+                        }
+                    });
+                }
+                map
+            });
+        BY_NAME.get(name).cloned()
     }
 
     /// Look up the explicitly registered operation contract for a Facet shape.

@@ -1,4 +1,3 @@
-use cloud_terrastodon_app::CliCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_cli::AzureAuthenticationArgs;
 use cloud_terrastodon_azure::EntraGroupId;
@@ -6,9 +5,14 @@ use cloud_terrastodon_azure::EntraGroupOwnerListRequest;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
-use eyre::WrapErr;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
+use eyre::WrapErr;
 use facet::Facet;
 use facet::Shape;
 
@@ -29,54 +33,71 @@ pub struct AzureEntraGroupOwnerListArgs {
 
 impl AzureEntraGroupOwnerListArgs {
     pub async fn invoke(&self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
-        let authentication = self.authentication.resolve(executor).await?;
-        let owners = EntraGroupOwnerListRequest {
-            authentication,
-            group_id: self.group_id,
-        }
-        .execute(executor)
-        .with_invalidation(self.no_cache)
-        .await?;
-
-        Ok(CliOutput::facet(owners))
+        Ok(CliOutput::facet(self.clone().execute(executor).await?))
     }
 }
 
-impl CliCommand for AzureEntraGroupOwnerListArgs {
-    fn output_shape(&self) -> &'static Shape {
-        <EntraGroupOwnerListRequest as ExecutableRequest>::Output::SHAPE
+impl Operation for AzureEntraGroupOwnerListArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = <EntraGroupOwnerListRequest as ExecutableRequest>::Output;
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
     }
 
-    fn prepare<'a>(
-        &'a mut self,
-        executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, Option<ResolvedAuthenticationScope>> {
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[],
+            [legacy_request_subspace_ref::<EntraGroupOwnerListRequest>()],
+        )
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
         Box::pin(async move {
-            self.authentication
-                .pin_authentication_scope(executor)
-                .await
-                .wrap_err("resolving the standalone shell's Azure identity")
-                .map(Some)
+            let authentication = self.authentication.resolve(&executor).await?;
+            EntraGroupOwnerListRequest {
+                authentication,
+                group_id: self.group_id,
+            }
+            .execute(&executor)
+            .with_invalidation(self.no_cache)
+            .await
         })
     }
+}
 
-    fn invoke<'a>(
-        &'a self,
-        executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, CliOutput> {
-        Box::pin(AzureEntraGroupOwnerListArgs::invoke(self, executor))
-    }
+async fn prepare_entra_group_owner_list(
+    args: &mut AzureEntraGroupOwnerListArgs,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<Option<ResolvedAuthenticationScope>> {
+    args.authentication
+        .pin_authentication_scope(executor)
+        .await
+        .wrap_err("resolving the standalone shell's Azure identity")
+        .map(Some)
 }
 
 cloud_terrastodon_registry::register_thing!(AzureEntraGroupOwnerListArgs);
-
-cloud_terrastodon_app::register_cli_leaf!(
+cloud_terrastodon_registry::register_operation!(
     AzureEntraGroupOwnerListArgs,
-    agent_review = {
+    cli {
         ask_by_default: true,
-        local_effects: &[],
-        requests: &[EntraGroupOwnerListRequest::REGISTERED_EXECUTABLE_REQUEST.descriptor()],
-        output_shape: None,
-        read_only_usage: None,
     },
+);
+cloud_terrastodon_app::register_cli_prepare!(
+    AzureEntraGroupOwnerListArgs,
+    prepare_entra_group_owner_list
 );

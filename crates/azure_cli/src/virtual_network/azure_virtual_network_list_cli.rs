@@ -4,8 +4,17 @@ use cloud_terrastodon_azure::AzureVirtualNetworkListRequest;
 use cloud_terrastodon_azure::Scope;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
+use eyre::WrapErr;
 use facet::Facet;
+use facet::Shape;
 
 /// List virtual networks from the tenant's cached Azure Resource Graph inventory.
 #[derive(Debug, Clone, Facet)]
@@ -22,17 +31,75 @@ pub struct AzureVirtualNetworkListArgs {
     pub no_cache: bool,
 }
 
-impl AzureVirtualNetworkListArgs {
-    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
-        let authentication = self.authentication.resolve(executor).await?;
-        let mut networks = AzureVirtualNetworkListRequest { authentication }
-            .execute(executor)
-            .with_invalidation(self.no_cache)
-            .await?;
-        networks.sort_by_cached_key(|network| {
-            let id = network.id.expanded_form();
-            (id.to_ascii_lowercase(), id)
-        });
-        Ok(CliOutput::facet(networks))
+impl Operation for AzureVirtualNetworkListArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = <AzureVirtualNetworkListRequest as ExecutableRequest>::Output;
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[],
+            [legacy_request_subspace_ref::<AzureVirtualNetworkListRequest>()],
+        )
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            let authentication = self.authentication.resolve(&executor).await?;
+            let mut networks = AzureVirtualNetworkListRequest { authentication }
+                .execute(&executor)
+                .with_invalidation(self.no_cache)
+                .await?;
+            networks.sort_by_cached_key(|network| {
+                let id = network.id.expanded_form();
+                (id.to_ascii_lowercase(), id)
+            });
+            Ok(networks)
+        })
     }
 }
+
+impl AzureVirtualNetworkListArgs {
+    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+        Ok(CliOutput::facet(self.execute(executor).await?))
+    }
+}
+
+async fn prepare_virtual_network_list(
+    args: &mut AzureVirtualNetworkListArgs,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<Option<ResolvedAuthenticationScope>> {
+    args.authentication
+        .pin_authentication_scope(executor)
+        .await
+        .wrap_err("resolving the standalone shell's Azure identity")
+        .map(Some)
+}
+
+cloud_terrastodon_registry::register_thing!(AzureVirtualNetworkListArgs);
+cloud_terrastodon_registry::register_operation!(
+    AzureVirtualNetworkListArgs,
+    cli {
+        ask_by_default: true,
+    },
+);
+cloud_terrastodon_app::register_cli_prepare!(
+    AzureVirtualNetworkListArgs,
+    prepare_virtual_network_list
+);

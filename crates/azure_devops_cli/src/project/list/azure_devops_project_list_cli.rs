@@ -1,13 +1,17 @@
-use cloud_terrastodon_app::CliCommand;
-use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_cli::AzureDevOpsAuthenticationArgs;
 use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_azure_devops::AzureDevOpsProjectsListRequest;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
-use cloud_terrastodon_execution::InvocationPlan;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
+use eyre::Result;
+use eyre::WrapErr;
 use facet::Facet;
 use facet::Shape;
 use std::borrow::Cow;
@@ -27,65 +31,77 @@ pub struct AzureDevOpsProjectListArgs {
     pub authentication: AzureDevOpsAuthenticationArgs,
 }
 
-impl CliCommand for AzureDevOpsProjectListArgs {
-    fn output_shape(&self) -> &'static Shape {
-        <AzureDevOpsProjectsListRequest as ExecutableRequest>::Output::SHAPE
+impl Operation for AzureDevOpsProjectListArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = <AzureDevOpsProjectsListRequest<'static> as ExecutableRequest>::Output;
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
     }
 
-    fn invocation_plan(&self) -> Option<InvocationPlan> {
-        Some(InvocationPlan::for_operation::<Self>(
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
             &[],
-            vec![AzureDevOpsProjectsListRequest::plan()],
-        ))
+            [legacy_request_subspace_ref::<
+                AzureDevOpsProjectsListRequest<'static>,
+            >()],
+        )
     }
 
-    fn prepare<'a>(
-        &'a mut self,
-        executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, Option<ResolvedAuthenticationScope>> {
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
         Box::pin(async move {
-            self.authentication
-                .pin_authentication_scope(&self.org, executor)
-                .await
-                .map(Some)
-        })
-    }
-
-    fn invoke<'a>(
-        &'a self,
-        executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, CliOutput> {
-        Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.org, executor).await?;
-            let projects = AzureDevOpsProjectsListRequest {
+            let auth_selection = self.authentication.resolve(&self.org, &executor).await?;
+            AzureDevOpsProjectsListRequest {
                 org_url: Cow::Borrowed(&self.org),
                 auth_selection,
             }
-            .execute(executor)
+            .execute(&executor)
             .with_invalidation(self.no_cache)
-            .await?;
-            Ok(CliOutput::facet(projects))
+            .await
         })
     }
 }
 
+async fn prepare_project_list(
+    args: &mut AzureDevOpsProjectListArgs,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<Option<ResolvedAuthenticationScope>> {
+    args.authentication
+        .pin_authentication_scope(&args.org, executor)
+        .await
+        .wrap_err("resolving the standalone shell's Azure DevOps identity")
+        .map(Some)
+}
+
 cloud_terrastodon_registry::register_thing!(AzureDevOpsProjectListArgs);
 
-cloud_terrastodon_app::register_cli_leaf!(
+cloud_terrastodon_registry::register_operation!(
     AzureDevOpsProjectListArgs,
-    agent_review = {
+    cli {
         ask_by_default: true,
-        local_effects: &[],
-        requests: &[AzureDevOpsProjectsListRequest::REGISTERED_EXECUTABLE_REQUEST.descriptor()],
-        output_shape: None,
-        read_only_usage: None,
     },
 );
+
+cloud_terrastodon_app::register_cli_prepare!(AzureDevOpsProjectListArgs, prepare_project_list);
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::project::show::AzureDevOpsProjectShowArgs;
+    use cloud_terrastodon_app::CliCommand;
     use cloud_terrastodon_auth_types::AuthSource;
     use cloud_terrastodon_auth_types::AzureDevOpsAuthSelection;
     use cloud_terrastodon_cache::WorkCache;
@@ -182,16 +198,18 @@ mod tests {
                     (None, AuthSource::AzureCli, "explicit tenant"),
                     (None, AuthSource::WorkloadIdentity, "explicit tenant"),
                 ] {
-                    let error = AzureDevOpsProjectListArgs {
-                        no_cache: false,
-                        org: "synthetic".parse()?,
-                        authentication: AzureDevOpsAuthenticationArgs {
-                            tenant,
-                            account: None,
-                            auth_source,
+                    let error = cloud_terrastodon_app::CliCommand::invoke(
+                        &AzureDevOpsProjectListArgs {
+                            no_cache: false,
+                            org: "synthetic".parse()?,
+                            authentication: AzureDevOpsAuthenticationArgs {
+                                tenant,
+                                account: None,
+                                auth_source,
+                            },
                         },
-                    }
-                    .invoke(&executor)
+                        &executor,
+                    )
                     .await
                     .expect_err("invalid selection must fail before execution");
                     assert!(error.to_string().contains(expected), "{error:#}");

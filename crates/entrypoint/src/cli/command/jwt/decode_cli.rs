@@ -1,8 +1,15 @@
 use cloud_terrastodon_auth::decode_jwt;
 use cloud_terrastodon_command::CancellationScope;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
 use eyre::WrapErr;
 use facet::Facet;
+use facet::Shape;
 use facet_value::Value;
 use std::io::Read;
 
@@ -15,10 +22,10 @@ pub struct JwtDecodeArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Facet)]
-struct DecodedJwtOutput {
-    header: Value,
-    claims: Value,
-    signature: String,
+pub struct DecodedJwtOutput {
+    pub header: Value,
+    pub claims: Value,
+    pub signature: String,
 }
 
 impl JwtDecodeArgs {
@@ -32,6 +39,52 @@ impl JwtDecodeArgs {
     }
 }
 
+impl Operation for JwtDecodeArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = DecodedJwtOutput;
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[])
+    }
+
+    fn invoke<'a>(self, _executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            eyre::ensure!(
+                self.input != "-",
+                "reading from stdin is not supported for non-interactive operation invocation"
+            );
+            let token = normalize_token(self.input)?;
+            decode_token_to_output(&token)
+        })
+    }
+}
+
+cloud_terrastodon_registry::register_thing!(JwtDecodeArgs);
+
+cloud_terrastodon_registry::register_operation!(
+    JwtDecodeArgs,
+    cli {
+        ask_by_default: true,
+    },
+);
+
 fn read_token(input: &str) -> Result<String> {
     let token = if input == "-" {
         let mut stdin_buf = String::new();
@@ -41,6 +94,10 @@ fn read_token(input: &str) -> Result<String> {
         input.to_string()
     };
 
+    normalize_token(token)
+}
+
+fn normalize_token(token: String) -> Result<String> {
     let token = token.trim().to_string();
     eyre::ensure!(!token.is_empty(), "JWT input was empty");
     Ok(token)

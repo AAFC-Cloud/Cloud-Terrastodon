@@ -16,11 +16,19 @@ use cloud_terrastodon_azure_devops::AzureDevOpsUserLicenseEntitlementListRequest
 use cloud_terrastodon_azure_devops::AzureDevOpsUserLicenseEntitlementUpdateRequest;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Context;
 use eyre::ContextCompat;
 use eyre::Result;
 use eyre::ensure;
 use facet::Facet;
+use facet::Shape;
 use std::borrow::Cow;
 use tracing::debug;
 use tracing::info;
@@ -38,161 +46,239 @@ pub struct AzureDevOpsLicenseEntitlementUserRevokeArgs {
     pub authentication: AzureAuthenticationArgs,
 }
 
-impl AzureDevOpsLicenseEntitlementUserRevokeArgs {
-    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
-        let authentication = self.authentication.resolve(executor).await?;
-        let user_predicate = self.user.as_predicate()?;
+impl Operation for AzureDevOpsLicenseEntitlementUserRevokeArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = ();
+    type Error = eyre::Report;
 
-        let entitlements = AzureDevOpsUserLicenseEntitlementListRequest {
-            org_url: Cow::Borrowed(&self.org),
-            auth_selection: authentication.into(),
-        }
-        .execute(executor)
-        .await?;
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
 
-        let mut matches = entitlements.into_iter().filter(|e| user_predicate(e));
-        let user_entitlement = matches
-            .next()
-            .wrap_err_with(|| format!("No license entitlement found matching {self:?}"))?;
-        ensure!(
-            matches.next().is_none(),
-            "Multiple license entitlements match {}",
-            self.user,
-        );
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
 
-        debug!(?user_entitlement, "Found entitlement");
-        let license = user_entitlement.license();
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
 
-        if matches!(
-            &license,
-            AzureDevOpsLicenseType::Account(
-                AzureDevOpsAccountLicenseType::Stakeholder | AzureDevOpsAccountLicenseType::None,
-            ) | AzureDevOpsLicenseType::Msdn(AzureDevOpsMsdnLicenseType::None)
-        ) {
-            info!(
-                user_devops_id = %user_entitlement.id,
-                user_display_name = %user_entitlement.user.display_name,
-                user_devops_license = ?license,
-                "User does not have a premium license, skipping revocation"
-            );
-            return Ok(CliOutput::none());
-        }
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[],
+            [
+                legacy_request_subspace_ref::<AzureDevOpsUserLicenseEntitlementListRequest<'static>>(
+                ),
+                legacy_request_subspace_ref::<EntraUserGetRequest<'static>>(),
+                legacy_request_subspace_ref::<AzureDevOpsGroupLicenseEntitlementsRequest<'static>>(
+                ),
+                legacy_request_subspace_ref::<EntraGroupMembersListRequest>(),
+                legacy_request_subspace_ref::<EntraGroupMemberRemoveRequest>(),
+                legacy_request_subspace_ref::<
+                    AzureDevOpsUserLicenseEntitlementUpdateRequest<'static>,
+                >(),
+            ],
+        )
+    }
 
-        let assignment_source = &user_entitlement.access_level.assignment_source;
-        if *assignment_source == AzureDevOpsLicenseRuleAssignmentSource::GroupRule {
-            // Membership listings can expose only object IDs. Resolve the selected
-            // user once, rather than interpreting an unavailable UPN as absence.
-            let entra_user_id = EntraUserGetRequest {
-                lookup: EntraUserArgument::try_from(user_entitlement.user.principal_name.as_str())?,
-                authentication,
-            }
-            .execute(executor)
-            .with_invalidation(true)
-            .await
-            .wrap_err("Resolving the Entra user before removing license-granting memberships")?
-            .id;
-            // Find the rule that is granting the license and remove the user from that group
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            let authentication = self.authentication.resolve(&executor).await?;
 
-            // Fetch groups that are granting licenses
-            let group_entitlements = AzureDevOpsGroupLicenseEntitlementsRequest {
+            let entitlements = AzureDevOpsUserLicenseEntitlementListRequest {
                 org_url: Cow::Borrowed(&self.org),
                 auth_selection: authentication.into(),
             }
-            .execute(executor)
+            .execute(&executor)
             .await?;
 
-            // Identify groups which grant the license that the user has
-            for group_license_entitlement in group_entitlements.iter() {
-                let matches = group_license_entitlement
-                    .license_rule
-                    .matches_license(&license);
-                debug!(
-                    group_display_name = %group_license_entitlement.group.display_name,
-                    group_origin_id = %group_license_entitlement.group.origin_id,
-                    group_licensing_source = ?group_license_entitlement.license_rule.licensing_source,
-                    group_account_license_type = ?group_license_entitlement.license_rule.account_license_type,
-                    group_msdn_license_type = ?group_license_entitlement.license_rule.msdn_license_type,
-                    matches,
-                    "Checking group entitlement against user license"
+            let user_entitlement = {
+                let user_predicate = self.user.as_predicate()?;
+                let mut matches = entitlements.into_iter().filter(|e| user_predicate(e));
+                let user_entitlement = matches
+                    .next()
+                    .wrap_err_with(|| format!("No license entitlement found matching {self:?}"))?;
+                ensure!(
+                    matches.next().is_none(),
+                    "Multiple license entitlements match {}",
+                    self.user,
                 );
-                if !matches {
-                    continue;
-                }
+                user_entitlement
+            };
 
-                let group_entra_id = group_license_entitlement
-                    .group
-                    .origin_id
-                    .parse::<EntraGroupId>()?;
-                let group_entra_members = EntraGroupMembersListRequest {
-                    group_id: (group_entra_id),
+            debug!(?user_entitlement, "Found entitlement");
+            let license = user_entitlement.license();
+
+            if matches!(
+                &license,
+                AzureDevOpsLicenseType::Account(
+                    AzureDevOpsAccountLicenseType::Stakeholder
+                        | AzureDevOpsAccountLicenseType::None,
+                ) | AzureDevOpsLicenseType::Msdn(AzureDevOpsMsdnLicenseType::None)
+            ) {
+                info!(
+                    user_devops_id = %user_entitlement.id,
+                    user_display_name = %user_entitlement.user.display_name,
+                    user_devops_license = ?license,
+                    "User does not have a premium license, skipping revocation"
+                );
+                return Ok(());
+            }
+
+            let assignment_source = &user_entitlement.access_level.assignment_source;
+            if *assignment_source == AzureDevOpsLicenseRuleAssignmentSource::GroupRule {
+                // Membership listings can expose only object IDs. Resolve the selected
+                // user once, rather than interpreting an unavailable UPN as absence.
+                let entra_user_id = EntraUserGetRequest {
+                    lookup: EntraUserArgument::try_from(
+                        user_entitlement.user.principal_name.as_str(),
+                    )?,
                     authentication,
                 }
-                .execute(executor)
+                .execute(&executor)
                 .with_invalidation(true)
-                .await?;
-                let user_in_group = group_entra_members
-                    .iter()
-                    .any(|principal| principal.id() == entra_user_id);
-                debug!(
-                    group_display_name = %group_license_entitlement.group.display_name,
-                    group_origin_id = %group_license_entitlement.group.origin_id,
-                    group_member_count = group_entra_members.len(),
-                    user_in_group,
-                    "Checked if user is in group granting license"
-                );
+                .await
+                .wrap_err("Resolving the Entra user before removing license-granting memberships")?
+                .id;
+                // Find the rule that is granting the license and remove the user from that group
 
-                if user_in_group {
-                    info!(
-                        user_devops_id = %user_entitlement.id,
-                        user_display_name = %user_entitlement.user.display_name,
-                        user_devops_license = ?license,
+                // Fetch groups that are granting licenses
+                let group_entitlements = AzureDevOpsGroupLicenseEntitlementsRequest {
+                    org_url: Cow::Borrowed(&self.org),
+                    auth_selection: authentication.into(),
+                }
+                .execute(&executor)
+                .await?;
+
+                // Identify groups which grant the license that the user has
+                for group_license_entitlement in group_entitlements.iter() {
+                    let matches = group_license_entitlement
+                        .license_rule
+                        .matches_license(&license);
+                    debug!(
                         group_display_name = %group_license_entitlement.group.display_name,
                         group_origin_id = %group_license_entitlement.group.origin_id,
-                        "User is granted license via this group - removing the user from this group to revoke the license"
+                        group_licensing_source = ?group_license_entitlement.license_rule.licensing_source,
+                        group_account_license_type = ?group_license_entitlement.license_rule.account_license_type,
+                        group_msdn_license_type = ?group_license_entitlement.license_rule.msdn_license_type,
+                        matches,
+                        "Checking group entitlement against user license"
+                    );
+                    if !matches {
+                        continue;
+                    }
+
+                    let group_entra_id = group_license_entitlement
+                        .group
+                        .origin_id
+                        .parse::<EntraGroupId>()?;
+                    let group_entra_members = EntraGroupMembersListRequest {
+                        group_id: group_entra_id,
+                        authentication,
+                    }
+                    .execute(&executor)
+                    .with_invalidation(true)
+                    .await?;
+                    let user_in_group = group_entra_members
+                        .iter()
+                        .any(|principal| principal.id() == entra_user_id);
+                    debug!(
+                        group_display_name = %group_license_entitlement.group.display_name,
+                        group_origin_id = %group_license_entitlement.group.origin_id,
+                        group_member_count = group_entra_members.len(),
+                        user_in_group,
+                        "Checked if user is in group granting license"
                     );
 
-                    executor
-                        .deferred(
-                            "finishing group-member removal and invalidating its inventory",
-                            async |protected| {
-                                EntraGroupMemberRemoveRequest {
-                                    authentication,
-                                    group_id: (group_entra_id),
-                                    member_id: (entra_user_id).into(),
-                                }
-                                .execute(&protected)
-                                .await?;
-                                EntraGroupMembersListRequest {
-                                    group_id: (group_entra_id),
-                                    authentication,
-                                }
-                                .execute(&protected)
-                                .invalidate()
-                                .await
-                            },
-                        )
-                        .await?;
-                }
-            }
-        } else {
-            // The documented add-user example reports `unknown` for a direct assignment.
-            // Keep the change confined to the selected user's own license.
-            ensure!(
-                *assignment_source == AzureDevOpsLicenseRuleAssignmentSource::Unknown,
-                "Cannot revoke a license with assignment source {assignment_source:?}",
-            );
-            AzureDevOpsUserLicenseEntitlementUpdateRequest {
-                org_url: Cow::Borrowed(&self.org),
-                auth_selection: authentication.into(),
-                user: user_entitlement.id.into(),
-                license_kind: (AzureDevOpsLicenseType::Account(
-                    AzureDevOpsAccountLicenseType::Stakeholder,
-                )),
-            }
-            .execute(executor)
-            .await?;
-        }
+                    if user_in_group {
+                        info!(
+                            user_devops_id = %user_entitlement.id,
+                            user_display_name = %user_entitlement.user.display_name,
+                            user_devops_license = ?license,
+                            group_display_name = %group_license_entitlement.group.display_name,
+                            group_origin_id = %group_license_entitlement.group.origin_id,
+                            "User is granted license via this group - removing the user from this group to revoke the license"
+                        );
 
+                        executor
+                            .deferred(
+                                "finishing group-member removal and invalidating its inventory",
+                                async |protected| {
+                                    EntraGroupMemberRemoveRequest {
+                                        authentication,
+                                        group_id: group_entra_id,
+                                        member_id: entra_user_id.into(),
+                                    }
+                                    .execute(&protected)
+                                    .await?;
+                                    EntraGroupMembersListRequest {
+                                        group_id: group_entra_id,
+                                        authentication,
+                                    }
+                                    .execute(&protected)
+                                    .invalidate()
+                                    .await
+                                },
+                            )
+                            .await?;
+                    }
+                }
+            } else {
+                // The documented add-user example reports `unknown` for a direct assignment.
+                // Keep the change confined to the selected user's own license.
+                ensure!(
+                    *assignment_source == AzureDevOpsLicenseRuleAssignmentSource::Unknown,
+                    "Cannot revoke a license with assignment source {assignment_source:?}",
+                );
+                AzureDevOpsUserLicenseEntitlementUpdateRequest {
+                    org_url: Cow::Borrowed(&self.org),
+                    auth_selection: authentication.into(),
+                    user: user_entitlement.id.into(),
+                    license_kind: AzureDevOpsLicenseType::Account(
+                        AzureDevOpsAccountLicenseType::Stakeholder,
+                    ),
+                }
+                .execute(&executor)
+                .await?;
+            }
+
+            Ok(())
+        })
+    }
+}
+
+impl AzureDevOpsLicenseEntitlementUserRevokeArgs {
+    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+        self.execute(executor).await?;
         Ok(CliOutput::none())
     }
 }
+
+async fn prepare_license_entitlement_user_revoke(
+    args: &mut AzureDevOpsLicenseEntitlementUserRevokeArgs,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<Option<ResolvedAuthenticationScope>> {
+    args.authentication
+        .pin_authentication_scope(executor)
+        .await
+        .wrap_err("resolving the standalone shell's Azure identity")
+        .map(Some)
+}
+
+cloud_terrastodon_registry::register_thing!(AzureDevOpsLicenseEntitlementUserRevokeArgs);
+
+cloud_terrastodon_registry::register_operation!(
+    AzureDevOpsLicenseEntitlementUserRevokeArgs,
+    cli {
+        ask_by_default: true,
+    },
+);
+
+cloud_terrastodon_app::register_cli_prepare!(
+    AzureDevOpsLicenseEntitlementUserRevokeArgs,
+    prepare_license_entitlement_user_revoke
+);

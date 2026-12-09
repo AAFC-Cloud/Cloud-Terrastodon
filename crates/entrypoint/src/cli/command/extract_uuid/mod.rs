@@ -1,6 +1,13 @@
 use cloud_terrastodon_command::CancellationScope;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
 use facet::Facet;
+use facet::Shape;
 use std::io::Read;
 use std::io::Write;
 use uuid::Uuid;
@@ -36,8 +43,60 @@ impl ExtractUuidArgs {
     }
 }
 
+impl Operation for ExtractUuidArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = Vec<Uuid>;
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[])
+    }
+
+    fn invoke<'a>(self, _executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            eyre::ensure!(
+                self.input != "-",
+                "reading from stdin is not supported for non-interactive operation invocation"
+            );
+            Ok(extract_uuid_values(&self.input))
+        })
+    }
+}
+
+cloud_terrastodon_registry::register_thing!(ExtractUuidArgs);
+
+cloud_terrastodon_registry::register_operation!(
+    ExtractUuidArgs,
+    cli {
+        ask_by_default: true,
+    },
+);
+
 /// Return unique UUIDs found in `data` in order of first appearance
 pub fn extract_uuids(data: &str) -> Vec<String> {
+    extract_uuid_values(data)
+        .into_iter()
+        .map(|uuid| uuid.to_string())
+        .collect()
+}
+
+fn extract_uuid_values(data: &str) -> Vec<Uuid> {
     let bytes = data.as_bytes();
     let mut seen = std::collections::HashSet::new();
     let mut results = Vec::new();
@@ -55,11 +114,9 @@ pub fn extract_uuids(data: &str) -> Vec<String> {
             }
             if let Ok(s) = std::str::from_utf8(slice)
                 && let Ok(u) = Uuid::parse_str(s)
+                && seen.insert(u)
             {
-                let s = u.to_string();
-                if seen.insert(s.clone()) {
-                    results.push(s);
-                }
+                results.push(u);
             }
         }
     }

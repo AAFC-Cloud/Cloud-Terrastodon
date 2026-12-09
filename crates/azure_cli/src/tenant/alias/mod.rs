@@ -2,10 +2,12 @@ use cloud_terrastodon_app::CliOutput;
 use facet::Facet;
 pub mod azure_tenant_alias_add_cli;
 pub mod azure_tenant_alias_list_cli;
+mod azure_tenant_alias_list_output;
 pub mod azure_tenant_alias_remove_cli;
 
 pub use azure_tenant_alias_add_cli::AzureTenantAliasAddArgs;
 pub use azure_tenant_alias_list_cli::AzureTenantAliasListArgs;
+pub use azure_tenant_alias_list_output::AzureTenantAliasListOutput;
 pub use azure_tenant_alias_remove_cli::AzureTenantAliasRemoveArgs;
 use cloud_terrastodon_command::CancellationScope;
 use eyre::Result;

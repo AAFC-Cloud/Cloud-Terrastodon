@@ -11,9 +11,16 @@ use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_rest::RestRequest;
 use eyre::Result;
 use facet::Facet;
+use facet::Shape;
 use http::Method;
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,20 +59,37 @@ impl CacheInvalidationKeys for EntraPimRoleAssignmentsListMineRequest {
         ])
     }
 }
-impl ExecutableRequest for EntraPimRoleAssignmentsListMineRequest {
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> eyre::Result<CloudTerrastodonExecutor, Self::Error> {
-        executor.with_authentication_lease(&self.authentication.into())
-    }
+impl Operation for EntraPimRoleAssignmentsListMineRequest {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = Vec<Arc<GovernanceRoleAssignment>>;
-    fn run<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+
+    const OPERATION_SHAPE: &'static Shape = <Self as Facet<'_>>::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[Effect::Read],
+            [legacy_request_subspace_ref::<EntraCurrentUserRequest>()],
+        )
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
     where
         Self: 'a,
     {
         Box::pin(async move {
+            let executor = executor.with_authentication_lease(&self.authentication.into())?;
             let principal = EntraCurrentUserRequest {
                 authentication: self.authentication,
             }
@@ -121,7 +145,7 @@ impl ExecutableRequest for EntraPimRoleAssignmentsListMineRequest {
 }
 cloud_terrastodon_registry::register_thing!(EntraPimRoleAssignmentsListMineRequest);
 cloud_terrastodon_registry::register_arbitrary!(EntraPimRoleAssignmentsListMineRequest);
-cloud_terrastodon_registry_execution::register_executable_request!(EntraPimRoleAssignmentsListMineRequest => Vec<Arc<GovernanceRoleAssignment>>, effects = [Read]);
+cloud_terrastodon_registry::register_operation!(EntraPimRoleAssignmentsListMineRequest);
 
 cloud_terrastodon_registry_execution::register_runtime_test!(
     EntraPimRoleAssignmentsListMineRequest,

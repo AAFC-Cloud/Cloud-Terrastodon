@@ -1,12 +1,51 @@
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_azure::AzureTenantId;
 use cloud_terrastodon_azure::discover_and_track_tenants;
 use cloud_terrastodon_command::CancellationScope;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
 use facet::Facet;
+use facet::Shape;
 
 /// Discover tracked Azure tenants from Azure CLI accounts.
 #[derive(Facet, Debug, Clone)]
 pub struct AzureTenantDiscoverArgs {}
+
+impl Operation for AzureTenantDiscoverArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = Vec<AzureTenantId>;
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read, Effect::Write])
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move { discover_and_track_tenants(executor.cancellation()).await })
+    }
+}
 
 impl AzureTenantDiscoverArgs {
     pub async fn invoke(self, cancellation: &CancellationScope) -> Result<CliOutput> {
@@ -15,3 +54,11 @@ impl AzureTenantDiscoverArgs {
         Ok(CliOutput::facet(tenants))
     }
 }
+
+cloud_terrastodon_registry::register_thing!(AzureTenantDiscoverArgs);
+cloud_terrastodon_registry::register_operation!(
+    AzureTenantDiscoverArgs,
+    cli {
+        ask_by_default: true,
+    },
+);

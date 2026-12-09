@@ -1441,14 +1441,14 @@ mod tests {
     #[test]
     fn reports_the_position_and_invocation_of_a_disallowed_stage() -> Result<()> {
         let Err(error) =
-            "echo sample | ct az tenant show-default".parse::<CloudTerrastodonShellExpression>()
+            "echo sample | ct az rg browse".parse::<CloudTerrastodonShellExpression>()
         else {
             panic!("unregistered mounted leaf was accepted");
         };
         assert!(
             error
                 .to_string()
-                .contains("Shell stage 2 (`az tenant show-default`)")
+                .contains("Shell stage 2 (`az rg browse`)")
         );
         Ok(())
     }

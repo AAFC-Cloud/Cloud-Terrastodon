@@ -9,7 +9,13 @@ use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use facet::Facet;
+use facet::Shape;
 use std::borrow::Cow;
 use std::collections::HashSet;
 
@@ -48,21 +54,39 @@ impl HasCacheKey for AzureStorageAccountBlobContainerNamesListRequest<'_> {
 
 impl InvalidatesOwnCacheKey for AzureStorageAccountBlobContainerNamesListRequest<'_> {}
 
-impl ExecutableRequest for AzureStorageAccountBlobContainerNamesListRequest<'_> {
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> eyre::Result<CloudTerrastodonExecutor, Self::Error> {
-        executor.with_authentication_lease(&self.authentication.into())
-    }
+impl Operation for AzureStorageAccountBlobContainerNamesListRequest<'_> {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = HashSet<AzureStorageAccountBlobContainerName>;
 
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    const OPERATION_SHAPE: &'static Shape = <Self as Facet<'_>>::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[],
+            [legacy_request_subspace_ref::<
+                AzureStorageAccountBlobContainerListRequest<'static>,
+            >()],
+        )
+    }
+
+    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
     {
         Box::pin(async move {
+            let executor = executor.with_authentication_lease(&self.authentication.into())?;
             let containers = AzureStorageAccountBlobContainerListRequest {
                 authentication: self.authentication,
                 storage_account_id: self.storage_account_id,
@@ -85,9 +109,8 @@ cloud_terrastodon_registry::register_thing!(
 cloud_terrastodon_registry::register_arbitrary!(
     AzureStorageAccountBlobContainerNamesListRequest<'static>
 );
-cloud_terrastodon_registry_execution::register_executable_request!(
-    AzureStorageAccountBlobContainerNamesListRequest<'static> => HashSet<AzureStorageAccountBlobContainerName>,
-    effects = [Read]
+cloud_terrastodon_registry::register_operation!(
+    AzureStorageAccountBlobContainerNamesListRequest<'static>
 );
 cloud_terrastodon_registry_execution::register_runtime_test!(
     AzureStorageAccountBlobContainerNamesListRequest<'static>,

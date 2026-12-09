@@ -2,12 +2,14 @@ use cloud_terrastodon_app::CliOutput;
 use facet::Facet;
 pub mod gitea_tenant_alias_add_cli;
 pub mod gitea_tenant_alias_list_cli;
+pub mod gitea_tenant_alias_list_output;
 pub mod gitea_tenant_alias_remove_cli;
 
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
 pub use gitea_tenant_alias_add_cli::GiteaTenantAliasAddArgs;
 pub use gitea_tenant_alias_list_cli::GiteaTenantAliasListArgs;
+pub use gitea_tenant_alias_list_output::GiteaTenantAliasListOutput;
 pub use gitea_tenant_alias_remove_cli::GiteaTenantAliasRemoveArgs;
 
 #[derive(Facet, Debug, Clone)]

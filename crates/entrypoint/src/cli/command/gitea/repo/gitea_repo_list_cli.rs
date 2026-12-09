@@ -3,8 +3,14 @@ use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_cli_types::CloudTerrastodonAccountArgument;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::action_subspace_ref;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
 use cloud_terrastodon_gitea::GiteaOrganizationListRequest;
 use cloud_terrastodon_gitea::GiteaOrganizationRepoListRequest;
+use cloud_terrastodon_gitea::GiteaRepo;
 use cloud_terrastodon_gitea::GiteaRepoListRequest;
 use cloud_terrastodon_gitea::GiteaRepoScanByIdRequest;
 use cloud_terrastodon_gitea::GiteaRepoSearchRequest;
@@ -13,8 +19,12 @@ use cloud_terrastodon_gitea::GiteaTenantArgumentExt;
 use cloud_terrastodon_gitea::GiteaUserCurrentRepoListRequest;
 use cloud_terrastodon_gitea::GiteaUserListRequest;
 use cloud_terrastodon_gitea::GiteaUserRepoListRequest;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
 use facet::Facet;
+use facet::Shape;
 use std::borrow::Cow;
 use tracing::info;
 
@@ -48,17 +58,61 @@ pub struct GiteaRepoListArgs {
     pub max_repo_id: u64,
 }
 
+impl Operation for GiteaRepoListArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = Vec<GiteaRepo>;
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[Effect::Read],
+            [
+                action_subspace_ref::<GiteaRepoListRequest<'static>>(SingleActionSubspace::Default),
+                legacy_request_subspace_ref::<GiteaRepoSearchRequest<'static>>(),
+                legacy_request_subspace_ref::<GiteaOrganizationListRequest<'static>>(),
+                legacy_request_subspace_ref::<GiteaOrganizationRepoListRequest<'static>>(),
+                legacy_request_subspace_ref::<GiteaUserListRequest<'static>>(),
+                legacy_request_subspace_ref::<GiteaUserRepoListRequest<'static>>(),
+                legacy_request_subspace_ref::<GiteaUserCurrentRepoListRequest<'static>>(),
+                legacy_request_subspace_ref::<GiteaRepoScanByIdRequest<'static>>(),
+            ],
+        )
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            let tenant = self.tenant.resolve(executor.cancellation()).await?;
+            let account = self.account.as_ref().map(ToString::to_string);
+            let account_id =
+                executor.resolve_gitea_authentication(tenant.as_ref(), account.as_deref())?;
+            let repositories = self
+                .fetch_repositories(&tenant, account_id, &executor)
+                .await?;
+            info!(count = repositories.len(), ?self.method, "Fetched Gitea repositories");
+            Ok(repositories)
+        })
+    }
+}
+
 impl GiteaRepoListArgs {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
-        let tenant = self.tenant.resolve(executor.cancellation()).await?;
-        let account = self.account.as_ref().map(ToString::to_string);
-        let account_id =
-            executor.resolve_gitea_authentication(tenant.as_ref(), account.as_deref())?;
-        let repositories = self
-            .fetch_repositories(&tenant, account_id, executor)
-            .await?;
-        info!(count = repositories.len(), ?self.method, "Fetched Gitea repositories");
-        Ok(CliOutput::facet(repositories))
+        Ok(CliOutput::facet(self.execute(executor).await?))
     }
 
     pub async fn fetch_repositories(
@@ -66,7 +120,7 @@ impl GiteaRepoListArgs {
         tenant: &cloud_terrastodon_gitea::GiteaInstanceUrl,
         account_id: CloudTerrastodonAccountId,
         executor: &CloudTerrastodonExecutor,
-    ) -> Result<Vec<cloud_terrastodon_gitea::GiteaRepo>> {
+    ) -> Result<Vec<GiteaRepo>> {
         match self.method {
             GiteaRepoListMethod::Combined => {
                 GiteaRepoListRequest {
@@ -147,3 +201,12 @@ impl GiteaRepoListArgs {
         }
     }
 }
+
+cloud_terrastodon_registry::register_thing!(GiteaRepoListArgs);
+
+cloud_terrastodon_registry::register_operation!(
+    GiteaRepoListArgs,
+    cli {
+        ask_by_default: true,
+    },
+);

@@ -8,7 +8,13 @@ use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use facet::Facet;
+use facet::Shape;
 use std::sync::Arc;
 
 /// Read the selected tenant's root management group from its visible inventory.
@@ -34,22 +40,37 @@ impl CacheInvalidationKeys for AzureManagementGroupTenantRootGetRequest {
     }
 }
 
-impl ExecutableRequest for AzureManagementGroupTenantRootGetRequest {
+impl Operation for AzureManagementGroupTenantRootGetRequest {
+    type Subspace = SingleActionSubspace;
     type Output = Arc<ManagementGroup>;
     type Error = eyre::Report;
 
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> eyre::Result<CloudTerrastodonExecutor> {
-        executor.with_authentication_lease(&self.authentication.into())
+    const OPERATION_SHAPE: &'static Shape = <Self as Facet<'_>>::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
     }
 
-    fn run<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[],
+            [legacy_request_subspace_ref::<AzureManagementGroupListRequest>()],
+        )
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
     where
         Self: 'a,
     {
         Box::pin(async move {
+            let executor = executor.with_authentication_lease(&self.authentication.into())?;
             let root_name = self.authentication.tenant_id.to_string();
             AzureManagementGroupListRequest {
                 authentication: self.authentication,
@@ -72,7 +93,7 @@ impl ExecutableRequest for AzureManagementGroupTenantRootGetRequest {
 
 cloud_terrastodon_registry::register_thing!(AzureManagementGroupTenantRootGetRequest);
 cloud_terrastodon_registry::register_arbitrary!(AzureManagementGroupTenantRootGetRequest);
-cloud_terrastodon_registry_execution::register_executable_request!(AzureManagementGroupTenantRootGetRequest => Arc<ManagementGroup>, effects = [Read]);
+cloud_terrastodon_registry::register_operation!(AzureManagementGroupTenantRootGetRequest);
 cloud_terrastodon_registry_execution::register_runtime_test!(
     AzureManagementGroupTenantRootGetRequest,
     name = "management-group-tenant-root-get",

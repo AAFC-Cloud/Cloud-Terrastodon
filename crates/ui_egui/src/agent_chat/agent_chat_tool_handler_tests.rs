@@ -120,7 +120,7 @@ async fn account_sign_in_reports_the_windows_launch_decision() -> Result<()> {
                         assert!(value.contains("confirm in a new message before retrying"));
                     }
                     Err(message) => {
-                        let error = result.err().expect("a declined launch must fail the tool");
+                        let error = result.expect_err("a declined launch must fail the tool");
                         assert_eq!(error.to_string(), message);
                     }
                 }
@@ -690,7 +690,7 @@ async fn shared_azure_schema_requires_both_selectors_for_agents() -> Result<()> 
                     "az rg browse --account work --tenant work",
                     "not registered for the shell",
                 ),
-                ("az tenant show-default", "not registered for the shell"),
+                ("az role assignment create", "not registered for the shell"),
             ] {
                 let result = match command.parse::<CloudTerrastodonShellExpression>() {
                     Ok(expression) => expression.prepare(&executor).await,
@@ -701,6 +701,15 @@ async fn shared_azure_schema_requires_both_selectors_for_agents() -> Result<()> 
                 };
                 assert!(format!("{error:#}").contains(reason));
             }
+            let tenant_default: CloudTerrastodonShellExpression =
+                "az tenant show-default".parse()?;
+            assert!(
+                tenant_default
+                    .review_read_only()?
+                    .iter()
+                    .all(|stage| stage.subspace_snapshot().is_read_only()),
+                "az tenant show-default should be registered as a read-only shell operation"
+            );
             let devops_only = ShellRuleEngine::new(vec![ShellRuleEntry {
                 id: ShellRuleExpression::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_ID.parse()?,
                 expression: ShellRuleExpression::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_EXPRESSION

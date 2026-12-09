@@ -11,6 +11,7 @@ mod process_generated;
 mod write_imports_for_all_resource_groups;
 mod write_imports_for_all_role_assignments;
 mod write_imports_for_all_security_groups;
+pub use crate::noninteractive::azure_devops_dump_payload::AzureDevOpsDumpPayload;
 pub use crate::noninteractive::clean::*;
 pub use crate::noninteractive::clean_stats::*;
 pub use crate::noninteractive::dump_azure_devops::*;

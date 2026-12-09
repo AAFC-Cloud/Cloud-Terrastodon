@@ -1,3 +1,4 @@
+use super::OutageInvestigateSubspace;
 use cloud_terrastodon_auth_cli::AzureAuthenticationArgs;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_azure::AzureApplicationGatewayResourceBackendHealthRequest;
@@ -19,12 +20,20 @@ use cloud_terrastodon_azure::Scope;
 use cloud_terrastodon_azure::VirtualNetwork;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
 use color_eyre::owo_colors::OwoColorize;
 use eyre::Context;
 use eyre::ContextCompat;
 use eyre::Result;
 use eyre::bail;
 use facet::Facet;
+use facet::Shape;
 use hickory_resolver::TokioResolver;
 use hickory_resolver::config::ResolverConfig;
 use hickory_resolver::config::ResolverOpts;
@@ -58,114 +67,193 @@ pub struct OutageInvestigateArgs {
 
 impl OutageInvestigateArgs {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<()> {
-        let authentication = self.authentication.resolve(executor).await?;
-        let tenant_id = authentication.tenant_id;
-        let target_host = extract_target_host(&self.target)?;
-        let dns = resolve_target(&target_host).await?;
-
-        info!(%tenant_id, host = %target_host, "Fetching Azure public IP addresses for outage investigation");
-        let public_ips = AzurePublicIpListRequest { authentication }
-            .execute(executor)
-            .await?;
-        info!(
-            count = public_ips.len(),
-            "Fetched Azure public IP addresses"
-        );
-
-        let normalized_hosts = std::iter::once(target_host.as_str())
-            .chain(std::iter::once(dns.canonical_name.as_str()))
-            .chain(dns.aliases.iter().map(String::as_str))
-            .map(normalize_host)
-            .collect::<HashSet<_>>();
-        let resolved_addresses = dns.addresses.iter().copied().collect::<HashSet<_>>();
-
-        let matches = public_ips
-            .into_iter()
-            .filter_map(|public_ip| {
-                match_public_ip(public_ip, &normalized_hosts, &resolved_addresses)
-            })
-            .collect::<Vec<_>>();
-        let matches = enrich_matches_with_application_gateway_backend_health(
-            authentication,
-            matches,
-            executor,
-        )
-        .await?;
-        let matches =
-            enrich_matches_with_backend_resource_discovery(authentication, matches, executor)
-                .await?;
-
-        let report = OutageInvestigationReport {
-            input: self.target,
-            tenant: tenant_id.to_string(),
-            target_host,
-            dns,
-            matches,
-        };
-
-        if let Some(output_dir) = self.output_dir.as_deref() {
-            write_investigation_artifacts(output_dir, &report)?;
-        }
-
-        print_pretty_report(&report, self.output_dir.as_deref());
+        let output_dir = self.output_dir.clone();
+        let report = self.execute(executor).await?;
+        print_pretty_report(&report, output_dir.as_deref());
         Ok(())
     }
 }
 
+impl Operation for OutageInvestigateArgs {
+    type Subspace = OutageInvestigateSubspace;
+    type Output = OutageInvestigationReport;
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        if self.output_dir.is_some() {
+            OutageInvestigateSubspace::WriteArtifacts
+        } else {
+            OutageInvestigateSubspace::ReadOnly
+        }
+    }
+
+    fn subspace_spec(subspace: Self::Subspace) -> ActionSubspaceSpec {
+        let children = [
+            legacy_request_subspace_ref::<AzurePublicIpListRequest>(),
+            legacy_request_subspace_ref::<AzureApplicationGatewayResourceBackendHealthRequest>(),
+            legacy_request_subspace_ref::<AzureNetworkInterfaceListRequest>(),
+            legacy_request_subspace_ref::<AzureVirtualNetworkListRequest>(),
+            legacy_request_subspace_ref::<AzureContainerInstanceListRequest>(),
+            legacy_request_subspace_ref::<AzurePrivateEndpointListRequest>(),
+        ];
+        match subspace {
+            OutageInvestigateSubspace::ReadOnly => ActionSubspaceSpec::new(&[Effect::Read], children),
+            OutageInvestigateSubspace::WriteArtifacts => {
+                ActionSubspaceSpec::new(&[Effect::Read, Effect::Write], children)
+            }
+        }
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            let authentication = self.authentication.resolve(&executor).await?;
+            let tenant_id = authentication.tenant_id;
+            let target_host = extract_target_host(&self.target)?;
+            let dns = resolve_target(&target_host).await?;
+
+            info!(%tenant_id, host = %target_host, "Fetching Azure public IP addresses for outage investigation");
+            let public_ips = AzurePublicIpListRequest { authentication }
+                .execute(&executor)
+                .await?;
+            info!(
+                count = public_ips.len(),
+                "Fetched Azure public IP addresses"
+            );
+
+            let normalized_hosts = std::iter::once(target_host.as_str())
+                .chain(std::iter::once(dns.canonical_name.as_str()))
+                .chain(dns.aliases.iter().map(String::as_str))
+                .map(normalize_host)
+                .collect::<HashSet<_>>();
+            let resolved_addresses = dns.addresses.iter().copied().collect::<HashSet<_>>();
+
+            let matches = public_ips
+                .into_iter()
+                .filter_map(|public_ip| {
+                    match_public_ip(public_ip, &normalized_hosts, &resolved_addresses)
+                })
+                .collect::<Vec<_>>();
+            let matches = enrich_matches_with_application_gateway_backend_health(
+                authentication,
+                matches,
+                &executor,
+            )
+            .await?;
+            let matches = enrich_matches_with_backend_resource_discovery(
+                authentication,
+                matches,
+                &executor,
+            )
+            .await?;
+
+            let report = OutageInvestigationReport {
+                input: self.target,
+                tenant: tenant_id.to_string(),
+                target_host,
+                dns,
+                matches,
+            };
+
+            if let Some(output_dir) = self.output_dir.as_deref() {
+                write_investigation_artifacts(output_dir, &report)?;
+            }
+
+            Ok(report)
+        })
+    }
+}
+
+async fn prepare_outage_investigate(
+    args: &mut OutageInvestigateArgs,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<Option<ResolvedAuthenticationScope>> {
+    args.authentication
+        .pin_authentication_scope(executor)
+        .await
+        .wrap_err("resolving the standalone shell's Azure identity")
+        .map(Some)
+}
+
+cloud_terrastodon_registry::register_thing!(OutageInvestigateArgs);
+
+cloud_terrastodon_registry::register_operation!(
+    OutageInvestigateArgs,
+    cli {
+        ask_by_default: true,
+    },
+);
+
+cloud_terrastodon_app::register_cli_prepare!(
+    OutageInvestigateArgs,
+    prepare_outage_investigate
+);
+
 #[derive(Debug, Facet)]
-struct OutageInvestigationReport {
-    input: String,
-    tenant: String,
-    target_host: String,
-    dns: DnsResolution,
-    matches: Vec<OutagePublicIpMatch>,
+pub struct OutageInvestigationReport {
+    pub input: String,
+    pub tenant: String,
+    pub target_host: String,
+    pub dns: DnsResolution,
+    pub matches: Vec<OutagePublicIpMatch>,
 }
 
 #[derive(Debug, Facet)]
-struct DnsResolution {
-    canonical_name: String,
-    aliases: Vec<String>,
-    addresses: Vec<IpAddr>,
+pub struct DnsResolution {
+    pub canonical_name: String,
+    pub aliases: Vec<String>,
+    pub addresses: Vec<IpAddr>,
 }
 
 #[derive(Debug, Facet)]
-struct OutagePublicIpMatch {
-    public_ip: Arc<AzurePublicIpResource>,
-    application_gateway_id: Option<String>,
-    application_gateway_frontend_ip_configuration_id: Option<String>,
-    application_gateway_backend_health:
+pub struct OutagePublicIpMatch {
+    pub public_ip: Arc<AzurePublicIpResource>,
+    pub application_gateway_id: Option<String>,
+    pub application_gateway_frontend_ip_configuration_id: Option<String>,
+    pub application_gateway_backend_health:
         Option<AzureApplicationGatewayResourceBackendHealthResponse>,
-    application_gateway_backend_health_error: Option<String>,
-    backend_probe_investigations: Vec<BackendProbeInvestigation>,
-    virtual_network_backend_investigations: Vec<VirtualNetworkBackendInvestigation>,
+    pub application_gateway_backend_health_error: Option<String>,
+    pub backend_probe_investigations: Vec<BackendProbeInvestigation>,
+    pub virtual_network_backend_investigations: Vec<VirtualNetworkBackendInvestigation>,
 }
 
 #[derive(Debug, Facet, Clone)]
-struct BackendProbeInvestigation {
-    backend_address_pool_id: String,
-    backend_http_settings_id: String,
-    server: AzureApplicationGatewayResourceBackendHealthServer,
-    matching_network_interfaces: Vec<Arc<AzureNetworkInterfaceResource>>,
-    matching_container_instances: Vec<Arc<AzureContainerInstanceResource>>,
-    matching_private_endpoints: Vec<Arc<AzurePrivateEndpointResource>>,
-    private_link_service_ids: Vec<String>,
+pub struct BackendProbeInvestigation {
+    pub backend_address_pool_id: String,
+    pub backend_http_settings_id: String,
+    pub server: AzureApplicationGatewayResourceBackendHealthServer,
+    pub matching_network_interfaces: Vec<Arc<AzureNetworkInterfaceResource>>,
+    pub matching_container_instances: Vec<Arc<AzureContainerInstanceResource>>,
+    pub matching_private_endpoints: Vec<Arc<AzurePrivateEndpointResource>>,
+    pub private_link_service_ids: Vec<String>,
 }
 
 #[derive(Debug, Facet, Clone)]
-struct VirtualNetworkBackendInvestigation {
-    virtual_network: Arc<VirtualNetwork>,
-    backend_entries: Vec<VirtualNetworkBackendEntry>,
-    devices: Vec<Arc<AzureNetworkInterfaceResource>>,
-    container_instances: Vec<Arc<AzureContainerInstanceResource>>,
+pub struct VirtualNetworkBackendInvestigation {
+    pub virtual_network: Arc<VirtualNetwork>,
+    pub backend_entries: Vec<VirtualNetworkBackendEntry>,
+    pub devices: Vec<Arc<AzureNetworkInterfaceResource>>,
+    pub container_instances: Vec<Arc<AzureContainerInstanceResource>>,
 }
 
 #[derive(Debug, Facet, Clone)]
-struct VirtualNetworkBackendEntry {
-    backend_address_pool_id: String,
-    backend_http_settings_id: String,
-    server: AzureApplicationGatewayResourceBackendHealthServer,
-    matching_network_interface_ids: Vec<String>,
-    matching_container_instance_ids: Vec<String>,
+pub struct VirtualNetworkBackendEntry {
+    pub backend_address_pool_id: String,
+    pub backend_http_settings_id: String,
+    pub server: AzureApplicationGatewayResourceBackendHealthServer,
+    pub matching_network_interface_ids: Vec<String>,
+    pub matching_container_instance_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone)]

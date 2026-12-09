@@ -12,11 +12,20 @@ use cloud_terrastodon_azure_devops::AzureDevOpsProjectArgument;
 use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use color_eyre::owo_colors::OwoColorize;
 use color_eyre::owo_colors::Stream;
 use color_eyre::owo_colors::Style;
 use eyre::Result;
+use eyre::WrapErr;
 use facet::Facet;
+use facet::Shape;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -46,39 +55,107 @@ pub struct AzureDevOpsBuildDefinitionFolderListArgs {
     pub path: Option<AzureDevOpsBuildFolderPathArgument>,
 }
 
+impl Operation for AzureDevOpsBuildDefinitionFolderListArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = Vec<AzureDevOpsBuildDefinitionFolderListEntry>;
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[],
+            [
+                legacy_request_subspace_ref::<AzureDevOpsBuildFolderListRequest<'static>>(),
+                legacy_request_subspace_ref::<AzureDevOpsBuildDefinitionListRequest<'static>>(),
+            ],
+        )
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            let path = self.path.map(AzureDevOpsBuildFolderPathArgument::into_path);
+            let auth_selection = self.authentication.resolve(&self.org, &executor).await?;
+            let folders = AzureDevOpsBuildFolderListRequest {
+                org_url: Cow::Borrowed(&self.org),
+                project: (self.project.clone()),
+                auth_selection,
+                path: (path),
+            }
+            .execute(&executor)
+            .with_invalidation(self.no_cache)
+            .await?;
+            // Join the complete project inventory locally, rather than relying on
+            // a definition path filter to include every returned child folder.
+            let definitions = AzureDevOpsBuildDefinitionListRequest {
+                org_url: Cow::Borrowed(&self.org),
+                project: (self.project),
+                auth_selection,
+                name: (None),
+                path: (None),
+                include_latest_builds: false,
+            }
+            .execute(&executor)
+            .with_invalidation(self.no_cache)
+            .await?;
+            Ok(group_folders(folders, definitions))
+        })
+    }
+}
+
 impl AzureDevOpsBuildDefinitionFolderListArgs {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
-        let path = self.path.map(AzureDevOpsBuildFolderPathArgument::into_path);
-        let auth_selection = self.authentication.resolve(&self.org, executor).await?;
-        let folders = AzureDevOpsBuildFolderListRequest {
-            org_url: Cow::Borrowed(&self.org),
-            project: (self.project.clone()),
-            auth_selection,
-            path: (path),
-        }
-        .execute(executor)
-        .with_invalidation(self.no_cache)
-        .await?;
-        // Join the complete project inventory locally, rather than relying on
-        // a definition path filter to include every returned child folder.
-        let definitions = AzureDevOpsBuildDefinitionListRequest {
-            org_url: Cow::Borrowed(&self.org),
-            project: (self.project),
-            auth_selection,
-            name: (None),
-            path: (None),
-            include_latest_builds: false,
-        }
-        .execute(executor)
-        .with_invalidation(self.no_cache)
-        .await?;
-        let folders = group_folders(folders, definitions);
         Ok(CliOutput::facet_with_text(
-            folders,
-            |folders, writer, cancellation| write_folders(folders, writer, cancellation),
+            self.execute(executor).await?,
+            write_folders,
         ))
     }
 }
+
+async fn prepare_build_definition_folder_list(
+    args: &mut AzureDevOpsBuildDefinitionFolderListArgs,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<Option<ResolvedAuthenticationScope>> {
+    args.authentication
+        .pin_authentication_scope(&args.org, executor)
+        .await
+        .wrap_err("resolving the standalone shell's Azure DevOps identity")
+        .map(Some)
+}
+
+cloud_terrastodon_registry::register_thing!(AzureDevOpsBuildDefinitionFolderListArgs);
+
+cloud_terrastodon_registry::register_operation!(
+    AzureDevOpsBuildDefinitionFolderListArgs,
+    cli {
+        ask_by_default: true,
+    },
+);
+
+cloud_terrastodon_app::register_cli_prepare!(
+    AzureDevOpsBuildDefinitionFolderListArgs,
+    prepare_build_definition_folder_list
+);
+
+cloud_terrastodon_app::register_cli_text_formatter!(
+    AzureDevOpsBuildDefinitionFolderListArgs,
+    Vec<AzureDevOpsBuildDefinitionFolderListEntry>,
+    write_folders
+);
 
 fn group_folders(
     folders: Vec<Arc<AzureDevOpsBuildFolder>>,
@@ -106,8 +183,9 @@ fn group_folders(
         .collect()
 }
 
+#[allow(clippy::ptr_arg)]
 fn write_folders(
-    folders: &[AzureDevOpsBuildDefinitionFolderListEntry],
+    folders: &Vec<AzureDevOpsBuildDefinitionFolderListEntry>,
     writer: &mut dyn Write,
     cancellation: &CancellationScope,
 ) -> Result<()> {

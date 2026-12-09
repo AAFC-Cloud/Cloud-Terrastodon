@@ -38,9 +38,15 @@ use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_pathing::sanitize_windows_path_component;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_rest::RestRequest;
 use facet::Facet;
+use facet::Shape;
 use http::Method;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -97,20 +103,34 @@ impl HasCacheKey for AzureResourceTagsUpdateRequest<'_> {
     }
 }
 impl InvalidatesOwnCacheKey for AzureResourceTagsUpdateRequest<'_> {}
-impl ExecutableRequest for AzureResourceTagsUpdateRequest<'_> {
+impl Operation for AzureResourceTagsUpdateRequest<'_> {
+    type Subspace = SingleActionSubspace;
     type Output = AzureResourceTags;
     type Error = eyre::Report;
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> eyre::Result<CloudTerrastodonExecutor> {
-        executor.with_authentication_lease(&self.authentication.into())
+
+    const OPERATION_SHAPE: &'static Shape = <Self as Facet<'_>>::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
     }
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Write])
+    }
+
+    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
     {
         Box::pin(async move {
+            let executor = executor.with_authentication_lease(&self.authentication.into())?;
             let key = self.cache_key()?;
             let tagged_scope = self.id.tagged_scope()?;
             let mut url = Url::parse("https://management.azure.com")?;
@@ -285,4 +305,4 @@ impl ExecutableRequest for AzureResourceTagsUpdateRequest<'_> {
 }
 cloud_terrastodon_registry::register_thing!(AzureResourceTagsUpdateRequest<'static>);
 cloud_terrastodon_registry::register_arbitrary!(AzureResourceTagsUpdateRequest<'static>);
-cloud_terrastodon_registry_execution::register_executable_request!(AzureResourceTagsUpdateRequest<'static> => AzureResourceTags, effects = [Write]);
+cloud_terrastodon_registry::register_operation!(AzureResourceTagsUpdateRequest<'static>);

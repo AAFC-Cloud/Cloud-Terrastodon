@@ -7,8 +7,13 @@ use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_azure_devops::AzureDevOpsProjectArgument;
 use cloud_terrastodon_cli_types::CloudTerrastodonAccountArgument;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_gitea::GiteaInstanceUrl;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_registry_execution::RuntimeTestCaseReport;
 use cloud_terrastodon_registry_execution::RuntimeTestRegistration;
 use cloud_terrastodon_registry_execution::RuntimeTestReport;
@@ -18,6 +23,7 @@ use eyre::Context;
 use eyre::Result;
 use eyre::ensure;
 use facet::Facet;
+use facet::Shape;
 use facet::Type;
 use facet::UserType;
 use facet_value::Value;
@@ -25,7 +31,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// Execute registered verification requests against explicit operator-selected scopes.
-#[derive(Debug, Facet)]
+#[derive(Debug, Clone, Facet)]
 pub struct TestRunArgs {
     /// Full-name registry glob, not a per-test subcommand.
     #[facet(figue::positional)]
@@ -59,6 +65,14 @@ pub struct TestRunArgs {
 
 impl TestRunArgs {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+        let report = self.run_report(executor).await?;
+        let outcome = report.outcome();
+        Ok(CliOutput::facet(report)
+            .with_required_emission("emit runtime verification report")
+            .with_result(outcome))
+    }
+
+    async fn run_report(self, executor: &CloudTerrastodonExecutor) -> Result<RuntimeTestReport> {
         let selected = runtime_tests_matching(&self.pattern)?;
         ensure!(
             !selected.is_empty(),
@@ -146,10 +160,7 @@ impl TestRunArgs {
             });
         }
         report.cancelled |= executor.cancellation().is_cancelled();
-        let outcome = report.outcome();
-        Ok(CliOutput::facet(report)
-            .with_required_emission("emit runtime verification report")
-            .with_result(outcome))
+        Ok(report)
     }
 
     /// Common flags supply only fields the registered input actually declares.
@@ -290,6 +301,44 @@ impl TestRunArgs {
         Ok(())
     }
 }
+
+impl Operation for TestRunArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = RuntimeTestReport;
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read, Effect::Write])
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move { self.run_report(&executor).await })
+    }
+}
+
+cloud_terrastodon_registry::register_thing!(TestRunArgs);
+cloud_terrastodon_registry::register_operation!(
+    TestRunArgs,
+    cli {
+        ask_by_default: true,
+    },
+);
 
 #[cfg(test)]
 mod tests {

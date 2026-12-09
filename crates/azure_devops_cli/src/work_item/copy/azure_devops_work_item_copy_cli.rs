@@ -1,3 +1,5 @@
+use super::AzureDevOpsWorkItemCopyOutput;
+use super::AzureDevOpsWorkItemCopySubspace;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_cli::AzureDevOpsAuthenticationArgs;
 use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
@@ -9,9 +11,18 @@ use cloud_terrastodon_azure_devops::AzureDevOpsWorkItemCopyRequest;
 use cloud_terrastodon_azure_devops::AzureDevOpsWorkItemId;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
 use eyre::Result;
+use eyre::WrapErr;
 use eyre::ensure;
 use facet::Facet;
+use facet::Shape;
 use jiff::Timestamp;
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -62,8 +73,55 @@ pub struct AzureDevOpsWorkItemCopyArgs {
     pub suppress_notifications: bool,
 }
 
-impl AzureDevOpsWorkItemCopyArgs {
-    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+impl Operation for AzureDevOpsWorkItemCopyArgs {
+    type Subspace = AzureDevOpsWorkItemCopySubspace;
+    type Output = AzureDevOpsWorkItemCopyOutput;
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        if self.dry_run {
+            AzureDevOpsWorkItemCopySubspace::DryRun
+        } else if self.resume {
+            AzureDevOpsWorkItemCopySubspace::Resume
+        } else {
+            AzureDevOpsWorkItemCopySubspace::Copy
+        }
+    }
+
+    fn subspace_spec(subspace: Self::Subspace) -> ActionSubspaceSpec {
+        match subspace {
+            AzureDevOpsWorkItemCopySubspace::DryRun => ActionSubspaceSpec::new(
+                &[],
+                [legacy_request_subspace_ref::<
+                    AzureDevOpsWorkItemCopyPlanRequest<'static>,
+                >()],
+            ),
+            AzureDevOpsWorkItemCopySubspace::Copy => ActionSubspaceSpec::new(
+                &[],
+                [
+                    legacy_request_subspace_ref::<AzureDevOpsWorkItemCopyPlanRequest<'static>>(),
+                    legacy_request_subspace_ref::<AzureDevOpsWorkItemCopyRequest<'static>>(),
+                ],
+            ),
+            AzureDevOpsWorkItemCopySubspace::Resume => ActionSubspaceSpec::new(
+                &[Effect::Read],
+                [legacy_request_subspace_ref::<
+                    AzureDevOpsWorkItemCopyRequest<'static>,
+                >()],
+            ),
+        }
+    }
+
+    fn validate(&self) -> Result<()> {
         ensure!(
             !self.resume || (self.journal.is_some() && !self.dry_run),
             "Resume requires --journal and cannot be combined with --dry-run"
@@ -78,59 +136,100 @@ impl AzureDevOpsWorkItemCopyArgs {
                     && !self.deep),
             "Resume uses the saved plan; omit discovery and copy-policy options"
         );
-        let options = AzureDevOpsWorkItemCopyOptions {
-            deep: self.deep,
-            allowed_ids: self
-                .allowed_ids
-                .map(|ids| ids.split(',').map(|id| id.trim().parse()).collect())
-                .transpose()?
-                .unwrap_or_default(),
-            title: self.title,
-            keep_parent: self.keep_parent,
-            keep_external_relations: self.keep_external_relations,
-            as_of: self.as_of,
-        };
-        let auth_selection = self.authentication.resolve(&self.org, executor).await?;
-        let plan = if self.resume {
-            let journal = AzureDevOpsWorkItemCopyJournal::load(
-                self.journal
-                    .as_deref()
-                    .ok_or_else(|| eyre::eyre!("Missing journal"))?,
-            )?;
-            ensure!(
-                journal.plan.root == self.id,
-                "Journal belongs to a different root item"
-            );
-            journal.plan
-        } else {
-            AzureDevOpsWorkItemCopyPlanRequest {
-                org_url: Cow::Borrowed(&self.org),
-                project: self.project.clone(),
-                auth_selection,
-                root: self.id,
-                options,
+        Ok(())
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            let options = AzureDevOpsWorkItemCopyOptions {
+                deep: self.deep,
+                allowed_ids: self
+                    .allowed_ids
+                    .map(|ids| ids.split(',').map(|id| id.trim().parse()).collect())
+                    .transpose()?
+                    .unwrap_or_default(),
+                title: self.title,
+                keep_parent: self.keep_parent,
+                keep_external_relations: self.keep_external_relations,
+                as_of: self.as_of,
+            };
+            let auth_selection = self.authentication.resolve(&self.org, &executor).await?;
+            let plan = if self.resume {
+                let journal = AzureDevOpsWorkItemCopyJournal::load(
+                    self.journal
+                        .as_deref()
+                        .ok_or_else(|| eyre::eyre!("Missing journal"))?,
+                )?;
+                ensure!(
+                    journal.plan.root == self.id,
+                    "Journal belongs to a different root item"
+                );
+                journal.plan
+            } else {
+                AzureDevOpsWorkItemCopyPlanRequest {
+                    org_url: Cow::Borrowed(&self.org),
+                    project: self.project.clone(),
+                    auth_selection,
+                    root: self.id,
+                    options,
+                }
+                .execute(&executor)
+                .await?
+            };
+            if self.dry_run {
+                return Ok(AzureDevOpsWorkItemCopyOutput::Plan(plan));
             }
-            .execute(executor)
-            .await?
-        };
-        if self.dry_run {
-            return Ok(CliOutput::facet(plan));
-        }
-        let journal_path = self.journal.unwrap_or_else(|| {
-            PathBuf::from(format!("work-item-copy-{}.json", uuid::Uuid::new_v4()))
-        });
-        error!(journal = %journal_path.display(), "Copy progress journal");
-        let result = AzureDevOpsWorkItemCopyRequest {
-            org_url: Cow::Borrowed(&self.org),
-            project: self.project,
-            auth_selection,
-            plan,
-            journal_path,
-            resume: self.resume,
-            suppress_notifications: self.suppress_notifications,
-        }
-        .execute(executor)
-        .await?;
-        Ok(CliOutput::facet(result))
+            let journal_path = self.journal.unwrap_or_else(|| {
+                PathBuf::from(format!("work-item-copy-{}.json", uuid::Uuid::new_v4()))
+            });
+            error!(journal = %journal_path.display(), "Copy progress journal");
+            let result = AzureDevOpsWorkItemCopyRequest {
+                org_url: Cow::Borrowed(&self.org),
+                project: self.project,
+                auth_selection,
+                plan,
+                journal_path,
+                resume: self.resume,
+                suppress_notifications: self.suppress_notifications,
+            }
+            .execute(&executor)
+            .await?;
+            Ok(AzureDevOpsWorkItemCopyOutput::Journal(result))
+        })
     }
 }
+
+impl AzureDevOpsWorkItemCopyArgs {
+    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+        match self.execute(executor).await? {
+            AzureDevOpsWorkItemCopyOutput::Plan(plan) => Ok(CliOutput::facet(plan)),
+            AzureDevOpsWorkItemCopyOutput::Journal(journal) => Ok(CliOutput::facet(journal)),
+        }
+    }
+}
+
+async fn prepare_azure_devops_work_item_copy(
+    args: &mut AzureDevOpsWorkItemCopyArgs,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<Option<ResolvedAuthenticationScope>> {
+    args.authentication
+        .pin_authentication_scope(&args.org, executor)
+        .await
+        .wrap_err("resolving the standalone shell's Azure DevOps identity")
+        .map(Some)
+}
+
+cloud_terrastodon_registry::register_thing!(AzureDevOpsWorkItemCopyArgs);
+cloud_terrastodon_registry::register_operation!(
+    AzureDevOpsWorkItemCopyArgs,
+    cli {
+        ask_by_default: true,
+    },
+);
+cloud_terrastodon_app::register_cli_prepare!(
+    AzureDevOpsWorkItemCopyArgs,
+    prepare_azure_devops_work_item_copy
+);

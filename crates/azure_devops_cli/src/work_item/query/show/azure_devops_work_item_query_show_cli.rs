@@ -2,12 +2,22 @@ use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_cli::AzureDevOpsAuthenticationArgs;
 use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_azure_devops::AzureDevOpsProjectArgument;
+use cloud_terrastodon_azure_devops::AzureDevOpsWorkItemQuery;
 use cloud_terrastodon_azure_devops::AzureDevOpsWorkItemQueryGetRequest;
 use cloud_terrastodon_azure_devops::AzureDevOpsWorkItemQueryPath;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
+use eyre::WrapErr;
 use facet::Facet;
+use facet::Shape;
 use std::borrow::Cow;
 
 #[derive(Debug, Clone, Facet)]
@@ -23,17 +33,78 @@ pub struct AzureDevOpsWorkItemQueryShowArgs {
     pub query: AzureDevOpsWorkItemQueryPath,
 }
 
-impl AzureDevOpsWorkItemQueryShowArgs {
-    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
-        let auth_selection = self.authentication.resolve(&self.org, executor).await?;
-        let query = AzureDevOpsWorkItemQueryGetRequest {
-            org_url: Cow::Owned(self.org),
-            project: self.project,
-            auth_selection,
-            query: self.query,
-        }
-        .execute(executor)
-        .await?;
-        Ok(CliOutput::facet(query))
+impl Operation for AzureDevOpsWorkItemQueryShowArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = AzureDevOpsWorkItemQuery;
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[],
+            [legacy_request_subspace_ref::<
+                AzureDevOpsWorkItemQueryGetRequest<'static>,
+            >()],
+        )
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            let auth_selection = self.authentication.resolve(&self.org, &executor).await?;
+            AzureDevOpsWorkItemQueryGetRequest {
+                org_url: Cow::Owned(self.org),
+                project: self.project,
+                auth_selection,
+                query: self.query,
+            }
+            .execute(&executor)
+            .await
+        })
     }
 }
+
+impl AzureDevOpsWorkItemQueryShowArgs {
+    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+        Ok(CliOutput::facet(self.execute(executor).await?))
+    }
+}
+
+async fn prepare_work_item_query_show(
+    args: &mut AzureDevOpsWorkItemQueryShowArgs,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<Option<ResolvedAuthenticationScope>> {
+    args.authentication
+        .pin_authentication_scope(&args.org, executor)
+        .await
+        .wrap_err("resolving the standalone shell's Azure DevOps identity")
+        .map(Some)
+}
+
+cloud_terrastodon_registry::register_thing!(AzureDevOpsWorkItemQueryShowArgs);
+
+cloud_terrastodon_registry::register_operation!(
+    AzureDevOpsWorkItemQueryShowArgs,
+    cli {
+        ask_by_default: true,
+    },
+);
+
+cloud_terrastodon_app::register_cli_prepare!(
+    AzureDevOpsWorkItemQueryShowArgs,
+    prepare_work_item_query_show
+);

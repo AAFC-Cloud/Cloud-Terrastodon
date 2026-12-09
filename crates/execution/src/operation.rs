@@ -7,9 +7,11 @@ use cloud_terrastodon_registry::ActionSubspace;
 use cloud_terrastodon_registry::ActionSubspaceRef;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::RegisteredOperation;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
 use cloud_terrastodon_registry::action_subspace_variant;
 use eyre::Result;
+use facet::Facet;
 use facet::Shape;
 use facet_reflect::Peek;
 use teamy_cancellation::CancellationError;
@@ -59,6 +61,12 @@ pub trait Operation: Sized + Send {
 /// Build a compile-time-checked reference to one subspace of a child [`Operation`].
 pub fn action_subspace_ref<T: Operation>(subspace: T::Subspace) -> ActionSubspaceRef {
     ActionSubspaceRef::of_shape(T::OPERATION_SHAPE, subspace)
+}
+
+/// Build a compile-time-checked reference to a legacy `register_executable_request!`
+/// child whose synthetic action space is [`SingleActionSubspace::Default`].
+pub fn legacy_request_subspace_ref<T: Facet<'static>>() -> ActionSubspaceRef {
+    ActionSubspaceRef::of_shape(T::SHAPE, SingleActionSubspace::Default)
 }
 
 /// Expand the concrete action subspace of `operation` into a transitive snapshot tree.

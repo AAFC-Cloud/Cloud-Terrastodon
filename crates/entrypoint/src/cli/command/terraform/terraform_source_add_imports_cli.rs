@@ -5,8 +5,14 @@ use cloud_terrastodon_azure::Scope;
 use cloud_terrastodon_azure::ScopeImpl;
 use cloud_terrastodon_azure::SubnetId;
 use cloud_terrastodon_azure::VirtualNetworkId;
+use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
 use cloud_terrastodon_hcl::AsHclString;
 use cloud_terrastodon_hcl::DataBlockReference;
 use cloud_terrastodon_hcl::HclBlock;
@@ -19,10 +25,16 @@ use cloud_terrastodon_hcl::ResourceBlockReference;
 use cloud_terrastodon_hcl::edit::expr::Expression;
 use cloud_terrastodon_hcl::edit::expr::TraversalOperator;
 use cloud_terrastodon_hcl::list_blocks_for_dir;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
+use eyre::WrapErr;
 use facet::Facet;
+use facet::Shape;
 use itertools::Itertools;
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::info;
@@ -38,108 +50,188 @@ pub struct TerraformSourceAddImportsArgs {
     pub work_dir: PathBuf,
 }
 
+impl Operation for TerraformSourceAddImportsArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = Vec<String>;
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[Effect::Read],
+            [legacy_request_subspace_ref::<AzureResourceListRequest>()],
+        )
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            let authentication = self.authentication.resolve(&executor).await?;
+            info!("Fetching resources from Azure...");
+            let resources = AzureResourceListRequest { authentication }
+                .execute(&executor)
+                .await?
+                .into_iter()
+                .into_group_map_by(|res| res.name.clone());
+
+            info!("Analyzing Terraform source in {:?}", self.work_dir);
+            let code = list_blocks_for_dir(&self.work_dir).await?;
+            info!(count=?code.len(), "Discovered HCL blocks");
+
+            info!("Reshaping data...");
+            let resource_blocks: HashMap<ResourceBlockReference, &HclResourceBlock> = {
+                let mut rtn = HashMap::default();
+                for v in &code {
+                    if let HclBlock::Resource(ref resource_block) = v.hcl_block {
+                        let key = resource_block.as_resource_block_reference();
+                        if let Some(x) = rtn.insert(key, resource_block) {
+                            warn!(
+                                found=?x.as_resource_block_reference(),
+                                "Duplicate resource blocks found, using latest"
+                            )
+                        }
+                    }
+                }
+                rtn
+            };
+            let import_blocks: HashMap<&ResourceBlockReference, &HclImportBlock> = {
+                let mut rtn = HashMap::default();
+                for v in &code {
+                    if let HclBlock::Import(ref import_block) = v.hcl_block {
+                        let key = &import_block.to;
+                        if let Some(x) = rtn.insert(key, import_block) {
+                            warn!(
+                                found=?x,
+                                "Duplicate import blocks found, using latest"
+                            )
+                        }
+                    }
+                }
+                rtn
+            };
+            let data_blocks: HashMap<DataBlockReference, &HclDataBlock> = {
+                let mut rtn = HashMap::default();
+                for v in &code {
+                    if let HclBlock::Data(ref data_block) = v.hcl_block {
+                        let key = data_block.as_data_block_reference();
+                        rtn.insert(key, data_block);
+                    }
+                }
+                rtn
+            };
+
+            info!("Identifying missing import blocks...");
+            let mut rendered_import_blocks = Vec::new();
+            for (resource_ref, resource_block) in resource_blocks {
+                if import_blocks.contains_key(&resource_ref) {
+                    continue;
+                }
+                let Some(name) = resource_block.body().get_attribute("name") else {
+                    warn!(
+                        ?resource_ref,
+                        "Resource block missing 'name' attribute, cannot create import block"
+                    );
+                    continue;
+                };
+                let Some(name) = name.value.as_str() else {
+                    warn!(
+                        ?resource_ref,
+                        "Resource block 'name' attribute is not a string, cannot create import block"
+                    );
+                    continue;
+                };
+                let Some(candidate_import_ids) = find_candidate_import_ids(
+                    &resource_ref,
+                    resource_block,
+                    name,
+                    &resources,
+                    &data_blocks,
+                ) else {
+                    warn!(
+                        ?resource_ref,
+                        name=%name,
+                        "No matching Azure resource found for Terraform resource block, cannot create import block"
+                    );
+                    continue;
+                };
+
+                for import_id in candidate_import_ids {
+                    let import_block = HclImportBlock {
+                        provider: HclProviderReference::Inherited, // todo: check subscription?
+                        to: resource_ref.clone(),
+                        id: import_id,
+                    };
+                    rendered_import_blocks.push(import_block.as_hcl_string());
+                }
+            }
+            Ok(rendered_import_blocks)
+        })
+    }
+}
+
 impl TerraformSourceAddImportsArgs {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<()> {
-        let authentication = self.authentication.resolve(executor).await?;
-        info!("Fetching resources from Azure...");
-        let resources = AzureResourceListRequest { authentication }
-            .execute(executor)
-            .await?
-            .into_iter()
-            .into_group_map_by(|res| res.name.clone());
-
-        info!("Analyzing Terraform source in {:?}", self.work_dir);
-        let code = list_blocks_for_dir(&self.work_dir).await?;
-        info!(count=?code.len(), "Discovered HCL blocks");
-
-        info!("Reshaping data...");
-        let resource_blocks: HashMap<ResourceBlockReference, &HclResourceBlock> = {
-            let mut rtn = HashMap::default();
-            for v in &code {
-                if let HclBlock::Resource(ref resource_block) = v.hcl_block {
-                    let key = resource_block.as_resource_block_reference();
-                    if let Some(x) = rtn.insert(key, resource_block) {
-                        warn!(
-                            found=?x.as_resource_block_reference(),
-                            "Duplicate resource blocks found, using latest"
-                        )
-                    }
-                }
-            }
-            rtn
-        };
-        let import_blocks: HashMap<&ResourceBlockReference, &HclImportBlock> = {
-            let mut rtn = HashMap::default();
-            for v in &code {
-                if let HclBlock::Import(ref import_block) = v.hcl_block {
-                    let key = &import_block.to;
-                    if let Some(x) = rtn.insert(key, import_block) {
-                        warn!(
-                            found=?x,
-                            "Duplicate import blocks found, using latest"
-                        )
-                    }
-                }
-            }
-            rtn
-        };
-        let data_blocks: HashMap<DataBlockReference, &HclDataBlock> = {
-            let mut rtn = HashMap::default();
-            for v in &code {
-                if let HclBlock::Data(ref data_block) = v.hcl_block {
-                    let key = data_block.as_data_block_reference();
-                    rtn.insert(key, data_block);
-                }
-            }
-            rtn
-        };
-
-        info!("Identifying missing import blocks...");
-        for (resource_ref, resource_block) in resource_blocks {
-            if import_blocks.contains_key(&resource_ref) {
-                continue;
-            }
-            let Some(name) = resource_block.body().get_attribute("name") else {
-                warn!(
-                    ?resource_ref,
-                    "Resource block missing 'name' attribute, cannot create import block"
-                );
-                continue;
-            };
-            let Some(name) = name.value.as_str() else {
-                warn!(
-                    ?resource_ref,
-                    "Resource block 'name' attribute is not a string, cannot create import block"
-                );
-                continue;
-            };
-            let Some(candidate_import_ids) = find_candidate_import_ids(
-                &resource_ref,
-                resource_block,
-                name,
-                &resources,
-                &data_blocks,
-            ) else {
-                warn!(
-                    ?resource_ref,
-                    name=%name,
-                    "No matching Azure resource found for Terraform resource block, cannot create import block"
-                );
-                continue;
-            };
-
-            for import_id in candidate_import_ids {
-                let import_block = HclImportBlock {
-                    provider: HclProviderReference::Inherited, // todo: check subscription?
-                    to: resource_ref.clone(),
-                    id: import_id,
-                };
-                println!("{}", import_block.as_hcl_string());
-            }
+        for import_block in self.execute(executor).await? {
+            println!("{import_block}");
         }
         Ok(())
     }
 }
+
+#[allow(clippy::ptr_arg)]
+fn format_add_imports_output(
+    import_blocks: &Vec<String>,
+    writer: &mut dyn Write,
+    cancellation: &CancellationScope,
+) -> Result<()> {
+    for import_block in import_blocks {
+        cancellation.bail_if_cancelled()?;
+        writeln!(writer, "{import_block}")?;
+    }
+    Ok(())
+}
+
+async fn prepare_terraform_source_add_imports(
+    args: &mut TerraformSourceAddImportsArgs,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<Option<ResolvedAuthenticationScope>> {
+    args.authentication
+        .pin_authentication_scope(executor)
+        .await
+        .wrap_err("resolving the standalone shell's Azure identity")
+        .map(Some)
+}
+
+cloud_terrastodon_registry::register_thing!(TerraformSourceAddImportsArgs);
+cloud_terrastodon_registry::register_operation!(
+    TerraformSourceAddImportsArgs,
+    cli {
+        ask_by_default: true,
+    },
+);
+cloud_terrastodon_app::register_cli_prepare!(
+    TerraformSourceAddImportsArgs,
+    prepare_terraform_source_add_imports
+);
+cloud_terrastodon_app::register_cli_text_formatter!(
+    TerraformSourceAddImportsArgs,
+    Vec<String>,
+    format_add_imports_output
+);
 
 fn find_candidate_import_ids(
     resource_ref: &ResourceBlockReference,

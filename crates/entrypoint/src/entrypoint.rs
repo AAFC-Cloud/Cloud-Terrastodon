@@ -447,8 +447,8 @@ mod tests {
 
         let operations = RegisteredOperation::catalogue()?;
         assert!(
-            operations.len() >= 10,
-            "expected vertical-slice SDK and CLI operations in RegisteredOperation::catalogue(), found {}",
+            operations.len() >= 250,
+            "expected full migrated SDK and CLI operations in RegisteredOperation::catalogue(), found {}",
             operations.len()
         );
 
@@ -477,6 +477,211 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn agent_chat_catalogue_exposes_full_non_interactive_cli_surface_and_hides_interactive_commands()
+    -> Result<()> {
+        use cloud_terrastodon_azure_devops_cli::azure_devops_rest_command_cli::AzureDevOpsRestArgs;
+        use cloud_terrastodon_azure_devops_cli::work_item::copy::AzureDevOpsWorkItemCopyArgs;
+        use cloud_terrastodon_ollama_cli::OllamaApprovalsSettingsArgs;
+        use cloud_terrastodon_registry::RegisteredOperation;
+        use cloud_terrastodon_shell::AgentShellCommand;
+        use cloud_terrastodon_shell::CloudTerrastodonShellContext;
+        use std::collections::BTreeSet;
+
+        let visible = AgentShellCommand::catalogue_for_context(
+            &CloudTerrastodonShellContext::agent_chat(true, false),
+        )?;
+        let names = visible
+            .iter()
+            .map(|command| command.name.as_str())
+            .collect::<BTreeSet<_>>();
+        assert!(
+            names.len() >= 250,
+            "expected the full non-interactive CT CLI surface in Agent Chat, found {}",
+            names.len()
+        );
+
+        for expected in [
+            "account list",
+            "account login azure",
+            "account show",
+            "azure dev-ops build definition folder prune",
+            "azure dev-ops build list",
+            "azure dev-ops project list",
+            "azure dev-ops rest",
+            "azure dev-ops work-item copy",
+            "azure dev-ops work-item show",
+            "azure entra user show",
+            "azure pim setup",
+            "azure resource-group list",
+            "azure storage account list",
+            "azure subscription list",
+            "azure tenant list",
+            "azure tenant show-default",
+            "azure vm publisher list",
+            "cache list",
+            "clean",
+            "dump plan",
+            "dump-azure-dev-ops",
+            "extract-uuid",
+            "get-path",
+            "helix server list",
+            "helix ticket list",
+            "helix work-order list",
+            "jwt decode",
+            "nslookup",
+            "ollama approvals settings",
+            "ollama model list",
+            "outage investigate",
+            "registry entry list",
+            "rest",
+            "source hunt",
+            "tea tenant list",
+            "terraform audit",
+            "test list",
+        ] {
+            assert!(
+                names.contains(expected),
+                "expected {expected:?} in Agent Chat catalogue"
+            );
+        }
+
+        for interactive in [
+            "account login azure-devops",
+            "account login helix",
+            "account logout all",
+            "azure dev-ops build definition tui",
+            "azure dev-ops work-item browse",
+            "azure pim activate",
+            "azure resource-group browse",
+            "azure role assignment create",
+            "azure tag for-cleanup",
+            "azure vm browse",
+            "cache clean-tui",
+            "dump-everything",
+            "egui",
+            "excalidraw interactive",
+            "ollama run",
+            "ollama shell",
+            "pick",
+            "ratatui",
+            "shell",
+            "tea issue browse",
+            "terraform apply",
+            "terraform source generate",
+        ] {
+            assert!(
+                !names.contains(interactive),
+                "interactive command {interactive:?} must remain excluded from Agent Chat"
+            );
+        }
+
+        // Verify alias resolution across host and mounted families.
+        assert_eq!(
+            AgentShellCommand::resolve("tf audit")?.name,
+            "terraform audit"
+        );
+        assert_eq!(
+            AgentShellCommand::resolve("gitea tenant list")?.name,
+            "tea tenant list"
+        );
+        assert_eq!(
+            AgentShellCommand::resolve("az sub list")?.name,
+            "azure subscription list"
+        );
+        assert_eq!(
+            AgentShellCommand::resolve("azdo rest")?.name,
+            "azure dev-ops rest"
+        );
+
+        // Verify multi-mode commands distinguish read-only vs mutating subspaces.
+        for shape in [
+            crate::cli::rest::RestArgs::SHAPE,
+            crate::cli::outage::OutageInvestigateArgs::SHAPE,
+            AzureDevOpsRestArgs::SHAPE,
+            AzureDevOpsWorkItemCopyArgs::SHAPE,
+            OllamaApprovalsSettingsArgs::SHAPE,
+        ] {
+            let operation = RegisteredOperation::for_shape(shape)?
+                .expect("multi-mode operation must be registered");
+            assert!(
+                operation.has_read_only_subspace()?,
+                "{} should declare a read-only subspace",
+                describe_shape(shape)
+            );
+            assert!(
+                operation.action_space()?.subspaces.len() >= 2,
+                "{} should declare both read-only and mutating subspaces",
+                describe_shape(shape)
+            );
+        }
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn migrated_cli_operation_enforces_read_only_policy_across_legacy_children()
+    -> Result<()> {
+        use cloud_terrastodon_cache::WorkCache;
+        use cloud_terrastodon_command::CancellationToken;
+        use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+        use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+        use cloud_terrastodon_execution::ReadOnlyAuthorizationPolicy;
+        use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
+
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                )
+                .with_authorization_policy(Arc::new(ReadOnlyAuthorizationPolicy));
+
+                // Read-only REST call passes read-only policy; mutating REST call is blocked.
+                let read_rest: CloudTerrastodonShellExpression =
+                    "rest --method GET --url https://management.azure.com/subscriptions --auth-source none"
+                        .parse()?;
+                assert!(read_rest.review_read_only()?[0].subspace_snapshot().is_read_only());
+
+                let write_rest: CloudTerrastodonShellExpression =
+                    "rest --method POST --url https://management.azure.com/subscriptions --auth-source none"
+                        .parse()?;
+                assert!(
+                    write_rest.prepare_read_only(&executor, None).await.is_err(),
+                    "mutating REST POST must be rejected in read-only mode"
+                );
+
+                // A newly migrated CLI operation backed by a legacy ExecutableRequest
+                // exposes a full read-only snapshot and passes read-only policy inspection
+                // up to the offline authentication boundary.
+                let sub_list_review: CloudTerrastodonShellExpression =
+                    "az sub list --auth-source none".parse()?;
+                let stage = &sub_list_review.review_read_only()?[0];
+                let snapshot = stage.subspace_snapshot();
+                assert!(snapshot.is_read_only());
+                assert!(
+                    !snapshot.children.is_empty(),
+                    "az sub list should expose its transitive legacy request children"
+                );
+                let sub_list: CloudTerrastodonShellExpression =
+                    "az sub list --auth-source none".parse()?;
+                let error = match sub_list.prepare_read_only(&executor, None).await {
+                    Ok(prepared) => prepared
+                        .invoke(&executor)
+                        .await
+                        .expect_err("auth-source none should fail offline"),
+                    Err(error) => error,
+                };
+                assert!(
+                    format!("{error:#}").contains("authentication is disabled"),
+                    "unexpected error (expected offline auth failure after read-only admission): {error:#}"
+                );
+                Ok(())
+            })
+            .await
     }
 
     #[test]

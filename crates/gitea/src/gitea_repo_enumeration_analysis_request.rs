@@ -21,7 +21,13 @@ use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use facet::Facet;
+use facet::Shape;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -62,23 +68,52 @@ impl HasCacheKey for GiteaRepoEnumerationAnalysisRequest<'_> {
     }
 }
 
-impl ExecutableRequest for GiteaRepoEnumerationAnalysisRequest<'_> {
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> Result<CloudTerrastodonExecutor, Self::Error> {
-        executor.with_authentication_lease(&AuthenticationSelection::Gitea {
-            account_id: self.account_id,
-        })
-    }
-
+impl Operation for GiteaRepoEnumerationAnalysisRequest<'_> {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = GiteaRepoEnumerationComparisonReport;
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+
+    const OPERATION_SHAPE: &'static Shape = <Self as Facet<'_>>::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[],
+            [
+                legacy_request_subspace_ref::<GiteaOrganizationListRequest<'static>>(),
+                legacy_request_subspace_ref::<GiteaOrganizationRepoListRequest<'static>>(),
+                legacy_request_subspace_ref::<GiteaUserListRequest<'static>>(),
+                legacy_request_subspace_ref::<GiteaUserRepoListRequest<'static>>(),
+                legacy_request_subspace_ref::<GiteaUserCurrentRepoListRequest<'static>>(),
+                legacy_request_subspace_ref::<GiteaRepoSearchRequest<'static>>(),
+                legacy_request_subspace_ref::<GiteaRepoScanByIdRequest<'static>>(),
+                legacy_request_subspace_ref::<GiteaRepoListRequest<'static>>(),
+            ],
+        )
+    }
+
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
+        Self::Output: 'exec,
     {
         Box::pin(async move {
+            let executor = executor.with_authentication_lease(&AuthenticationSelection::Gitea {
+                account_id: self.account_id,
+            })?;
             let organizations = GiteaOrganizationListRequest {
                 account_id: self.account_id,
                 tenant: Cow::Borrowed(self.tenant.as_ref()),
@@ -242,10 +277,7 @@ fn difference(left: &[GiteaRepoId], right: &[GiteaRepoId]) -> Vec<GiteaRepoId> {
 
 cloud_terrastodon_registry::register_thing!(GiteaRepoEnumerationAnalysisRequest<'static>);
 cloud_terrastodon_registry::register_arbitrary!(GiteaRepoEnumerationAnalysisRequest<'static>);
-cloud_terrastodon_registry_execution::register_executable_request!(
-    GiteaRepoEnumerationAnalysisRequest<'static> => GiteaRepoEnumerationComparisonReport,
-    effects = [Read]
-);
+cloud_terrastodon_registry::register_operation!(GiteaRepoEnumerationAnalysisRequest<'static>);
 
 cloud_terrastodon_registry_execution::register_runtime_test!(
     GiteaRepoEnumerationAnalysisRequest<'static>,

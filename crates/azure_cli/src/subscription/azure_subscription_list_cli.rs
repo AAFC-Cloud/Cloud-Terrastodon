@@ -17,11 +17,19 @@ use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ConcurrentIteratorExt;
 use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use color_eyre::owo_colors::OwoColorize;
 use color_eyre::owo_colors::Stream;
 use color_eyre::owo_colors::Style;
 use eyre::Result;
 use facet::Facet;
+use facet::Shape;
 use std::future::Future;
 use std::io::IsTerminal;
 use std::io::Write;
@@ -66,43 +74,101 @@ struct ListedSubscription {
 
 #[derive(Debug, Facet)]
 #[facet(transparent)]
-struct SubscriptionListOutput(Vec<TenantSubscriptions>);
+pub struct SubscriptionListOutput(Vec<TenantSubscriptions>);
 
-impl AzureSubscriptionListArgs {
-    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+impl Operation for AzureSubscriptionListArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = SubscriptionListOutput;
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[Effect::Read],
+            [
+                legacy_request_subspace_ref::<AzureTenantDetailsRequest>(),
+                legacy_request_subspace_ref::<AzureSubscriptionListRequest>(),
+            ],
+        )
+    }
+
+    fn validate(&self) -> Result<()> {
         eyre::ensure!(
             self.auth_source != AuthSource::None,
             "authentication is disabled by auth source none"
         );
-        let tenant_ids = match (&self.tenant, &self.account) {
-            (Some(tenant), _) => vec![tenant.resolve(executor.cancellation()).await?],
-            (None, Some(account)) => {
-                let authentication =
-                    executor.resolve_azure_account_authentication(account, self.auth_source)?;
-                let tenant = fetch_tenant_subscriptions(
-                    authentication.tenant_id,
-                    Ok(authentication),
-                    executor,
-                )
-                .await;
-                return Ok(SubscriptionListOutput(vec![tenant]).into_cli_output());
-            }
-            (None, None) => list_tracked_tenants().await?,
-        };
-        debug!(
-            tenant_id_count = tenant_ids.len(),
-            "Fetching subscriptions across Azure tenants"
-        );
-        let account = self.account.as_ref().map(ToString::to_string);
-        let tenants = collect_tenants(tenant_ids, executor, async |child, tenant_id| {
-            let binding =
-                child.resolve_azure_authentication(tenant_id, account.as_deref(), self.auth_source);
-            fetch_tenant_subscriptions(tenant_id, binding, &child).await
+        Ok(())
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            let tenant_ids = match (&self.tenant, &self.account) {
+                (Some(tenant), _) => vec![tenant.resolve(executor.cancellation()).await?],
+                (None, Some(account)) => {
+                    let authentication =
+                        executor.resolve_azure_account_authentication(account, self.auth_source)?;
+                    let tenant = fetch_tenant_subscriptions(
+                        authentication.tenant_id,
+                        Ok(authentication),
+                        &executor,
+                    )
+                    .await;
+                    return Ok(SubscriptionListOutput(vec![tenant]));
+                }
+                (None, None) => list_tracked_tenants().await?,
+            };
+            debug!(
+                tenant_id_count = tenant_ids.len(),
+                "Fetching subscriptions across Azure tenants"
+            );
+            let account = self.account.as_ref().map(ToString::to_string);
+            let tenants = collect_tenants(tenant_ids, &executor, async |child, tenant_id| {
+                let binding = child.resolve_azure_authentication(
+                    tenant_id,
+                    account.as_deref(),
+                    self.auth_source,
+                );
+                fetch_tenant_subscriptions(tenant_id, binding, &child).await
+            })
+            .await?;
+            Ok(SubscriptionListOutput(tenants))
         })
-        .await?;
-        Ok(SubscriptionListOutput(tenants).into_cli_output())
     }
 }
+
+impl AzureSubscriptionListArgs {
+    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+        Ok(self.execute(executor).await?.into_cli_output())
+    }
+}
+
+cloud_terrastodon_registry::register_thing!(AzureSubscriptionListArgs);
+cloud_terrastodon_registry::register_operation!(
+    AzureSubscriptionListArgs,
+    cli {
+        ask_by_default: true,
+    },
+);
+cloud_terrastodon_app::register_cli_text_formatter!(
+    AzureSubscriptionListArgs,
+    SubscriptionListOutput,
+    SubscriptionListOutput::write_text
+);
 
 /// Keep tenant requests bounded and preserve a deterministic order regardless
 /// of which tenant finishes first.

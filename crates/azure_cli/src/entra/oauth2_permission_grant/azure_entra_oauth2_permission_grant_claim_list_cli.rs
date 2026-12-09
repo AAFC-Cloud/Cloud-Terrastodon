@@ -7,11 +7,23 @@ use cloud_terrastodon_azure::EntraServicePrincipal;
 use cloud_terrastodon_azure::EntraServicePrincipalListRequest;
 use cloud_terrastodon_azure::EntraServicePrincipalObjectId;
 use cloud_terrastodon_azure::EntraServicePrincipalRequest;
+use cloud_terrastodon_azure::OAuth2PermissionScope;
+use cloud_terrastodon_azure::OAuth2PermissionScopeKind;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
+use eyre::WrapErr;
 use eyre::bail;
 use facet::Facet;
+use facet::Shape;
+use std::sync::Arc;
 use tracing::info;
 
 /// List the delegated OAuth2 permission claims exposed by a service principal.
@@ -25,29 +37,117 @@ pub struct AzureEntraOAuth2PermissionGrantClaimListArgs {
     pub service_principal: String,
 }
 
+impl Operation for AzureEntraOAuth2PermissionGrantClaimListArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = Vec<OAuth2PermissionScope>;
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[],
+            [
+                legacy_request_subspace_ref::<EntraServicePrincipalRequest>(),
+                legacy_request_subspace_ref::<EntraServicePrincipalListRequest>(),
+                legacy_request_subspace_ref::<EntraOAuth2PermissionScopeListRequest>(),
+            ],
+        )
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            let authentication = self.authentication.resolve(&executor).await?;
+            let service_principal_id = resolve_service_principal_id(
+                authentication,
+                self.service_principal.trim(),
+                &executor,
+            )
+            .await?;
+
+            info!(
+                tenant_id = %authentication.tenant_id,
+                %service_principal_id,
+                "Fetching delegated OAuth2 permission claims"
+            );
+            let scopes = EntraOAuth2PermissionScopeListRequest {
+                service_principal_id: (service_principal_id),
+                authentication,
+            }
+            .execute(&executor)
+            .await?;
+            let mut scopes = scopes
+                .iter()
+                .map(clone_oauth2_permission_scope)
+                .collect::<Vec<_>>();
+            scopes.sort_by(|left, right| left.value.cmp(&right.value));
+            Ok(scopes)
+        })
+    }
+}
+
 impl AzureEntraOAuth2PermissionGrantClaimListArgs {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
-        let authentication = self.authentication.resolve(executor).await?;
-        let service_principal_id =
-            resolve_service_principal_id(authentication, self.service_principal.trim(), executor)
-                .await?;
-
-        info!(
-            tenant_id = %authentication.tenant_id,
-            %service_principal_id,
-            "Fetching delegated OAuth2 permission claims"
-        );
-        let scopes = EntraOAuth2PermissionScopeListRequest {
-            service_principal_id: (service_principal_id),
-            authentication,
-        }
-        .execute(executor)
-        .await?;
+        let scopes = Arc::new(self.execute(executor).await?);
         Ok(CliOutput::new(
             AzureEntraOAuth2PermissionGrantClaimListOutput { scopes },
         ))
     }
 }
+
+fn clone_oauth2_permission_scope(scope: &OAuth2PermissionScope) -> OAuth2PermissionScope {
+    OAuth2PermissionScope {
+        admin_consent_description: scope.admin_consent_description.clone(),
+        admin_consent_display_name: scope.admin_consent_display_name.clone(),
+        id: scope.id,
+        is_enabled: scope.is_enabled,
+        kind: scope.kind.as_ref().map(|kind| match kind {
+            OAuth2PermissionScopeKind::Admin => OAuth2PermissionScopeKind::Admin,
+            OAuth2PermissionScopeKind::User => OAuth2PermissionScopeKind::User,
+        }),
+        origin: scope.origin.clone(),
+        user_consent_description: scope.user_consent_description.clone(),
+        user_consent_display_name: scope.user_consent_display_name.clone(),
+        value: scope.value.clone(),
+    }
+}
+
+async fn prepare_entra_oauth2_permission_grant_claim_list(
+    args: &mut AzureEntraOAuth2PermissionGrantClaimListArgs,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<Option<ResolvedAuthenticationScope>> {
+    args.authentication
+        .pin_authentication_scope(executor)
+        .await
+        .wrap_err("resolving the standalone shell's Azure identity")
+        .map(Some)
+}
+
+cloud_terrastodon_registry::register_thing!(AzureEntraOAuth2PermissionGrantClaimListArgs);
+cloud_terrastodon_registry::register_operation!(
+    AzureEntraOAuth2PermissionGrantClaimListArgs,
+    cli {
+        ask_by_default: true,
+    },
+);
+cloud_terrastodon_app::register_cli_prepare!(
+    AzureEntraOAuth2PermissionGrantClaimListArgs,
+    prepare_entra_oauth2_permission_grant_claim_list
+);
 
 async fn resolve_service_principal_id(
     authentication: AzureBearerAuthenticationSelection,

@@ -1,7 +1,6 @@
 use super::azure_devops_dump_group_members::AzureDevOpsDumpGroupMembers;
 use super::azure_devops_dump_payload::AzureDevOpsDumpPayload;
 use super::azure_devops_dump_project_groups::AzureDevOpsDumpProjectGroups;
-use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_types::AzureDevOpsAuthSelection;
 use cloud_terrastodon_azure_devops::AzureDevOpsGroupMembersListRequest;
 use cloud_terrastodon_azure_devops::AzureDevOpsGroupsListRequest;
@@ -18,12 +17,12 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use tracing::info;
 
-/// Write to stdout the json for a bunch of Azure DevOps info
-pub async fn dump_azure_devops(
+/// Collect Azure DevOps project, user, and group metadata into a typed dump payload.
+pub async fn dump_azure_devops_payload(
     org_url: AzureDevOpsOrganizationUrl,
     auth_selection: AzureDevOpsAuthSelection,
     executor: &CloudTerrastodonExecutor,
-) -> eyre::Result<CliOutput> {
+) -> eyre::Result<AzureDevOpsDumpPayload> {
     let projects = AzureDevOpsProjectsListRequest {
         org_url: Cow::Borrowed(&org_url),
         auth_selection,
@@ -69,28 +68,31 @@ pub async fn dump_azure_devops(
         .into_iter()
         .collect::<eyre::Result<Vec<_>>>()?;
 
-    let remaining = AtomicUsize::new(
-        project_groups
-            .iter()
-            .map(|project| project.groups.len())
-            .sum(),
-    );
-    let group_members = project_groups
+    let group_descriptors = project_groups
         .iter()
-        .flat_map(|project| &project.groups)
+        .flat_map(|project| {
+            project
+                .groups
+                .iter()
+                .map(|group| group.descriptor.clone())
+        })
+        .collect::<Vec<_>>();
+    let remaining = AtomicUsize::new(group_descriptors.len());
+    let group_members = group_descriptors
+        .into_iter()
         .map_concurrent(
             executor,
             NonZeroUsize::new(10).ok_or_eyre("group membership concurrency must be nonzero")?,
-            async |executor, group| {
+            async |executor, group_descriptor| {
                 let result = AzureDevOpsGroupMembersListRequest {
                     org_url: Cow::Borrowed(&org_url),
                     auth_selection,
-                    group_id: Cow::Borrowed(&group.descriptor),
+                    group_id: Cow::Borrowed(&group_descriptor),
                 }
                 .execute(&executor)
                 .await
                 .map(|members| AzureDevOpsDumpGroupMembers {
-                    group_descriptor: group.descriptor.clone(),
+                    group_descriptor,
                     members: members.values().cloned().collect(),
                 });
                 info!(
@@ -103,12 +105,10 @@ pub async fn dump_azure_devops(
         .await?
         .into_iter()
         .collect::<eyre::Result<Vec<_>>>()?;
-    let payload = AzureDevOpsDumpPayload {
+    Ok(AzureDevOpsDumpPayload {
         projects,
         users,
         project_groups,
         group_members,
-    };
-
-    Ok(CliOutput::facet(payload))
+    })
 }

@@ -1,5 +1,6 @@
 use crate::AzureDevOpsGroupMembersListRequest;
 use crate::AzureDevOpsGroupsListRequest;
+use crate::AzureDevOpsGroupsListSubspace;
 use crate::AzureDevOpsProjectsListRequest;
 use crate::azure_devops_project_member_accumulator::AzureDevOpsProjectMemberAccumulator;
 use arbitrary::Arbitrary;
@@ -16,10 +17,18 @@ use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ConcurrentIteratorExt;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::OperationAuthentication;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::action_subspace_ref;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::OptionExt;
 use eyre::Result;
 use eyre::WrapErr;
 use facet::Facet;
+use facet::Shape;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -100,22 +109,53 @@ impl CacheInvalidatableRequest for AzureDevOpsProjectMemberListRequest<'_> {
     }
 }
 
-impl<'a> ExecutableRequest for AzureDevOpsProjectMemberListRequest<'a> {
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> Result<CloudTerrastodonExecutor, Self::Error> {
-        executor.validate_authentication_target(
-            &self.auth_selection.into(),
-            &self.org_url.api_url("dev.azure.com", "_apis", &[])?,
-        )?;
-        executor.with_authentication_lease(&self.auth_selection.into())
-    }
-
+impl Operation for AzureDevOpsProjectMemberListRequest<'_> {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = Vec<AzureDevOpsProjectMember>;
 
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    const OPERATION_SHAPE: &'static Shape = <Self as Facet<'_>>::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[],
+            [
+                action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(
+                    SingleActionSubspace::Default,
+                ),
+                action_subspace_ref::<AzureDevOpsGroupsListRequest<'static>>(
+                    AzureDevOpsGroupsListSubspace::ById,
+                ),
+                action_subspace_ref::<AzureDevOpsGroupsListRequest<'static>>(
+                    AzureDevOpsGroupsListSubspace::ByName,
+                ),
+                legacy_request_subspace_ref::<AzureDevOpsGroupMembersListRequest<'static>>(),
+            ],
+        )
+    }
+
+    fn authentication(&self) -> Result<Option<OperationAuthentication>, Self::Error> {
+        Ok(Some(OperationAuthentication {
+            selection: self.auth_selection.into(),
+            target: self.org_url.api_url("dev.azure.com", "_apis", &[])?,
+        }))
+    }
+
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
@@ -268,10 +308,7 @@ fn is_permission_object_member(member: &AzureDevOpsGroupMember) -> bool {
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsProjectMemberListRequest<'static>);
 cloud_terrastodon_registry::register_arbitrary!(AzureDevOpsProjectMemberListRequest<'static>);
-cloud_terrastodon_registry_execution::register_executable_request!(
-    AzureDevOpsProjectMemberListRequest<'static> => Vec<AzureDevOpsProjectMember>,
-    effects = [Read]
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsProjectMemberListRequest<'static>);
 
 #[cfg(test)]
 mod tests {

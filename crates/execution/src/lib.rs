@@ -84,6 +84,7 @@ pub use invocation_plan::InvocationPlan;
 pub use observed_request_execution::ObservedRequestExecution;
 pub use operation::Operation;
 pub use operation::action_subspace_ref;
+pub use operation::legacy_request_subspace_ref;
 pub use operation::operation_snapshot;
 pub use operation_authentication::OperationAuthentication;
 pub use operation_authorization_argument_match::OperationAuthorizationArgumentMatch;

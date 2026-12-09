@@ -13,6 +13,8 @@ mod azure_entra_user_owned_groups_cli;
 mod azure_entra_user_photo_cli;
 pub mod azure_entra_user_search_cli;
 pub mod azure_entra_user_show_cli;
+mod azure_entra_user_show_output;
+mod azure_entra_user_show_subspace;
 
 pub use azure_entra_user_application_assignments_cli::AzureEntraUserApplicationAssignmentsArgs;
 pub use azure_entra_user_azure_role_assignments_cli::AzureEntraUserAzureRoleAssignmentsArgs;
@@ -26,6 +28,8 @@ pub use azure_entra_user_owned_groups_cli::AzureEntraUserOwnedGroupsArgs;
 pub use azure_entra_user_photo_cli::AzureEntraUserPhotoArgs;
 pub use azure_entra_user_search_cli::AzureEntraUserSearchArgs;
 pub use azure_entra_user_show_cli::AzureEntraUserShowArgs;
+pub use azure_entra_user_show_output::AzureEntraUserShowOutput;
+pub use azure_entra_user_show_subspace::AzureEntraUserShowSubspace;
 use eyre::Result;
 
 /// Entra user subcommands.

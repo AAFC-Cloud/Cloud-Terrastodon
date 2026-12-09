@@ -1,3 +1,4 @@
+use super::RestSubspace;
 use arbitrary::Arbitrary;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_cli::AzureAuthenticationArgs;
@@ -9,6 +10,13 @@ use cloud_terrastodon_cli_types::CloudTerrastodonAccountArgument;
 use cloud_terrastodon_cli_types::HttpMethodCli;
 use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_rest::RequestHeaders;
 use cloud_terrastodon_rest::RestRequest;
 use cloud_terrastodon_rest::RestResponseBody;
@@ -20,6 +28,7 @@ use eyre::Context;
 use eyre::ContextCompat;
 use eyre::Result;
 use facet::Facet;
+use facet::Shape;
 use reqwest::Url;
 use std::io::Write;
 
@@ -87,7 +96,7 @@ impl<'a> Arbitrary<'a> for RestArgs {
 impl RestArgs {
     /// Return the response with body-only text and shared JSON/Facet rendering.
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
-        let response = self.fetch_response(executor).await?;
+        let response = self.execute(executor).await?;
         Ok(response_output(response))
     }
 
@@ -141,6 +150,88 @@ impl RestArgs {
         request.body = body;
         request.headers = headers;
         request.receive_raw(executor).await
+    }
+}
+
+impl Operation for RestArgs {
+    type Subspace = RestSubspace;
+    type Output = SerializableRestResponse;
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        if matches!(self.method.0.as_str(), "GET" | "HEAD" | "OPTIONS") {
+            RestSubspace::ReadOnly
+        } else {
+            RestSubspace::Mutate
+        }
+    }
+
+    fn subspace_spec(subspace: Self::Subspace) -> ActionSubspaceSpec {
+        match subspace {
+            RestSubspace::ReadOnly => ActionSubspaceSpec::leaf(&[Effect::Read]),
+            RestSubspace::Mutate => ActionSubspaceSpec::leaf(&[Effect::Read, Effect::Write]),
+        }
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move { self.fetch_response(&executor).await })
+    }
+}
+
+async fn prepare_rest(
+    args: &mut RestArgs,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<Option<ResolvedAuthenticationScope>> {
+    let url = Url::parse(&args.url).with_context(|| format!("parsing URL '{}'", args.url))?;
+    let service = RestService::infer(&url)
+        .wrap_err_with(|| format!("unsupported REST host '{}'", url.host_str().unwrap_or("")))?;
+    if service == RestService::AzureRetailPrices {
+        return Ok(None);
+    }
+    if service == RestService::AzureDevOps {
+        let org = args
+            .org
+            .as_ref()
+            .wrap_err("Azure DevOps REST requires --org")?;
+        let mut authentication = AzureDevOpsAuthenticationArgs {
+            tenant: args.tenant.clone(),
+            account: args.account.clone(),
+            auth_source: args.auth_source,
+        };
+        let scope = authentication
+            .pin_authentication_scope(org, executor)
+            .await
+            .wrap_err("resolving the standalone shell's Azure DevOps identity")?;
+        args.tenant = authentication.tenant;
+        args.account = authentication.account;
+        args.auth_source = authentication.auth_source;
+        Ok(Some(scope))
+    } else {
+        let mut authentication = AzureAuthenticationArgs {
+            tenant: args.tenant.clone(),
+            account: args.account.clone(),
+            auth_source: args.auth_source,
+        };
+        let scope = authentication
+            .pin_authentication_scope(executor)
+            .await
+            .wrap_err("resolving the standalone shell's Azure identity")?;
+        args.tenant = authentication.tenant;
+        args.account = authentication.account;
+        args.auth_source = authentication.auth_source;
+        Ok(Some(scope))
     }
 }
 
@@ -436,3 +527,18 @@ mod test {
 
 cloud_terrastodon_registry::register_thing!(RestArgs);
 cloud_terrastodon_registry::register_arbitrary!(RestArgs);
+
+cloud_terrastodon_registry::register_operation!(
+    RestArgs,
+    cli {
+        ask_by_default: true,
+    },
+);
+
+cloud_terrastodon_app::register_cli_prepare!(RestArgs, prepare_rest);
+
+cloud_terrastodon_app::register_cli_text_formatter!(
+    RestArgs,
+    SerializableRestResponse,
+    write_response_body
+);

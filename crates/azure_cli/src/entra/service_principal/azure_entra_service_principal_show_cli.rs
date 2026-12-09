@@ -6,9 +6,18 @@ use cloud_terrastodon_azure::EntraServicePrincipalObjectId;
 use cloud_terrastodon_azure::EntraServicePrincipalRequest;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
+use eyre::WrapErr;
 use eyre::bail;
 use facet::Facet;
+use facet::Shape;
 use std::sync::Arc;
 use tracing::info;
 
@@ -23,66 +32,127 @@ pub struct AzureEntraSpShowArgs {
     pub service_principal: String,
 }
 
-impl AzureEntraSpShowArgs {
-    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
-        let authentication = self.authentication.resolve(executor).await?;
-        info!(needle = %self.service_principal, tenant_id = %authentication.tenant_id, "Fetching service principals");
-        let needle = self.service_principal.trim();
+impl Operation for AzureEntraSpShowArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = Arc<EntraServicePrincipal>;
+    type Error = eyre::Report;
 
-        if let Ok(service_principal_id) = needle.parse::<EntraServicePrincipalObjectId>() {
-            match (EntraServicePrincipalRequest {
-                service_principal_id: (service_principal_id),
-                authentication,
-            })
-            .execute(executor)
-            .await
-            {
-                Ok(service_principal) => {
-                    return Ok(CliOutput::facet(service_principal));
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[],
+            [
+                legacy_request_subspace_ref::<EntraServicePrincipalRequest>(),
+                legacy_request_subspace_ref::<EntraServicePrincipalListRequest>(),
+            ],
+        )
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            let authentication = self.authentication.resolve(&executor).await?;
+            info!(needle = %self.service_principal, tenant_id = %authentication.tenant_id, "Fetching service principals");
+            let needle = self.service_principal.trim();
+
+            if let Ok(service_principal_id) = needle.parse::<EntraServicePrincipalObjectId>() {
+                match (EntraServicePrincipalRequest {
+                    service_principal_id: (service_principal_id),
+                    authentication,
+                })
+                .execute(&executor)
+                .await
+                {
+                    Ok(service_principal) => {
+                        return Ok(service_principal);
+                    }
+                    Err(error) => {
+                        info!(
+                            %error,
+                            "Object-id lookup did not match; checking alternate service-principal identifiers"
+                        );
+                    }
                 }
-                Err(error) => {
-                    info!(
-                        %error,
-                        "Object-id lookup did not match; checking alternate service-principal identifiers"
+            }
+
+            let service_principals = EntraServicePrincipalListRequest { authentication }
+                .execute(&executor)
+                .await?;
+            info!(
+                count = service_principals.len(),
+                "Fetched service principals"
+            );
+
+            let mut matches = service_principals
+                .iter()
+                .filter(|service_principal| matches_service_principal(service_principal, needle))
+                .collect::<Vec<_>>();
+
+            match matches.len() {
+                0 => {
+                    bail!("No service principal found matching '{}'.", needle);
+                }
+                1 => Ok(Arc::clone(matches.remove(0))),
+                _ => {
+                    matches.sort_by_key(|service_principal| service_principal.id.to_string());
+                    let ids = matches
+                        .iter()
+                        .map(|service_principal| service_principal.id.to_string())
+                        .collect::<Vec<_>>()
+                        .join("\n  ");
+                    bail!(
+                        "Multiple service principals matched '{}'. Use a full object id.\n  {}",
+                        needle,
+                        ids
                     );
                 }
             }
-        }
-
-        let service_principals = EntraServicePrincipalListRequest { authentication }
-            .execute(executor)
-            .await?;
-        info!(
-            count = service_principals.len(),
-            "Fetched service principals"
-        );
-
-        let mut matches = service_principals
-            .iter()
-            .filter(|service_principal| matches_service_principal(service_principal, needle))
-            .collect::<Vec<_>>();
-
-        match matches.len() {
-            0 => {
-                bail!("No service principal found matching '{}'.", needle);
-            }
-            1 => Ok(CliOutput::facet(Arc::clone(matches.remove(0)))),
-            _ => {
-                matches.sort_by_key(|service_principal| service_principal.id.to_string());
-                let ids = matches
-                    .iter()
-                    .map(|service_principal| service_principal.id.to_string())
-                    .collect::<Vec<_>>()
-                    .join("\n  ");
-                bail!(
-                    "Multiple service principals matched '{}'. Use a full object id.\n  {}",
-                    needle,
-                    ids
-                );
-            }
-        }
+        })
     }
 }
+
+impl AzureEntraSpShowArgs {
+    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+        Ok(CliOutput::facet(self.execute(executor).await?))
+    }
+}
+
+async fn prepare_entra_sp_show(
+    args: &mut AzureEntraSpShowArgs,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<Option<ResolvedAuthenticationScope>> {
+    args.authentication
+        .pin_authentication_scope(executor)
+        .await
+        .wrap_err("resolving the standalone shell's Azure identity")
+        .map(Some)
+}
+
+cloud_terrastodon_registry::register_thing!(AzureEntraSpShowArgs);
+cloud_terrastodon_registry::register_operation!(
+    AzureEntraSpShowArgs,
+    cli {
+        ask_by_default: true,
+    },
+);
+cloud_terrastodon_app::register_cli_prepare!(
+    AzureEntraSpShowArgs,
+    prepare_entra_sp_show
+);
 
 fn matches_service_principal(service_principal: &EntraServicePrincipal, needle: &str) -> bool {
     service_principal.id.to_string() == needle

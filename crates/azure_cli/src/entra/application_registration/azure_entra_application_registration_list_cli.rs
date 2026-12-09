@@ -3,8 +3,17 @@ use cloud_terrastodon_auth_cli::AzureAuthenticationArgs;
 use cloud_terrastodon_azure::EntraApplicationRegistrationListRequest;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
+use eyre::WrapErr;
 use facet::Facet;
+use facet::Shape;
 use tracing::info;
 
 /// List Entra (Azure AD) application registrations.
@@ -20,13 +29,69 @@ pub struct AzureEntraApplicationRegistrationListArgs {
 
 impl AzureEntraApplicationRegistrationListArgs {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
-        let authentication = self.authentication.resolve(executor).await?;
-        info!(tenant_id = %authentication.tenant_id, "Fetching application registrations");
-        let applications = EntraApplicationRegistrationListRequest { authentication }
-            .execute(executor)
-            .with_invalidation(self.no_cache)
-            .await?;
-
-        Ok(CliOutput::facet(applications))
+        Ok(CliOutput::facet(self.execute(executor).await?))
     }
 }
+
+impl Operation for AzureEntraApplicationRegistrationListArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = <EntraApplicationRegistrationListRequest as ExecutableRequest>::Output;
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[],
+            [legacy_request_subspace_ref::<EntraApplicationRegistrationListRequest>()],
+        )
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            let authentication = self.authentication.resolve(&executor).await?;
+            info!(tenant_id = %authentication.tenant_id, "Fetching application registrations");
+            EntraApplicationRegistrationListRequest { authentication }
+                .execute(&executor)
+                .with_invalidation(self.no_cache)
+                .await
+        })
+    }
+}
+
+async fn prepare_entra_application_registration_list(
+    args: &mut AzureEntraApplicationRegistrationListArgs,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<Option<ResolvedAuthenticationScope>> {
+    args.authentication
+        .pin_authentication_scope(executor)
+        .await
+        .wrap_err("resolving the standalone shell's Azure identity")
+        .map(Some)
+}
+
+cloud_terrastodon_registry::register_thing!(AzureEntraApplicationRegistrationListArgs);
+cloud_terrastodon_registry::register_operation!(
+    AzureEntraApplicationRegistrationListArgs,
+    cli {
+        ask_by_default: true,
+    },
+);
+cloud_terrastodon_app::register_cli_prepare!(
+    AzureEntraApplicationRegistrationListArgs,
+    prepare_entra_application_registration_list
+);

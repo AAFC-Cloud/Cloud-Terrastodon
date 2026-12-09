@@ -5,9 +5,19 @@ use cloud_terrastodon_azure::AzureAppServiceResource;
 use cloud_terrastodon_azure::Scope;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
+use eyre::WrapErr;
 use eyre::bail;
 use facet::Facet;
+use facet::Shape;
+use std::sync::Arc;
 use tracing::info;
 
 /// Arguments for showing a single Azure App Service.
@@ -21,42 +31,100 @@ pub struct AzureAppServiceShowArgs {
     pub app_service: String,
 }
 
-impl AzureAppServiceShowArgs {
-    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
-        let authentication = self.authentication.resolve(executor).await?;
-        info!(needle = %self.app_service, tenant_id = %authentication.tenant_id, "Fetching app services");
-        let app_services = AzureAppServiceListRequest { authentication }
-            .execute(executor)
-            .await?;
-        info!(count = app_services.len(), "Fetched app services");
+impl Operation for AzureAppServiceShowArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = Arc<AzureAppServiceResource>;
+    type Error = eyre::Report;
 
-        let needle = self.app_service.trim();
-        let mut matches = app_services
-            .into_iter()
-            .filter(|app_service| matches_app_service(app_service, needle))
-            .collect::<Vec<_>>();
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
 
-        match matches.len() {
-            0 => {
-                bail!("No app service found matching '{}'.", needle);
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[],
+            [legacy_request_subspace_ref::<AzureAppServiceListRequest>()],
+        )
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            let authentication = self.authentication.resolve(&executor).await?;
+            info!(needle = %self.app_service, tenant_id = %authentication.tenant_id, "Fetching app services");
+            let app_services = AzureAppServiceListRequest { authentication }
+                .execute(&executor)
+                .await?;
+            info!(count = app_services.len(), "Fetched app services");
+
+            let needle = self.app_service.trim();
+            let mut matches = app_services
+                .into_iter()
+                .filter(|app_service| matches_app_service(app_service, needle))
+                .collect::<Vec<_>>();
+
+            match matches.len() {
+                0 => {
+                    bail!("No app service found matching '{}'.", needle);
+                }
+                1 => Ok(matches.remove(0)),
+                _ => {
+                    matches.sort_by_key(|app_service| app_service.id.expanded_form());
+                    let ids = matches
+                        .iter()
+                        .map(|app_service| app_service.id.expanded_form())
+                        .collect::<Vec<_>>()
+                        .join("\n  ");
+                    bail!(
+                        "Multiple app services matched '{}'. Use a full resource id.\n  {}",
+                        needle,
+                        ids
+                    );
+                }
             }
-            1 => Ok(CliOutput::facet(matches.remove(0))),
-            _ => {
-                matches.sort_by_key(|app_service| app_service.id.expanded_form());
-                let ids = matches
-                    .iter()
-                    .map(|app_service| app_service.id.expanded_form())
-                    .collect::<Vec<_>>()
-                    .join("\n  ");
-                bail!(
-                    "Multiple app services matched '{}'. Use a full resource id.\n  {}",
-                    needle,
-                    ids
-                );
-            }
-        }
+        })
     }
 }
+
+impl AzureAppServiceShowArgs {
+    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+        Ok(CliOutput::facet(self.execute(executor).await?))
+    }
+}
+
+async fn prepare_azure_app_service_show(
+    args: &mut AzureAppServiceShowArgs,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<Option<ResolvedAuthenticationScope>> {
+    args.authentication
+        .pin_authentication_scope(executor)
+        .await
+        .wrap_err("resolving the standalone shell's Azure identity")
+        .map(Some)
+}
+
+cloud_terrastodon_registry::register_thing!(AzureAppServiceShowArgs);
+cloud_terrastodon_registry::register_operation!(
+    AzureAppServiceShowArgs,
+    cli {
+        ask_by_default: true,
+    },
+);
+cloud_terrastodon_app::register_cli_prepare!(
+    AzureAppServiceShowArgs,
+    prepare_azure_app_service_show
+);
 
 fn matches_app_service(app_service: &AzureAppServiceResource, needle: &str) -> bool {
     app_service.id.expanded_form() == needle

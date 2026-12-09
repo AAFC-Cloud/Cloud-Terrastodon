@@ -4,16 +4,31 @@ use cloud_terrastodon_azure::EntraApplicationObjectId;
 use cloud_terrastodon_azure::EntraApplicationRegistrationGetRequest;
 use cloud_terrastodon_azure::EntraGroupId;
 use cloud_terrastodon_azure::EntraUserId;
+use cloud_terrastodon_azure_devops::AzureDevOpsEntraPermissionOrganization;
 use cloud_terrastodon_azure_devops::AzureDevOpsEntraPermissionSubject;
+use cloud_terrastodon_azure_devops::AzureDevOpsIdentityPermissionsRequest;
+use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationEntraUsersListRequest;
+use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationGroupsListRequest;
+use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationServicePrincipalsListRequest;
 use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_azure_devops::TrackedAzureDevOpsOrganizationStore;
 use cloud_terrastodon_azure_devops::scan_azure_devops_entra_permissions;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
+use eyre::WrapErr;
 use eyre::bail;
 use eyre::ensure;
 use facet::Facet;
+use facet::Shape;
 
 /// Find Azure DevOps grants for an Entra user, group, or app registration across tracked organizations.
 #[derive(Facet, Debug, Clone)]
@@ -38,64 +53,130 @@ pub struct AzureDevOpsEntraPermissionsArgs {
     pub no_cache: bool,
 }
 
-impl AzureDevOpsEntraPermissionsArgs {
-    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
-        let principal_arguments = (self.user, self.group, self.application);
-        ensure!(
-            matches!(
-                principal_arguments,
-                (Some(_), None, None) | (None, Some(_), None) | (None, None, Some(_))
-            ),
-            "Specify exactly one of --user, --group, or --application"
-        );
-        let tenant_id = self.authentication.resolve_tenant_id(executor).await?;
-        let mut organizations = TrackedAzureDevOpsOrganizationStore::configured()
-            .list_for_tenant(tenant_id)
-            .await?;
-        for url in &self.org {
+impl Operation for AzureDevOpsEntraPermissionsArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = Vec<AzureDevOpsEntraPermissionOrganization<String>>;
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[Effect::Read],
+            [
+                legacy_request_subspace_ref::<EntraApplicationRegistrationGetRequest>(),
+                legacy_request_subspace_ref::<AzureDevOpsOrganizationGroupsListRequest>(),
+                legacy_request_subspace_ref::<AzureDevOpsOrganizationEntraUsersListRequest>(),
+                legacy_request_subspace_ref::<AzureDevOpsOrganizationServicePrincipalsListRequest>(),
+                legacy_request_subspace_ref::<AzureDevOpsIdentityPermissionsRequest>(),
+            ],
+        )
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            let principal_arguments = (self.user, self.group, self.application);
             ensure!(
-                organizations
-                    .iter()
-                    .any(|organization| organization.url == *url),
-                "Organization {url} is not tracked for tenant {tenant_id}; check its association with ct az devops org show"
+                matches!(
+                    principal_arguments,
+                    (Some(_), None, None) | (None, Some(_), None) | (None, None, Some(_))
+                ),
+                "Specify exactly one of --user, --group, or --application"
             );
-        }
-        if !self.org.is_empty() {
-            organizations.retain(|organization| self.org.contains(&organization.url));
-        }
-        let reports = if organizations.is_empty() {
-            Vec::new()
-        } else {
-            let authentication = self.authentication.resolve(executor).await?;
-            let subject = match principal_arguments {
-                (Some(user), _, _) => AzureDevOpsEntraPermissionSubject::User(user),
-                (_, Some(group), _) => AzureDevOpsEntraPermissionSubject::Group(group),
-                (_, _, Some(application_object_id)) => {
-                    let application = EntraApplicationRegistrationGetRequest {
-                        authentication,
-                        application_object_id,
+            let tenant_id = self.authentication.resolve_tenant_id(&executor).await?;
+            let mut organizations = TrackedAzureDevOpsOrganizationStore::configured()
+                .list_for_tenant(tenant_id)
+                .await?;
+            for url in &self.org {
+                ensure!(
+                    organizations
+                        .iter()
+                        .any(|organization| organization.url == *url),
+                    "Organization {url} is not tracked for tenant {tenant_id}; check its association with ct az devops org show"
+                );
+            }
+            if !self.org.is_empty() {
+                organizations.retain(|organization| self.org.contains(&organization.url));
+            }
+            let reports = if organizations.is_empty() {
+                Vec::new()
+            } else {
+                let authentication = self.authentication.resolve(&executor).await?;
+                let subject = match principal_arguments {
+                    (Some(user), _, _) => AzureDevOpsEntraPermissionSubject::User(user),
+                    (_, Some(group), _) => AzureDevOpsEntraPermissionSubject::Group(group),
+                    (_, _, Some(application_object_id)) => {
+                        let application = EntraApplicationRegistrationGetRequest {
+                            authentication,
+                            application_object_id,
+                        }
+                        .execute(&executor)
+                        .with_invalidation(self.no_cache)
+                        .await?;
+                        AzureDevOpsEntraPermissionSubject::Application(application.app_id)
                     }
-                    .execute(executor)
-                    .with_invalidation(self.no_cache)
-                    .await?;
-                    AzureDevOpsEntraPermissionSubject::Application(application.app_id)
-                }
-                _ => {
-                    bail!("Missing Entra principal to scan");
-                }
+                    _ => {
+                        bail!("Missing Entra principal to scan");
+                    }
+                };
+                scan_azure_devops_entra_permissions(
+                    organizations,
+                    authentication,
+                    subject,
+                    self.no_cache,
+                    &executor,
+                )
+                .await?
+                .into_iter()
+                .map(|organization| organization.map_failure(|error| format!("{error:#}")))
+                .collect()
             };
-            scan_azure_devops_entra_permissions(
-                organizations,
-                authentication,
-                subject,
-                self.no_cache,
-                executor,
-            )
-            .await?
-            .into_iter()
-            .map(|organization| organization.map_failure(|error| format!("{error:#}")))
-            .collect()
-        };
-        Ok(CliOutput::facet(reports))
+            Ok(reports)
+        })
     }
 }
+
+impl AzureDevOpsEntraPermissionsArgs {
+    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+        Ok(CliOutput::facet(self.execute(executor).await?))
+    }
+}
+
+async fn prepare_azure_devops_entra_permissions(
+    args: &mut AzureDevOpsEntraPermissionsArgs,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<Option<ResolvedAuthenticationScope>> {
+    args.authentication
+        .pin_authentication_scope(executor)
+        .await
+        .wrap_err("resolving the standalone shell's Azure identity")
+        .map(Some)
+}
+
+cloud_terrastodon_registry::register_thing!(AzureDevOpsEntraPermissionsArgs);
+
+cloud_terrastodon_registry::register_operation!(
+    AzureDevOpsEntraPermissionsArgs,
+    cli {
+        ask_by_default: true,
+    },
+);
+
+cloud_terrastodon_app::register_cli_prepare!(
+    AzureDevOpsEntraPermissionsArgs,
+    prepare_azure_devops_entra_permissions
+);

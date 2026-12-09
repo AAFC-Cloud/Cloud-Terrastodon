@@ -49,7 +49,7 @@ fn linked_category_icons_support_complete_offline_registry_invocation() -> Resul
         for function in &projections {
             assert_eq!(function.kind, FunctionKind::Projection, "{input_name}");
             assert_eq!(function.receiver_mode, ReceiverMode::ByRef, "{input_name}");
-            assert!(function.effects.is_empty(), "{input_name}");
+            assert!(function.effects().is_empty(), "{input_name}");
             let output = invoke_text(function, input.as_ref())?;
             match function.trait_contract {
                 FunctionTraitContract::Other("SvgIcon::svg") => {

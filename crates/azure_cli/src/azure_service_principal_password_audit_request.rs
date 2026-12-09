@@ -10,7 +10,13 @@ use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use facet::Facet;
+use facet::Shape;
 use jiff::Timestamp;
 
 /// Check service-principal password expiry against the existing 30-day policy.
@@ -69,20 +75,37 @@ impl AzureServicePrincipalPasswordAuditRequest {
     }
 }
 
-impl ExecutableRequest for AzureServicePrincipalPasswordAuditRequest {
+impl Operation for AzureServicePrincipalPasswordAuditRequest {
+    type Subspace = SingleActionSubspace;
     type Output = Vec<AzureAuditFinding>;
     type Error = eyre::Report;
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> eyre::Result<CloudTerrastodonExecutor> {
-        executor.with_authentication_lease(&self.authentication.into())
+
+    const OPERATION_SHAPE: &'static Shape = <Self as Facet<'_>>::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
     }
-    fn run<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[],
+            [legacy_request_subspace_ref::<EntraPrincipalListRequest>()],
+        )
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
     where
         Self: 'a,
     {
         Box::pin(async move {
+            let executor = executor.with_authentication_lease(&self.authentication.into())?;
             let principals = EntraPrincipalListRequest {
                 authentication: self.authentication,
             }
@@ -93,7 +116,6 @@ impl ExecutableRequest for AzureServicePrincipalPasswordAuditRequest {
     }
 }
 
-cloud_terrastodon_registry_execution::register_executable_request!(AzureServicePrincipalPasswordAuditRequest => Vec<AzureAuditFinding>, effects = [Read]);
-
 cloud_terrastodon_registry::register_thing!(AzureServicePrincipalPasswordAuditRequest);
+cloud_terrastodon_registry::register_operation!(AzureServicePrincipalPasswordAuditRequest);
 cloud_terrastodon_registry::register_arbitrary!(AzureServicePrincipalPasswordAuditRequest);

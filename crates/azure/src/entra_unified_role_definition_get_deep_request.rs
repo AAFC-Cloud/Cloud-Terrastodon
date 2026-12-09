@@ -8,7 +8,13 @@ use cloud_terrastodon_cache::CacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use facet::Facet;
+use facet::Shape;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -37,23 +43,38 @@ impl CacheInvalidationKeys for EntraUnifiedRoleDefinitionGetDeepRequest {
     }
 }
 
-impl ExecutableRequest for EntraUnifiedRoleDefinitionGetDeepRequest {
+impl Operation for EntraUnifiedRoleDefinitionGetDeepRequest {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = UnifiedRoleDefinition;
 
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> eyre::Result<CloudTerrastodonExecutor> {
-        executor.with_authentication_lease(&self.authentication.into())
+    const OPERATION_SHAPE: &'static Shape = <Self as Facet<'_>>::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
     }
 
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[],
+            [legacy_request_subspace_ref::<EntraUnifiedRoleDefinitionRequest>()],
+        )
+    }
+
+    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
     {
         Box::pin(async move {
+            let executor = executor.with_authentication_lease(&self.authentication.into())?;
             // Flattening inheritance deliberately produces an owned, mutable result.
             let mut definition = Arc::unwrap_or_clone(
                 EntraUnifiedRoleDefinitionRequest {
@@ -91,7 +112,7 @@ impl ExecutableRequest for EntraUnifiedRoleDefinitionGetDeepRequest {
 
 cloud_terrastodon_registry::register_thing!(EntraUnifiedRoleDefinitionGetDeepRequest);
 cloud_terrastodon_registry::register_arbitrary!(EntraUnifiedRoleDefinitionGetDeepRequest);
-cloud_terrastodon_registry_execution::register_executable_request!(EntraUnifiedRoleDefinitionGetDeepRequest => UnifiedRoleDefinition, effects = [Read]);
+cloud_terrastodon_registry::register_operation!(EntraUnifiedRoleDefinitionGetDeepRequest);
 cloud_terrastodon_registry_execution::register_runtime_test!(
     EntraUnifiedRoleDefinitionGetDeepRequest,
     name = "unified-role-definition-deep",

@@ -1,4 +1,3 @@
-use cloud_terrastodon_app::CliCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_cli::AzureAuthenticationArgs;
 use cloud_terrastodon_azure::EntraGroupId;
@@ -6,9 +5,14 @@ use cloud_terrastodon_azure::EntraGroupMembersListRequest;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
-use eyre::WrapErr;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
+use eyre::WrapErr;
 use facet::Facet;
 use facet::Shape;
 use tracing::info;
@@ -29,59 +33,74 @@ pub struct AzureEntraGroupMemberListArgs {
 }
 
 impl AzureEntraGroupMemberListArgs {
-    const OUTPUT_SHAPE: &'static Shape =
-        <EntraGroupMembersListRequest as ExecutableRequest>::Output::SHAPE;
-
     pub async fn invoke(&self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
-        let authentication = self.authentication.resolve(executor).await?;
-        info!(tenant_id = %authentication.tenant_id, group_id = %self.group_id, "Fetching Entra group members");
-        let members = EntraGroupMembersListRequest {
-            group_id: self.group_id,
-            authentication,
-        }
-        .execute(executor)
-        .with_invalidation(self.no_cache)
-        .await?;
-
-        Ok(CliOutput::facet(members))
+        Ok(CliOutput::facet(self.clone().execute(executor).await?))
     }
 }
 
-impl CliCommand for AzureEntraGroupMemberListArgs {
-    fn output_shape(&self) -> &'static Shape {
-        Self::OUTPUT_SHAPE
+impl Operation for AzureEntraGroupMemberListArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = <EntraGroupMembersListRequest as ExecutableRequest>::Output;
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
     }
 
-    fn prepare<'a>(
-        &'a mut self,
-        executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, Option<ResolvedAuthenticationScope>> {
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[],
+            [legacy_request_subspace_ref::<EntraGroupMembersListRequest>(
+            )],
+        )
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
         Box::pin(async move {
-            self.authentication
-                .pin_authentication_scope(executor)
-                .await
-                .wrap_err("resolving the standalone shell's Azure identity")
-                .map(Some)
+            let authentication = self.authentication.resolve(&executor).await?;
+            info!(tenant_id = %authentication.tenant_id, group_id = %self.group_id, "Fetching Entra group members");
+            EntraGroupMembersListRequest {
+                group_id: self.group_id,
+                authentication,
+            }
+            .execute(&executor)
+            .with_invalidation(self.no_cache)
+            .await
         })
     }
+}
 
-    fn invoke<'a>(
-        &'a self,
-        executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, CliOutput> {
-        Box::pin(AzureEntraGroupMemberListArgs::invoke(self, executor))
-    }
+async fn prepare_entra_group_member_list(
+    args: &mut AzureEntraGroupMemberListArgs,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<Option<ResolvedAuthenticationScope>> {
+    args.authentication
+        .pin_authentication_scope(executor)
+        .await
+        .wrap_err("resolving the standalone shell's Azure identity")
+        .map(Some)
 }
 
 cloud_terrastodon_registry::register_thing!(AzureEntraGroupMemberListArgs);
-
-cloud_terrastodon_app::register_cli_leaf!(
+cloud_terrastodon_registry::register_operation!(
     AzureEntraGroupMemberListArgs,
-    agent_review = {
+    cli {
         ask_by_default: true,
-        local_effects: &[],
-        requests: &[EntraGroupMembersListRequest::REGISTERED_EXECUTABLE_REQUEST.descriptor()],
-        output_shape: Some(AzureEntraGroupMemberListArgs::OUTPUT_SHAPE),
-        read_only_usage: None,
     },
+);
+cloud_terrastodon_app::register_cli_prepare!(
+    AzureEntraGroupMemberListArgs,
+    prepare_entra_group_member_list
 );

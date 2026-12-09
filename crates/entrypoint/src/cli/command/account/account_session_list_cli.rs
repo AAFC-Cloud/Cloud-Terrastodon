@@ -6,11 +6,18 @@ use cloud_terrastodon_auth_types::CloudTerrastodonCredentialSource;
 use cloud_terrastodon_cli_types::CloudTerrastodonAccountArgument;
 use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
 use facet::Facet;
+use facet::Shape;
 
 /// List each credential registration's sign-in state and saved Helix server sessions.
-#[derive(Debug, Facet)]
+#[derive(Debug, Clone, Facet)]
 pub struct AccountSessionListArgs {
     /// Restrict the list to this account UUID or alias.
     #[facet(figue::named)]
@@ -18,15 +25,20 @@ pub struct AccountSessionListArgs {
 }
 
 impl AccountSessionListArgs {
-    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+    fn list_sessions(
+        self,
+        executor: &CloudTerrastodonExecutor,
+    ) -> Result<Vec<AccountSessionListEntry>> {
         let store = CloudTerrastodonAccountStore::configured();
         let catalogue = match executor.account_scope() {
             Some(scope) => store.load_for_account(scope.account_id())?,
             None => store.load()?,
         };
-        Ok(CliOutput::facet(
-            self.entries(catalogue, executor.cancellation())?,
-        ))
+        self.entries(catalogue, executor.cancellation())
+    }
+
+    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+        Ok(CliOutput::facet(self.list_sessions(executor)?))
     }
 
     fn entries(
@@ -70,6 +82,45 @@ impl AccountSessionListArgs {
         Ok(entries)
     }
 }
+
+impl Operation for AccountSessionListArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = Vec<AccountSessionListEntry>;
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move { self.list_sessions(&executor) })
+    }
+}
+
+cloud_terrastodon_registry::register_thing!(AccountSessionListArgs);
+
+cloud_terrastodon_registry::register_operation!(
+    AccountSessionListArgs,
+    cli {
+        ask_by_default: true,
+    },
+);
 
 #[cfg(test)]
 mod tests {

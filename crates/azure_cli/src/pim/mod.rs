@@ -1,6 +1,8 @@
 use cloud_terrastodon_app::CliOutput;
 mod azure_pim_setup_client_id_output;
 mod azure_pim_setup_output;
+mod azure_pim_setup_result;
+mod azure_pim_setup_subspace;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use facet::Facet;
 pub mod azure_pim_activate_cli;
@@ -8,6 +10,8 @@ pub mod azure_pim_setup_cli;
 
 pub use azure_pim_activate_cli::AzurePimActivateArgs;
 pub use azure_pim_setup_cli::AzurePimSetupArgs;
+pub use azure_pim_setup_result::AzurePimSetupResult;
+pub use azure_pim_setup_subspace::AzurePimSetupSubspace;
 use eyre::Result;
 
 /// Arguments for Azure Privileged Identity Management operations.

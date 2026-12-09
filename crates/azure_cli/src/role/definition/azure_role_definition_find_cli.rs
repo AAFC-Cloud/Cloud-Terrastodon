@@ -6,8 +6,17 @@ use cloud_terrastodon_azure::RolePermissionAction;
 use cloud_terrastodon_azure::Scope;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
+use eyre::WrapErr;
 use facet::Facet;
+use facet::Shape;
 use std::collections::HashSet;
 use tracing::info;
 
@@ -22,134 +31,194 @@ pub struct AzureRoleDefinitionFindArgs {
     pub action: RolePermissionAction,
 }
 
-impl AzureRoleDefinitionFindArgs {
-    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
-        info!(action = %self.action, "Fetching Azure role definitions and role assignments");
-        let authentication = self.authentication.resolve(executor).await?;
-        let rbac = AzureRoleDefinitionsAndAssignmentsListRequest { authentication }
-            .execute(executor)
-            .await?;
+impl Operation for AzureRoleDefinitionFindArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = RoleDefinitionFindOutput;
+    type Error = eyre::Report;
 
-        let fallback_chain = build_fallback_chain(&self.action);
-        let literal_match_counts = fallback_chain
-            .iter()
-            .map(|candidate| LiteralMatchCount {
-                candidate: candidate.to_string(),
-                role_definition_count: rbac
-                    .role_definitions
-                    .values()
-                    .filter(|rd| role_definition_has_literal(rd, candidate))
-                    .count(),
-            })
-            .collect::<Vec<_>>();
-        let first_literal_hit = literal_match_counts
-            .iter()
-            .position(|item| item.role_definition_count > 0)
-            .map(|idx| fallback_chain[idx].to_string());
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
 
-        let mut role_definition_matches = rbac
-            .role_definitions
-            .values()
-            .filter_map(|rd| evaluate_role_definition(rd, &self.action, &fallback_chain))
-            .collect::<Vec<_>>();
-        role_definition_matches.sort_by(role_definition_match_cmp);
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
 
-        let role_definition_match_lookup = role_definition_matches
-            .iter()
-            .map(|m| (m.role_definition_id.clone(), m.clone()))
-            .collect::<std::collections::HashMap<_, _>>();
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
 
-        let mut assignment_matches = rbac
-            .role_assignments
-            .values()
-            .filter_map(|assignment| {
-                let role_match =
-                    role_definition_match_lookup.get(&assignment.role_definition_id)?;
-                Some(RoleAssignmentMatch {
-                    role_assignment_id: assignment.id.clone(),
-                    role_definition_id: role_match.role_definition_id.clone(),
-                    role_definition_name: role_match.role_definition_name.clone(),
-                    role_definition: role_match.role_definition.clone(),
-                    principal_id: assignment.principal_id,
-                    scope: assignment.scope.expanded_form(),
-                    scope_specificity: assignment.scope.expanded_form().len(),
-                    specificity_cost: role_match.specificity_cost,
-                    match_source: role_match.match_source,
-                    matched_permission: role_match.matched_permission.clone(),
-                    literal_fallback_rank: role_match.literal_fallback_rank,
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[],
+            [legacy_request_subspace_ref::<
+                AzureRoleDefinitionsAndAssignmentsListRequest,
+            >()],
+        )
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            info!(action = %self.action, "Fetching Azure role definitions and role assignments");
+            let authentication = self.authentication.resolve(&executor).await?;
+            let rbac = AzureRoleDefinitionsAndAssignmentsListRequest { authentication }
+                .execute(&executor)
+                .await?;
+
+            let fallback_chain = build_fallback_chain(&self.action);
+            let literal_match_counts = fallback_chain
+                .iter()
+                .map(|candidate| LiteralMatchCount {
+                    candidate: candidate.to_string(),
+                    role_definition_count: rbac
+                        .role_definitions
+                        .values()
+                        .filter(|rd| role_definition_has_literal(rd, candidate))
+                        .count(),
                 })
-            })
-            .collect::<Vec<_>>();
-        assignment_matches.sort_by(role_assignment_match_cmp);
+                .collect::<Vec<_>>();
+            let first_literal_hit = literal_match_counts
+                .iter()
+                .position(|item| item.role_definition_count > 0)
+                .map(|idx| fallback_chain[idx].to_string());
 
-        let output = RoleDefinitionFindOutput {
-            query_action: self.action.to_string(),
-            fallback_chain: fallback_chain.iter().map(ToString::to_string).collect(),
-            literal_match_counts,
-            first_literal_hit,
-            role_definition_matches,
-            role_assignment_matches: assignment_matches,
-        };
+            let mut role_definition_matches = rbac
+                .role_definitions
+                .values()
+                .filter_map(|rd| evaluate_role_definition(rd, &self.action, &fallback_chain))
+                .collect::<Vec<_>>();
+            role_definition_matches.sort_by(role_definition_match_cmp);
 
-        info!(
-            action = %self.action,
-            definition_matches = output.role_definition_matches.len(),
-            assignment_matches = output.role_assignment_matches.len(),
-            "Completed role definition find"
-        );
+            let role_definition_match_lookup = role_definition_matches
+                .iter()
+                .map(|m| (m.role_definition_id.clone(), m.clone()))
+                .collect::<std::collections::HashMap<_, _>>();
 
-        Ok(CliOutput::facet(output))
+            let mut assignment_matches = rbac
+                .role_assignments
+                .values()
+                .filter_map(|assignment| {
+                    let role_match =
+                        role_definition_match_lookup.get(&assignment.role_definition_id)?;
+                    Some(RoleAssignmentMatch {
+                        role_assignment_id: assignment.id.clone(),
+                        role_definition_id: role_match.role_definition_id.clone(),
+                        role_definition_name: role_match.role_definition_name.clone(),
+                        role_definition: role_match.role_definition.clone(),
+                        principal_id: assignment.principal_id,
+                        scope: assignment.scope.expanded_form(),
+                        scope_specificity: assignment.scope.expanded_form().len(),
+                        specificity_cost: role_match.specificity_cost,
+                        match_source: role_match.match_source,
+                        matched_permission: role_match.matched_permission.clone(),
+                        literal_fallback_rank: role_match.literal_fallback_rank,
+                    })
+                })
+                .collect::<Vec<_>>();
+            assignment_matches.sort_by(role_assignment_match_cmp);
+
+            let output = RoleDefinitionFindOutput {
+                query_action: self.action.to_string(),
+                fallback_chain: fallback_chain.iter().map(ToString::to_string).collect(),
+                literal_match_counts,
+                first_literal_hit,
+                role_definition_matches,
+                role_assignment_matches: assignment_matches,
+            };
+
+            info!(
+                action = %self.action,
+                definition_matches = output.role_definition_matches.len(),
+                assignment_matches = output.role_assignment_matches.len(),
+                "Completed role definition find"
+            );
+
+            Ok(output)
+        })
     }
 }
 
+impl AzureRoleDefinitionFindArgs {
+    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+        Ok(CliOutput::facet(self.execute(executor).await?))
+    }
+}
+
+async fn prepare_role_definition_find(
+    args: &mut AzureRoleDefinitionFindArgs,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<Option<ResolvedAuthenticationScope>> {
+    args.authentication
+        .pin_authentication_scope(executor)
+        .await
+        .wrap_err("resolving the standalone shell's Azure identity")
+        .map(Some)
+}
+
+cloud_terrastodon_registry::register_thing!(AzureRoleDefinitionFindArgs);
+cloud_terrastodon_registry::register_operation!(
+    AzureRoleDefinitionFindArgs,
+    cli {
+        ask_by_default: true,
+    },
+);
+cloud_terrastodon_app::register_cli_prepare!(
+    AzureRoleDefinitionFindArgs,
+    prepare_role_definition_find
+);
+
 #[derive(Debug, Facet)]
-struct RoleDefinitionFindOutput {
-    query_action: String,
-    fallback_chain: Vec<String>,
-    literal_match_counts: Vec<LiteralMatchCount>,
-    first_literal_hit: Option<String>,
-    role_definition_matches: Vec<RoleDefinitionMatch>,
-    role_assignment_matches: Vec<RoleAssignmentMatch>,
+pub struct RoleDefinitionFindOutput {
+    pub query_action: String,
+    pub fallback_chain: Vec<String>,
+    pub literal_match_counts: Vec<LiteralMatchCount>,
+    pub first_literal_hit: Option<String>,
+    pub role_definition_matches: Vec<RoleDefinitionMatch>,
+    pub role_assignment_matches: Vec<RoleAssignmentMatch>,
 }
 
 #[derive(Debug, Facet)]
-struct LiteralMatchCount {
-    candidate: String,
-    role_definition_count: usize,
+pub struct LiteralMatchCount {
+    pub candidate: String,
+    pub role_definition_count: usize,
 }
 
 #[derive(Debug, Facet, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 #[facet(rename_all = "snake_case")]
 #[repr(C)]
-enum MatchSource {
+pub enum MatchSource {
     Action,
     DataAction,
 }
 
 #[derive(Debug, Facet, Clone)]
-struct RoleDefinitionMatch {
-    role_definition_id: cloud_terrastodon_azure::RoleDefinitionId,
-    role_definition_name: String,
-    role_definition: RoleDefinition,
-    specificity_cost: u64,
-    match_source: MatchSource,
-    matched_permission: String,
-    literal_fallback_rank: Option<usize>,
+pub struct RoleDefinitionMatch {
+    pub role_definition_id: cloud_terrastodon_azure::RoleDefinitionId,
+    pub role_definition_name: String,
+    pub role_definition: RoleDefinition,
+    pub specificity_cost: u64,
+    pub match_source: MatchSource,
+    pub matched_permission: String,
+    pub literal_fallback_rank: Option<usize>,
 }
 
 #[derive(Debug, Facet)]
-struct RoleAssignmentMatch {
-    role_assignment_id: cloud_terrastodon_azure::RoleAssignmentId,
-    role_definition_id: cloud_terrastodon_azure::RoleDefinitionId,
-    role_definition_name: String,
-    role_definition: RoleDefinition,
-    principal_id: cloud_terrastodon_azure::EntraPrincipalId,
-    scope: String,
-    scope_specificity: usize,
-    specificity_cost: u64,
-    match_source: MatchSource,
-    matched_permission: String,
-    literal_fallback_rank: Option<usize>,
+pub struct RoleAssignmentMatch {
+    pub role_assignment_id: cloud_terrastodon_azure::RoleAssignmentId,
+    pub role_definition_id: cloud_terrastodon_azure::RoleDefinitionId,
+    pub role_definition_name: String,
+    pub role_definition: RoleDefinition,
+    pub principal_id: cloud_terrastodon_azure::EntraPrincipalId,
+    pub scope: String,
+    pub scope_specificity: usize,
+    pub specificity_cost: u64,
+    pub match_source: MatchSource,
+    pub matched_permission: String,
+    pub literal_fallback_rank: Option<usize>,
 }
 
 fn evaluate_role_definition(

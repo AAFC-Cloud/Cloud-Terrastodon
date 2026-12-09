@@ -7,8 +7,17 @@ use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_azure_devops::AzureDevOpsUserLicenseEntitlementListRequest;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
+use eyre::WrapErr;
 use facet::Facet;
+use facet::Shape;
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -23,30 +32,99 @@ pub struct AzureDevOpsLicenseEntitlementUserSummaryArgs {
     pub org: AzureDevOpsOrganizationUrl,
 }
 
-impl AzureDevOpsLicenseEntitlementUserSummaryArgs {
-    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
-        let auth_selection = self.authentication.resolve(&self.org, executor).await?;
-        let entitlements = AzureDevOpsUserLicenseEntitlementListRequest {
-            org_url: Cow::Borrowed(&self.org),
-            auth_selection,
-        }
-        .execute(executor)
-        .await?;
-        let rows = summarize_licenses(entitlements.iter().map(|entitlement| entitlement.license()));
-        let total_users: usize = rows.iter().map(|row| row.count).sum();
-        let total_monthly_cost_cad: f64 = rows.iter().map(|row| row.total_cost_cad).sum();
+impl Operation for AzureDevOpsLicenseEntitlementUserSummaryArgs {
+    type Subspace = SingleActionSubspace;
+    type Output = AzureDevOpsLicenseSummary;
+    type Error = eyre::Report;
 
-        Ok(CliOutput::facet_with_text(
-            AzureDevOpsLicenseSummary {
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::new(
+            &[],
+            [legacy_request_subspace_ref::<
+                AzureDevOpsUserLicenseEntitlementListRequest<'static>,
+            >()],
+        )
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    where
+        Self: 'a,
+    {
+        Box::pin(async move {
+            let auth_selection = self.authentication.resolve(&self.org, &executor).await?;
+            let entitlements = AzureDevOpsUserLicenseEntitlementListRequest {
+                org_url: Cow::Borrowed(&self.org),
+                auth_selection,
+            }
+            .execute(&executor)
+            .await?;
+            let rows =
+                summarize_licenses(entitlements.iter().map(|entitlement| entitlement.license()));
+            let total_users: usize = rows.iter().map(|row| row.count).sum();
+            let total_monthly_cost_cad: f64 = rows.iter().map(|row| row.total_cost_cad).sum();
+
+            Ok(AzureDevOpsLicenseSummary {
                 org: self.org,
                 rows,
                 total_users,
                 total_monthly_cost_cad,
-            },
+            })
+        })
+    }
+}
+
+impl AzureDevOpsLicenseEntitlementUserSummaryArgs {
+    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+        Ok(CliOutput::facet_with_text(
+            self.execute(executor).await?,
             AzureDevOpsLicenseSummary::write_text,
         ))
     }
 }
+
+async fn prepare_license_entitlement_user_summary(
+    args: &mut AzureDevOpsLicenseEntitlementUserSummaryArgs,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<Option<ResolvedAuthenticationScope>> {
+    args.authentication
+        .pin_authentication_scope(&args.org, executor)
+        .await
+        .wrap_err("resolving the standalone shell's Azure DevOps identity")
+        .map(Some)
+}
+
+cloud_terrastodon_registry::register_thing!(AzureDevOpsLicenseEntitlementUserSummaryArgs);
+
+cloud_terrastodon_registry::register_operation!(
+    AzureDevOpsLicenseEntitlementUserSummaryArgs,
+    cli {
+        ask_by_default: true,
+    },
+);
+
+cloud_terrastodon_app::register_cli_prepare!(
+    AzureDevOpsLicenseEntitlementUserSummaryArgs,
+    prepare_license_entitlement_user_summary
+);
+
+cloud_terrastodon_app::register_cli_text_formatter!(
+    AzureDevOpsLicenseEntitlementUserSummaryArgs,
+    AzureDevOpsLicenseSummary,
+    AzureDevOpsLicenseSummary::write_text,
+);
 fn summarize_licenses(
     licenses: impl IntoIterator<Item = AzureDevOpsLicenseType>,
 ) -> Vec<AzureDevOpsLicenseSummaryRow> {
