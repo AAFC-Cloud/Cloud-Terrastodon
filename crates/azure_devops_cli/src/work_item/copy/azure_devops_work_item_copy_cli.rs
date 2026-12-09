@@ -15,8 +15,9 @@ use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_registry::Effect;
 use eyre::Result;
 use eyre::WrapErr;
@@ -32,8 +33,8 @@ use tracing::error;
 /// are omitted and reported in the plan. External links are opt-in.
 #[derive(Debug, Clone, Facet)]
 pub struct AzureDevOpsWorkItemCopyArgs {
-    #[facet(figue::named)]
-    pub org: AzureDevOpsOrganizationUrl,
+    #[facet(figue::named, figue::alias = "org")]
+    pub organization: AzureDevOpsOrganizationUrl,
     #[facet(figue::named)]
     pub project: AzureDevOpsProjectArgument<'static>,
     #[facet(flatten)]
@@ -101,22 +102,18 @@ impl Operation for AzureDevOpsWorkItemCopyArgs {
         match subspace {
             AzureDevOpsWorkItemCopySubspace::DryRun => ActionSubspaceSpec::new(
                 &[],
-                [legacy_request_subspace_ref::<
-                    AzureDevOpsWorkItemCopyPlanRequest<'static>,
-                >()],
+                [action_subspace_ref::<AzureDevOpsWorkItemCopyPlanRequest<'static>,>(SingleActionSubspace::Default)],
             ),
             AzureDevOpsWorkItemCopySubspace::Copy => ActionSubspaceSpec::new(
                 &[],
                 [
-                    legacy_request_subspace_ref::<AzureDevOpsWorkItemCopyPlanRequest<'static>>(),
-                    legacy_request_subspace_ref::<AzureDevOpsWorkItemCopyRequest<'static>>(),
+                    action_subspace_ref::<AzureDevOpsWorkItemCopyPlanRequest<'static>>(SingleActionSubspace::Default),
+                    action_subspace_ref::<AzureDevOpsWorkItemCopyRequest<'static>>(SingleActionSubspace::Default),
                 ],
             ),
             AzureDevOpsWorkItemCopySubspace::Resume => ActionSubspaceSpec::new(
                 &[Effect::Read],
-                [legacy_request_subspace_ref::<
-                    AzureDevOpsWorkItemCopyRequest<'static>,
-                >()],
+                [action_subspace_ref::<AzureDevOpsWorkItemCopyRequest<'static>,>(SingleActionSubspace::Default)],
             ),
         }
     }
@@ -156,7 +153,7 @@ impl Operation for AzureDevOpsWorkItemCopyArgs {
                 keep_external_relations: self.keep_external_relations,
                 as_of: self.as_of,
             };
-            let auth_selection = self.authentication.resolve(&self.org, &executor).await?;
+            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
             let plan = if self.resume {
                 let journal = AzureDevOpsWorkItemCopyJournal::load(
                     self.journal
@@ -170,7 +167,7 @@ impl Operation for AzureDevOpsWorkItemCopyArgs {
                 journal.plan
             } else {
                 AzureDevOpsWorkItemCopyPlanRequest {
-                    org_url: Cow::Borrowed(&self.org),
+                    org_url: Cow::Borrowed(&self.organization),
                     project: self.project.clone(),
                     auth_selection,
                     root: self.id,
@@ -187,7 +184,7 @@ impl Operation for AzureDevOpsWorkItemCopyArgs {
             });
             error!(journal = %journal_path.display(), "Copy progress journal");
             let result = AzureDevOpsWorkItemCopyRequest {
-                org_url: Cow::Borrowed(&self.org),
+                org_url: Cow::Borrowed(&self.organization),
                 project: self.project,
                 auth_selection,
                 plan,
@@ -216,7 +213,7 @@ async fn prepare_azure_devops_work_item_copy(
     executor: &CloudTerrastodonExecutor,
 ) -> Result<Option<ResolvedAuthenticationScope>> {
     args.authentication
-        .pin_authentication_scope(&args.org, executor)
+        .pin_authentication_scope(&args.organization, executor)
         .await
         .wrap_err("resolving the standalone shell's Azure DevOps identity")
         .map(Some)

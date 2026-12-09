@@ -1,8 +1,11 @@
+use super::agent_chat_output_sharing_choice::AgentChatOutputSharingChoice;
+use super::agent_chat_pipeline_approval::AgentChatPipelineApproval;
 use super::agent_chat_pipeline_review_action::AgentChatPipelineReviewAction;
 use super::agent_chat_pipeline_stage::AgentChatPipelineStage;
 use super::agent_chat_review_decision::AgentChatReviewDecision;
 use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
+use cloud_terrastodon_shell::AgentApprovalRule;
 use cloud_terrastodon_shell::AgentShellStageEvaluation;
 use eframe::egui::Align;
 use eframe::egui::Button;
@@ -22,6 +25,8 @@ pub(super) struct AgentChatPipelineReview {
     saved: bool,
     offer_scoped_permits: bool,
     permits_recorded: bool,
+    tool_result_rule: AgentApprovalRule,
+    output_sharing: AgentChatOutputSharingChoice,
 }
 
 impl AgentChatPipelineReview {
@@ -30,6 +35,7 @@ impl AgentChatPipelineReview {
         actions: Option<UnboundedSender<AgentChatPipelineReviewAction>>,
         scope_context: OperationAuthorizationScopeContext,
         offer_scoped_permits: bool,
+        tool_result_rule: AgentApprovalRule,
     ) -> Self {
         let stages: Vec<_> = stages
             .into_iter()
@@ -45,6 +51,8 @@ impl AgentChatPipelineReview {
             saved: false,
             offer_scoped_permits,
             permits_recorded: false,
+            tool_result_rule,
+            output_sharing: AgentChatOutputSharingChoice::default_for_rule(tool_result_rule),
         }
     }
 
@@ -124,6 +132,31 @@ impl AgentChatPipelineReview {
             });
         });
         let pending = self.is_pending() && !self.refreshing;
+        if pending && !self.denied {
+            ui.horizontal_wrapped(|ui| {
+                ui.weak("After running:");
+                if self.tool_result_rule == AgentApprovalRule::Deny {
+                    ui.weak("Output withheld by policy");
+                } else {
+                    ui.selectable_value(
+                        &mut self.output_sharing,
+                        AgentChatOutputSharingChoice::ShareAutomatically,
+                        AgentChatOutputSharingChoice::ShareAutomatically.label(),
+                    )
+                    .on_hover_text(
+                        "Share the command output with the model automatically (within the byte budget).",
+                    );
+                    ui.selectable_value(
+                        &mut self.output_sharing,
+                        AgentChatOutputSharingChoice::ReviewBeforeSharing,
+                        AgentChatOutputSharingChoice::ReviewBeforeSharing.label(),
+                    )
+                    .on_hover_text(
+                        "Run the command, then pause so you can inspect the output before sharing it with the model.",
+                    );
+                }
+            });
+        }
         let mut refinement = None;
         for (index, stage) in self.stages.iter_mut().enumerate() {
             let status = stage.status(
@@ -151,6 +184,12 @@ impl AgentChatPipelineReview {
         }
         if self.denied {
             ui.weak("Pipeline denied");
+        } else if !self.is_pending()
+            && !self.cancelled
+            && self.tool_result_rule != AgentApprovalRule::Deny
+            && self.output_sharing != AgentChatOutputSharingChoice::default_for_rule(self.tool_result_rule)
+        {
+            ui.weak(format!("After running · {}", self.output_sharing.label()));
         }
         self.finish_if_decided();
         refinement
@@ -190,8 +229,9 @@ impl AgentChatPipelineReview {
             if self.stages.iter().any(AgentChatPipelineStage::needs_decision) {
                 return;
             }
-            AgentChatReviewDecision::Approve(
-                self.stages
+            AgentChatReviewDecision::Approve(AgentChatPipelineApproval {
+                permissions: self
+                    .stages
                     .iter()
                     .enumerate()
                     .filter_map(|(index, stage)| match stage.decision() {
@@ -201,7 +241,9 @@ impl AgentChatPipelineReview {
                         _ => None,
                     })
                     .collect(),
-            )
+                output_sharing: (self.tool_result_rule != AgentApprovalRule::Deny)
+                    .then_some(self.output_sharing),
+            })
         };
         if let Some(actions) = self.actions.take() {
             self.cancelled = actions
@@ -249,6 +291,7 @@ mod tests {
             Some(actions),
             scope_context,
             true,
+            AgentApprovalRule::Allow,
         );
 
         let context = Context::default();
@@ -305,11 +348,16 @@ mod tests {
         ));
         review.apply_refreshed_rules(evaluated_stages()?);
         click(&mut review, "Permit always with these arguments");
-        let AgentChatPipelineReviewAction::Decide(AgentChatReviewDecision::Approve(rules)) =
+        let AgentChatPipelineReviewAction::Decide(AgentChatReviewDecision::Approve(approval)) =
             decision.try_recv()?
         else {
             panic!("expected authorization for both pending stages");
         };
+        assert_eq!(
+            approval.output_sharing,
+            Some(AgentChatOutputSharingChoice::ShareAutomatically)
+        );
+        let rules = approval.permissions;
         assert_eq!(rules.len(), 1);
         let (index, AgentChatPipelinePermission::SaveRule(rule)) = &rules[0] else {
             panic!("expected a saved shell rule");
@@ -333,7 +381,13 @@ mod tests {
             .with_turn_id("turn-1")
             .with_tool_call_id("call-1");
         let (actions, mut decision) = mpsc::unbounded_channel();
-        let mut review = AgentChatPipelineReview::new(evaluated, Some(actions), scope_context, true);
+        let mut review = AgentChatPipelineReview::new(
+            evaluated,
+            Some(actions),
+            scope_context,
+            true,
+            AgentApprovalRule::Allow,
+        );
 
         let context = Context::default();
         context.enable_accesskit();
@@ -370,11 +424,16 @@ mod tests {
         );
         clicked.textures_delta.clear();
 
-        let AgentChatPipelineReviewAction::Decide(AgentChatReviewDecision::Approve(permissions)) =
+        let AgentChatPipelineReviewAction::Decide(AgentChatReviewDecision::Approve(approval)) =
             decision.try_recv()?
         else {
             panic!("expected recorded permit approval");
         };
+        assert_eq!(
+            approval.output_sharing,
+            Some(AgentChatOutputSharingChoice::ShareAutomatically)
+        );
+        let permissions = approval.permissions;
         assert_eq!(permissions.len(), 1);
         let (0, AgentChatPipelinePermission::RecordPermit(permit)) = &permissions[0] else {
             panic!("expected RecordPermit permission");
@@ -384,6 +443,78 @@ mod tests {
             OperationAuthorizationScope::Thread("thread-42".to_owned())
         );
         assert!(permit.grant_timespan.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn inline_approval_can_switch_output_sharing_before_approving() -> eyre::Result<()> {
+        let policy = AgentApprovalPolicy::default();
+        let command = "az resource-group list --account personal --tenant personal";
+        let evaluated = command
+            .parse::<CloudTerrastodonShellExpression>()?
+            .approval_evaluations(&policy)?;
+        let scope_context = OperationAuthorizationScopeContext::default()
+            .with_thread_id("thread-output")
+            .with_turn_id("turn-1")
+            .with_tool_call_id("call-1");
+        let (actions, mut decision) = mpsc::unbounded_channel();
+        let mut review = AgentChatPipelineReview::new(
+            evaluated,
+            Some(actions),
+            scope_context,
+            true,
+            AgentApprovalRule::Allow,
+        );
+
+        let context = Context::default();
+        context.enable_accesskit();
+        let click = |review: &mut AgentChatPipelineReview, label| {
+            let mut frame = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 480.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    review.show(ui, command);
+                },
+            );
+            frame.textures_delta.clear();
+            let tree = frame.platform_output.accesskit_update.take().unwrap();
+            let (target, _) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label))
+                .unwrap_or_else(|| panic!("control {label:?} should be visible"));
+            let mut clicked = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 480.0))),
+                    events: vec![Event::AccessKitActionRequest(ActionRequest {
+                        action: Action::Click,
+                        target_tree: TreeId::ROOT,
+                        target_node: *target,
+                        data: None,
+                    })],
+                    ..Default::default()
+                },
+                |ui| {
+                    review.show(ui, command);
+                },
+            );
+            clicked.textures_delta.clear();
+        };
+
+        click(&mut review, "Review output first");
+        click(&mut review, "Permit once");
+
+        let AgentChatPipelineReviewAction::Decide(AgentChatReviewDecision::Approve(approval)) =
+            decision.try_recv()?
+        else {
+            panic!("expected pipeline approval");
+        };
+        assert_eq!(
+            approval.output_sharing,
+            Some(AgentChatOutputSharingChoice::ReviewBeforeSharing)
+        );
         Ok(())
     }
 }

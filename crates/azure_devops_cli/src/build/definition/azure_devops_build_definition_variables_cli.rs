@@ -15,7 +15,7 @@ use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_registry::SingleActionSubspace;
@@ -33,8 +33,8 @@ pub struct AzureDevOpsBuildDefinitionVariablesArgs {
     #[facet(figue::positional, figue::label = "ID")]
     pub id: AzureDevOpsBuildDefinitionId,
     /// Organization name or URL.
-    #[facet(figue::named)]
-    pub org: AzureDevOpsOrganizationUrl,
+    #[facet(figue::named, figue::alias = "org")]
+    pub organization: AzureDevOpsOrganizationUrl,
     /// Project ID or name.
     #[facet(figue::named)]
     pub project: AzureDevOpsProjectArgument<'static>,
@@ -67,8 +67,8 @@ impl Operation for AzureDevOpsBuildDefinitionVariablesArgs {
         ActionSubspaceSpec::new(
             &[Effect::Read],
             [
-                legacy_request_subspace_ref::<AzureDevOpsBuildDefinitionGetRequest<'static>>(),
-                legacy_request_subspace_ref::<EntraDirectoryObjectsByIdsRequest>(),
+                action_subspace_ref::<AzureDevOpsBuildDefinitionGetRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<EntraDirectoryObjectsByIdsRequest>(SingleActionSubspace::Default),
             ],
         )
     }
@@ -78,9 +78,9 @@ impl Operation for AzureDevOpsBuildDefinitionVariablesArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.org, &executor).await?;
+            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
             let definition = AzureDevOpsBuildDefinitionGetRequest {
-                org_url: Cow::Borrowed(&self.org),
+                org_url: Cow::Borrowed(&self.organization),
                 project: self.project,
                 auth_selection,
                 definition_id: self.id,
@@ -98,7 +98,7 @@ impl Operation for AzureDevOpsBuildDefinitionVariablesArgs {
                         AzureDevOpsAuthSelection::Bearer(selection) => selection,
                         AzureDevOpsAuthSelection::PersonalAccessToken { .. } => {
                             let org = TrackedAzureDevOpsOrganizationStore::configured()
-                                .show(&self.org)
+                                .show(&self.organization)
                                 .await?;
                             let Some(tenant_id) = org.and_then(|org| org.tenant_id) else {
                                 return Ok(None);
@@ -153,7 +153,7 @@ async fn prepare_build_definition_variables(
     executor: &CloudTerrastodonExecutor,
 ) -> Result<Option<ResolvedAuthenticationScope>> {
     args.authentication
-        .pin_authentication_scope(&args.org, executor)
+        .pin_authentication_scope(&args.organization, executor)
         .await
         .wrap_err("resolving the standalone shell's Azure DevOps identity")
         .map(Some)

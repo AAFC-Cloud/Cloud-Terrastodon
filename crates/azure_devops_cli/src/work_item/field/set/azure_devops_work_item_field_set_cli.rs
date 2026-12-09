@@ -10,7 +10,7 @@ use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_registry::SingleActionSubspace;
@@ -59,9 +59,7 @@ impl Operation for AzureDevOpsWorkItemFieldSetArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[Effect::Read],
-            [legacy_request_subspace_ref::<
-                AzureDevOpsWorkItemUpdateRequest<'static>,
-            >()],
+            [action_subspace_ref::<AzureDevOpsWorkItemUpdateRequest<'static>,>(SingleActionSubspace::Default)],
         )
     }
 
@@ -85,10 +83,10 @@ impl Operation for AzureDevOpsWorkItemFieldSetArgs {
             let auth_selection = self
                 .field
                 .authentication
-                .resolve(&self.field.org, &executor)
+                .resolve(&self.field.organization, &executor)
                 .await?;
             AzureDevOpsWorkItemUpdateRequest {
-                org_url: Cow::Owned(self.field.org),
+                org_url: Cow::Owned(self.field.organization),
                 project: Some(self.field.project),
                 auth_selection,
                 id: self.field.id,
@@ -115,7 +113,7 @@ async fn prepare_work_item_field_set(
 ) -> Result<Option<ResolvedAuthenticationScope>> {
     args.field
         .authentication
-        .pin_authentication_scope(&args.field.org, executor)
+        .pin_authentication_scope(&args.field.organization, executor)
         .await
         .wrap_err("resolving the standalone shell's Azure DevOps identity")
         .map(Some)

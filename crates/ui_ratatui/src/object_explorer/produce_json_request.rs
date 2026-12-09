@@ -5,9 +5,14 @@ use super::produce_json_error::ProduceJsonError;
 use arbitrary::Arbitrary;
 use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use facet::Facet;
+use facet::Shape;
 use std::path::PathBuf;
 use tokio::io::AsyncWrite;
 use tokio::io::AsyncWriteExt;
@@ -158,11 +163,29 @@ impl ProduceJsonRequest {
     }
 }
 
-impl ExecutableRequest for ProduceJsonRequest {
+impl Operation for ProduceJsonRequest {
+    type Subspace = SingleActionSubspace;
     type Output = String;
     type Error = ProduceJsonError;
 
-    fn run<'a>(
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Write])
+    }
+
+    fn invoke<'a>(
         self,
         executor: CloudTerrastodonExecutor,
     ) -> ExecutionFuture<'a, Self::Output, Self::Error>
@@ -183,10 +206,7 @@ impl ExecutableRequest for ProduceJsonRequest {
 cloud_terrastodon_registry::register_thing!(ProduceJsonRequest);
 cloud_terrastodon_registry::register_arbitrary!(ProduceJsonRequest);
 cloud_terrastodon_registry::register_arbitrary!(String);
-cloud_terrastodon_registry_execution::register_executable_request!(
-    ProduceJsonRequest => String,
-    effects = [Write]
-);
+cloud_terrastodon_registry::register_operation!(ProduceJsonRequest);
 
 #[cfg(test)]
 #[allow(
@@ -207,6 +227,7 @@ mod tests {
     use crate::object_explorer::value_address::ValueAddress;
     use crate::object_explorer::value_path::ValuePathSegment;
     use cloud_terrastodon_command::CancellationToken;
+    use cloud_terrastodon_execution::ExecutableRequest;
     use cloud_terrastodon_registry::RuntimeValue;
     use facet::Facet;
     use facet::Type;

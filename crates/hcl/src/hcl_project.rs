@@ -1,3 +1,4 @@
+use facet::Facet;
 use hcl_edit::structure::Body;
 use std::collections::HashMap;
 use std::ops::Deref;
@@ -5,8 +6,8 @@ use std::ops::DerefMut;
 use std::path::PathBuf;
 
 /// The parsed HCL files that make up a Terraform project.
-#[derive(Debug, Default)]
-pub struct HclProject(HashMap<PathBuf, Body>);
+#[derive(Debug, Default, Facet)]
+pub struct HclProject(#[facet(opaque)] HashMap<PathBuf, Body>);
 
 impl HclProject {
     pub fn new() -> Self {

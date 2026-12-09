@@ -11,7 +11,7 @@ use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_registry::SingleActionSubspace;
@@ -24,8 +24,8 @@ use std::borrow::Cow;
 #[derive(Debug, Clone, Facet)]
 pub struct AzureDevOpsWorkItemQueryCreateArgs {
     /// Azure DevOps organization name or URL.
-    #[facet(figue::named)]
-    pub org: AzureDevOpsOrganizationUrl,
+    #[facet(figue::named, figue::alias = "org")]
+    pub organization: AzureDevOpsOrganizationUrl,
     /// Project id or project name.
     #[facet(figue::named)]
     pub project: AzureDevOpsProjectArgument<'static>,
@@ -63,9 +63,7 @@ impl Operation for AzureDevOpsWorkItemQueryCreateArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[Effect::Read],
-            [legacy_request_subspace_ref::<
-                AzureDevOpsWorkItemQueryCreateRequest<'static>,
-            >()],
+            [action_subspace_ref::<AzureDevOpsWorkItemQueryCreateRequest<'static>,>(SingleActionSubspace::Default)],
         )
     }
 
@@ -74,9 +72,9 @@ impl Operation for AzureDevOpsWorkItemQueryCreateArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.org, &executor).await?;
+            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
             AzureDevOpsWorkItemQueryCreateRequest {
-                org_url: Cow::Borrowed(&self.org),
+                org_url: Cow::Borrowed(&self.organization),
                 project: self.project,
                 auth_selection,
                 folder: self.folder,
@@ -102,7 +100,7 @@ async fn prepare_work_item_query_create(
     executor: &CloudTerrastodonExecutor,
 ) -> Result<Option<ResolvedAuthenticationScope>> {
     args.authentication
-        .pin_authentication_scope(&args.org, executor)
+        .pin_authentication_scope(&args.organization, executor)
         .await
         .wrap_err("resolving the standalone shell's Azure DevOps identity")
         .map(Some)

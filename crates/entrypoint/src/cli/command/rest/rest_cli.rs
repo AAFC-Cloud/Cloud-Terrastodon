@@ -61,8 +61,8 @@ pub struct RestArgs {
     pub tenant: Option<AzureTenantArgument<'static>>,
 
     /// Explicit organization scope for Azure DevOps REST authentication.
-    #[facet(figue::named)]
-    pub org: Option<AzureDevOpsOrganizationUrl>,
+    #[facet(figue::named, figue::alias = "org")]
+    pub organization: Option<AzureDevOpsOrganizationUrl>,
     /// Select an account by ID or alias; an Entra account supplies its tenant when omitted.
     #[facet(figue::named)]
     pub account: Option<CloudTerrastodonAccountArgument>,
@@ -87,7 +87,7 @@ impl<'a> Arbitrary<'a> for RestArgs {
             headers: Option::<String>::arbitrary(u)?,
             header: Vec::<String>::arbitrary(u)?,
             tenant: Option::<AzureTenantArgument<'static>>::arbitrary(u)?,
-            org: Option::<AzureDevOpsOrganizationUrl>::arbitrary(u)?,
+            organization: Option::<AzureDevOpsOrganizationUrl>::arbitrary(u)?,
             account: Option::<CloudTerrastodonAccountArgument>::arbitrary(u)?,
             auth_source: AuthSource::arbitrary(u)?,
         })
@@ -116,9 +116,9 @@ impl RestArgs {
             );
             let authentication = if service == RestService::AzureDevOps {
                 let org = self
-                    .org
+                    .organization
                     .as_ref()
-                    .wrap_err("Azure DevOps REST requires --org")?;
+                    .wrap_err("Azure DevOps REST requires --organization")?;
                 AzureDevOpsAuthenticationArgs {
                     tenant: self.tenant,
                     account: self.account,
@@ -202,9 +202,9 @@ async fn prepare_rest(
     }
     if service == RestService::AzureDevOps {
         let org = args
-            .org
+            .organization
             .as_ref()
-            .wrap_err("Azure DevOps REST requires --org")?;
+            .wrap_err("Azure DevOps REST requires --organization")?;
         let mut authentication = AzureDevOpsAuthenticationArgs {
             tenant: args.tenant.clone(),
             account: args.account.clone(),
@@ -313,7 +313,7 @@ mod test {
                     method: cloud_terrastodon_cli_types::HttpMethodCli(http::Method::GET),
                     url: "https://graph.microsoft.com/v1.0/users".to_owned(),
                     body: Some("@must-not-read-body.json".to_owned()),
-                    org: None,
+                    organization: None,
                     account: None,
                     auth_source: AuthSource::None,
                     headers: None,

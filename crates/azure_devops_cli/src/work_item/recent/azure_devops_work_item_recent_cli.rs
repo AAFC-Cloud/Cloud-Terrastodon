@@ -11,7 +11,7 @@ use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
@@ -27,8 +27,8 @@ use std::sync::Arc;
 #[derive(Debug, Clone, Facet)]
 pub struct AzureDevOpsWorkItemRecentArgs {
     /// Azure DevOps organization name or URL.
-    #[facet(figue::named)]
-    pub org: AzureDevOpsOrganizationUrl,
+    #[facet(figue::named, figue::alias = "org")]
+    pub organization: AzureDevOpsOrganizationUrl,
     /// Project ID or name.
     #[facet(figue::named)]
     pub project: AzureDevOpsProjectArgument<'static>,
@@ -64,8 +64,8 @@ impl Operation for AzureDevOpsWorkItemRecentArgs {
         ActionSubspaceSpec::new(
             &[],
             [
-                legacy_request_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(),
-                legacy_request_subspace_ref::<AzureDevOpsProjectWorkItemListRequest<'static>>(),
+                action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsProjectWorkItemListRequest<'static>>(SingleActionSubspace::Default),
             ],
         )
     }
@@ -75,12 +75,12 @@ impl Operation for AzureDevOpsWorkItemRecentArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.org, &executor).await?;
+            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
             let project_id = match &self.project {
                 AzureDevOpsProjectArgument::Id(id) => **id,
                 AzureDevOpsProjectArgument::Name(_) => {
                     let projects = AzureDevOpsProjectsListRequest {
-                        org_url: Cow::Borrowed(&self.org),
+                        org_url: Cow::Borrowed(&self.organization),
                         auth_selection,
                     }
                     .execute(&executor)
@@ -96,7 +96,7 @@ impl Operation for AzureDevOpsWorkItemRecentArgs {
                 }
             };
             AzureDevOpsProjectWorkItemListRequest {
-                org_url: Cow::Owned(self.org),
+                org_url: Cow::Owned(self.organization),
                 project_id,
                 auth_selection,
                 limit: self.limit,
@@ -119,7 +119,7 @@ async fn prepare_work_item_recent(
     executor: &CloudTerrastodonExecutor,
 ) -> Result<Option<ResolvedAuthenticationScope>> {
     args.authentication
-        .pin_authentication_scope(&args.org, executor)
+        .pin_authentication_scope(&args.organization, executor)
         .await
         .wrap_err("resolving the standalone shell's Azure DevOps identity")
         .map(Some)

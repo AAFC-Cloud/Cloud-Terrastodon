@@ -18,8 +18,9 @@ use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_registry::Effect;
 use eyre::Result;
 use eyre::WrapErr;
@@ -80,9 +81,9 @@ impl Operation for AzurePimSetupArgs {
             AzurePimSetupSubspace::Discover => ActionSubspaceSpec::new(
                 &[],
                 [
-                    legacy_request_subspace_ref::<EntraApplicationRegistrationSearchRequest>(),
-                    legacy_request_subspace_ref::<EntraServicePrincipalListRequest>(),
-                    legacy_request_subspace_ref::<EntraOAuth2PermissionScopeListRequest>(),
+                    action_subspace_ref::<EntraApplicationRegistrationSearchRequest>(SingleActionSubspace::Default),
+                    action_subspace_ref::<EntraServicePrincipalListRequest>(SingleActionSubspace::Default),
+                    action_subspace_ref::<EntraOAuth2PermissionScopeListRequest>(SingleActionSubspace::Default),
                 ],
             ),
         }

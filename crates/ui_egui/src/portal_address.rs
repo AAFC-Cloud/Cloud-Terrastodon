@@ -154,7 +154,7 @@ impl PortalAddress {
                 "ct az devops project list".to_owned(),
                 &AzureDevOpsProjectListArgs {
                     no_cache: false,
-                    org: organization.as_ref().clone(),
+                    organization: organization.as_ref().clone(),
                     authentication,
                 },
             )
@@ -166,7 +166,7 @@ impl PortalAddress {
                 "ct az devops license-entitlement user list".to_owned(),
                 &AzureDevOpsLicenseEntitlementUserListArgs {
                     no_cache: false,
-                    org: organization.as_ref().clone(),
+                    organization: organization.as_ref().clone(),
                     authentication,
                 },
             )
@@ -192,7 +192,7 @@ impl PortalAddress {
             } => format_shell_command(
                 "ct az devops work-item show".to_owned(),
                 &AzureDevOpsWorkItemShowArgs {
-                    org: organization.as_ref().clone(),
+                    organization: organization.as_ref().clone(),
                     project: (*project).into(),
                     authentication,
                     id: *id,
@@ -422,7 +422,7 @@ impl PortalAddress {
                     user: None,
                     group: Some(*group_id),
                     application: None,
-                    org: Vec::new(),
+                    organization: Vec::new(),
                     authentication: AzureAuthenticationArgs {
                         tenant: authentication.tenant,
                         ..Default::default()
@@ -487,7 +487,7 @@ impl PortalAddress {
                     user: None,
                     group: None,
                     application: Some(*id),
-                    org: Vec::new(),
+                    organization: Vec::new(),
                     authentication,
                     no_cache: false,
                 },
@@ -1002,7 +1002,7 @@ fn entra_user_section_command(
                 user: Some(user_id),
                 group: None,
                 application: None,
-                org: Vec::new(),
+                organization: Vec::new(),
                 authentication: AzureAuthenticationArgs {
                     tenant: authentication.tenant,
                     ..Default::default()

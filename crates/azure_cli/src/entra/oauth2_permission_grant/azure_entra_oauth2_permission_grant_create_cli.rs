@@ -16,7 +16,7 @@ use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::ContextCompat;
@@ -74,9 +74,9 @@ impl Operation for AzureEntraOAuth2PermissionGrantCreateArgs {
         ActionSubspaceSpec::new(
             &[],
             [
-                legacy_request_subspace_ref::<EntraServicePrincipalListRequest>(),
-                legacy_request_subspace_ref::<EntraPrincipalListRequest>(),
-                legacy_request_subspace_ref::<EntraOAuth2PermissionGrantCreateRequest>(),
+                action_subspace_ref::<EntraServicePrincipalListRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<EntraPrincipalListRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<EntraOAuth2PermissionGrantCreateRequest>(SingleActionSubspace::Default),
             ],
         )
     }

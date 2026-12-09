@@ -12,7 +12,7 @@ use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_hcl::AsHclString;
 use cloud_terrastodon_hcl::DataBlockReference;
 use cloud_terrastodon_hcl::HclBlock;
@@ -71,7 +71,7 @@ impl Operation for TerraformSourceAddImportsArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[Effect::Read],
-            [legacy_request_subspace_ref::<AzureResourceListRequest>()],
+            [action_subspace_ref::<AzureResourceListRequest>(SingleActionSubspace::Default)],
         )
     }
 

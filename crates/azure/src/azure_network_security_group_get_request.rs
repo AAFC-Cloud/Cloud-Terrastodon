@@ -9,14 +9,19 @@ use cloud_terrastodon_cache::CacheOperationOwner;
 use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_pathing::sanitize_windows_path_component;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_rest::RestRequest;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
 use facet::Facet;
+use facet::Shape;
 use http::Method;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -78,23 +83,35 @@ impl HasCacheKey for AzureNetworkSecurityGroupGetRequest {
 
 impl InvalidatesOwnCacheKey for AzureNetworkSecurityGroupGetRequest {}
 
-impl ExecutableRequest for AzureNetworkSecurityGroupGetRequest {
+impl Operation for AzureNetworkSecurityGroupGetRequest {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = Arc<AzureNetworkSecurityGroup>;
 
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> Result<CloudTerrastodonExecutor> {
-        executor.with_authentication_lease(&self.authentication.into())
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
     }
 
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
     {
         Box::pin(async move {
+            let executor = executor.with_authentication_lease(&self.authentication.into())?;
             let key = self
                 .cache_key()?
                 .join(format!("rest/api-version/{API_VERSION}"))?;
@@ -125,10 +142,7 @@ impl ExecutableRequest for AzureNetworkSecurityGroupGetRequest {
 
 cloud_terrastodon_registry::register_thing!(AzureNetworkSecurityGroupGetRequest);
 cloud_terrastodon_registry::register_arbitrary!(AzureNetworkSecurityGroupGetRequest);
-cloud_terrastodon_registry_execution::register_executable_request!(
-    AzureNetworkSecurityGroupGetRequest => Arc<AzureNetworkSecurityGroup>,
-    effects = [Read]
-);
+cloud_terrastodon_registry::register_operation!(AzureNetworkSecurityGroupGetRequest);
 cloud_terrastodon_registry_execution::register_runtime_test!(
     AzureNetworkSecurityGroupGetRequest,
     name = "network-security-group-get",

@@ -3,13 +3,18 @@ use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_azure_types::CostManagementQueryDefinition;
 use cloud_terrastodon_azure_types::CostManagementQueryResult;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_rest::RestRequest;
 use cloud_terrastodon_rest::RestResponseBody;
 use cloud_terrastodon_rest::SerializableRestResponse;
 use eyre::Context;
 use facet::Facet;
+use facet::Shape;
 use http::StatusCode;
 use std::borrow::Cow;
 use std::time::Duration;
@@ -26,21 +31,38 @@ pub struct AzureCostQueryRequest<'a> {
     pub query: Cow<'a, CostManagementQueryDefinition>,
 }
 
-impl ExecutableRequest for AzureCostQueryRequest<'_> {
+impl Operation for AzureCostQueryRequest<'_> {
+    type Subspace = SingleActionSubspace;
     type Output = CostManagementQueryResult;
     type Error = eyre::Report;
 
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> eyre::Result<CloudTerrastodonExecutor> {
-        executor.with_authentication_lease(&self.authentication.into())
-    }
-    fn run<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    const OPERATION_SHAPE: &'static Shape = <Self as Facet<'_>>::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
     where
-        Self: 'a,
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
+    where
+        Self: 'exec,
+        Self::Output: 'exec,
     {
         Box::pin(async move {
+            let executor = executor.with_authentication_lease(&self.authentication.into())?;
             // The tenant root management-group ID is the explicit tenant ID:
             // https://learn.microsoft.com/en-us/azure/governance/management-groups/overview
             let url = format!(
@@ -183,7 +205,7 @@ mod tests {
 }
 
 cloud_terrastodon_registry::register_thing!(AzureCostQueryRequest<'static>);
-cloud_terrastodon_registry_execution::register_executable_request!(AzureCostQueryRequest<'static> => CostManagementQueryResult, effects = [Read]);
+cloud_terrastodon_registry::register_operation!(AzureCostQueryRequest<'static>);
 cloud_terrastodon_registry_execution::register_runtime_test!(
     AzureCostQueryRequest<'static>,
     name = "cost-query",

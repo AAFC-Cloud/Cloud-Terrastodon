@@ -98,7 +98,7 @@ mod tests {
         assert_eq!(args.id.get(), 42);
         assert_eq!(args.log_id.to_string(), "7");
         assert!(args.no_cache);
-        assert_eq!(args.org.name(), "synthetic");
+        assert_eq!(args.organization.name(), "synthetic");
         assert_eq!(args.project.to_string(), "Synthetic pipeline");
 
         assert!(

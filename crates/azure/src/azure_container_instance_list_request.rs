@@ -6,9 +6,14 @@ use cloud_terrastodon_cache::CacheKey;
 use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use facet::Facet;
+use facet::Shape;
 use indoc::indoc;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -34,21 +39,38 @@ impl HasCacheKey for AzureContainerInstanceListRequest {
     }
 }
 
-impl ExecutableRequest for AzureContainerInstanceListRequest {
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> eyre::Result<CloudTerrastodonExecutor, Self::Error> {
-        executor.with_authentication_lease(&self.authentication.into())
-    }
+impl Operation for AzureContainerInstanceListRequest {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = Vec<Arc<AzureContainerInstanceResource>>;
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
     {
         Box::pin(async move {
+            let executor = executor.with_authentication_lease(&self.authentication.into())?;
             debug!(%self.authentication.tenant_id, "Fetching Azure container instances");
             let query = indoc! {r#"
         Resources
@@ -79,10 +101,7 @@ impl ExecutableRequest for AzureContainerInstanceListRequest {
 
 cloud_terrastodon_registry::register_thing!(AzureContainerInstanceListRequest);
 cloud_terrastodon_registry::register_arbitrary!(AzureContainerInstanceListRequest);
-cloud_terrastodon_registry_execution::register_executable_request!(
-    AzureContainerInstanceListRequest => Vec<Arc<AzureContainerInstanceResource>>,
-    effects = [Read]
-);
+cloud_terrastodon_registry::register_operation!(AzureContainerInstanceListRequest);
 
 cloud_terrastodon_registry_execution::register_runtime_test!(
     AzureContainerInstanceListRequest,

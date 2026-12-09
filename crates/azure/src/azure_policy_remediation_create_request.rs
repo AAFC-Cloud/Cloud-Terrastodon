@@ -13,13 +13,18 @@ use cloud_terrastodon_cache::CacheScope;
 use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_pathing::sanitize_windows_path_component;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_rest::RestRequest;
 use eyre::WrapErr;
 use eyre::eyre;
 use facet::Facet;
+use facet::Shape;
 use http::Method;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -93,21 +98,34 @@ impl HasCacheKey for AzurePolicyRemediationCreateRequest {
 
 impl InvalidatesOwnCacheKey for AzurePolicyRemediationCreateRequest {}
 
-impl ExecutableRequest for AzurePolicyRemediationCreateRequest {
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> eyre::Result<CloudTerrastodonExecutor, Self::Error> {
-        executor.with_authentication_lease(&self.authentication.into())
-    }
+impl Operation for AzurePolicyRemediationCreateRequest {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = PolicyRemediation;
 
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Write])
+    }
+
+    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
     {
         Box::pin(async move {
+            let executor = executor.with_authentication_lease(&self.authentication.into())?;
             let cache_key = self.cache_key()?;
             let mut url = Url::parse("https://management.azure.com")
                 .wrap_err("constructing the remediation endpoint")?;
@@ -162,7 +180,4 @@ impl ExecutableRequest for AzurePolicyRemediationCreateRequest {
 
 cloud_terrastodon_registry::register_thing!(AzurePolicyRemediationCreateRequest);
 cloud_terrastodon_registry::register_arbitrary!(AzurePolicyRemediationCreateRequest);
-cloud_terrastodon_registry_execution::register_executable_request!(
-    AzurePolicyRemediationCreateRequest => PolicyRemediation,
-    effects = [Write]
-);
+cloud_terrastodon_registry::register_operation!(AzurePolicyRemediationCreateRequest);

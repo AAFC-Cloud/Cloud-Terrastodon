@@ -1,6 +1,8 @@
 use super::agent_chat_account_sign_in::AgentChatAccountSignIn;
+use super::agent_chat_call_approval::AgentChatCallApproval;
 use super::agent_chat_message_body::plain_message_text;
 use super::agent_chat_output_buffer::AgentChatOutputBuffer;
+use super::agent_chat_output_sharing_choice::AgentChatOutputSharingChoice;
 use super::agent_chat_pipeline_permission::AgentChatPipelinePermission;
 use super::agent_chat_pipeline_review::AgentChatPipelineReview;
 use super::agent_chat_pipeline_review_action::AgentChatPipelineReviewAction;
@@ -41,7 +43,6 @@ use cloud_terrastodon_shell::AgentShellStage;
 use cloud_terrastodon_shell::AgentShellStageEvaluation;
 use cloud_terrastodon_shell::CloudTerrastodonShellContext;
 use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
-use cloud_terrastodon_shell::ShellInvocationApproval;
 use cloud_terrastodon_shell::ShellToolResults;
 use eframe::egui::Context;
 use eyre::Result;
@@ -110,12 +111,13 @@ impl AgentChatToolHandler {
         }
     }
 
-    async fn review_pipeline(
+    pub(super) async fn review_pipeline(
         &self,
         prepared: &[AgentShellStage],
         executor: &CloudTerrastodonExecutor,
-    ) -> Result<bool> {
+    ) -> Result<Option<Option<AgentChatOutputSharingChoice>>> {
         let scope_context = executor.scope_context();
+        let tool_result_rule = self.rules.rule(&AgentApprovalTarget::ToolResult);
         let stages = self.evaluate_pipeline(prepared, scope_context)?;
         let denied = stages.iter().any(|stage| {
             stage.stage.will_execute && stage.evaluation.effective_rule == AgentApprovalRule::Deny
@@ -128,9 +130,15 @@ impl AgentChatToolHandler {
                 self.finalize_approved_stages(&stages, &BTreeSet::new(), scope_context)?;
             }
             self.publish(AgentChatTurnEvent::PipelineReview(
-                AgentChatPipelineReview::new(stages, None, scope_context.clone(), false),
+                AgentChatPipelineReview::new(
+                    stages,
+                    None,
+                    scope_context.clone(),
+                    false,
+                    tool_result_rule,
+                ),
             ))?;
-            return Ok(!denied);
+            return Ok((!denied).then_some(None));
         }
 
         let (actions, mut receive) = unbounded_channel();
@@ -141,6 +149,7 @@ impl AgentChatToolHandler {
                 Some(actions),
                 scope_context.clone(),
                 offer_scoped_permits,
+                tool_result_rule,
             ),
         ))?;
         let decision = loop {
@@ -158,19 +167,19 @@ impl AgentChatToolHandler {
                 AgentChatPipelineReviewAction::Decide(decision) => break decision,
             }
         };
-        let Some(permissions) = decision.into_permission()? else {
-            return Ok(false);
+        let Some(approval) = decision.into_permission()? else {
+            return Ok(None);
         };
         let refreshed = self.evaluate_pipeline(prepared, scope_context)?;
         if refreshed.iter().any(|stage| {
             stage.stage.will_execute && stage.evaluation.effective_rule == AgentApprovalRule::Deny
         }) {
-            return Ok(false);
+            return Ok(None);
         }
         let mut rules = Vec::new();
         let mut permits = Vec::new();
         let mut explicit_stage_indexes = BTreeSet::new();
-        for (index, permission) in permissions {
+        for (index, permission) in approval.permissions {
             explicit_stage_indexes.insert(index);
             match permission {
                 AgentChatPipelinePermission::SaveRule(rule) => rules.push(rule),
@@ -198,7 +207,7 @@ impl AgentChatToolHandler {
             self.publish(AgentChatTurnEvent::PipelinePermitsRecorded)?;
         }
         self.finalize_approved_stages(&refreshed, &explicit_stage_indexes, scope_context)?;
-        Ok(true)
+        Ok(Some(approval.output_sharing))
     }
 
     fn finalize_approved_stages(
@@ -289,7 +298,7 @@ impl AgentChatToolHandler {
             .collect()
     }
 
-    fn check_rule_access(&self, prepared: &[AgentShellStage]) -> Result<bool> {
+    pub(super) fn check_rule_access(&self, prepared: &[AgentShellStage]) -> Result<bool> {
         let mut changes_rules = false;
         for stage in prepared.iter().filter(|stage| stage.will_execute) {
             let command = AgentShellCommand::resolve(&stage.command)?;
@@ -357,6 +366,7 @@ impl AgentChatToolHandler {
     async fn review_output(
         &self,
         output: Result<CliOutput>,
+        output_sharing_override: Option<AgentChatOutputSharingChoice>,
         executor: &CloudTerrastodonExecutor,
     ) -> Result<String> {
         let failed = output.is_err();
@@ -388,7 +398,13 @@ impl AgentChatToolHandler {
             }
         };
         let index = self.tool_results.insert(output.clone_value())?;
-        let rule = self.rules.rule(&AgentApprovalTarget::ToolResult);
+        let configured_rule = self.rules.rule(&AgentApprovalTarget::ToolResult);
+        let rule = match (configured_rule, output_sharing_override) {
+            (AgentApprovalRule::Deny, _) => AgentApprovalRule::Deny,
+            (_, Some(AgentChatOutputSharingChoice::ShareAutomatically)) => AgentApprovalRule::Allow,
+            (_, Some(AgentChatOutputSharingChoice::ReviewBeforeSharing)) => AgentApprovalRule::Ask,
+            (rule, None) => rule,
+        };
         let budget = self.result_budget.available_bytes();
         let serialized = if rule == AgentApprovalRule::Deny {
             Ok(None)
@@ -620,10 +636,13 @@ impl OllamaToolHandler for AgentChatToolHandler {
                 Ok(changes_rules) => changes_rules,
                 Err(error) => return self.reject(format!("Command rejected: {error:#}")),
             };
-            if !self.review_pipeline(prepared.stages(), &executor).await? {
+            let Some(initial_output_sharing) =
+                self.review_pipeline(prepared.stages(), &executor).await?
+            else {
                 return self.reject("Parsed pipeline denied".to_owned());
-            }
+            };
             executor.cancellation().bail_if_cancelled()?;
+            let call_approval = AgentChatCallApproval::new(self, initial_output_sharing);
             let output = async {
                 if let Some(sign_in) = prepared.agent_account_sign_in() {
                     return self
@@ -639,11 +658,12 @@ impl OllamaToolHandler for AgentChatToolHandler {
                         job_executor.as_ref().unwrap_or(&executor),
                         &self.rule_store,
                         self.thread_id,
-                        self,
+                        &call_approval,
                     )
                     .await
             }
             .await;
+            let output_sharing_override = call_approval.into_output_sharing();
             if changes_rules {
                 self.publish(AgentChatTurnEvent::PipelineRulesSaved)?;
             }
@@ -652,29 +672,14 @@ impl OllamaToolHandler for AgentChatToolHandler {
                 output.into_result()?;
                 Ok(value)
             });
-            self.review_output(output, &executor).await
+            self.review_output(output, output_sharing_override, &executor)
+                .await
         })
     }
 }
 
-impl ShellInvocationApproval for AgentChatToolHandler {
-    fn approve<'a>(
-        &'a self,
-        stage: &'a AgentShellStage,
-        executor: &'a CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, ()> {
-        Box::pin(async move {
-            let stages = std::slice::from_ref(stage);
-            self.check_rule_access(stages)?;
-            ensure!(
-                self.review_pipeline(stages, executor).await?,
-                "Input-bound shell command denied"
-            );
-            Ok(())
-        })
-    }
-
-    fn stage_executor(
+impl AgentChatToolHandler {
+    pub(super) fn stage_executor_for_call(
         &self,
         _stage: &AgentShellStage,
         executor: &CloudTerrastodonExecutor,

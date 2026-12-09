@@ -13,7 +13,7 @@ use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
@@ -54,11 +54,11 @@ impl Operation for AzureAuditArgs {
         ActionSubspaceSpec::new(
             &[],
             [
-                legacy_request_subspace_ref::<AzureUnknownPrincipalAuditRequest>(),
-                legacy_request_subspace_ref::<AzureServicePrincipalPasswordAuditRequest>(),
-                legacy_request_subspace_ref::<AzureResourceTagAuditRequest>(),
-                legacy_request_subspace_ref::<AzureAdminCorrespondenceAuditRequest>(),
-                legacy_request_subspace_ref::<AzureStorageAccountAuditRequest>(),
+                action_subspace_ref::<AzureUnknownPrincipalAuditRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureServicePrincipalPasswordAuditRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureResourceTagAuditRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureAdminCorrespondenceAuditRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureStorageAccountAuditRequest>(SingleActionSubspace::Default),
             ],
         )
     }

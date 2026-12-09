@@ -15,7 +15,7 @@ use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_registry::SingleActionSubspace;
@@ -28,8 +28,8 @@ use std::borrow::Cow;
 
 #[derive(Debug, Clone, Facet)]
 pub struct AzureDevOpsWorkItemCreateArgs {
-    #[facet(figue::named)]
-    pub org: AzureDevOpsOrganizationUrl,
+    #[facet(figue::named, figue::alias = "org")]
+    pub organization: AzureDevOpsOrganizationUrl,
     #[facet(figue::named)]
     pub project: AzureDevOpsProjectArgument<'static>,
     #[facet(flatten)]
@@ -78,9 +78,7 @@ impl Operation for AzureDevOpsWorkItemCreateArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[Effect::Read],
-            [legacy_request_subspace_ref::<
-                AzureDevOpsWorkItemCreateRequest<'static>,
-            >()],
+            [action_subspace_ref::<AzureDevOpsWorkItemCreateRequest<'static>,>(SingleActionSubspace::Default)],
         )
     }
 
@@ -117,13 +115,13 @@ impl Operation for AzureDevOpsWorkItemCreateArgs {
                 }
                 None => Vec::new(),
             };
-            let auth_selection = self.authentication.resolve(&self.org, &executor).await?;
+            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
             if let Some(parent) = self.parent {
-                relations.push(AzureDevOpsWorkItemRelationInput::parent(&self.org, parent)?);
+                relations.push(AzureDevOpsWorkItemRelationInput::parent(&self.organization, parent)?);
             }
             let patch = AzureDevOpsJsonPatch::work_item_create_patch(fields, &relations)?;
             AzureDevOpsWorkItemCreateRequest {
-                org_url: Cow::Owned(self.org),
+                org_url: Cow::Owned(self.organization),
                 project: self.project,
                 auth_selection,
                 work_item_type: self.work_item_type,
@@ -148,7 +146,7 @@ async fn prepare_work_item_create(
     executor: &CloudTerrastodonExecutor,
 ) -> Result<Option<ResolvedAuthenticationScope>> {
     args.authentication
-        .pin_authentication_scope(&args.org, executor)
+        .pin_authentication_scope(&args.organization, executor)
         .await
         .wrap_err("resolving the standalone shell's Azure DevOps identity")
         .map(Some)

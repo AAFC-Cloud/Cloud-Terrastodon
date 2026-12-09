@@ -8,11 +8,17 @@ use cloud_terrastodon_cache::CacheOperationOwner;
 use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::OperationAuthentication;
+use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_pathing::sanitize_windows_path_component;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
 use facet::Facet;
+use facet::Shape;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -38,23 +44,40 @@ impl HasCacheKey for AzureDevOpsOrganizationGroupsListRequest {
 
 impl InvalidatesOwnCacheKey for AzureDevOpsOrganizationGroupsListRequest {}
 
-impl ExecutableRequest for AzureDevOpsOrganizationGroupsListRequest {
+impl Operation for AzureDevOpsOrganizationGroupsListRequest {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = Vec<Arc<AzureDevOpsGroup>>;
 
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> Result<CloudTerrastodonExecutor> {
-        self.organization.organization_name()?;
-        executor.validate_authentication_target(
-            &self.authentication.into(),
-            &self.organization.api_url("dev.azure.com", "_apis", &[])?,
-        )?;
-        executor.with_authentication_lease(&self.authentication.into())
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
     }
 
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn authentication(&self) -> Result<Option<OperationAuthentication>, Self::Error> {
+        self.organization.organization_name()?;
+        Ok(Some(OperationAuthentication {
+            selection: self.authentication.into(),
+            target: self.organization.api_url("dev.azure.com", "_apis", &[])?,
+        }))
+    }
+
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
@@ -75,7 +98,4 @@ impl ExecutableRequest for AzureDevOpsOrganizationGroupsListRequest {
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsOrganizationGroupsListRequest);
 cloud_terrastodon_registry::register_arbitrary!(AzureDevOpsOrganizationGroupsListRequest);
-cloud_terrastodon_registry_execution::register_executable_request!(
-    AzureDevOpsOrganizationGroupsListRequest => Vec<Arc<AzureDevOpsGroup>>,
-    effects = [Read]
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsOrganizationGroupsListRequest);

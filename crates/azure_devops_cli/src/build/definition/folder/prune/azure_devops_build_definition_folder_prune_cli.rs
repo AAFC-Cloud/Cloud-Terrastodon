@@ -29,8 +29,8 @@ use std::io::Write;
 #[derive(Debug, Clone, Facet)]
 pub struct AzureDevOpsBuildDefinitionFolderPruneArgs {
     /// Organization name or URL.
-    #[facet(figue::named)]
-    pub org: AzureDevOpsOrganizationUrl,
+    #[facet(figue::named, figue::alias = "org")]
+    pub organization: AzureDevOpsOrganizationUrl,
     /// Explicit project ID, name, or `default`; a project selector is required.
     #[facet(figue::named)]
     pub project: AzureDevOpsProjectArgument<'static>,
@@ -80,9 +80,9 @@ impl Operation for AzureDevOpsBuildDefinitionFolderPruneArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.org, &executor).await?;
+            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
             AzureDevOpsBuildFolderPruneRequest {
-                org_url: Cow::Borrowed(&self.org),
+                org_url: Cow::Borrowed(&self.organization),
                 project: self.project,
                 auth_selection,
                 path: self.path.map(AzureDevOpsBuildFolderPathArgument::into_path),
@@ -99,7 +99,7 @@ async fn prepare_build_folder_prune(
     executor: &CloudTerrastodonExecutor,
 ) -> Result<Option<ResolvedAuthenticationScope>> {
     args.authentication
-        .pin_authentication_scope(&args.org, executor)
+        .pin_authentication_scope(&args.organization, executor)
         .await
         .map(Some)
 }

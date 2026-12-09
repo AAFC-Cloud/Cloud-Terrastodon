@@ -2,13 +2,18 @@ use super::arena_query_context::ArenaQueryContext;
 use super::breadcrumbs::Breadcrumbs;
 use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::DiscoveryPlan;
+use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_registry::RegisteredShape;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_registry_execution::Function;
 use cloud_terrastodon_registry_execution::known_functions;
 use facet::Facet;
+use facet::Shape;
 use std::collections::HashSet;
 
 /// Inspect the existing object pool and produce an offline discovery graph.
@@ -57,11 +62,29 @@ impl DiscoveryPlanRequest {
     }
 }
 
-impl ExecutableRequest for DiscoveryPlanRequest {
+impl Operation for DiscoveryPlanRequest {
+    type Subspace = SingleActionSubspace;
     type Output = DiscoveryPlan;
     type Error = eyre::Report;
 
-    fn run<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
     where
         Self: 'a,
         Self::Output: 'a,
@@ -81,7 +104,7 @@ impl ExecutableRequest for DiscoveryPlanRequest {
 }
 
 cloud_terrastodon_registry::register_thing!(DiscoveryPlanRequest);
-cloud_terrastodon_registry_execution::register_executable_request!(DiscoveryPlanRequest => DiscoveryPlan, effects = [Read]);
+cloud_terrastodon_registry::register_operation!(DiscoveryPlanRequest);
 
 #[cfg(test)]
 mod tests {
@@ -90,6 +113,7 @@ mod tests {
     use super::super::explorer_engine::ExplorerEngine;
     use super::*;
     use cloud_terrastodon_command::CancellationToken;
+    use cloud_terrastodon_execution::ExecutableRequest;
     use cloud_terrastodon_registry::RuntimeValue;
 
     #[derive(Clone, Debug, Facet)]

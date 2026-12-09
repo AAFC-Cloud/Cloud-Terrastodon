@@ -12,7 +12,6 @@ use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::OperationAuthentication;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::action_subspace_ref;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::SingleActionSubspace;
 use facet::Facet;
@@ -91,9 +90,7 @@ impl Operation for AzureDevOpsAgentPoolEntitlementListForPoolRequest<'_> {
                 action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(
                     SingleActionSubspace::Default,
                 ),
-                legacy_request_subspace_ref::<
-                    AzureDevOpsAgentPoolEntitlementListForProjectRequest<'static>,
-                >(),
+                action_subspace_ref::<AzureDevOpsAgentPoolEntitlementListForProjectRequest<'static>,>(SingleActionSubspace::Default),
             ],
         )
     }

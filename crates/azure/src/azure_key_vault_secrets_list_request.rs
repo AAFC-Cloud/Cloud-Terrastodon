@@ -8,12 +8,17 @@ use cloud_terrastodon_cache::CacheOperationOwner;
 use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_pathing::sanitize_windows_path_component;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_rest::RestRequest;
 use eyre::ensure;
 use facet::Facet;
+use facet::Shape;
 use http::Method;
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -66,21 +71,38 @@ impl HasCacheKey for AzureKeyVaultSecretsListRequest<'_> {
     }
 }
 
-impl ExecutableRequest for AzureKeyVaultSecretsListRequest<'_> {
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> eyre::Result<CloudTerrastodonExecutor, Self::Error> {
-        executor.with_authentication_lease(&self.authentication.into())
-    }
+impl Operation for AzureKeyVaultSecretsListRequest<'_> {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = Vec<Arc<KeyVaultSecret>>;
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+
+    const OPERATION_SHAPE: &'static Shape = <Self as Facet<'_>>::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
     {
         Box::pin(async move {
+            let executor = executor.with_authentication_lease(&self.authentication.into())?;
             let origin = Url::parse(&format!(
                 "https://{}.vault.azure.net",
                 self.key_vault_id.key_vault_name
@@ -133,7 +155,7 @@ impl ExecutableRequest for AzureKeyVaultSecretsListRequest<'_> {
 
 cloud_terrastodon_registry::register_thing!(AzureKeyVaultSecretsListRequest<'static>);
 cloud_terrastodon_registry::register_arbitrary!(AzureKeyVaultSecretsListRequest<'static>);
-cloud_terrastodon_registry_execution::register_executable_request!(AzureKeyVaultSecretsListRequest<'static> => Vec<Arc<KeyVaultSecret>>, effects = [Read]);
+cloud_terrastodon_registry::register_operation!(AzureKeyVaultSecretsListRequest<'static>);
 
 cloud_terrastodon_registry_execution::register_runtime_test!(
     AzureKeyVaultSecretsListRequest<'static>,

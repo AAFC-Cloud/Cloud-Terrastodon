@@ -9,11 +9,16 @@ use cloud_terrastodon_cache::CacheScope;
 use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Report;
 use eyre::Result;
 use facet::Facet;
+use facet::Shape;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -57,23 +62,35 @@ impl HasCacheKey for EntraUserAddressLookupRequest {
 
 impl InvalidatesOwnCacheKey for EntraUserAddressLookupRequest {}
 
-impl ExecutableRequest for EntraUserAddressLookupRequest {
+impl Operation for EntraUserAddressLookupRequest {
+    type Subspace = SingleActionSubspace;
     type Error = Report;
     type Output = Vec<Arc<EntraDirectoryObjectUser>>;
 
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> Result<CloudTerrastodonExecutor> {
-        executor.with_authentication_lease(&self.authentication.into())
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
     }
 
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
     {
         Box::pin(async move {
+            let executor = executor.with_authentication_lease(&self.authentication.into())?;
             let mut url = Url::parse("https://graph.microsoft.com/v1.0/users")?;
             let address = self.address.as_str().replace('\'', "''");
             let guest_upn = address.replace('@', "_");
@@ -115,7 +132,4 @@ impl ExecutableRequest for EntraUserAddressLookupRequest {
 
 cloud_terrastodon_registry::register_thing!(EntraUserAddressLookupRequest);
 cloud_terrastodon_registry::register_arbitrary!(EntraUserAddressLookupRequest);
-cloud_terrastodon_registry_execution::register_executable_request!(
-    EntraUserAddressLookupRequest => Vec<Arc<EntraDirectoryObjectUser>>,
-    effects = [Read]
-);
+cloud_terrastodon_registry::register_operation!(EntraUserAddressLookupRequest);

@@ -21,8 +21,8 @@ pub struct EguiArgs {
     #[facet(flatten)]
     pub authentication: AzureAuthenticationArgs,
     /// Azure DevOps organization to browse alongside the selected Azure tenant.
-    #[facet(figue::named, default)]
-    pub org: Option<AzureDevOpsOrganizationUrl>,
+    #[facet(figue::named, figue::alias = "org", default)]
+    pub organization: Option<AzureDevOpsOrganizationUrl>,
     #[facet(figue::subcommand, default)]
     pub command: Option<EguiCommand>,
 }
@@ -64,7 +64,7 @@ impl EguiArgs {
         let org = if config.demo_account.is_some() {
             None
         } else {
-            self.org
+            self.organization
         };
         // Revalidate the remembered registration when the CLI leaves account selection to the window.
         let authentication = if config.demo_account.is_some()

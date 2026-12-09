@@ -9,9 +9,14 @@ use cloud_terrastodon_cache::CacheKey;
 use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use facet::Facet;
+use facet::Shape;
 use std::borrow::Cow;
 use std::time::Duration;
 
@@ -47,23 +52,40 @@ impl HasCacheKey for GiteaUserCurrentRepoListRequest<'_> {
     }
 }
 
-impl ExecutableRequest for GiteaUserCurrentRepoListRequest<'_> {
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> Result<CloudTerrastodonExecutor, Self::Error> {
-        executor.with_authentication_lease(&AuthenticationSelection::Gitea {
-            account_id: self.account_id,
-        })
-    }
-
+impl Operation for GiteaUserCurrentRepoListRequest<'_> {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = Vec<GiteaRepo>;
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+
+    const OPERATION_SHAPE: &'static Shape = <Self as Facet<'_>>::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
+        Self::Output: 'exec,
     {
         Box::pin(async move {
+            let executor = executor.with_authentication_lease(&AuthenticationSelection::Gitea {
+                account_id: self.account_id,
+            })?;
             gitea_api_get_paged(
                 self.tenant.as_ref(),
                 self.account_id,
@@ -78,10 +100,7 @@ impl ExecutableRequest for GiteaUserCurrentRepoListRequest<'_> {
 
 cloud_terrastodon_registry::register_thing!(GiteaUserCurrentRepoListRequest<'static>);
 cloud_terrastodon_registry::register_arbitrary!(GiteaUserCurrentRepoListRequest<'static>);
-cloud_terrastodon_registry_execution::register_executable_request!(
-    GiteaUserCurrentRepoListRequest<'static> => Vec<GiteaRepo>,
-    effects = [Read]
-);
+cloud_terrastodon_registry::register_operation!(GiteaUserCurrentRepoListRequest<'static>);
 
 cloud_terrastodon_registry_execution::register_runtime_test!(
     GiteaUserCurrentRepoListRequest<'static>,

@@ -11,7 +11,7 @@ use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
@@ -23,8 +23,8 @@ use std::borrow::Cow;
 
 #[derive(Debug, Clone, Facet)]
 pub struct AzureDevOpsWorkItemShowArgs {
-    #[facet(figue::named)]
-    pub org: AzureDevOpsOrganizationUrl,
+    #[facet(figue::named, figue::alias = "org")]
+    pub organization: AzureDevOpsOrganizationUrl,
     /// Project ID or name.
     #[facet(figue::named)]
     pub project: AzureDevOpsProjectArgument<'static>,
@@ -68,9 +68,7 @@ impl Operation for AzureDevOpsWorkItemShowArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [legacy_request_subspace_ref::<
-                AzureDevOpsWorkItemGetRequest<'static>,
-            >()],
+            [action_subspace_ref::<AzureDevOpsWorkItemGetRequest<'static>,>(SingleActionSubspace::Default)],
         )
     }
 
@@ -79,9 +77,12 @@ impl Operation for AzureDevOpsWorkItemShowArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.org, &executor).await?;
+            let auth_selection = self
+                .authentication
+                .resolve(&self.organization, &executor)
+                .await?;
             AzureDevOpsWorkItemGetRequest {
-                org_url: Cow::Borrowed(&self.org),
+                org_url: Cow::Borrowed(&self.organization),
                 project: Some(self.project),
                 auth_selection,
                 id: self.id,
@@ -110,7 +111,7 @@ async fn prepare_work_item_show(
     executor: &CloudTerrastodonExecutor,
 ) -> Result<Option<ResolvedAuthenticationScope>> {
     args.authentication
-        .pin_authentication_scope(&args.org, executor)
+        .pin_authentication_scope(&args.organization, executor)
         .await
         .wrap_err("resolving the standalone shell's Azure DevOps identity")
         .map(Some)
@@ -148,7 +149,7 @@ mod tests {
             account_id: "11111111-1111-1111-1111-111111111111".parse()?,
         };
         let args = AzureDevOpsWorkItemShowArgs {
-            org: "fixture-org".parse()?,
+            organization: "fixture-org".parse()?,
             project: "Fixture project".parse()?,
             authentication: selection.into(),
             id: "42".parse()?,
@@ -160,11 +161,11 @@ mod tests {
         let plan = CliCommand::invocation_plan(&args).unwrap();
         assert!(plan.is_read_only());
         let undeclared = cloud_terrastodon_azure_devops::AzureDevOpsProjectsListRequest {
-            org_url: Cow::Owned(args.org.clone()),
+            org_url: Cow::Owned(args.organization.clone()),
             auth_selection: selection,
         };
         let request = AzureDevOpsWorkItemGetRequest {
-            org_url: Cow::Owned(args.org),
+            org_url: Cow::Owned(args.organization),
             project: Some(args.project),
             auth_selection: selection,
             id: args.id,

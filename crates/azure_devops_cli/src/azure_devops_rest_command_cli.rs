@@ -27,8 +27,8 @@ use std::io::Write;
 #[derive(Facet, Debug, Clone)]
 pub struct AzureDevOpsRestArgs {
     /// Organization scope for account selection.
-    #[facet(figue::named)]
-    pub org: AzureDevOpsOrganizationUrl,
+    #[facet(figue::named, figue::alias = "org")]
+    pub organization: AzureDevOpsOrganizationUrl,
 
     #[facet(flatten)]
     pub authentication: AzureDevOpsAuthenticationArgs,
@@ -85,7 +85,7 @@ impl Operation for AzureDevOpsRestArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.org, &executor).await?;
+            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
             let mut request =
                 RestRequest::new(self.method.0, &self.url)?.authentication(auth_selection.into());
             request.body = read_optional_body(self.body).await?;
@@ -120,7 +120,7 @@ async fn prepare_azure_devops_rest(
     executor: &CloudTerrastodonExecutor,
 ) -> Result<Option<ResolvedAuthenticationScope>> {
     args.authentication
-        .pin_authentication_scope(&args.org, executor)
+        .pin_authentication_scope(&args.organization, executor)
         .await
         .wrap_err("resolving the standalone shell's Azure DevOps identity")
         .map(Some)

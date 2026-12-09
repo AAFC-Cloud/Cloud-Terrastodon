@@ -43,7 +43,7 @@ impl PortalAzureDevOpsPipelineRunTarget {
         format_shell_command(
             "ct az devops build show".to_owned(),
             &AzureDevOpsBuildShowArgs {
-                org: self.organization.clone(),
+                organization: self.organization.clone(),
                 project: self.project.into(),
                 authentication,
                 id: self.build_id,

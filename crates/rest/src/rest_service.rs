@@ -1,6 +1,8 @@
+use facet::Facet;
 use reqwest::Url;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Facet)]
+#[repr(u8)]
 pub enum RestService {
     /// Public retail-price catalogue; no credential acquisition is required.
     AzureRetailPrices,

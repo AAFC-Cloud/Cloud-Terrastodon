@@ -46,8 +46,8 @@ pub struct TestRunArgs {
     /// Override the selected account's preferred authentication mechanism.
     #[facet(figue::named, default)]
     pub auth_source: AuthSource,
-    #[facet(figue::named)]
-    pub org: Option<AzureDevOpsOrganizationUrl>,
+    #[facet(figue::named, figue::alias = "org")]
+    pub organization: Option<AzureDevOpsOrganizationUrl>,
     #[facet(figue::named)]
     pub project: Option<AzureDevOpsProjectArgument<'static>>,
     #[facet(figue::named)]
@@ -217,9 +217,9 @@ impl TestRunArgs {
             };
             if has_field("auth_selection") {
                 let org = self
-                    .org
+                    .organization
                     .as_ref()
-                    .ok_or_else(|| eyre::eyre!("--org is required for this test"))?;
+                    .ok_or_else(|| eyre::eyre!("--organization is required for this test"))?;
                 let selection = executor.resolve_azure_devops_authentication(
                     org,
                     tenant,
@@ -273,7 +273,7 @@ impl TestRunArgs {
             )?;
         }
         if has_field("org_url")
-            && let Some(org) = &self.org
+            && let Some(org) = &self.organization
         {
             Self::insert_explicit(&mut fields, "org_url", Value::from(org.to_string()))?;
         }
@@ -415,7 +415,7 @@ mod tests {
                     tenant: None,
                     account: None,
                     auth_source: AuthSource::None,
-                    org: None,
+                    organization: None,
                     project: None,
                     instance: None,
                     input: None,
@@ -495,7 +495,7 @@ mod tests {
                         tenant,
                         account: None,
                         auth_source,
-                        org: Some("synthetic".parse()?),
+                        organization: Some("synthetic".parse()?),
                         project: None,
                         instance: None,
                         input: None,
@@ -529,7 +529,7 @@ mod tests {
                     tenant: None,
                     account: None,
                     auth_source: AuthSource::None,
-                    org: None,
+                    organization: None,
                     project: None,
                     instance: None,
                     input: None,

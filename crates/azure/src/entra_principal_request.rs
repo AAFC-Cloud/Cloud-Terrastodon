@@ -27,7 +27,7 @@ use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_registry::SingleActionSubspace;
@@ -161,9 +161,9 @@ impl Operation for EntraPrincipalRequest {
         ActionSubspaceSpec::new(
             &[Effect::Read],
             [
-                legacy_request_subspace_ref::<EntraUserGetRequest>(),
-                legacy_request_subspace_ref::<EntraGroupGetRequest>(),
-                legacy_request_subspace_ref::<EntraServicePrincipalRequest>(),
+                action_subspace_ref::<EntraUserGetRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<EntraGroupGetRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<EntraServicePrincipalRequest>(SingleActionSubspace::Default),
             ],
         )
     }

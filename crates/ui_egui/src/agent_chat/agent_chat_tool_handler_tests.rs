@@ -1,4 +1,6 @@
 use super::agent_chat_approval_mode::AgentChatApprovalMode;
+use super::agent_chat_output_sharing_choice::AgentChatOutputSharingChoice;
+use super::agent_chat_pipeline_approval::AgentChatPipelineApproval;
 use super::agent_chat_pipeline_permission::AgentChatPipelinePermission;
 use super::agent_chat_pipeline_review_action::AgentChatPipelineReviewAction;
 use super::agent_chat_reply_stopped::AgentChatReplyStopped;
@@ -206,7 +208,9 @@ async fn forced_approval_reviews_the_tool_command_and_result_separately() -> Res
                             panic!("expected inline pipeline review");
                         };
                         let decision = match (decision, stop_on_denial) {
-                            (true, _) => AgentChatReviewDecision::Approve(Vec::new()),
+                            (true, _) => AgentChatReviewDecision::Approve(
+                                AgentChatPipelineApproval::permissions_only(Vec::new()),
+                            ),
                             (false, true) => AgentChatReviewDecision::DenyAndStop,
                             (false, false) => AgentChatReviewDecision::DenyAndContinue,
                         };
@@ -1006,10 +1010,12 @@ async fn a_permit_saved_in_chat_applies_to_the_next_tool_call() -> Result<()> {
                             .take_actions()
                             .unwrap()
                             .send(AgentChatPipelineReviewAction::Decide(
-                                AgentChatReviewDecision::Approve(vec![(
-                                    0,
-                                    AgentChatPipelinePermission::SaveRule(rule.clone())
-                                )]),
+                                AgentChatReviewDecision::Approve(
+                                    AgentChatPipelineApproval::permissions_only(vec![(
+                                        0,
+                                        AgentChatPipelinePermission::SaveRule(rule.clone()),
+                                    )]),
+                                ),
                             ))
                             .is_ok()
                     );
@@ -1238,7 +1244,9 @@ async fn refinement_allows_speculation_and_requires_approval_to_save_a_scoped_ru
                             .take_actions()
                             .unwrap()
                             .send(AgentChatPipelineReviewAction::Decide(
-                                AgentChatReviewDecision::Approve(Vec::new()),
+                                AgentChatReviewDecision::Approve(
+                                    AgentChatPipelineApproval::permissions_only(Vec::new()),
+                                ),
                             ))
                             .is_ok()
                     );
@@ -1346,10 +1354,12 @@ async fn thread_scoped_permit_applies_within_budget_and_stops_after_revocation()
                             .take_actions()
                             .unwrap()
                             .send(AgentChatPipelineReviewAction::Decide(
-                                AgentChatReviewDecision::Approve(vec![(
-                                    0,
-                                    AgentChatPipelinePermission::RecordPermit(Box::new(permit))
-                                )])
+                                AgentChatReviewDecision::Approve(
+                                    AgentChatPipelineApproval::permissions_only(vec![(
+                                        0,
+                                        AgentChatPipelinePermission::RecordPermit(Box::new(permit)),
+                                    )]),
+                                ),
                             ))
                             .is_ok()
                     );
@@ -1411,6 +1421,216 @@ async fn thread_scoped_permit_applies_within_budget_and_stops_after_revocation()
             })
             .await?;
             assert_eq!(third_output?, "Parsed pipeline denied");
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn pipeline_approval_output_sharing_override_works_without_overriding_hard_deny()
+-> Result<()> {
+    let cancellation = CancellationToken::new();
+    cancellation
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            // 1. Default ToolResult is Allow, but user chooses ReviewBeforeSharing on approval.
+            {
+                let (events, mut received) = mpsc::unbounded_channel();
+                let mut rules = AgentApprovalPolicy::default();
+                rules.set(&AgentApprovalTarget::ToolResult, AgentApprovalRule::Allow);
+                let store = AgentApprovalStore::new(executor.cache()?.root().join("override-ask"));
+                store.enable_shell_rules(vec![])?;
+                let mut ask_rules = rules.clone();
+                ask_rules.settings.force_approval = false;
+                let handler = AgentChatToolHandler {
+                    rule_refinement: None,
+                    thread_id: None,
+                    rule_store: store,
+                    decision_log: OperationAuthorizationDecisionLog::in_memory(),
+                    scope_context: OperationAuthorizationScopeContext::default()
+                        .with_thread_id("thread-1")
+                        .with_fresh_turn_id(),
+                    result_budget: AgentToolResultBudget::new(None, ask_rules.settings),
+                    rules: ask_rules,
+                    supports_tools: true,
+                    work_cache: GuiWorkCache::CallerOwned,
+                    tool_results: Default::default(),
+                    events,
+                    ctx: Context::default(),
+                };
+                // Force an Ask stage by using `account list` (which asks by default).
+                let ask_call = shell_call("account list")?;
+                let (result, ()) = timeout(Duration::from_secs(5), async {
+                    tokio::join!(handler.invoke(&ask_call, &executor), async {
+                        assert!(matches!(
+                            received.recv().await,
+                            Some(AgentChatTurnEvent::ToolCommand(_))
+                        ));
+                        let Some(AgentChatTurnEvent::PipelineReview(mut review)) =
+                            received.recv().await
+                        else {
+                            panic!("expected pending pipeline review");
+                        };
+                        assert!(
+                            review
+                                .take_actions()
+                                .unwrap()
+                                .send(AgentChatPipelineReviewAction::Decide(
+                                    AgentChatReviewDecision::Approve(AgentChatPipelineApproval {
+                                        permissions: Vec::new(),
+                                        output_sharing: Some(
+                                            AgentChatOutputSharingChoice::ReviewBeforeSharing,
+                                        ),
+                                    }),
+                                ))
+                                .is_ok()
+                        );
+                        let Some(AgentChatTurnEvent::ToolResult(entry)) = received.recv().await
+                        else {
+                            panic!("expected AwaitingApproval tool result");
+                        };
+                        assert_eq!(entry.status, AgentChatToolResultStatus::AwaitingApproval);
+                        let Some(AgentChatTurnEvent::Review(result_review)) =
+                            received.recv().await
+                        else {
+                            panic!("expected output disclosure review prompt");
+                        };
+                        assert_eq!(result_review.title, "Share tool result with the model");
+                        assert!(
+                            result_review
+                                .answer
+                                .send(AgentChatReviewDecision::DenyAndContinue)
+                                .is_ok()
+                        );
+                    })
+                })
+                .await?;
+                assert!(result?.contains("kept tool result #0 private"));
+            }
+
+            // 2. Configured ToolResult is Ask, and user chooses ShareAutomatically on approval.
+            {
+                let (events, mut received) = mpsc::unbounded_channel();
+                let mut rules = AgentApprovalPolicy::default();
+                rules.set(&AgentApprovalTarget::ToolResult, AgentApprovalRule::Ask);
+                let handler = AgentChatToolHandler {
+                    rule_refinement: None,
+                    thread_id: None,
+                    rule_store: AgentApprovalStore::new(
+                        executor.cache()?.root().join("override-allow"),
+                    ),
+                    decision_log: OperationAuthorizationDecisionLog::in_memory(),
+                    scope_context: OperationAuthorizationScopeContext::default()
+                        .with_thread_id("thread-2")
+                        .with_fresh_turn_id(),
+                    result_budget: AgentToolResultBudget::new(None, rules.settings),
+                    rules,
+                    supports_tools: true,
+                    work_cache: GuiWorkCache::CallerOwned,
+                    tool_results: Default::default(),
+                    events,
+                    ctx: Context::default(),
+                };
+                let ask_call = shell_call("account list")?;
+                let (result, ()) = timeout(Duration::from_secs(5), async {
+                    tokio::join!(handler.invoke(&ask_call, &executor), async {
+                        assert!(matches!(
+                            received.recv().await,
+                            Some(AgentChatTurnEvent::ToolCommand(_))
+                        ));
+                        let Some(AgentChatTurnEvent::PipelineReview(mut review)) =
+                            received.recv().await
+                        else {
+                            panic!("expected pending pipeline review");
+                        };
+                        assert!(
+                            review
+                                .take_actions()
+                                .unwrap()
+                                .send(AgentChatPipelineReviewAction::Decide(
+                                    AgentChatReviewDecision::Approve(AgentChatPipelineApproval {
+                                        permissions: Vec::new(),
+                                        output_sharing: Some(
+                                            AgentChatOutputSharingChoice::ShareAutomatically,
+                                        ),
+                                    }),
+                                ))
+                                .is_ok()
+                        );
+                        let Some(AgentChatTurnEvent::ToolResult(entry)) = received.recv().await
+                        else {
+                            panic!("expected auto-shared tool result");
+                        };
+                        assert_eq!(entry.status, AgentChatToolResultStatus::Shared);
+                    })
+                })
+                .await?;
+                assert!(!result?.contains("kept tool result"));
+            }
+
+            // 3. Configured ToolResult is Deny: ShareAutomatically cannot override hard Deny.
+            {
+                let (events, mut received) = mpsc::unbounded_channel();
+                let mut rules = AgentApprovalPolicy::default();
+                rules.set(&AgentApprovalTarget::ToolResult, AgentApprovalRule::Deny);
+                let handler = AgentChatToolHandler {
+                    rule_refinement: None,
+                    thread_id: None,
+                    rule_store: AgentApprovalStore::new(
+                        executor.cache()?.root().join("override-deny"),
+                    ),
+                    decision_log: OperationAuthorizationDecisionLog::in_memory(),
+                    scope_context: OperationAuthorizationScopeContext::default()
+                        .with_thread_id("thread-3")
+                        .with_fresh_turn_id(),
+                    result_budget: AgentToolResultBudget::new(None, rules.settings),
+                    rules,
+                    supports_tools: true,
+                    work_cache: GuiWorkCache::CallerOwned,
+                    tool_results: Default::default(),
+                    events,
+                    ctx: Context::default(),
+                };
+                let ask_call = shell_call("account list")?;
+                let (result, ()) = timeout(Duration::from_secs(5), async {
+                    tokio::join!(handler.invoke(&ask_call, &executor), async {
+                        assert!(matches!(
+                            received.recv().await,
+                            Some(AgentChatTurnEvent::ToolCommand(_))
+                        ));
+                        let Some(AgentChatTurnEvent::PipelineReview(mut review)) =
+                            received.recv().await
+                        else {
+                            panic!("expected pending pipeline review");
+                        };
+                        assert!(
+                            review
+                                .take_actions()
+                                .unwrap()
+                                .send(AgentChatPipelineReviewAction::Decide(
+                                    AgentChatReviewDecision::Approve(AgentChatPipelineApproval {
+                                        permissions: Vec::new(),
+                                        output_sharing: Some(
+                                            AgentChatOutputSharingChoice::ShareAutomatically,
+                                        ),
+                                    }),
+                                ))
+                                .is_ok()
+                        );
+                        let Some(AgentChatTurnEvent::ToolResult(entry)) = received.recv().await
+                        else {
+                            panic!("expected withheld tool result");
+                        };
+                        assert_eq!(entry.status, AgentChatToolResultStatus::Withheld);
+                    })
+                })
+                .await?;
+                assert!(result?.contains("kept tool result #0 private"));
+            }
             Ok(())
         })
         .await

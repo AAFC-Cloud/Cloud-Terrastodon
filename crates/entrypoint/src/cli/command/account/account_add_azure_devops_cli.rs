@@ -20,8 +20,8 @@ use facet::Shape;
 pub struct AccountAddAzureDevOpsArgs {
     #[facet(figue::named, proxy = String)]
     pub name: CloudTerrastodonAccountAlias,
-    #[facet(figue::named)]
-    pub org: AzureDevOpsOrganizationUrl,
+    #[facet(figue::named, figue::alias = "org")]
+    pub organization: AzureDevOpsOrganizationUrl,
 }
 impl AccountAddAzureDevOpsArgs {
     async fn add_account(
@@ -32,7 +32,7 @@ impl AccountAddAzureDevOpsArgs {
             .add(
                 self.name,
                 CloudTerrastodonAccountCredential::AzureDevOpsPersonalAccessToken {
-                    organization: self.org,
+                    organization: self.organization,
                 },
                 cancellation,
             )

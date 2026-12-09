@@ -9,10 +9,15 @@ use cloud_terrastodon_cache::CacheScope;
 use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
 use facet::Facet;
+use facet::Shape;
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::debug;
@@ -85,21 +90,35 @@ impl HasCacheKey for EntraUserSearchRequest {
     }
 }
 
-impl ExecutableRequest for EntraUserSearchRequest {
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> eyre::Result<CloudTerrastodonExecutor, Self::Error> {
-        executor.with_authentication_lease(&self.authentication.into())
-    }
+impl Operation for EntraUserSearchRequest {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = Vec<Arc<EntraUser>>;
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
     {
         Box::pin(async move {
+            let executor = executor.with_authentication_lease(&self.authentication.into())?;
             let search_term = self.search_term.trim();
             if search_term.is_empty() {
                 debug!(tenant_id = %self.authentication.tenant_id, "Skipping empty Entra user search");
@@ -127,7 +146,7 @@ fn escape_odata_string(value: &str) -> String {
 
 cloud_terrastodon_registry::register_thing!(EntraUserSearchRequest);
 cloud_terrastodon_registry::register_arbitrary!(EntraUserSearchRequest);
-cloud_terrastodon_registry_execution::register_executable_request!(EntraUserSearchRequest => Vec<Arc<EntraUser>>, effects = [Read]);
+cloud_terrastodon_registry::register_operation!(EntraUserSearchRequest);
 
 #[cfg(test)]
 mod tests {

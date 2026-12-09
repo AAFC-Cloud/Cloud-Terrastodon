@@ -6,9 +6,14 @@ use cloud_terrastodon_cache::CacheKey;
 use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use facet::Facet;
+use facet::Shape;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -34,20 +39,38 @@ impl HasCacheKey for AzureGovernanceRoleAssignmentListRequest {
 }
 impl InvalidatesOwnCacheKey for AzureGovernanceRoleAssignmentListRequest {}
 
-impl ExecutableRequest for AzureGovernanceRoleAssignmentListRequest {
+impl Operation for AzureGovernanceRoleAssignmentListRequest {
+    type Subspace = SingleActionSubspace;
     type Output = Vec<Arc<GovernanceRoleAssignment>>;
     type Error = eyre::Report;
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> eyre::Result<CloudTerrastodonExecutor> {
-        executor.with_authentication_lease(&self.authentication.into())
-    }
-    fn run<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
     where
-        Self: 'a,
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
+    where
+        Self: 'exec,
+        Self::Output: 'exec,
     {
         Box::pin(async move {
+            let executor = executor.with_authentication_lease(&self.authentication.into())?;
             let url = format!(
                 "https://graph.microsoft.com/beta/privilegedAccess/aadroles/roleAssignments?$expand=linkedEligibleRoleAssignment,subject,roleDefinition($expand=resource)&$filter=(subject/id eq '{}')",
                 self.principal_id
@@ -60,7 +83,7 @@ impl ExecutableRequest for AzureGovernanceRoleAssignmentListRequest {
 }
 
 cloud_terrastodon_registry::register_thing!(AzureGovernanceRoleAssignmentListRequest);
-cloud_terrastodon_registry_execution::register_executable_request!(AzureGovernanceRoleAssignmentListRequest => Vec<Arc<GovernanceRoleAssignment>>, effects = [Read]);
+cloud_terrastodon_registry::register_operation!(AzureGovernanceRoleAssignmentListRequest);
 cloud_terrastodon_registry_execution::register_runtime_test!(
     AzureGovernanceRoleAssignmentListRequest,
     name = "governance-role-assignment-list",

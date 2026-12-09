@@ -27,8 +27,8 @@ pub struct AzureDevOpsGroupListArgs {
     pub authentication: AzureDevOpsAuthenticationArgs,
 
     /// Azure DevOps organization name or URL.
-    #[facet(figue::named)]
-    pub org: AzureDevOpsOrganizationUrl,
+    #[facet(figue::named, figue::alias = "org")]
+    pub organization: AzureDevOpsOrganizationUrl,
     /// Project id or project name.
     #[facet(figue::named, proxy = String)]
     pub project: AzureDevOpsProjectArgument<'static>,
@@ -69,9 +69,9 @@ impl Operation for AzureDevOpsGroupListArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.org, &executor).await?;
+            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
             AzureDevOpsGroupsListRequest {
-                org_url: Cow::Borrowed(&self.org),
+                org_url: Cow::Borrowed(&self.organization),
                 auth_selection,
                 project: self.project.as_borrowed(),
             }
@@ -87,7 +87,7 @@ async fn prepare_group_list(
     executor: &CloudTerrastodonExecutor,
 ) -> Result<Option<ResolvedAuthenticationScope>> {
     args.authentication
-        .pin_authentication_scope(&args.org, executor)
+        .pin_authentication_scope(&args.organization, executor)
         .await
         .map(Some)
 }
@@ -148,7 +148,7 @@ mod tests {
                     let args = AzureDevOpsGroupListArgs {
                         no_cache: true,
                         authentication: selection.into(),
-                        org: "fixture-org".parse()?,
+                        organization: "fixture-org".parse()?,
                         project: project.clone(),
                     };
                     let plan = CliCommand::invocation_plan(&args).unwrap();
@@ -168,7 +168,7 @@ mod tests {
 
                     // Switching from the approved subspace (e.g. ById -> ByName) must be denied.
                     let error = AzureDevOpsGroupsListRequest {
-                        org_url: Cow::Borrowed(&args.org),
+                        org_url: Cow::Borrowed(&args.organization),
                         project: other_subspace_project.clone(),
                         auth_selection: selection,
                     }
@@ -184,7 +184,7 @@ mod tests {
 
                     // Executing in the approved subspace passes admission and hits the offline boundary.
                     let error = AzureDevOpsGroupsListRequest {
-                        org_url: Cow::Borrowed(&args.org),
+                        org_url: Cow::Borrowed(&args.organization),
                         project: args.project,
                         auth_selection: selection,
                     }

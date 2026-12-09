@@ -16,7 +16,6 @@ use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
 use cloud_terrastodon_execution::action_subspace_ref;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
@@ -37,8 +36,8 @@ pub struct AzureDevOpsProjectDumpArgs {
     pub authentication: AzureDevOpsAuthenticationArgs,
 
     /// Azure DevOps organization name or URL.
-    #[facet(figue::named)]
-    pub org: AzureDevOpsOrganizationUrl,
+    #[facet(figue::named, figue::alias = "org")]
+    pub organization: AzureDevOpsOrganizationUrl,
     /// Project id (UUID) or project name.
     #[facet(figue::positional, proxy = String)]
     project: AzureDevOpsProjectArgument<'static>,
@@ -66,12 +65,12 @@ impl Operation for AzureDevOpsProjectDumpArgs {
         ActionSubspaceSpec::new(
             &[],
             [
-                legacy_request_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(),
-                legacy_request_subspace_ref::<AzureDevOpsTeamsForProjectRequest<'static>>(),
+                action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsTeamsForProjectRequest<'static>>(SingleActionSubspace::Default),
                 action_subspace_ref::<AzureDevOpsGroupsListRequest<'static>>(
                     AzureDevOpsGroupsListSubspace::ById,
                 ),
-                legacy_request_subspace_ref::<AzureDevOpsGroupMembersV2Request<'static>>(),
+                action_subspace_ref::<AzureDevOpsGroupMembersV2Request<'static>>(SingleActionSubspace::Default),
             ],
         )
     }
@@ -84,9 +83,9 @@ impl Operation for AzureDevOpsProjectDumpArgs {
         Box::pin(
             async move {
                 info!("Fetching projects");
-                let auth_selection = self.authentication.resolve(&self.org, &executor).await?;
+                let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
                 let projects = AzureDevOpsProjectsListRequest {
-                    org_url: Cow::Borrowed(&self.org),
+                    org_url: Cow::Borrowed(&self.organization),
                     auth_selection,
                 }
                 .execute(&executor)
@@ -98,7 +97,7 @@ impl Operation for AzureDevOpsProjectDumpArgs {
                 };
 
                 let teams = AzureDevOpsTeamsForProjectRequest {
-                    org_url: Cow::Borrowed(&self.org),
+                    org_url: Cow::Borrowed(&self.organization),
                     auth_selection,
                     project: (project.as_ref()).into(),
                 }
@@ -106,7 +105,7 @@ impl Operation for AzureDevOpsProjectDumpArgs {
                 .await?;
 
                 let groups = AzureDevOpsGroupsListRequest {
-                    org_url: Cow::Borrowed(&self.org),
+                    org_url: Cow::Borrowed(&self.organization),
                     project: (project.as_ref()).into(),
                     auth_selection,
                 }
@@ -121,7 +120,7 @@ impl Operation for AzureDevOpsProjectDumpArgs {
                         NonZeroUsize::MIN.saturating_add(3),
                         async |child, group| {
                             let members = AzureDevOpsGroupMembersV2Request {
-                                org_url: Cow::Borrowed(&self.org),
+                                org_url: Cow::Borrowed(&self.organization),
                                 group_id: Cow::Borrowed(&group.descriptor),
                                 auth_selection,
                             }
@@ -159,7 +158,7 @@ async fn prepare_project_dump(
     executor: &CloudTerrastodonExecutor,
 ) -> Result<Option<ResolvedAuthenticationScope>> {
     args.authentication
-        .pin_authentication_scope(&args.org, executor)
+        .pin_authentication_scope(&args.organization, executor)
         .await
         .wrap_err("resolving the standalone shell's Azure DevOps identity")
         .map(Some)

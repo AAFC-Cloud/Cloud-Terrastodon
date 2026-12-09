@@ -48,6 +48,8 @@ use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
+use eframe::egui::scroll_area::DragScroll;
+use eframe::egui::scroll_area::ScrollSource;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::text::TextFormat;
 use egui_extras::Column;
@@ -509,6 +511,11 @@ fn show_thread(
         .show(ui, |ui| {
             ScrollArea::vertical()
                 .id_salt("agent-chat-composer-content")
+                .scroll_source(ScrollSource {
+                    scroll_bar: true,
+                    drag: DragScroll::Never,
+                    mouse_wheel: true,
+                })
                 .content_margin(SCROLLBAR_GUTTER)
                 .min_scrolled_height(0.0)
                 .auto_shrink([false, false])

@@ -12,9 +12,14 @@ use cloud_terrastodon_cache::CacheScope;
 use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::OperationAuthentication;
+use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_pathing::sanitize_windows_path_component;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_rest::RestHttpError;
 use cloud_terrastodon_rest::RestRequest;
 use cloud_terrastodon_rest::RestService;
@@ -22,6 +27,7 @@ use eyre::Report;
 use eyre::Result;
 use eyre::WrapErr;
 use facet::Facet;
+use facet::Shape;
 use http::Method;
 use http::StatusCode;
 use std::num::NonZeroUsize;
@@ -95,23 +101,42 @@ impl HasCacheKey for BmcHelixWorkOrderListRequest {
 
 impl InvalidatesOwnCacheKey for BmcHelixWorkOrderListRequest {}
 
-impl ExecutableRequest for BmcHelixWorkOrderListRequest {
+impl Operation for BmcHelixWorkOrderListRequest {
+    type Subspace = SingleActionSubspace;
     type Error = Report;
     type Output = Arc<Vec<BmcHelixWorkOrder>>;
 
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> Result<CloudTerrastodonExecutor> {
-        let selection = AuthenticationSelection::BmcHelix {
-            account_id: self.account_id,
-            server_id: self.server.id(),
-        };
-        executor.validate_authentication_target(&selection, self.server.as_url())?;
-        executor.with_authentication_lease(&selection)
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
     }
 
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn authentication(&self) -> Result<Option<OperationAuthentication>, Self::Error> {
+        Ok(Some(OperationAuthentication {
+            selection: AuthenticationSelection::BmcHelix {
+                account_id: self.account_id,
+                server_id: self.server.id(),
+            },
+            target: self.server.as_url().clone(),
+        }))
+    }
+
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
@@ -207,7 +232,4 @@ pub(crate) fn with_sign_in_hint(
 
 cloud_terrastodon_registry::register_thing!(BmcHelixWorkOrderListRequest);
 cloud_terrastodon_registry::register_arbitrary!(BmcHelixWorkOrderListRequest);
-cloud_terrastodon_registry_execution::register_executable_request!(
-    BmcHelixWorkOrderListRequest => Arc<Vec<BmcHelixWorkOrder>>,
-    effects = [Read]
-);
+cloud_terrastodon_registry::register_operation!(BmcHelixWorkOrderListRequest);

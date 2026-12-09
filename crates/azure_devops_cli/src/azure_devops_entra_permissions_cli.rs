@@ -19,7 +19,7 @@ use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_registry::SingleActionSubspace;
@@ -44,8 +44,8 @@ pub struct AzureDevOpsEntraPermissionsArgs {
     pub application: Option<EntraApplicationObjectId>,
     /// Restrict the scan to this tracked organization. Repeat to select multiple
     /// organizations. Omit to scan all organizations tracked for the selected tenant.
-    #[facet(figue::named, default)]
-    pub org: Vec<AzureDevOpsOrganizationUrl>,
+    #[facet(figue::named, figue::alias = "org", default)]
+    pub organization: Vec<AzureDevOpsOrganizationUrl>,
     #[facet(flatten)]
     pub authentication: AzureAuthenticationArgs,
     /// Refresh cached identities and permission reports.
@@ -75,11 +75,11 @@ impl Operation for AzureDevOpsEntraPermissionsArgs {
         ActionSubspaceSpec::new(
             &[Effect::Read],
             [
-                legacy_request_subspace_ref::<EntraApplicationRegistrationGetRequest>(),
-                legacy_request_subspace_ref::<AzureDevOpsOrganizationGroupsListRequest>(),
-                legacy_request_subspace_ref::<AzureDevOpsOrganizationEntraUsersListRequest>(),
-                legacy_request_subspace_ref::<AzureDevOpsOrganizationServicePrincipalsListRequest>(),
-                legacy_request_subspace_ref::<AzureDevOpsIdentityPermissionsRequest>(),
+                action_subspace_ref::<EntraApplicationRegistrationGetRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsOrganizationGroupsListRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsOrganizationEntraUsersListRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsOrganizationServicePrincipalsListRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsIdentityPermissionsRequest>(SingleActionSubspace::Default),
             ],
         )
     }
@@ -101,7 +101,7 @@ impl Operation for AzureDevOpsEntraPermissionsArgs {
             let mut organizations = TrackedAzureDevOpsOrganizationStore::configured()
                 .list_for_tenant(tenant_id)
                 .await?;
-            for url in &self.org {
+            for url in &self.organization {
                 ensure!(
                     organizations
                         .iter()
@@ -109,8 +109,8 @@ impl Operation for AzureDevOpsEntraPermissionsArgs {
                     "Organization {url} is not tracked for tenant {tenant_id}; check its association with ct az devops org show"
                 );
             }
-            if !self.org.is_empty() {
-                organizations.retain(|organization| self.org.contains(&organization.url));
+            if !self.organization.is_empty() {
+                organizations.retain(|organization| self.organization.contains(&organization.url));
             }
             let reports = if organizations.is_empty() {
                 Vec::new()

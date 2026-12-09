@@ -12,7 +12,6 @@ use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
 use cloud_terrastodon_execution::action_subspace_ref;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_registry::SingleActionSubspace;
@@ -60,10 +59,10 @@ impl Operation for WriteAllImportsArgs {
         ActionSubspaceSpec::new(
             &[Effect::Read, Effect::Write],
             [
-                legacy_request_subspace_ref::<AzureSubscriptionListRequest>(),
+                action_subspace_ref::<AzureSubscriptionListRequest>(SingleActionSubspace::Default),
                 action_subspace_ref::<AzureResourceGroupListRequest>(SingleActionSubspace::Default),
-                legacy_request_subspace_ref::<EntraSecurityGroupListRequest>(),
-                legacy_request_subspace_ref::<AzureRoleAssignmentListRequest>(),
+                action_subspace_ref::<EntraSecurityGroupListRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureRoleAssignmentListRequest>(SingleActionSubspace::Default),
             ],
         )
     }

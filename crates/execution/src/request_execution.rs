@@ -4,14 +4,12 @@ use crate::ExecutableRequest;
 use crate::ExecutionEvent;
 use crate::ExecutionFuture;
 use crate::InvocationDenied;
-use crate::InvocationPlan;
 use crate::ObservedRequestExecution;
 use crate::Operation;
 use crate::collect_argument_shapes;
 use crate::start_canonicalizing_arguments;
 use cloud_terrastodon_cache::CacheKey;
 use cloud_terrastodon_cache::HasCacheKey;
-use cloud_terrastodon_registry::RegisteredOperation;
 use cloud_terrastodon_registry::canonical_operation_name;
 use eyre::Result;
 use std::future::IntoFuture;
@@ -121,15 +119,8 @@ where
                     .cancellable_scope(move |child| async move {
                         request.validate_arguments()?;
                         let (child, execution_timeout) = if child.requires_invocation_admission() {
-                            let mut operation = request.operation_name();
-                            let plan = request.invocation_plan().or_else(|| {
-                                RegisteredOperation::legacy_snapshot_for_name(&operation).map(
-                                    |snapshot| {
-                                        operation = snapshot.operation.clone();
-                                        InvocationPlan::from_snapshot(snapshot)
-                                    },
-                                )
-                            });
+                            let operation = request.operation_name();
+                            let plan = request.invocation_plan();
                             let argument_shapes = if child.has_authorization_policies() {
                                 request.with_reflected_arguments(|arguments| {
                                     arguments

@@ -4,7 +4,7 @@ use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_ollama::OllamaModelListRequest;
 use cloud_terrastodon_ollama::OllamaModelShowRequest;
 use cloud_terrastodon_ollama_types::OllamaModelName;
@@ -61,7 +61,7 @@ impl Operation for OllamaModelShowArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[Effect::Read],
-            [legacy_request_subspace_ref::<OllamaModelShowRequest>()],
+            [action_subspace_ref::<OllamaModelShowRequest>(SingleActionSubspace::Default)],
         )
     }
 

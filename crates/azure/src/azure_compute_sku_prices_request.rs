@@ -8,11 +8,16 @@ use cloud_terrastodon_cache::CacheOperationOwner;
 use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_pathing::sanitize_windows_path_component;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_rest::RestRequest;
 use facet::Facet;
+use facet::Shape;
 use http::Method;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -45,10 +50,32 @@ impl HasCacheKey for AzureComputeSkuPricesRequest {
     }
 }
 
-impl ExecutableRequest for AzureComputeSkuPricesRequest {
+impl Operation for AzureComputeSkuPricesRequest {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = Vec<Arc<Price>>;
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
@@ -106,7 +133,7 @@ impl ExecutableRequest for AzureComputeSkuPricesRequest {
 
 cloud_terrastodon_registry::register_thing!(AzureComputeSkuPricesRequest);
 cloud_terrastodon_registry::register_arbitrary!(AzureComputeSkuPricesRequest);
-cloud_terrastodon_registry_execution::register_executable_request!(AzureComputeSkuPricesRequest => Vec<Arc<Price>>, effects = [Read]);
+cloud_terrastodon_registry::register_operation!(AzureComputeSkuPricesRequest);
 
 cloud_terrastodon_registry_execution::register_runtime_test!(
     AzureComputeSkuPricesRequest,

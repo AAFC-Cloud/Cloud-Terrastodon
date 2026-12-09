@@ -38,7 +38,7 @@ impl AzureDevOpsWorkItemScope {
             Self::Team(team) => format_shell_command(
                 "ct az devops work-item backlog list".to_owned(),
                 &AzureDevOpsWorkItemBacklogListArgs {
-                    org: organization.clone(),
+                    organization: organization.clone(),
                     project: project.into(),
                     authentication,
                     team: *team,
@@ -49,7 +49,7 @@ impl AzureDevOpsWorkItemScope {
             Self::Backlog(team, backlog) => format_shell_command(
                 "ct az devops work-item backlog items".to_owned(),
                 &AzureDevOpsWorkItemBacklogItemsArgs {
-                    org: organization.clone(),
+                    organization: organization.clone(),
                     project: project.into(),
                     authentication,
                     team: *team,

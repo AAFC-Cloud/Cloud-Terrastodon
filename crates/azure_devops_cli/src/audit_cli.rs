@@ -19,7 +19,6 @@ use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
 use cloud_terrastodon_execution::action_subspace_ref;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::ContextCompat;
@@ -39,8 +38,8 @@ pub const DEFAULT_TEST_LICENSE_INACTIVITY_THRESHOLD: Duration =
 #[derive(Facet, Debug, Clone)]
 pub struct AzureDevOpsAuditArgs {
     /// Azure DevOps organization name or URL.
-    #[facet(figue::named)]
-    pub org: AzureDevOpsOrganizationUrl,
+    #[facet(figue::named, figue::alias = "org")]
+    pub organization: AzureDevOpsOrganizationUrl,
 
     #[facet(flatten)]
     pub authentication: AzureAuthenticationArgs,
@@ -81,13 +80,12 @@ impl Operation for AzureDevOpsAuditArgs {
         ActionSubspaceSpec::new(
             &[],
             [
-                legacy_request_subspace_ref::<AzureDevOpsUserLicenseEntitlementListRequest<'static>>(
-                ),
-                legacy_request_subspace_ref::<EntraUserListRequest>(),
-                legacy_request_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(),
-                legacy_request_subspace_ref::<AzureDevOpsTestPlanListRequest<'static>>(),
-                legacy_request_subspace_ref::<AzureDevOpsTestSuiteListRequest<'static>>(),
-                legacy_request_subspace_ref::<AzureDevOpsGroupsForMemberRequest<'static>>(),
+                action_subspace_ref::<AzureDevOpsUserLicenseEntitlementListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<EntraUserListRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsTestPlanListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsTestSuiteListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsGroupsForMemberRequest<'static>>(SingleActionSubspace::Default),
                 action_subspace_ref::<AzureDevOpsGroupsListRequest<'static>>(
                     AzureDevOpsGroupsListSubspace::ById,
                 ),
@@ -102,7 +100,7 @@ impl Operation for AzureDevOpsAuditArgs {
         Box::pin(async move {
             let authentication = self.authentication.resolve(&executor).await?;
             let output = audit_azure_devops(
-                self.org,
+                self.organization,
                 self.test_license_inactivity_threshold.0.into(),
                 self.paid_license_inactivity_threshold.0.into(),
                 authentication,
@@ -130,7 +128,7 @@ impl AzureDevOpsAuditArgs {
     /// Select the organization and Azure account, using the normal inactivity thresholds.
     pub fn new(org: AzureDevOpsOrganizationUrl, authentication: AzureAuthenticationArgs) -> Self {
         Self {
-            org,
+            organization: org,
             authentication,
             clean: false,
             paid_license_inactivity_threshold: HumantimeDurationCli(

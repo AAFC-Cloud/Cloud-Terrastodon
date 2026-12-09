@@ -10,11 +10,16 @@ use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CacheInvalidatableRequest;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_rest::RestRequest;
 use eyre::Result;
 use facet::Facet;
+use facet::Shape;
 use http::Method;
 use std::time::Duration;
 use url::Url;
@@ -57,22 +62,35 @@ impl HasCacheKey for EntraPimRoleActivateRequest {
 
 impl InvalidatesOwnCacheKey for EntraPimRoleActivateRequest {}
 
-impl ExecutableRequest for EntraPimRoleActivateRequest {
+impl Operation for EntraPimRoleActivateRequest {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = ();
 
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> Result<CloudTerrastodonExecutor> {
-        executor.with_authentication_lease(&self.authentication.into())
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
     }
 
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Write])
+    }
+
+    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
+        Self::Output: 'exec,
     {
         Box::pin(async move {
+            let executor = executor.with_authentication_lease(&self.authentication.into())?;
             let key = self.cache_key()?;
             let url = Url::parse(
                 "https://graph.microsoft.com/beta/privilegedAccess/aadroles/roleAssignmentRequests",
@@ -124,4 +142,4 @@ impl ExecutableRequest for EntraPimRoleActivateRequest {
 
 cloud_terrastodon_registry::register_thing!(EntraPimRoleActivateRequest);
 cloud_terrastodon_registry::register_arbitrary!(EntraPimRoleActivateRequest);
-cloud_terrastodon_registry_execution::register_executable_request!(EntraPimRoleActivateRequest => (), effects = [Write]);
+cloud_terrastodon_registry::register_operation!(EntraPimRoleActivateRequest);

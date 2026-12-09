@@ -140,6 +140,72 @@ fn composer_preserves_shift_enter_and_sends_on_enter() {
 }
 
 #[test]
+fn composer_focuses_when_clicking_padding_inside_scroll_area_and_accepts_typing() {
+    use eframe::egui::PointerButton;
+    use eframe::egui::Pos2;
+    use eframe::egui::Rect;
+    use eframe::egui::ScrollArea;
+    use eframe::egui::Vec2;
+    use eframe::egui::scroll_area::DragScroll;
+    use eframe::egui::scroll_area::ScrollSource;
+
+    let context = Context::default();
+    let (_cache, mut thread) = thread();
+    let mut frame = |events| {
+        let mut composer_rect = Rect::NOTHING;
+        let mut output = context.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 160.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                composer_rect = ScrollArea::vertical()
+                    .id_salt("agent-chat-composer-content")
+                    .scroll_source(ScrollSource {
+                        scroll_bar: true,
+                        drag: DragScroll::Never,
+                        mouse_wheel: true,
+                    })
+                    .min_scrolled_height(0.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let _ = CancellationToken::new()
+                            .with_scope(|scope| {
+                                eyre::Ok(show_composer(ui, &mut thread, &scope, &mut None))
+                            })
+                            .unwrap();
+                    })
+                    .inner_rect;
+            },
+        );
+        output.textures_delta.clear();
+        composer_rect
+    };
+
+    let rect = frame(vec![]);
+    // Click inside the outer rounded composer's top-left inner padding (outside the text line itself).
+    let padding_click = Pos2::new(rect.min.x + 4.0, rect.min.y + 4.0);
+    frame(vec![
+        Event::PointerMoved(padding_click),
+        Event::PointerButton {
+            pos: padding_click,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+        Event::PointerButton {
+            pos: padding_click,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    frame(vec![Event::Text("typed after padding click".into())]);
+    assert_eq!(thread.draft, "typed after padding click");
+}
+
+#[test]
 fn image_paste_is_routed_once_when_winit_forwards_only_the_key_release() {
     let context = Context::default();
     let mut draft = String::new();

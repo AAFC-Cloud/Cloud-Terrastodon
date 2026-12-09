@@ -23,7 +23,7 @@ use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::SingleActionSubspace;
 use facet::Facet;
@@ -90,14 +90,14 @@ impl Operation for GiteaRepoEnumerationAnalysisRequest<'_> {
         ActionSubspaceSpec::new(
             &[],
             [
-                legacy_request_subspace_ref::<GiteaOrganizationListRequest<'static>>(),
-                legacy_request_subspace_ref::<GiteaOrganizationRepoListRequest<'static>>(),
-                legacy_request_subspace_ref::<GiteaUserListRequest<'static>>(),
-                legacy_request_subspace_ref::<GiteaUserRepoListRequest<'static>>(),
-                legacy_request_subspace_ref::<GiteaUserCurrentRepoListRequest<'static>>(),
-                legacy_request_subspace_ref::<GiteaRepoSearchRequest<'static>>(),
-                legacy_request_subspace_ref::<GiteaRepoScanByIdRequest<'static>>(),
-                legacy_request_subspace_ref::<GiteaRepoListRequest<'static>>(),
+                action_subspace_ref::<GiteaOrganizationListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<GiteaOrganizationRepoListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<GiteaUserListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<GiteaUserRepoListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<GiteaUserCurrentRepoListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<GiteaRepoSearchRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<GiteaRepoScanByIdRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<GiteaRepoListRequest<'static>>(SingleActionSubspace::Default),
             ],
         )
     }

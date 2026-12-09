@@ -56,11 +56,14 @@ impl AzureDevOpsWorkItemRelationWriteArgs {
             );
             attributes.comment = Some(comment);
         }
-        let target = self.relation.target.into_relation_url(&self.relation.org);
+        let target = self
+            .relation
+            .target
+            .into_relation_url(&self.relation.organization);
         let auth_selection = self
             .relation
             .authentication
-            .resolve(&self.relation.org, executor)
+            .resolve(&self.relation.organization, executor)
             .await?;
         let change = if create {
             AzureDevOpsWorkItemRelationChange::Create(AzureDevOpsWorkItemRelationInput {
@@ -78,7 +81,7 @@ impl AzureDevOpsWorkItemRelationWriteArgs {
             }
         };
         let item = AzureDevOpsWorkItemRelationChangeRequest {
-            org_url: Cow::Owned(self.relation.org),
+            org_url: Cow::Owned(self.relation.organization),
             project: Some(self.relation.project),
             auth_selection,
             id: self.relation.id,

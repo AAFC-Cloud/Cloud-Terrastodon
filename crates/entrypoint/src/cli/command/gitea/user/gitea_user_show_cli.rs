@@ -5,7 +5,7 @@ use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_gitea::GiteaTenantArgument;
 use cloud_terrastodon_gitea::GiteaTenantArgumentExt;
 use cloud_terrastodon_gitea::GiteaUser;
@@ -57,8 +57,8 @@ impl Operation for GiteaUserShowArgs {
         ActionSubspaceSpec::new(
             &[Effect::Read],
             [
-                legacy_request_subspace_ref::<GiteaUserGetRequest<'static>>(),
-                legacy_request_subspace_ref::<GiteaUserListRequest<'static>>(),
+                action_subspace_ref::<GiteaUserGetRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<GiteaUserListRequest<'static>>(SingleActionSubspace::Default),
             ],
         )
     }

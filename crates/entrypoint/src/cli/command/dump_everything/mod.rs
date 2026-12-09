@@ -9,8 +9,8 @@ use facet::Facet;
 #[derive(Facet, Debug, Clone)]
 pub struct DumpEverythingArgs {
     /// Azure DevOps organization whose metadata should be exported.
-    #[facet(figue::named)]
-    pub org: AzureDevOpsOrganizationUrl,
+    #[facet(figue::named, figue::alias = "org")]
+    pub organization: AzureDevOpsOrganizationUrl,
     #[facet(flatten)]
     pub authentication: AzureAuthenticationArgs,
 }
@@ -18,7 +18,7 @@ pub struct DumpEverythingArgs {
 impl DumpEverythingArgs {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<()> {
         let authentication = self.authentication.resolve(executor).await?;
-        dump_everything(self.org, &authentication, executor).await?;
+        dump_everything(self.organization, &authentication, executor).await?;
         Ok(())
     }
 }

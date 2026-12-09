@@ -42,7 +42,7 @@ fn parses_item_reads_and_tenant_context() {
             .is_some_and(|value| value.to_string() == tenant)
     );
     assert!(args.project.to_string() == project);
-    assert!(args.org.name() == org);
+    assert!(args.organization.name() == org);
     let parsed = parse(&["list", "--ids", &id, "--org", &org, "--project", &project]);
     assert!(matches!(
         parsed.command,

@@ -6,7 +6,6 @@ use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::action_subspace_ref;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
 use cloud_terrastodon_gitea::GiteaRepo;
 use cloud_terrastodon_gitea::GiteaRepoArgument;
 use cloud_terrastodon_gitea::GiteaRepoGetByIdRequest;
@@ -59,8 +58,8 @@ impl Operation for GiteaRepoShowArgs {
         ActionSubspaceSpec::new(
             &[Effect::Read],
             [
-                legacy_request_subspace_ref::<GiteaRepoGetByIdRequest<'static>>(),
-                legacy_request_subspace_ref::<GiteaRepoGetRequest<'static>>(),
+                action_subspace_ref::<GiteaRepoGetByIdRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<GiteaRepoGetRequest<'static>>(SingleActionSubspace::Default),
                 action_subspace_ref::<GiteaRepoListRequest<'static>>(SingleActionSubspace::Default),
             ],
         )

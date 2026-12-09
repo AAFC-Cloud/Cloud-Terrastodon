@@ -84,12 +84,12 @@ impl PortalAzureDevOpsPipelineView {
         definition_id: AzureDevOpsBuildDefinitionId,
         authentication: AzureDevOpsAuthenticationArgs,
     ) -> Result<Option<String>> {
-        let org = organization.clone();
+        let organization = organization.clone();
         match self {
             Self::RunHistory => format_shell_command(
                 "ct az devops build list".to_owned(),
                 &AzureDevOpsBuildListArgs {
-                    org,
+                    organization,
                     project: project.into(),
                     authentication,
                     no_cache: false,
@@ -103,7 +103,7 @@ impl PortalAzureDevOpsPipelineView {
             Self::Security => format_shell_command(
                 "ct az devops build definition security".to_owned(),
                 &AzureDevOpsBuildDefinitionSecurityArgs {
-                    org,
+                    organization,
                     project,
                     authentication,
                     id: definition_id,
@@ -114,7 +114,7 @@ impl PortalAzureDevOpsPipelineView {
                 "ct az devops build definition show".to_owned(),
                 &AzureDevOpsBuildDefinitionShowArgs {
                     id: definition_id,
-                    org,
+                    organization,
                     project: project.into(),
                     authentication,
                     revision: None,
@@ -125,7 +125,7 @@ impl PortalAzureDevOpsPipelineView {
                 "ct az devops build definition variables".to_owned(),
                 &AzureDevOpsBuildDefinitionVariablesArgs {
                     id: definition_id,
-                    org,
+                    organization,
                     project: project.into(),
                     authentication,
                     no_cache: false,
@@ -134,7 +134,7 @@ impl PortalAzureDevOpsPipelineView {
             Self::Yaml(branch) => format_shell_command(
                 "ct az devops build definition yaml".to_owned(),
                 &AzureDevOpsBuildDefinitionYamlArgs {
-                    org,
+                    organization,
                     project: project.into(),
                     authentication,
                     id: definition_id,
@@ -192,7 +192,8 @@ mod tests {
             .expect("the copied command should parse")
             .get();
         assert_eq!(parsed.id, definition_id);
-        assert_eq!(parsed.org, organization);
+        assert_eq!(parsed.organization, organization);
+        assert!(command.contains("--organization"), "{command}");
         assert_eq!(parsed.project, project.into());
         assert_eq!(parsed.branch, Some(branch));
         Ok(())

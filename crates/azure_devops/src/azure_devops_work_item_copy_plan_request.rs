@@ -17,7 +17,7 @@ use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::OperationAuthentication;
 use cloud_terrastodon_execution::Peek;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
@@ -74,13 +74,10 @@ impl Operation for AzureDevOpsWorkItemCopyPlanRequest<'_> {
         ActionSubspaceSpec::new(
             &[],
             [
-                legacy_request_subspace_ref::<AzureDevOpsWorkItemsGetRequest<'static>>(),
-                legacy_request_subspace_ref::<
-                    AzureDevOpsWorkItemFieldDefinitionListRequest<'static>,
-                >(),
-                legacy_request_subspace_ref::<AzureDevOpsWorkItemRelationTypeListRequest<'static>>(
-                ),
-                legacy_request_subspace_ref::<AzureDevOpsWorkItemTypeFieldListRequest<'static>>(),
+                action_subspace_ref::<AzureDevOpsWorkItemsGetRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsWorkItemFieldDefinitionListRequest<'static>,>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsWorkItemRelationTypeListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsWorkItemTypeFieldListRequest<'static>>(SingleActionSubspace::Default),
             ],
         )
     }

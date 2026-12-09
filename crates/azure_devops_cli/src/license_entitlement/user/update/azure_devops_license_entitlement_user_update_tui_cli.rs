@@ -20,20 +20,20 @@ pub struct AzureDevOpsLicenseEntitlementUserUpdateTuiArgs {
     pub authentication: AzureDevOpsAuthenticationArgs,
 
     /// Azure DevOps organization name or URL.
-    #[facet(figue::named)]
-    pub org: AzureDevOpsOrganizationUrl,
+    #[facet(figue::named, figue::alias = "org")]
+    pub organization: AzureDevOpsOrganizationUrl,
 }
 
 impl AzureDevOpsLicenseEntitlementUserUpdateTuiArgs {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
-        let auth_selection = self.authentication.resolve(&self.org, executor).await?;
+        let auth_selection = self.authentication.resolve(&self.organization, executor).await?;
 
         let chosen_entitlements = PickerTui::<_>::new()
             .set_header("Azure DevOps License Entitlements")
             .pick_many_reloadable(executor.cancellation(), async |child, invalidate| {
                 let executor = &executor.with_cancellation_scope(child);
                 AzureDevOpsUserLicenseEntitlementListRequest {
-                    org_url: Cow::Borrowed(&self.org),
+                    org_url: Cow::Borrowed(&self.organization),
                     auth_selection,
                 }
                 .execute(executor)
@@ -61,7 +61,7 @@ impl AzureDevOpsLicenseEntitlementUserUpdateTuiArgs {
 
         for entitlement in chosen_entitlements {
             let resp = AzureDevOpsUserLicenseEntitlementUpdateRequest {
-                org_url: Cow::Borrowed(&self.org),
+                org_url: Cow::Borrowed(&self.organization),
                 auth_selection,
                 user: entitlement.id.into(),
                 license_kind: (license.clone()),

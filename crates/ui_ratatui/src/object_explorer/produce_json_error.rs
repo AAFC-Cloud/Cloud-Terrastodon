@@ -64,3 +64,26 @@ impl From<InvocationDenied> for ProduceJsonError {
         Self::Denied(error)
     }
 }
+
+impl From<eyre::Report> for ProduceJsonError {
+    fn from(report: eyre::Report) -> Self {
+        let report = match report.downcast::<CancellationError>() {
+            Ok(error) => return Self::Cancelled(error),
+            Err(report) => report,
+        };
+        let report = match report.downcast::<InvocationDenied>() {
+            Ok(error) => return Self::Denied(error),
+            Err(report) => report,
+        };
+        let report = match report.downcast::<ArenaQueryContextError>() {
+            Ok(error) => return Self::Query(error),
+            Err(report) => report,
+        };
+        let source: Box<dyn std::error::Error + Send + Sync> = report.into();
+        Self::Io {
+            path: PathBuf::new(),
+            operation: "execute",
+            source: std::io::Error::other(source),
+        }
+    }
+}

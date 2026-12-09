@@ -10,12 +10,17 @@ use cloud_terrastodon_cache::CacheOperationOwner;
 use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_hcl_types::Sanitizable;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_rest::RestRequest;
 use eyre::Result;
 use facet::Facet;
+use facet::Shape;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -47,23 +52,37 @@ impl<T: Scope + Send + 'static> HasCacheKey
     }
 }
 
-impl<T: Scope + Send + 'static> ExecutableRequest
+impl<T: Scope + Facet<'static> + Send + 'static> Operation
     for AzureRoleManagementPolicyAssignmentsForRoleRequest<T>
 {
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> eyre::Result<CloudTerrastodonExecutor, Self::Error> {
-        executor.with_authentication_lease(&self.authentication.into())
-    }
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = Vec<Arc<RoleManagementPolicyAssignment>>;
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
     {
         Box::pin(async move {
+            let executor = executor.with_authentication_lease(&self.authentication.into())?;
             let url = format!(
                 "https://management.azure.com/{}/providers/Microsoft.Authorization/roleManagementPolicyAssignments?api-version=2020-10-01&$filter=roleDefinitionId+eq+%27{}%27",
                 self.scope.expanded_form(),
@@ -105,14 +124,18 @@ cloud_terrastodon_registry::register_thing!(
 cloud_terrastodon_registry::register_arbitrary!(
     AzureRoleManagementPolicyAssignmentsForRoleRequest<cloud_terrastodon_azure_types::ResourceId>
 );
-cloud_terrastodon_registry_execution::register_executable_request!(AzureRoleManagementPolicyAssignmentsForRoleRequest<cloud_terrastodon_azure_types::ResourceId> => Vec<Arc<RoleManagementPolicyAssignment>>, effects = [Read]);
+cloud_terrastodon_registry::register_operation!(
+    AzureRoleManagementPolicyAssignmentsForRoleRequest<cloud_terrastodon_azure_types::ResourceId>
+);
 cloud_terrastodon_registry::register_thing!(
     AzureRoleManagementPolicyAssignmentsForRoleRequest<cloud_terrastodon_azure_types::ScopeImpl>
 );
 cloud_terrastodon_registry::register_arbitrary!(
     AzureRoleManagementPolicyAssignmentsForRoleRequest<cloud_terrastodon_azure_types::ScopeImpl>
 );
-cloud_terrastodon_registry_execution::register_executable_request!(AzureRoleManagementPolicyAssignmentsForRoleRequest<cloud_terrastodon_azure_types::ScopeImpl> => Vec<Arc<RoleManagementPolicyAssignment>>, effects = [Read]);
+cloud_terrastodon_registry::register_operation!(
+    AzureRoleManagementPolicyAssignmentsForRoleRequest<cloud_terrastodon_azure_types::ScopeImpl>
+);
 
 cloud_terrastodon_registry_execution::register_runtime_test!(
     AzureRoleManagementPolicyAssignmentsForRoleRequest<cloud_terrastodon_azure_types::ScopeImpl>,

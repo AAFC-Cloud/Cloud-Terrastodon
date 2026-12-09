@@ -38,8 +38,8 @@ pub struct DumpPlanArgs {
     #[facet(figue::named, default)]
     pub auth_source: AuthSource,
     /// Explicit Azure DevOps organization URL or cloud organization name.
-    #[facet(figue::named)]
-    pub org: Option<AzureDevOpsOrganizationUrl>,
+    #[facet(figue::named, figue::alias = "org")]
+    pub organization: Option<AzureDevOpsOrganizationUrl>,
     /// Explicit Azure tenant ID to include Azure resource/identity inventory.
     #[facet(figue::named)]
     pub tenant: Option<AzureTenantId>,
@@ -96,11 +96,11 @@ impl DumpPlanArgs {
             "--interactive requires --diagram for the rendered plan"
         );
         ensure!(
-            self.org.is_some() || self.tenant.is_some(),
-            "provide --org and/or --tenant for the inventory scope"
+            self.organization.is_some() || self.tenant.is_some(),
+            "provide --organization and/or --tenant for the inventory scope"
         );
         let mut seeds = Vec::new();
-        if self.org.is_some() {
+        if self.organization.is_some() {
             seeds.push(AzureDevOpsOrganizationUrl::SHAPE);
             if self.auth_source != AuthSource::None {
                 seeds.push(AzureDevOpsAuthSelection::SHAPE);
@@ -117,7 +117,7 @@ impl DumpPlanArgs {
         let planner = DumpPlanner::new(known_functions(), known_things(), seeds);
         let plan = planner.plan(&self.target, cancellation)?;
         let mut report = DumpPlanReport {
-            organization: self.org.clone(),
+            organization: self.organization.clone(),
             tenant: self.tenant,
             auth_source: self.auth_source,
             plan,

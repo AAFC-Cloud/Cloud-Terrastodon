@@ -1,8 +1,9 @@
 use crate::OllamaModelListRequest;
 use crate::OllamaPromptTooLong;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_ollama_types::OllamaChatBody;
 use cloud_terrastodon_ollama_types::OllamaChatFrame;
 use cloud_terrastodon_ollama_types::OllamaChatResponse;
@@ -12,6 +13,9 @@ use cloud_terrastodon_ollama_types::OllamaMessageRole;
 use cloud_terrastodon_ollama_types::OllamaModelName;
 use cloud_terrastodon_ollama_types::OllamaServerUrl;
 use cloud_terrastodon_ollama_types::OllamaToolDefinition;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_rest::RestRequest;
 use cloud_terrastodon_rest::RestService;
 use eyre::Report;
@@ -19,6 +23,7 @@ use eyre::Result;
 use eyre::bail;
 use eyre::ensure;
 use facet::Facet;
+use facet::Shape;
 use http::Method;
 use std::future::Future;
 use std::panic::Location;
@@ -135,11 +140,32 @@ impl OllamaChatRequest {
     }
 }
 
-impl ExecutableRequest for OllamaChatRequest {
+impl Operation for OllamaChatRequest {
+    type Subspace = SingleActionSubspace;
     type Error = Report;
     type Output = OllamaChatResponse;
 
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
@@ -149,7 +175,4 @@ impl ExecutableRequest for OllamaChatRequest {
 }
 
 cloud_terrastodon_registry::register_thing!(OllamaChatRequest);
-cloud_terrastodon_registry_execution::register_executable_request!(
-    OllamaChatRequest => OllamaChatResponse,
-    effects = [Read]
-);
+cloud_terrastodon_registry::register_operation!(OllamaChatRequest);

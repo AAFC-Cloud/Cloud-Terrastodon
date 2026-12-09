@@ -7,9 +7,14 @@ use cloud_terrastodon_cache::CacheKey;
 use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use facet::Facet;
+use facet::Shape;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -40,23 +45,35 @@ impl HasCacheKey for EntraUserApplicationOwnershipListRequest {
     }
 }
 
-impl ExecutableRequest for EntraUserApplicationOwnershipListRequest {
+impl Operation for EntraUserApplicationOwnershipListRequest {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = Vec<Arc<EntraOwnedApplicationRegistration>>;
 
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> eyre::Result<CloudTerrastodonExecutor> {
-        executor.with_authentication_lease(&self.authentication.into())
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
     }
 
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
     {
         Box::pin(async move {
+            let executor = executor.with_authentication_lease(&self.authentication.into())?;
             let url = format!(
                 "https://graph.microsoft.com/v1.0/users/{}/ownedObjects/microsoft.graph.application?$select=id,appId,displayName&$count=true",
                 self.user_id
@@ -71,7 +88,4 @@ impl ExecutableRequest for EntraUserApplicationOwnershipListRequest {
 
 cloud_terrastodon_registry::register_thing!(EntraUserApplicationOwnershipListRequest);
 cloud_terrastodon_registry::register_arbitrary!(EntraUserApplicationOwnershipListRequest);
-cloud_terrastodon_registry_execution::register_executable_request!(
-    EntraUserApplicationOwnershipListRequest => Vec<Arc<EntraOwnedApplicationRegistration>>,
-    effects = [Read]
-);
+cloud_terrastodon_registry::register_operation!(EntraUserApplicationOwnershipListRequest);

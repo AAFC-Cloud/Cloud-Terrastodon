@@ -9,7 +9,7 @@ use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
@@ -54,9 +54,7 @@ impl Operation for AzureDevOpsWorkItemRelationRemoveArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [legacy_request_subspace_ref::<
-                AzureDevOpsWorkItemRelationChangeRequest<'static>,
-            >()],
+            [action_subspace_ref::<AzureDevOpsWorkItemRelationChangeRequest<'static>,>(SingleActionSubspace::Default)],
         )
     }
 
@@ -68,12 +66,12 @@ impl Operation for AzureDevOpsWorkItemRelationRemoveArgs {
             let target = self
                 .relation
                 .target
-                .into_relation_url(&self.relation.org)
+                .into_relation_url(&self.relation.organization)
                 .into_work_item()?;
             let auth_selection = self
                 .relation
                 .authentication
-                .resolve(&self.relation.org, &executor)
+                .resolve(&self.relation.organization, &executor)
                 .await?;
             let change =
                 AzureDevOpsWorkItemRelationChange::Remove(AzureDevOpsWorkItemRelationSelector {
@@ -81,7 +79,7 @@ impl Operation for AzureDevOpsWorkItemRelationRemoveArgs {
                     target,
                 });
             AzureDevOpsWorkItemRelationChangeRequest {
-                org_url: Cow::Owned(self.relation.org),
+                org_url: Cow::Owned(self.relation.organization),
                 project: Some(self.relation.project),
                 auth_selection,
                 id: self.relation.id,
@@ -108,7 +106,7 @@ async fn prepare_work_item_relation_remove(
 ) -> Result<Option<ResolvedAuthenticationScope>> {
     args.relation
         .authentication
-        .pin_authentication_scope(&args.relation.org, executor)
+        .pin_authentication_scope(&args.relation.organization, executor)
         .await
         .wrap_err("resolving the standalone shell's Azure DevOps identity")
         .map(Some)

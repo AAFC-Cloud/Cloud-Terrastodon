@@ -15,7 +15,6 @@ use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
 use cloud_terrastodon_execution::action_subspace_ref;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
@@ -30,8 +29,8 @@ pub struct DumpAzureDevOpsArgs {
     pub authentication: AzureDevOpsAuthenticationArgs,
 
     /// Azure DevOps organization name or URL.
-    #[facet(figue::named)]
-    pub org: AzureDevOpsOrganizationUrl,
+    #[facet(figue::named, figue::alias = "org")]
+    pub organization: AzureDevOpsOrganizationUrl,
 }
 
 impl DumpAzureDevOpsArgs {
@@ -65,12 +64,11 @@ impl Operation for DumpAzureDevOpsArgs {
                 action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(
                     SingleActionSubspace::Default,
                 ),
-                legacy_request_subspace_ref::<AzureDevOpsUserLicenseEntitlementListRequest<'static>>(
-                ),
+                action_subspace_ref::<AzureDevOpsUserLicenseEntitlementListRequest<'static>>(SingleActionSubspace::Default),
                 action_subspace_ref::<AzureDevOpsGroupsListRequest<'static>>(
                     AzureDevOpsGroupsListSubspace::ById,
                 ),
-                legacy_request_subspace_ref::<AzureDevOpsGroupMembersListRequest<'static>>(),
+                action_subspace_ref::<AzureDevOpsGroupMembersListRequest<'static>>(SingleActionSubspace::Default),
             ],
         )
     }
@@ -80,8 +78,8 @@ impl Operation for DumpAzureDevOpsArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let authentication = self.authentication.resolve(&self.org, &executor).await?;
-            dump_azure_devops_payload(self.org, authentication, &executor).await
+            let authentication = self.authentication.resolve(&self.organization, &executor).await?;
+            dump_azure_devops_payload(self.organization, authentication, &executor).await
         })
     }
 }
@@ -91,7 +89,7 @@ async fn prepare_dump_azure_devops(
     executor: &CloudTerrastodonExecutor,
 ) -> Result<Option<ResolvedAuthenticationScope>> {
     args.authentication
-        .pin_authentication_scope(&args.org, executor)
+        .pin_authentication_scope(&args.organization, executor)
         .await
         .wrap_err("resolving the standalone shell's Azure DevOps identity")
         .map(Some)

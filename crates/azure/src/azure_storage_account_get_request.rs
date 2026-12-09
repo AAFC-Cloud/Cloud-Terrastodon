@@ -8,13 +8,18 @@ use cloud_terrastodon_cache::CacheOperationOwner;
 use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_pathing::sanitize_windows_path_component;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_rest::RestRequest;
 use eyre::WrapErr;
 use eyre::eyre;
 use facet::Facet;
+use facet::Shape;
 use http::Method;
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -76,22 +81,34 @@ impl HasCacheKey for AzureStorageAccountGetRequest<'_> {
 
 impl InvalidatesOwnCacheKey for AzureStorageAccountGetRequest<'_> {}
 
-impl ExecutableRequest for AzureStorageAccountGetRequest<'_> {
+impl Operation for AzureStorageAccountGetRequest<'_> {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = Arc<AzureStorageAccount>;
 
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> eyre::Result<CloudTerrastodonExecutor> {
-        executor.with_authentication_lease(&self.authentication.into())
+    const OPERATION_SHAPE: &'static Shape = <Self as Facet<'_>>::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
     }
 
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
     {
         Box::pin(async move {
+            let executor = executor.with_authentication_lease(&self.authentication.into())?;
             let cache_key = self.cache_key()?.join("rest/api-version/2025-06-01")?;
             let mut url = Url::parse("https://management.azure.com")
                 .wrap_err("constructing the ARM storage account endpoint")?;
@@ -131,10 +148,7 @@ impl ExecutableRequest for AzureStorageAccountGetRequest<'_> {
 
 cloud_terrastodon_registry::register_thing!(AzureStorageAccountGetRequest<'static>);
 cloud_terrastodon_registry::register_arbitrary!(AzureStorageAccountGetRequest<'static>);
-cloud_terrastodon_registry_execution::register_executable_request!(
-    AzureStorageAccountGetRequest<'static> => Arc<AzureStorageAccount>,
-    effects = [Read]
-);
+cloud_terrastodon_registry::register_operation!(AzureStorageAccountGetRequest<'static>);
 cloud_terrastodon_registry_execution::register_runtime_test!(
     AzureStorageAccountGetRequest<'static>,
     name = "storage-account-get",

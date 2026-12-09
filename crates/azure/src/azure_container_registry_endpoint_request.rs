@@ -7,11 +7,16 @@ use cloud_terrastodon_cache::CacheKey;
 use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_pathing::sanitize_windows_path_component;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::ensure;
 use facet::Facet;
+use facet::Shape;
 use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -52,21 +57,38 @@ impl HasCacheKey for AzureContainerRegistryEndpointRequest<'_> {
     }
 }
 
-impl ExecutableRequest for AzureContainerRegistryEndpointRequest<'_> {
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> eyre::Result<CloudTerrastodonExecutor, Self::Error> {
-        executor.with_authentication_lease(&self.authentication.into())
-    }
+impl Operation for AzureContainerRegistryEndpointRequest<'_> {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = Arc<ContainerRegistryEndpoint>;
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+
+    const OPERATION_SHAPE: &'static Shape = <Self as Facet<'_>>::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
     {
         Box::pin(async move {
+            let executor = executor.with_authentication_lease(&self.authentication.into())?;
             let query = format!(
                 "Resources | where id =~ {} | project id, loginServer=tostring(properties.loginServer)",
                 facet_json::to_string(&self.registry_id.expanded_form())?
@@ -99,7 +121,7 @@ impl<'a> arbitrary::Arbitrary<'a> for AzureContainerRegistryEndpointRequest<'sta
     }
 }
 cloud_terrastodon_registry::register_arbitrary!(AzureContainerRegistryEndpointRequest<'static>);
-cloud_terrastodon_registry_execution::register_executable_request!(AzureContainerRegistryEndpointRequest<'static> => Arc<ContainerRegistryEndpoint>, effects = [Read]);
+cloud_terrastodon_registry::register_operation!(AzureContainerRegistryEndpointRequest<'static>);
 
 cloud_terrastodon_registry_execution::register_runtime_test!(
     AzureContainerRegistryEndpointRequest<'static>,

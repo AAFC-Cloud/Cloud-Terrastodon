@@ -24,8 +24,9 @@ use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_registry::Effect;
 use color_eyre::owo_colors::OwoColorize;
 use eyre::Context;
@@ -98,12 +99,12 @@ impl Operation for OutageInvestigateArgs {
 
     fn subspace_spec(subspace: Self::Subspace) -> ActionSubspaceSpec {
         let children = [
-            legacy_request_subspace_ref::<AzurePublicIpListRequest>(),
-            legacy_request_subspace_ref::<AzureApplicationGatewayResourceBackendHealthRequest>(),
-            legacy_request_subspace_ref::<AzureNetworkInterfaceListRequest>(),
-            legacy_request_subspace_ref::<AzureVirtualNetworkListRequest>(),
-            legacy_request_subspace_ref::<AzureContainerInstanceListRequest>(),
-            legacy_request_subspace_ref::<AzurePrivateEndpointListRequest>(),
+            action_subspace_ref::<AzurePublicIpListRequest>(SingleActionSubspace::Default),
+            action_subspace_ref::<AzureApplicationGatewayResourceBackendHealthRequest>(SingleActionSubspace::Default),
+            action_subspace_ref::<AzureNetworkInterfaceListRequest>(SingleActionSubspace::Default),
+            action_subspace_ref::<AzureVirtualNetworkListRequest>(SingleActionSubspace::Default),
+            action_subspace_ref::<AzureContainerInstanceListRequest>(SingleActionSubspace::Default),
+            action_subspace_ref::<AzurePrivateEndpointListRequest>(SingleActionSubspace::Default),
         ];
         match subspace {
             OutageInvestigateSubspace::ReadOnly => ActionSubspaceSpec::new(&[Effect::Read], children),

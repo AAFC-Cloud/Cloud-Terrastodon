@@ -95,13 +95,13 @@ impl PortalAzureDevOpsProjectView {
         authentication: AzureDevOpsAuthenticationArgs,
     ) -> Result<Option<String>> {
         let project = project.into();
-        let org = organization.clone();
+        let organization = organization.clone();
         let command = match self {
             Self::Overview => format_shell_command(
                 "ct az devops project show".to_owned(),
                 &AzureDevOpsProjectShowArgs {
                     no_cache: false,
-                    org,
+                    organization,
                     project,
                     authentication,
                 },
@@ -110,7 +110,7 @@ impl PortalAzureDevOpsProjectView {
                 "ct az devops repo list".to_owned(),
                 &AzureDevOpsRepoListArgs {
                     no_cache: false,
-                    org,
+                    organization,
                     project,
                     authentication,
                 },
@@ -118,7 +118,7 @@ impl PortalAzureDevOpsProjectView {
             Self::WorkItems => format_shell_command(
                 "ct az devops work-item recent".to_owned(),
                 &AzureDevOpsWorkItemRecentArgs {
-                    org,
+                    organization,
                     project,
                     authentication,
                     limit: AzureDevOpsProjectWorkItemListRequest::DEFAULT_LIMIT,
@@ -129,7 +129,7 @@ impl PortalAzureDevOpsProjectView {
                 "ct az devops group list".to_owned(),
                 &AzureDevOpsGroupListArgs {
                     no_cache: false,
-                    org,
+                    organization,
                     project,
                     authentication,
                 },
@@ -138,7 +138,7 @@ impl PortalAzureDevOpsProjectView {
                 "ct az devops team list".to_owned(),
                 &AzureDevOpsTeamListArgs {
                     no_cache: false,
-                    org,
+                    organization,
                     project,
                     authentication,
                 },
@@ -147,7 +147,7 @@ impl PortalAzureDevOpsProjectView {
                 "ct az devops service-endpoint list".to_owned(),
                 &AzureDevOpsServiceEndpointListArgs {
                     no_cache: false,
-                    org,
+                    organization,
                     project,
                     authentication,
                 },
@@ -156,7 +156,7 @@ impl PortalAzureDevOpsProjectView {
                 "ct az devops agent pool entitlement list".to_owned(),
                 &AzureDevOpsAgentPoolEntitlementListArgs {
                     no_cache: false,
-                    org,
+                    organization,
                     project,
                     authentication,
                     pool: None,
@@ -165,7 +165,7 @@ impl PortalAzureDevOpsProjectView {
             Self::Pipelines => format_shell_command(
                 "ct az devops build definition list".to_owned(),
                 &AzureDevOpsBuildDefinitionListArgs {
-                    org,
+                    organization,
                     project,
                     authentication,
                     no_cache: false,
@@ -178,7 +178,7 @@ impl PortalAzureDevOpsProjectView {
                 "ct az devops test plan list".to_owned(),
                 &AzureDevOpsTestPlanListArgs {
                     no_cache: false,
-                    org,
+                    organization,
                     project,
                     authentication,
                 },

@@ -6,9 +6,14 @@ use cloud_terrastodon_cache::CacheKey;
 use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use facet::Facet;
+use facet::Shape;
 use indoc::indoc;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -34,21 +39,35 @@ impl HasCacheKey for AzureNetworkInterfaceListRequest {
     }
 }
 
-impl ExecutableRequest for AzureNetworkInterfaceListRequest {
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> eyre::Result<CloudTerrastodonExecutor, Self::Error> {
-        executor.with_authentication_lease(&self.authentication.into())
-    }
+impl Operation for AzureNetworkInterfaceListRequest {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = Vec<Arc<AzureNetworkInterfaceResource>>;
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
     {
         Box::pin(async move {
+            let executor = executor.with_authentication_lease(&self.authentication.into())?;
             debug!(%self.authentication.tenant_id, "Fetching network interfaces");
             let query = indoc! {r#"
         Resources
@@ -79,7 +98,7 @@ impl ExecutableRequest for AzureNetworkInterfaceListRequest {
 
 cloud_terrastodon_registry::register_thing!(AzureNetworkInterfaceListRequest);
 cloud_terrastodon_registry::register_arbitrary!(AzureNetworkInterfaceListRequest);
-cloud_terrastodon_registry_execution::register_executable_request!(AzureNetworkInterfaceListRequest => Vec<Arc<AzureNetworkInterfaceResource>>, effects = [Read]);
+cloud_terrastodon_registry::register_operation!(AzureNetworkInterfaceListRequest);
 
 cloud_terrastodon_registry_execution::register_runtime_test!(
     AzureNetworkInterfaceListRequest,

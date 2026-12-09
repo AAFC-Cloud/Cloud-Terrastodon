@@ -7,12 +7,17 @@ use crate::source_directory_scan::prepare_root;
 use arbitrary::Arbitrary;
 use arbitrary::Unstructured;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::InvocationPlan;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
 use eyre::WrapErr;
 use facet::Facet;
+use facet::Shape;
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 use std::collections::BTreeMap;
@@ -190,14 +195,32 @@ impl SourceHuntRequest {
     }
 }
 
-impl ExecutableRequest for SourceHuntRequest {
+impl Operation for SourceHuntRequest {
+    type Subspace = SingleActionSubspace;
     type Output = SourceHuntReport;
     type Error = eyre::Report;
 
-    fn invocation_plan(&self) -> Option<InvocationPlan> {
-        Some(Self::plan())
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
     }
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
@@ -208,7 +231,7 @@ impl ExecutableRequest for SourceHuntRequest {
 
 cloud_terrastodon_registry::register_thing!(SourceHuntRequest);
 cloud_terrastodon_registry::register_arbitrary!(SourceHuntRequest);
-cloud_terrastodon_registry_execution::register_executable_request!(SourceHuntRequest => SourceHuntReport, effects = [Read]);
+cloud_terrastodon_registry::register_operation!(SourceHuntRequest);
 
 fn progress_snapshot(
     report: &SourceHuntReport,

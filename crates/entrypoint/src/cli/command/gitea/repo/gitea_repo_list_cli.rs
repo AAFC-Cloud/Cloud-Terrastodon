@@ -7,7 +7,6 @@ use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::action_subspace_ref;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
 use cloud_terrastodon_gitea::GiteaOrganizationListRequest;
 use cloud_terrastodon_gitea::GiteaOrganizationRepoListRequest;
 use cloud_terrastodon_gitea::GiteaRepo;
@@ -81,13 +80,13 @@ impl Operation for GiteaRepoListArgs {
             &[Effect::Read],
             [
                 action_subspace_ref::<GiteaRepoListRequest<'static>>(SingleActionSubspace::Default),
-                legacy_request_subspace_ref::<GiteaRepoSearchRequest<'static>>(),
-                legacy_request_subspace_ref::<GiteaOrganizationListRequest<'static>>(),
-                legacy_request_subspace_ref::<GiteaOrganizationRepoListRequest<'static>>(),
-                legacy_request_subspace_ref::<GiteaUserListRequest<'static>>(),
-                legacy_request_subspace_ref::<GiteaUserRepoListRequest<'static>>(),
-                legacy_request_subspace_ref::<GiteaUserCurrentRepoListRequest<'static>>(),
-                legacy_request_subspace_ref::<GiteaRepoScanByIdRequest<'static>>(),
+                action_subspace_ref::<GiteaRepoSearchRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<GiteaOrganizationListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<GiteaOrganizationRepoListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<GiteaUserListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<GiteaUserRepoListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<GiteaUserCurrentRepoListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<GiteaRepoScanByIdRequest<'static>>(SingleActionSubspace::Default),
             ],
         )
     }

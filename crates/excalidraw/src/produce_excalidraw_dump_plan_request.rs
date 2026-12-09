@@ -1,12 +1,17 @@
 use crate::ExcalidrawScene;
 use crate::ExcalidrawSharedFile;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::DiscoveryPlan;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Context;
 use eyre::Result;
 use facet::Facet;
+use facet::Shape;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,11 +34,29 @@ pub struct ProduceExcalidrawDumpPlanRequest {
     pub filename: PathBuf,
 }
 
-impl ExecutableRequest for ProduceExcalidrawDumpPlanRequest {
+impl Operation for ProduceExcalidrawDumpPlanRequest {
+    type Subspace = SingleActionSubspace;
     type Output = PathBuf;
     type Error = eyre::Report;
 
-    fn run<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Write])
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
     where
         Self: 'a,
         Self::Output: 'a,
@@ -102,7 +125,7 @@ impl ExecutableRequest for ProduceExcalidrawDumpPlanRequest {
 
 cloud_terrastodon_registry::register_thing!(ProduceExcalidrawDumpPlanRequest);
 cloud_terrastodon_registry::register_arbitrary!(PathBuf);
-cloud_terrastodon_registry_execution::register_executable_request!(ProduceExcalidrawDumpPlanRequest => PathBuf, effects = [Write]);
+cloud_terrastodon_registry::register_operation!(ProduceExcalidrawDumpPlanRequest);
 
 #[cfg(test)]
 mod tests {
@@ -110,6 +133,7 @@ mod tests {
     use crate::excalidraw_file_lock::ExcalidrawFileLock;
     use cloud_terrastodon_cache::WorkCache;
     use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+    use cloud_terrastodon_execution::ExecutableRequest;
     use std::fs;
     use teamy_cancellation::CancellationErrorExt;
     use teamy_cancellation::CancellationScope;

@@ -11,7 +11,7 @@ use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
@@ -22,8 +22,8 @@ use std::borrow::Cow;
 
 #[derive(Debug, Clone, Facet)]
 pub struct AzureDevOpsWorkItemFieldListArgs {
-    #[facet(figue::named)]
-    pub org: AzureDevOpsOrganizationUrl,
+    #[facet(figue::named, figue::alias = "org")]
+    pub organization: AzureDevOpsOrganizationUrl,
     /// Project ID or name.
     #[facet(figue::named)]
     pub project: AzureDevOpsProjectArgument<'static>,
@@ -55,9 +55,7 @@ impl Operation for AzureDevOpsWorkItemFieldListArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [legacy_request_subspace_ref::<
-                AzureDevOpsWorkItemGetRequest<'static>,
-            >()],
+            [action_subspace_ref::<AzureDevOpsWorkItemGetRequest<'static>,>(SingleActionSubspace::Default)],
         )
     }
 
@@ -66,9 +64,9 @@ impl Operation for AzureDevOpsWorkItemFieldListArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.org, &executor).await?;
+            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
             let item = AzureDevOpsWorkItemGetRequest {
-                org_url: Cow::Owned(self.org),
+                org_url: Cow::Owned(self.organization),
                 project: Some(self.project),
                 auth_selection,
                 id: self.id,
@@ -94,7 +92,7 @@ async fn prepare_work_item_field_list(
     executor: &CloudTerrastodonExecutor,
 ) -> Result<Option<ResolvedAuthenticationScope>> {
     args.authentication
-        .pin_authentication_scope(&args.org, executor)
+        .pin_authentication_scope(&args.organization, executor)
         .await
         .wrap_err("resolving the standalone shell's Azure DevOps identity")
         .map(Some)

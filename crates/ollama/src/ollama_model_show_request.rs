@@ -5,18 +5,23 @@ use cloud_terrastodon_cache::CacheScope;
 use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_ollama_types::OllamaModelName;
 use cloud_terrastodon_ollama_types::OllamaModelShowBody;
 use cloud_terrastodon_ollama_types::OllamaModelShowResponse;
 use cloud_terrastodon_ollama_types::OllamaServerUrl;
 use cloud_terrastodon_pathing::sanitize_windows_path_component;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_rest::RestRequest;
 use cloud_terrastodon_rest::RestService;
 use eyre::Report;
 use eyre::Result;
 use facet::Facet;
+use facet::Shape;
 use http::Method;
 use std::sync::Arc;
 use std::time::Duration;
@@ -57,11 +62,32 @@ impl HasCacheKey for OllamaModelShowRequest {
 
 impl InvalidatesOwnCacheKey for OllamaModelShowRequest {}
 
-impl ExecutableRequest for OllamaModelShowRequest {
+impl Operation for OllamaModelShowRequest {
+    type Subspace = SingleActionSubspace;
     type Error = Report;
     type Output = OllamaModelShowResponse;
 
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
@@ -89,7 +115,4 @@ impl ExecutableRequest for OllamaModelShowRequest {
 
 cloud_terrastodon_registry::register_thing!(OllamaModelShowRequest);
 cloud_terrastodon_registry::register_arbitrary!(OllamaModelShowRequest);
-cloud_terrastodon_registry_execution::register_executable_request!(
-    OllamaModelShowRequest => OllamaModelShowResponse,
-    effects = [Read]
-);
+cloud_terrastodon_registry::register_operation!(OllamaModelShowRequest);

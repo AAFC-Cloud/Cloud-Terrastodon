@@ -2,6 +2,7 @@ use crate::MicrosoftContinuationToken;
 use crate::RequestHeaders;
 use crate::RestHttpError;
 use crate::RestOutputFormat;
+use crate::RestRequestSubspace;
 use crate::RestResponseBody;
 use crate::RestService;
 use crate::SerializableRestResponse;
@@ -26,14 +27,19 @@ use cloud_terrastodon_cache::NonEmptyString;
 use cloud_terrastodon_cache::WorkOutput;
 use cloud_terrastodon_cache::WorkReuse;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::OperationAuthentication;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_relative_location::RelativeLocation;
 use eyre::Context;
 use eyre::Report;
 use eyre::Result;
 use eyre::ensure;
 use facet::Facet;
+use facet::Shape;
 use http::Method;
 use reqwest::Response;
 use reqwest::Url;
@@ -54,21 +60,29 @@ type ResponseFailureExtraFiles = fn(&Report) -> BTreeMap<PathBuf, bstr::BString>
 
 /// A transport request containing authentication selection rather than credentials.
 /// Owned receives execute independently; explicit cached receives share decoded values.
-#[derive(Clone)]
+#[derive(Clone, Facet)]
 pub struct RestRequest {
     pub complete_on_cancellation: bool,
     pub authentication: AuthenticationSelection,
     pub service: RestService,
+    #[facet(opaque)]
     pub method: Method,
+    #[facet(opaque)]
     pub url: Url,
     pub body: Option<String>,
+    #[facet(opaque)]
     pub headers: Option<RequestHeaders>,
+    #[facet(opaque)]
     pub cache_key: Option<CacheKey>,
+    #[facet(opaque)]
     pub output_format: RestOutputFormat,
+    #[facet(opaque)]
     pub failure_extra_files: Option<ResponseFailureExtraFiles>,
+    #[facet(opaque)]
     pub artifact_retention: ArtifactRetention,
     /// Bound the HTTP exchange, including body delivery. Credential acquisition,
     /// decoding, artifact persistence and required completion retain their own lifetime.
+    #[facet(opaque)]
     pub transport_timeout: Option<Duration>,
 }
 
@@ -1208,23 +1222,52 @@ impl HasCacheKey for RestRequest {
     }
 }
 impl InvalidatesOwnCacheKey for RestRequest {}
-impl ExecutableRequest for RestRequest {
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> Result<CloudTerrastodonExecutor> {
-        executor.validate_authentication_target(&self.authentication, &self.url)?;
-        executor.with_authentication_lease(&self.authentication)
-    }
-    type Error = eyre::Report;
+impl Operation for RestRequest {
+    type Subspace = RestRequestSubspace;
     type Output = SerializableRestResponse;
-    fn run<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    type Error = eyre::Report;
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        if matches!(self.method, Method::GET | Method::HEAD | Method::OPTIONS) {
+            RestRequestSubspace::ReadOnly
+        } else {
+            RestRequestSubspace::Mutate
+        }
+    }
+
+    fn subspace_spec(subspace: Self::Subspace) -> ActionSubspaceSpec {
+        match subspace {
+            RestRequestSubspace::ReadOnly => ActionSubspaceSpec::leaf(&[Effect::Read]),
+            RestRequestSubspace::Mutate => ActionSubspaceSpec::leaf(&[Effect::Read, Effect::Write]),
+        }
+    }
+
+    fn authentication(&self) -> Result<Option<OperationAuthentication>, Self::Error> {
+        Ok(Some(OperationAuthentication {
+            selection: self.authentication,
+            target: self.url.clone(),
+        }))
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
     where
         Self: 'a,
     {
         Box::pin(async move { self.receive_raw(&executor).await })
     }
 }
+
+cloud_terrastodon_registry::register_thing!(RestRequest);
+cloud_terrastodon_registry::register_operation!(RestRequest, internal);
 
 #[cfg(test)]
 mod tests {

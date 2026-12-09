@@ -552,7 +552,7 @@ mod tests {
             args.authentication.tenant.as_ref().unwrap().to_string(),
             "synthetic-tenant"
         );
-        assert_eq!(args.org.name(), "synthetic");
+        assert_eq!(args.organization.name(), "synthetic");
         assert_eq!(args.project.to_string(), "Synthetic project");
     }
 
@@ -712,17 +712,43 @@ mod tests {
 
     #[test]
     fn parses_the_linux_project_list_vertical_slice() {
-        let cli = parse_cli(&["az", "devops", "project", "list", "--org", "synthetic"]);
-        let AzureCommand::DevOps(devops) = &azure_args(&cli).command else {
-            panic!("expected the devops command alias");
-        };
-        let AzureDevOpsCommand::Project(project) = &devops.command else {
-            panic!("expected the project command");
-        };
-        assert!(matches!(
-            project.command,
-            AzureDevOpsProjectCommand::List(_)
-        ));
+        for flag in ["--organization", "--org"] {
+            let cli = parse_cli(&["az", "devops", "project", "list", flag, "synthetic"]);
+            let AzureCommand::DevOps(devops) = &azure_args(&cli).command else {
+                panic!("expected the devops command alias");
+            };
+            let AzureDevOpsCommand::Project(project) = &devops.command else {
+                panic!("expected the project command");
+            };
+            let AzureDevOpsProjectCommand::List(list) = &project.command else {
+                panic!("expected the project list command");
+            };
+            assert_eq!(list.organization.name(), "synthetic");
+        }
+    }
+
+    #[test]
+    fn azure_devops_rest_accepts_canonical_organization_and_org_alias() {
+        for flag in ["--organization", "--org"] {
+            let cli = parse_cli(&[
+                "az",
+                "devops",
+                "rest",
+                "--method",
+                "GET",
+                "--url",
+                "https://dev.azure.com/synthetic/_apis/projects",
+                flag,
+                "synthetic",
+            ]);
+            let AzureCommand::DevOps(devops) = &azure_args(&cli).command else {
+                panic!("expected the devops command alias");
+            };
+            let AzureDevOpsCommand::Rest(rest) = &devops.command else {
+                panic!("expected the devops rest command");
+            };
+            assert_eq!(rest.organization.name(), "synthetic");
+        }
     }
 
     #[test]

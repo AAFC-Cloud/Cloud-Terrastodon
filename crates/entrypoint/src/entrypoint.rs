@@ -172,6 +172,20 @@ mod tests {
     }
 
     #[test]
+    fn azure_devops_help_uses_organization_as_canonical_flag() {
+        for arguments in [
+            vec!["az", "devops", "project", "list", "--help"],
+            vec!["az", "devops", "rest", "--help"],
+        ] {
+            let help = rendered_cli_help(&arguments);
+            assert!(
+                help.contains("--organization"),
+                "expected canonical --organization in help for {arguments:?}:\n{help}"
+            );
+        }
+    }
+
+    #[test]
     fn root_and_tenant_leaf_help_include_all_globals_and_complete_docs() {
         for arguments in [vec!["--help"], vec!["az", "tenant", "default", "--help"]] {
             let help = rendered_cli_help(&arguments);
@@ -447,7 +461,7 @@ mod tests {
 
         let operations = RegisteredOperation::catalogue()?;
         assert!(
-            operations.len() >= 250,
+            operations.len() >= 430,
             "expected full migrated SDK and CLI operations in RegisteredOperation::catalogue(), found {}",
             operations.len()
         );
@@ -622,7 +636,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn migrated_cli_operation_enforces_read_only_policy_across_legacy_children()
+    async fn migrated_cli_operation_enforces_read_only_policy_across_child_operations()
     -> Result<()> {
         use cloud_terrastodon_cache::WorkCache;
         use cloud_terrastodon_command::CancellationToken;
@@ -654,7 +668,7 @@ mod tests {
                     "mutating REST POST must be rejected in read-only mode"
                 );
 
-                // A newly migrated CLI operation backed by a legacy ExecutableRequest
+                // A migrated CLI operation backed by a migrated SDK Operation
                 // exposes a full read-only snapshot and passes read-only policy inspection
                 // up to the offline authentication boundary.
                 let sub_list_review: CloudTerrastodonShellExpression =
@@ -664,7 +678,7 @@ mod tests {
                 assert!(snapshot.is_read_only());
                 assert!(
                     !snapshot.children.is_empty(),
-                    "az sub list should expose its transitive legacy request children"
+                    "az sub list should expose its transitive child operations"
                 );
                 let sub_list: CloudTerrastodonShellExpression =
                     "az sub list --auth-source none".parse()?;

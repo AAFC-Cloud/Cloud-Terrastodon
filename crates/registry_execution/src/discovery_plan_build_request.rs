@@ -1,11 +1,16 @@
 use crate::RegisteredFunction;
 use crate::known_functions;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::DiscoveryPlan;
+use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_registry::RegisteredShape;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use facet::Facet;
+use facet::Shape;
 
 /// Build an offline discovery graph from editable seed and target shapes.
 ///
@@ -32,11 +37,29 @@ impl DiscoveryPlanBuildRequest {
     }
 }
 
-impl ExecutableRequest for DiscoveryPlanBuildRequest {
+impl Operation for DiscoveryPlanBuildRequest {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = DiscoveryPlan;
 
-    fn run<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
     where
         Self: 'a,
         Self::Output: 'a,
@@ -55,12 +78,13 @@ impl ExecutableRequest for DiscoveryPlanBuildRequest {
 }
 
 cloud_terrastodon_registry::register_thing!(DiscoveryPlanBuildRequest);
-crate::register_executable_request!(DiscoveryPlanBuildRequest => DiscoveryPlan, effects = [Read]);
+cloud_terrastodon_registry::register_operation!(DiscoveryPlanBuildRequest);
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use cloud_terrastodon_cache::WorkCache;
+    use cloud_terrastodon_execution::ExecutableRequest;
     use cloud_terrastodon_execution::UnreachableAuthenticationProvider;
     use cloud_terrastodon_registry::RuntimeValue;
     use std::sync::Arc;

@@ -12,10 +12,15 @@ use cloud_terrastodon_cache::CacheOperationOwner;
 use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_rest::RestRequest;
 use facet::Facet;
+use facet::Shape;
 use std::path::PathBuf;
 
 #[derive(Arbitrary, Facet)]
@@ -45,21 +50,38 @@ impl HasCacheKey for AzureComputePublisherImageOfferSkuVersionListRequest {
     }
 }
 
-impl ExecutableRequest for AzureComputePublisherImageOfferSkuVersionListRequest {
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> eyre::Result<CloudTerrastodonExecutor, Self::Error> {
-        executor.with_authentication_lease(&self.authentication.into())
-    }
+impl Operation for AzureComputePublisherImageOfferSkuVersionListRequest {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = Vec<ComputePublisherVmImageOfferSkuVersionId>;
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
     {
         Box::pin(async move {
+            let executor = executor.with_authentication_lease(&self.authentication.into())?;
             let url = format!(
                 "https://management.azure.com/subscriptions/{subscription_id}/providers/Microsoft.Compute/locations/{location}/publishers/{publisher_name}/artifacttypes/vmimage/offers/{offer_name}/skus/{sku_name}/versions?$expand=properties%2FimageDeprecationStatus&api-version=2024-07-01",
                 subscription_id = self.subscription_id,
@@ -89,7 +111,9 @@ cloud_terrastodon_registry::register_thing!(AzureComputePublisherImageOfferSkuVe
 cloud_terrastodon_registry::register_arbitrary!(
     AzureComputePublisherImageOfferSkuVersionListRequest
 );
-cloud_terrastodon_registry_execution::register_executable_request!(AzureComputePublisherImageOfferSkuVersionListRequest => Vec<ComputePublisherVmImageOfferSkuVersionId>, effects = [Read]);
+cloud_terrastodon_registry::register_operation!(
+    AzureComputePublisherImageOfferSkuVersionListRequest
+);
 
 cloud_terrastodon_registry_execution::register_runtime_test!(
     AzureComputePublisherImageOfferSkuVersionListRequest,

@@ -11,7 +11,7 @@ use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
@@ -28,8 +28,8 @@ pub struct AzureDevOpsRepoShowArgs {
     pub authentication: AzureDevOpsAuthenticationArgs,
 
     /// Azure DevOps organization name or URL.
-    #[facet(figue::named)]
-    pub org: AzureDevOpsOrganizationUrl,
+    #[facet(figue::named, figue::alias = "org")]
+    pub organization: AzureDevOpsOrganizationUrl,
     /// Project id or project name.
     #[facet(figue::named, proxy = String)]
     pub project: AzureDevOpsProjectArgument<'static>,
@@ -61,8 +61,8 @@ impl Operation for AzureDevOpsRepoShowArgs {
         ActionSubspaceSpec::new(
             &[],
             [
-                legacy_request_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(),
-                legacy_request_subspace_ref::<AzureDevOpsRepositoriesListRequest<'static>>(),
+                action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsRepositoriesListRequest<'static>>(SingleActionSubspace::Default),
             ],
         )
     }
@@ -73,9 +73,9 @@ impl Operation for AzureDevOpsRepoShowArgs {
     {
         Box::pin(async move {
             // Find a project matching the provided identifier (id or name).
-            let auth_selection = self.authentication.resolve(&self.org, &executor).await?;
+            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
             let projects = AzureDevOpsProjectsListRequest {
-                org_url: Cow::Borrowed(&self.org),
+                org_url: Cow::Borrowed(&self.organization),
                 auth_selection,
             }
             .execute(&executor)
@@ -84,7 +84,7 @@ impl Operation for AzureDevOpsRepoShowArgs {
 
             if let Some(project) = maybe {
                 let repos = AzureDevOpsRepositoriesListRequest {
-                    org_url: Cow::Borrowed(&self.org),
+                    org_url: Cow::Borrowed(&self.organization),
                     project_id: project.id,
                     auth_selection,
                 }
@@ -120,7 +120,7 @@ async fn prepare_repo_show(
     executor: &CloudTerrastodonExecutor,
 ) -> Result<Option<ResolvedAuthenticationScope>> {
     args.authentication
-        .pin_authentication_scope(&args.org, executor)
+        .pin_authentication_scope(&args.organization, executor)
         .await
         .wrap_err("resolving the standalone shell's Azure DevOps identity")
         .map(Some)

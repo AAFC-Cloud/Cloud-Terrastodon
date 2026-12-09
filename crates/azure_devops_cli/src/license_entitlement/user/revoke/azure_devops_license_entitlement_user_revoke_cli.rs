@@ -20,7 +20,7 @@ use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Context;
@@ -37,8 +37,8 @@ use tracing::info;
 #[derive(Facet, Debug, Clone)]
 pub struct AzureDevOpsLicenseEntitlementUserRevokeArgs {
     /// Azure DevOps organization name or URL.
-    #[facet(figue::named)]
-    pub org: AzureDevOpsOrganizationUrl,
+    #[facet(figue::named, figue::alias = "org")]
+    pub organization: AzureDevOpsOrganizationUrl,
     #[facet(figue::named, proxy = String)]
     pub user: AzureDevOpsUserArgument<'static>,
 
@@ -68,16 +68,12 @@ impl Operation for AzureDevOpsLicenseEntitlementUserRevokeArgs {
         ActionSubspaceSpec::new(
             &[],
             [
-                legacy_request_subspace_ref::<AzureDevOpsUserLicenseEntitlementListRequest<'static>>(
-                ),
-                legacy_request_subspace_ref::<EntraUserGetRequest<'static>>(),
-                legacy_request_subspace_ref::<AzureDevOpsGroupLicenseEntitlementsRequest<'static>>(
-                ),
-                legacy_request_subspace_ref::<EntraGroupMembersListRequest>(),
-                legacy_request_subspace_ref::<EntraGroupMemberRemoveRequest>(),
-                legacy_request_subspace_ref::<
-                    AzureDevOpsUserLicenseEntitlementUpdateRequest<'static>,
-                >(),
+                action_subspace_ref::<AzureDevOpsUserLicenseEntitlementListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<EntraUserGetRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsGroupLicenseEntitlementsRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<EntraGroupMembersListRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<EntraGroupMemberRemoveRequest>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsUserLicenseEntitlementUpdateRequest<'static>,>(SingleActionSubspace::Default),
             ],
         )
     }
@@ -90,7 +86,7 @@ impl Operation for AzureDevOpsLicenseEntitlementUserRevokeArgs {
             let authentication = self.authentication.resolve(&executor).await?;
 
             let entitlements = AzureDevOpsUserLicenseEntitlementListRequest {
-                org_url: Cow::Borrowed(&self.org),
+                org_url: Cow::Borrowed(&self.organization),
                 auth_selection: authentication.into(),
             }
             .execute(&executor)
@@ -148,7 +144,7 @@ impl Operation for AzureDevOpsLicenseEntitlementUserRevokeArgs {
 
                 // Fetch groups that are granting licenses
                 let group_entitlements = AzureDevOpsGroupLicenseEntitlementsRequest {
-                    org_url: Cow::Borrowed(&self.org),
+                    org_url: Cow::Borrowed(&self.organization),
                     auth_selection: authentication.into(),
                 }
                 .execute(&executor)
@@ -235,7 +231,7 @@ impl Operation for AzureDevOpsLicenseEntitlementUserRevokeArgs {
                     "Cannot revoke a license with assignment source {assignment_source:?}",
                 );
                 AzureDevOpsUserLicenseEntitlementUpdateRequest {
-                    org_url: Cow::Borrowed(&self.org),
+                    org_url: Cow::Borrowed(&self.organization),
                     auth_selection: authentication.into(),
                     user: user_entitlement.id.into(),
                     license_kind: AzureDevOpsLicenseType::Account(

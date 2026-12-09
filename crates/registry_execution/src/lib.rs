@@ -3,6 +3,8 @@
 //! Context-free reflection, metadata and pure registrations belong to
 //! `cloud_terrastodon_registry`; consumers import them from that owner.
 
+extern crate self as cloud_terrastodon_registry_execution;
+
 mod default_production;
 mod default_production_field;
 mod default_production_kind;

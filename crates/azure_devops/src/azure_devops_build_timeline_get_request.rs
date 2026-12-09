@@ -12,12 +12,18 @@ use cloud_terrastodon_cache::CacheOperationOwner;
 use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::OperationAuthentication;
+use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_pathing::sanitize_windows_path_component;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_rest::RestRequest;
 use eyre::ensure;
 use facet::Facet;
+use facet::Shape;
 use reqwest::Method;
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -97,23 +103,39 @@ impl HasCacheKey for AzureDevOpsBuildTimelineGetRequest<'_> {
     }
 }
 
-impl ExecutableRequest for AzureDevOpsBuildTimelineGetRequest<'_> {
+impl Operation for AzureDevOpsBuildTimelineGetRequest<'_> {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = Arc<AzureDevOpsBuildTimeline>;
 
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> Result<CloudTerrastodonExecutor, Self::Error> {
-        let authentication = self.auth_selection.into();
-        executor.validate_authentication_target(
-            &authentication,
-            &self.org_url.api_url("dev.azure.com", "_apis", &[])?,
-        )?;
-        executor.with_authentication_lease(&authentication)
+    const OPERATION_SHAPE: &'static Shape = <Self as Facet<'_>>::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
     }
 
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn authentication(&self) -> Result<Option<OperationAuthentication>, Self::Error> {
+        Ok(Some(OperationAuthentication {
+            selection: self.auth_selection.into(),
+            target: self.org_url.api_url("dev.azure.com", "_apis", &[])?,
+        }))
+    }
+
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
@@ -156,7 +178,4 @@ impl InvalidatesOwnCacheKey for AzureDevOpsBuildTimelineGetRequest<'_> {}
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsBuildTimelineGetRequest<'static>);
 cloud_terrastodon_registry::register_arbitrary!(AzureDevOpsBuildTimelineGetRequest<'static>);
-cloud_terrastodon_registry_execution::register_executable_request!(
-    AzureDevOpsBuildTimelineGetRequest<'static> => Arc<AzureDevOpsBuildTimeline>,
-    effects = [Read]
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsBuildTimelineGetRequest<'static>);

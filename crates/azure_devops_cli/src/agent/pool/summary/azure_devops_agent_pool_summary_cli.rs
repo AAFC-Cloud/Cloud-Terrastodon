@@ -14,7 +14,7 @@ use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
@@ -34,8 +34,8 @@ pub struct AzureDevOpsAgentPoolSummaryArgs {
     pub authentication: AzureDevOpsAuthenticationArgs,
 
     /// Azure DevOps organization name or URL.
-    #[facet(figue::named)]
-    pub org: AzureDevOpsOrganizationUrl,
+    #[facet(figue::named, figue::alias = "org")]
+    pub organization: AzureDevOpsOrganizationUrl,
 }
 
 impl Operation for AzureDevOpsAgentPoolSummaryArgs {
@@ -60,11 +60,9 @@ impl Operation for AzureDevOpsAgentPoolSummaryArgs {
         ActionSubspaceSpec::new(
             &[],
             [
-                legacy_request_subspace_ref::<AzureDevOpsAgentPoolListRequest<'static>>(),
-                legacy_request_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(),
-                legacy_request_subspace_ref::<
-                    AzureDevOpsAgentPoolEntitlementListForProjectRequest<'static>,
-                >(),
+                action_subspace_ref::<AzureDevOpsAgentPoolListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>>(SingleActionSubspace::Default),
+                action_subspace_ref::<AzureDevOpsAgentPoolEntitlementListForProjectRequest<'static>,>(SingleActionSubspace::Default),
             ],
         )
     }
@@ -75,15 +73,15 @@ impl Operation for AzureDevOpsAgentPoolSummaryArgs {
     {
         Box::pin(async move {
             // Fetch pools and projects once
-            let auth_selection = self.authentication.resolve(&self.org, &executor).await?;
+            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
             let pools = AzureDevOpsAgentPoolListRequest {
-                org_url: Cow::Borrowed(&self.org),
+                org_url: Cow::Borrowed(&self.organization),
                 auth_selection,
             }
             .execute(&executor)
             .await?;
             let projects = AzureDevOpsProjectsListRequest {
-                org_url: Cow::Borrowed(&self.org),
+                org_url: Cow::Borrowed(&self.organization),
                 auth_selection,
             }
             .execute(&executor)
@@ -108,7 +106,7 @@ impl Operation for AzureDevOpsAgentPoolSummaryArgs {
                     NonZeroUsize::MIN.saturating_add(7),
                     async |child, pid| {
                         let entitlements = AzureDevOpsAgentPoolEntitlementListForProjectRequest {
-                            org_url: Cow::Borrowed(&self.org),
+                            org_url: Cow::Borrowed(&self.organization),
                             project: pid.into(),
                             auth_selection,
                         }
@@ -132,7 +130,7 @@ impl Operation for AzureDevOpsAgentPoolSummaryArgs {
             }
 
             Ok(AzureDevOpsAgentPoolSummary {
-                org: self.org,
+                org: self.organization,
                 pools,
                 projects,
                 pool_projects,
@@ -155,7 +153,7 @@ async fn prepare_azure_devops_agent_pool_summary(
     executor: &CloudTerrastodonExecutor,
 ) -> Result<Option<ResolvedAuthenticationScope>> {
     args.authentication
-        .pin_authentication_scope(&args.org, executor)
+        .pin_authentication_scope(&args.organization, executor)
         .await
         .wrap_err("resolving the standalone shell's Azure DevOps identity")
         .map(Some)

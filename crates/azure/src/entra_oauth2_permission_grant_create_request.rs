@@ -12,11 +12,16 @@ use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CacheInvalidatableRequest;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_rest::RestRequest;
 use eyre::WrapErr;
 use facet::Facet;
+use facet::Shape;
 use http::Method;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -52,21 +57,35 @@ impl HasCacheKey for EntraOAuth2PermissionGrantCreateRequest {
     }
 }
 
-impl ExecutableRequest for EntraOAuth2PermissionGrantCreateRequest {
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> eyre::Result<CloudTerrastodonExecutor, Self::Error> {
-        executor.with_authentication_lease(&self.authentication.into())
-    }
+impl Operation for EntraOAuth2PermissionGrantCreateRequest {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = OAuth2PermissionGrant;
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Write])
+    }
+
+    fn invoke<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
     {
         Box::pin(async move {
+            let executor = executor.with_authentication_lease(&self.authentication.into())?;
             executor
                 .deferred(
                     "Finish the submitted Azure mutation and its cache cleanup",
@@ -115,7 +134,4 @@ impl ExecutableRequest for EntraOAuth2PermissionGrantCreateRequest {
 
 cloud_terrastodon_registry::register_thing!(EntraOAuth2PermissionGrantCreateRequest);
 cloud_terrastodon_registry::register_arbitrary!(EntraOAuth2PermissionGrantCreateRequest);
-cloud_terrastodon_registry_execution::register_executable_request!(
-    EntraOAuth2PermissionGrantCreateRequest => OAuth2PermissionGrant,
-    effects = [Write]
-);
+cloud_terrastodon_registry::register_operation!(EntraOAuth2PermissionGrantCreateRequest);

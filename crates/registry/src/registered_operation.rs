@@ -1,12 +1,7 @@
 use crate::ActionSpace;
-use crate::ActionSubspaceSpec;
 use crate::Effect;
-use crate::FunctionKind;
-use crate::KNOWN_FUNCTION_DESCRIPTORS;
-use crate::SingleActionSubspace;
 use crate::Thing;
 use crate::TransitiveActionSubspaceSnapshot;
-use crate::canonical_operation_name;
 use crate::describe_shape;
 use crate::registered_contracts;
 use eyre::Result;
@@ -104,72 +99,18 @@ impl RegisteredOperation {
         BY_SHAPE.as_ref().map_err(|error| eyre!("{error:#}"))
     }
 
-    fn legacy_action_spaces() -> Result<&'static HashMap<&'static Shape, ActionSpace>> {
-        static LEGACY: LazyLock<Result<HashMap<&Shape, ActionSpace>>> = LazyLock::new(|| {
-            let registered = RegisteredOperation::by_shape()?;
-            let mut legacy = HashMap::new();
-            for descriptor in KNOWN_FUNCTION_DESCRIPTORS {
-                if descriptor.kind != FunctionKind::AsyncInvoke {
-                    continue;
-                }
-                if registered.contains_key(&descriptor.input_shape)
-                    || legacy.contains_key(&descriptor.input_shape)
-                {
-                    continue;
-                }
-                let effects = descriptor.effects();
-                let space = ActionSpace::build::<SingleActionSubspace>(
-                    descriptor.input_shape,
-                    |_| ActionSubspaceSpec::leaf(effects),
-                )?;
-                legacy.insert(descriptor.input_shape, space);
-            }
-            Ok(legacy)
-        });
-        LEGACY.as_ref().map_err(|error| eyre!("{error:#}"))
-    }
-
-    /// Resolve a synthetic leaf snapshot for a legacy `register_executable_request!`
-    /// operation by its canonical or `std::any::type_name` operation identifier.
-    pub fn legacy_snapshot_for_name(name: &str) -> Option<TransitiveActionSubspaceSnapshot> {
-        static BY_NAME: LazyLock<HashMap<String, TransitiveActionSubspaceSnapshot>> =
-            LazyLock::new(|| {
-                let mut map = HashMap::new();
-                for descriptor in KNOWN_FUNCTION_DESCRIPTORS {
-                    if descriptor.kind != FunctionKind::AsyncInvoke {
-                        continue;
-                    }
-                    let operation = canonical_operation_name(descriptor.input_shape);
-                    map.entry(operation.clone()).or_insert_with(|| {
-                        TransitiveActionSubspaceSnapshot {
-                            operation,
-                            subspace: "default".to_owned(),
-                            direct_effects: descriptor.effects().to_vec(),
-                            children: Vec::new(),
-                        }
-                    });
-                }
-                map
-            });
-        BY_NAME.get(name).cloned()
-    }
-
     /// Look up the explicitly registered operation contract for a Facet shape.
     pub fn for_shape(shape: &'static Shape) -> Result<Option<&'static Self>> {
         Ok(Self::by_shape()?.get(shape).copied())
     }
 
-    /// Resolve the `ActionSpace` for a registered `Operation` or a legacy
-    /// `register_executable_request!` leaf so mixed graphs expand seamlessly.
+    /// Resolve the `ActionSpace` for a registered `Operation`.
     pub fn action_space_for_shape(shape: &'static Shape) -> Result<&'static ActionSpace> {
         if let Some(operation) = Self::for_shape(shape)? {
             return operation.action_space();
         }
-        if let Some(space) = Self::legacy_action_spaces()?.get(shape) {
-            return Ok(space);
-        }
         Err(eyre!(
-            "operation {} has no RegisteredOperation or legacy executable request registration",
+            "operation {} has no RegisteredOperation registration",
             describe_shape(shape)
         ))
     }
@@ -347,6 +288,34 @@ macro_rules! register_operation {
                 <<$request as ::cloud_terrastodon_execution::Operation>::Output as ::facet::Facet<'static>>::SHAPE,
                 action_space,
                 &ADAPTER
+            );
+        };
+    };
+    ($request:ty, internal $(,)?) => {
+        const _: () = {
+            fn action_space() -> ::eyre::Result<&'static $crate::ActionSpace> {
+                static SPACE: ::std::sync::LazyLock<::eyre::Result<$crate::ActionSpace>> =
+                    ::std::sync::LazyLock::new(|| {
+                        $crate::ActionSpace::build::<
+                            <$request as ::cloud_terrastodon_execution::Operation>::Subspace,
+                        >(
+                            <$request as ::facet::Facet<'static>>::SHAPE,
+                            <$request as ::cloud_terrastodon_execution::Operation>::subspace_spec,
+                        )
+                    });
+                SPACE
+                    .as_ref()
+                    .map_err(|error| ::eyre::eyre!("{error:#}"))
+            }
+
+            static INTERNAL_ADAPTER: () = ();
+
+            $crate::register_operation!(
+                @contract
+                $request,
+                <<$request as ::cloud_terrastodon_execution::Operation>::Output as ::facet::Facet<'static>>::SHAPE,
+                action_space,
+                &INTERNAL_ADAPTER
             );
         };
     };

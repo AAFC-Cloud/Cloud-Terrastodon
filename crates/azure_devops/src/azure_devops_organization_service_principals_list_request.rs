@@ -8,14 +8,20 @@ use cloud_terrastodon_cache::CacheOperationOwner;
 use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::Operation;
+use cloud_terrastodon_execution::OperationAuthentication;
+use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_pathing::sanitize_windows_path_component;
+use cloud_terrastodon_registry::ActionSubspaceSpec;
+use cloud_terrastodon_registry::Effect;
+use cloud_terrastodon_registry::SingleActionSubspace;
 use cloud_terrastodon_rest::MicrosoftContinuationToken;
 use cloud_terrastodon_rest::RestRequest;
 use eyre::Result;
 use eyre::ensure;
 use facet::Facet;
+use facet::Shape;
 use reqwest::Method;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -43,27 +49,44 @@ impl HasCacheKey for AzureDevOpsOrganizationServicePrincipalsListRequest {
 
 impl InvalidatesOwnCacheKey for AzureDevOpsOrganizationServicePrincipalsListRequest {}
 
-impl ExecutableRequest for AzureDevOpsOrganizationServicePrincipalsListRequest {
+impl Operation for AzureDevOpsOrganizationServicePrincipalsListRequest {
+    type Subspace = SingleActionSubspace;
     type Error = eyre::Report;
     type Output = Vec<Arc<AzureDevOpsGraphServicePrincipal>>;
 
-    fn bind_authentication(
-        &self,
-        executor: CloudTerrastodonExecutor,
-    ) -> Result<CloudTerrastodonExecutor> {
+    const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
+
+    fn inspect_arguments<F, R>(&self, inspect: F) -> R
+    where
+        F: FnOnce(Peek<'_, '_>) -> R,
+    {
+        inspect(Peek::new(self))
+    }
+
+    fn subspace(&self) -> Self::Subspace {
+        SingleActionSubspace::Default
+    }
+
+    fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
+        ActionSubspaceSpec::leaf(&[Effect::Read])
+    }
+
+    fn authentication(&self) -> Result<Option<OperationAuthentication>, Self::Error> {
         self.organization.organization_name()?;
-        executor.validate_authentication_target(
-            &self.authentication.into(),
-            &self.organization.api_url(
+        Ok(Some(OperationAuthentication {
+            selection: self.authentication.into(),
+            target: self.organization.api_url(
                 "vssps.dev.azure.com",
                 "_apis/graph/serviceprincipals",
                 &[],
             )?,
-        )?;
-        executor.with_authentication_lease(&self.authentication.into())
+        }))
     }
 
-    fn run<'exec>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'exec, Self::Output>
+    fn invoke<'exec>(
+        self,
+        executor: CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'exec, Self::Output>
     where
         Self: 'exec,
         Self::Output: 'exec,
@@ -111,7 +134,6 @@ cloud_terrastodon_registry::register_thing!(AzureDevOpsOrganizationServicePrinci
 cloud_terrastodon_registry::register_arbitrary!(
     AzureDevOpsOrganizationServicePrincipalsListRequest
 );
-cloud_terrastodon_registry_execution::register_executable_request!(
-    AzureDevOpsOrganizationServicePrincipalsListRequest => Vec<Arc<AzureDevOpsGraphServicePrincipal>>,
-    effects = [Read]
+cloud_terrastodon_registry::register_operation!(
+    AzureDevOpsOrganizationServicePrincipalsListRequest
 );

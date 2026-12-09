@@ -7,7 +7,7 @@ use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
-use cloud_terrastodon_execution::legacy_request_subspace_ref;
+use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Result;
@@ -24,8 +24,8 @@ pub struct AzureDevOpsProjectListArgs {
     pub no_cache: bool,
 
     /// Azure DevOps organization name or URL.
-    #[facet(figue::named)]
-    pub org: AzureDevOpsOrganizationUrl,
+    #[facet(figue::named, figue::alias = "org")]
+    pub organization: AzureDevOpsOrganizationUrl,
 
     #[facet(flatten)]
     pub authentication: AzureDevOpsAuthenticationArgs,
@@ -52,9 +52,7 @@ impl Operation for AzureDevOpsProjectListArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [legacy_request_subspace_ref::<
-                AzureDevOpsProjectsListRequest<'static>,
-            >()],
+            [action_subspace_ref::<AzureDevOpsProjectsListRequest<'static>,>(SingleActionSubspace::Default)],
         )
     }
 
@@ -63,9 +61,9 @@ impl Operation for AzureDevOpsProjectListArgs {
         Self: 'a,
     {
         Box::pin(async move {
-            let auth_selection = self.authentication.resolve(&self.org, &executor).await?;
+            let auth_selection = self.authentication.resolve(&self.organization, &executor).await?;
             AzureDevOpsProjectsListRequest {
-                org_url: Cow::Borrowed(&self.org),
+                org_url: Cow::Borrowed(&self.organization),
                 auth_selection,
             }
             .execute(&executor)
@@ -80,7 +78,7 @@ async fn prepare_project_list(
     executor: &CloudTerrastodonExecutor,
 ) -> Result<Option<ResolvedAuthenticationScope>> {
     args.authentication
-        .pin_authentication_scope(&args.org, executor)
+        .pin_authentication_scope(&args.organization, executor)
         .await
         .wrap_err("resolving the standalone shell's Azure DevOps identity")
         .map(Some)
@@ -120,21 +118,21 @@ mod tests {
         };
         let list = AzureDevOpsProjectListArgs {
             no_cache: true,
-            org: "fixture-org".parse()?,
+            organization: "fixture-org".parse()?,
             authentication: selection.into(),
         };
         let show = AzureDevOpsProjectShowArgs {
             no_cache: true,
-            org: list.org.clone(),
+            organization: list.organization.clone(),
             authentication: selection.into(),
             project: "Example".parse()?,
         };
         let request = AzureDevOpsProjectsListRequest {
-            org_url: Cow::Borrowed(&list.org),
+            org_url: Cow::Borrowed(&list.organization),
             auth_selection: selection,
         };
         let undeclared = cloud_terrastodon_azure_devops::AzureDevOpsTeamsForProjectRequest {
-            org_url: Cow::Borrowed(&list.org),
+            org_url: Cow::Borrowed(&list.organization),
             project: "Example".parse()?,
             auth_selection: selection,
         };
@@ -201,7 +199,7 @@ mod tests {
                     let error = cloud_terrastodon_app::CliCommand::invoke(
                         &AzureDevOpsProjectListArgs {
                             no_cache: false,
-                            org: "synthetic".parse()?,
+                            organization: "synthetic".parse()?,
                             authentication: AzureDevOpsAuthenticationArgs {
                                 tenant,
                                 account: None,
