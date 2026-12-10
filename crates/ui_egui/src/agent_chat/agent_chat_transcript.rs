@@ -31,6 +31,7 @@ use eframe::egui::TextureHandle;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
 use eyre::Result;
+use std::collections::BTreeSet;
 use teamy_cancellation::CancellationScope;
 
 const BUBBLE_MARGIN: Margin = Margin::symmetric(12, 9);
@@ -38,50 +39,77 @@ const BUBBLE_MARGIN: Margin = Margin::symmetric(12, 9);
 pub(super) fn conversation_text(
     thread: &AgentChatThread,
     mode: AgentChatTranscriptMode,
+    selected: Option<&BTreeSet<usize>>,
     scope: &CancellationScope,
 ) -> Result<String> {
     let mut transcript = String::new();
-    for entry in &thread.entries {
+    for (index, entry) in thread.entries.iter().enumerate() {
         scope.bail_if_cancelled()?;
+        if selected.is_some_and(|indices| !indices.contains(&index)) {
+            continue;
+        }
+        if mode == AgentChatTranscriptMode::ModelSent
+            && (matches!(entry.label, "Error" | "Stopped")
+                || (entry.label == "Tool" && entry.model_text.is_none()))
+        {
+            continue;
+        }
         append_heading(&mut transcript, entry.label);
         if let Some(review) = &entry.pipeline_review {
-            review.write_transcript(&mut transcript);
-            transcript.truncate(transcript.trim_end_matches('\n').len());
+            if mode == AgentChatTranscriptMode::ModelSent {
+                transcript.push_str(&plain_message_text(&entry.text));
+            } else {
+                review.write_transcript(&mut transcript);
+                transcript.truncate(transcript.trim_end_matches('\n').len());
+            }
         } else if let Some(result) = &entry.tool_result {
-            transcript.push_str(&result.summary());
-            let result_json = match mode {
-                AgentChatTranscriptMode::Summaries => Ok(None),
-                AgentChatTranscriptMode::Results => {
-                    result.output.render(Some(OutputFormat::Json), false, scope)
+            if mode == AgentChatTranscriptMode::ModelSent {
+                if let Some(sent) = &result.model_text {
+                    transcript.push_str(sent);
+                } else {
+                    transcript.push_str(&format!("(Not sent to model · {})", result.summary()));
                 }
-                AgentChatTranscriptMode::Shapes => {
-                    if let Some(value) = result.output.peek_facet() {
-                        ShellShapeType::describe(value.shape(), 3, scope)
-                            .and_then(|shapes| Ok(Some(facet_json::to_string_pretty(&shapes)?)))
-                    } else {
-                        transcript.push_str("\n\nShape unavailable.");
-                        Ok(None)
+            } else {
+                transcript.push_str(&result.summary());
+                let result_json = match mode {
+                    AgentChatTranscriptMode::Summaries => Ok(None),
+                    AgentChatTranscriptMode::Results => {
+                        result.output.render(Some(OutputFormat::Json), false, scope)
+                    }
+                    AgentChatTranscriptMode::Shapes => {
+                        if let Some(value) = result.output.peek_facet() {
+                            ShellShapeType::describe(value.shape(), 3, scope)
+                                .and_then(|shapes| Ok(Some(facet_json::to_string_pretty(&shapes)?)))
+                        } else {
+                            transcript.push_str("\n\nShape unavailable.");
+                            Ok(None)
+                        }
+                    }
+                    AgentChatTranscriptMode::ModelSent => unreachable!(),
+                };
+                match result_json {
+                    Ok(Some(json)) => {
+                        transcript.push_str("\n\n```json\n");
+                        transcript.push_str(&json);
+                        transcript.push_str("\n```");
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        scope.bail_if_cancelled()?;
+                        transcript.push_str("\n\nCould not render tool result\n\n");
+                        transcript.push_str(&plain_message_text(&format!("{error:#}")));
                     }
                 }
-            };
-            match result_json {
-                Ok(Some(json)) => {
-                    transcript.push_str("\n\n```json\n");
-                    transcript.push_str(&json);
-                    transcript.push_str("\n```");
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    scope.bail_if_cancelled()?;
-                    transcript.push_str("\n\nCould not render tool result\n\n");
-                    transcript.push_str(&plain_message_text(&format!("{error:#}")));
-                }
             }
+        } else if mode == AgentChatTranscriptMode::ModelSent
+            && let Some(sent) = &entry.model_text
+        {
+            transcript.push_str(sent);
         } else {
             transcript.push_str(&plain_message_text(&entry.text));
         }
     }
-    if !thread.preview.is_empty() {
+    if selected.is_none() && !thread.preview.is_empty() {
         append_heading(&mut transcript, "Assistant");
         transcript.push_str(&plain_message_text(&thread.preview));
     }
@@ -265,6 +293,7 @@ pub(super) fn show_entry(
         ui,
         entry.label,
         &entry.text,
+        entry.model_text.as_deref(),
         &entry.thumbnails,
         entry.estimated_text_tokens,
         preceding_command,
@@ -288,6 +317,7 @@ pub(super) fn show_message(
         ui,
         label,
         text,
+        None,
         thumbnails,
         estimated_text_tokens,
         None,
@@ -305,6 +335,7 @@ fn show_message_with_pairing(
     ui: &mut Ui,
     label: &str,
     text: &str,
+    model_text: Option<&str>,
     thumbnails: &[TextureHandle],
     estimated_text_tokens: Option<u64>,
     preceding_command: Option<&str>,
@@ -314,12 +345,20 @@ fn show_message_with_pairing(
 ) {
     let rect_id = ui.make_persistent_id("message-rect");
     let plain_id = ui.make_persistent_id("plain-message");
+    let model_view_id = ui.make_persistent_id("model-sent-message");
     let hovered = ui
         .data(|data| data.get_temp::<Rect>(rect_id))
         .is_some_and(|rect| ui.rect_contains_pointer(rect));
     let mut plain = ui
         .data(|data| data.get_temp::<bool>(plain_id))
         .unwrap_or_default();
+    let model_text_differs = model_text.is_some_and(|sent| sent != plain_message_text(text));
+    let mut showing_model_text = model_text_differs
+        && ui
+            .data(|data| data.get_temp::<bool>(model_view_id))
+            .unwrap_or_default();
+    let local_only =
+        matches!(label, "Error" | "Stopped") || (label == "Tool" && model_text.is_none());
 
     let (alignment, style, width_fraction, width_cap) = match label {
         "You" => (Align::Max, palette.user, 0.78, 740.0),
@@ -343,25 +382,46 @@ fn show_message_with_pairing(
         ui.horizontal(|ui| {
             ui.label(RichText::new(label).strong().color(style.label));
             if let Some(tokens) = estimated_text_tokens {
-                let tooltip = if label == "Tool" {
-                    "Estimate for the tool reply given to Ollama."
-                } else {
-                    "Estimate for submitted text. Images and chat formatting are excluded."
+                let tooltip = match label {
+                    "Tool" => "Estimate for the tool reply sent to Ollama.",
+                    "Tool command" => "Estimate for the tool command string requested by Ollama.",
+                    "Assistant" => "Estimate for the assistant text.",
+                    _ => "Estimate for submitted text. Images and chat formatting are excluded.",
                 };
                 ui.weak(format!("≈{} text tokens", format_token_count(tokens)))
                     .on_hover_text(tooltip);
             }
+            if local_only {
+                ui.weak("· Local only")
+                    .on_hover_text("Shown in this transcript only; not sent to Ollama.");
+            } else if label == "Tool" && model_text.is_some() {
+                if model_text_differs {
+                    ui.weak("· Truncated for model").on_hover_text(
+                        "Ollama received a shortened copy to fit the context allowance. Use \"Sent to model\" to inspect it.",
+                    );
+                } else {
+                    ui.weak("· Sent to model")
+                        .on_hover_text("This exact text was sent to Ollama as the tool message.");
+                }
+            }
+            let copy_body = |use_model_text: bool| {
+                if use_model_text && let Some(sent) = model_text {
+                    sent.to_owned()
+                } else {
+                    plain_message_text(text)
+                }
+            };
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.set_min_height(24.0);
                 let show_paired_copy = preceding_command.is_some() || paired_error.is_some();
                 if ui
                     .add_visible(
-                        hovered || show_paired_copy,
+                        hovered || show_paired_copy || showing_model_text,
                         Button::new("Copy").frame_when_inactive(false),
                     )
                     .clicked()
                 {
-                    ui.ctx().copy_text(plain_message_text(text));
+                    ui.ctx().copy_text(copy_body(showing_model_text));
                 }
                 if let Some(command) = preceding_command
                     && ui
@@ -369,7 +429,7 @@ fn show_message_with_pairing(
                         .clicked()
                 {
                     ui.ctx()
-                        .copy_text(format!("{command}\n\n{}", plain_message_text(text)));
+                        .copy_text(format!("{command}\n\n{}", copy_body(showing_model_text)));
                 } else if let Some(error) = paired_error
                     && ui
                         .add(Button::new("Copy with error").frame_when_inactive(false))
@@ -378,25 +438,43 @@ fn show_message_with_pairing(
                     ui.ctx()
                         .copy_text(format!("{text}\n\n{}", plain_message_text(error)));
                 }
+                if model_text_differs
+                    && ui
+                        .add(
+                            Button::new(if showing_model_text {
+                                "Full view"
+                            } else {
+                                "Sent to model"
+                            })
+                            .frame_when_inactive(false),
+                        )
+                        .clicked()
+                {
+                    showing_model_text = !showing_model_text;
+                    ui.data_mut(|data| data.insert_temp(model_view_id, showing_model_text));
+                }
                 let formatted_label = if matches!(label, "Tool" | "Tool command" | "Error") {
                     "Formatted"
                 } else {
                     "Markdown"
                 };
-                if ui
-                    .add_visible(
-                        hovered,
-                        Button::new(if plain { formatted_label } else { "Plain text" })
-                            .frame_when_inactive(false),
-                    )
-                    .clicked()
+                if !showing_model_text
+                    && ui
+                        .add_visible(
+                            hovered,
+                            Button::new(if plain { formatted_label } else { "Plain text" })
+                                .frame_when_inactive(false),
+                        )
+                        .clicked()
                 {
                     plain = !plain;
                     ui.data_mut(|data| data.insert_temp(plain_id, plain));
                 }
             });
         });
-        if plain {
+        if showing_model_text && let Some(sent) = model_text {
+            ui.add(Label::new(sent).wrap().selectable(true));
+        } else if plain {
             ui.add(Label::new(plain_message_text(text)).wrap().selectable(true));
         } else if label == "Tool command" {
             AgentChatTerminalStyle::show_command(ui, text);

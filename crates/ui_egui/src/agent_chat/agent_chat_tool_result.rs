@@ -31,6 +31,9 @@ pub(super) struct AgentChatToolResult {
     pub index: usize,
     pub output: CliOutput,
     pub status: AgentChatToolResultStatus,
+    /// Exact string delivered to Ollama as the `role: "tool"` message content,
+    /// once a sharing decision has been reached.
+    pub model_text: Option<String>,
     pub estimated_response_tokens: Option<u64>,
 }
 
@@ -118,7 +121,12 @@ impl AgentChatToolResult {
                 }
                 _ => AgentChatResultPreviewFormat::Output(OutputFormat::Json),
             });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            if self.model_text.is_some() {
+                let choice = AgentChatResultPreviewFormat::ModelInput;
+                ui.selectable_value(&mut format, choice, choice.label())
+                    .on_hover_text("Exact text sent to Ollama as the tool message.");
+            }
             if table.is_some() {
                 let choice = AgentChatResultPreviewFormat::Table;
                 ui.selectable_value(&mut format, choice, choice.label());
@@ -136,7 +144,37 @@ impl AgentChatToolResult {
                 ui.selectable_value(&mut format, choice, choice.label());
             }
         });
+        if format != AgentChatResultPreviewFormat::ModelInput
+            && self.model_text.is_some()
+            && self.status != AgentChatToolResultStatus::Shared
+        {
+            ui.weak(
+                "Local preview only · Ollama received a short notice (choose \"Sent to model\" to inspect exact text).",
+            );
+        }
         ui.data_mut(|data| data.insert_temp(picker_id, format));
+        if format == AgentChatResultPreviewFormat::ModelInput
+            && let Some(sent) = &self.model_text
+        {
+            let resize_id = resizable.then(|| picker_id.with("preview-height"));
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add(Button::new("Copy sent text").frame_when_inactive(false))
+                    .clicked()
+                {
+                    ui.ctx().copy_text(sent.clone());
+                }
+                if let Some(command) = preceding_command
+                    && ui
+                        .add(Button::new("Copy with command").frame_when_inactive(false))
+                        .clicked()
+                {
+                    ui.ctx().copy_text(format!("{command}\n\n{sent}"));
+                }
+            });
+            Self::show_output(ui, picker_id.with("model-input"), resize_id, sent);
+            return;
+        }
         Self::show_cli_output_in_format(
             ui,
             &self.output,
@@ -406,6 +444,7 @@ mod tests {
             index: 0,
             output: CliOutput::facet(Arc::new(vec![Arc::new(group)])),
             status: AgentChatToolResultStatus::TooLarge { allowance_bytes: 0 },
+            model_text: Some("The command succeeded. Tool result #0 was withheld.".to_owned()),
             estimated_response_tokens: None,
         };
         let context = Context::default();
@@ -508,6 +547,7 @@ mod tests {
             status: AgentChatToolResultStatus::TooLarge {
                 allowance_bytes: 2048,
             },
+            model_text: None,
             estimated_response_tokens: None,
         };
         CancellationToken::new().with_scope(|scope| {

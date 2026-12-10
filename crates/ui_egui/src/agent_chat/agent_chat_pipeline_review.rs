@@ -8,6 +8,8 @@ use super::agent_chat_pipeline_stage::AgentChatPipelineStage;
 use super::agent_chat_review_decision::AgentChatReviewDecision;
 use super::agent_chat_tool_result::AgentChatToolResult;
 use super::agent_chat_transcript_action::AgentChatTranscriptAction;
+use super::estimate_text_tokens::estimate_text_tokens;
+use crate::format_token_count::format_token_count;
 use crate::portal_tab_open::PortalTabOpen;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_shell::AgentApprovalRule;
@@ -208,6 +210,11 @@ impl AgentChatPipelineReview {
         }
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Tool command").strong().color(heading_color));
+            ui.weak(format!(
+                "≈{} text tokens",
+                format_token_count(estimate_text_tokens(command))
+            ))
+            .on_hover_text("Estimate for the tool command string requested by the model.");
             if has_structured_view {
                 for mode in AgentChatCommandViewMode::ALL {
                     ui.selectable_value(&mut self.view_mode, mode, mode.label());
@@ -339,14 +346,25 @@ impl AgentChatPipelineReview {
         if !self.is_pending() || self.refreshing {
             return;
         }
-        let decision = if self
-            .stages
-            .iter()
-            .any(|stage| matches!(stage.decision(), Some(AgentChatReviewDecision::DenyAndStop)))
-        {
-            AgentChatReviewDecision::DenyAndStop
+        let decision = if let Some(stop_stage) = self.stages.iter().find(|stage| {
+            matches!(
+                stage.decision(),
+                Some(AgentChatReviewDecision::DenyAndStop { .. })
+            )
+        }) {
+            AgentChatReviewDecision::deny_and_stop(
+                stop_stage
+                    .decision()
+                    .and_then(AgentChatReviewDecision::deny_reason)
+                    .map(str::to_owned),
+            )
         } else if self.denied {
-            AgentChatReviewDecision::DenyAndContinue
+            let reason = self
+                .stages
+                .iter()
+                .find_map(|stage| stage.decision().and_then(AgentChatReviewDecision::deny_reason))
+                .map(str::to_owned);
+            AgentChatReviewDecision::deny_and_continue(reason)
         } else {
             if self.stages.iter().any(AgentChatPipelineStage::needs_decision) {
                 return;
@@ -396,6 +414,7 @@ mod tests {
     use eframe::egui::Vec2;
     use eframe::egui::accesskit::Action;
     use eframe::egui::accesskit::ActionRequest;
+    use eframe::egui::accesskit::Role;
     use eframe::egui::accesskit::TreeId;
     use tokio::sync::mpsc;
 
@@ -712,6 +731,109 @@ mod tests {
         };
         assert_eq!(approval.deferred_stages, vec![0]);
         assert!(approval.permissions.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn inline_denial_includes_optional_reason_text() -> eyre::Result<()> {
+        let policy = AgentApprovalPolicy::default();
+        let command = "az resource-group list --account personal --tenant personal";
+        let evaluated = command
+            .parse::<CloudTerrastodonShellExpression>()?
+            .approval_evaluations(&policy)?;
+        let scope_context = OperationAuthorizationScopeContext::default()
+            .with_thread_id("thread-deny-reason")
+            .with_turn_id("turn-1")
+            .with_tool_call_id("call-1");
+        let (actions, mut decision) = mpsc::unbounded_channel();
+        let mut review = AgentChatPipelineReview::new(
+            evaluated,
+            Some(actions),
+            scope_context,
+            true,
+            AgentApprovalRule::Allow,
+        );
+
+        let context = Context::default();
+        context.enable_accesskit();
+        let mut frame = context.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 480.0))),
+                ..Default::default()
+            },
+            |ui| {
+                review.show(ui, command);
+            },
+        );
+        frame.textures_delta.clear();
+        let tree = frame.platform_output.accesskit_update.take().unwrap();
+        let (input_target, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextInput)
+            .expect("deny reason text field should be visible");
+        let (deny_target, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Deny and continue"))
+            .expect("Deny and continue button should be visible");
+
+        let mut focused = context.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 480.0))),
+                events: vec![Event::AccessKitActionRequest(ActionRequest {
+                    action: Action::Focus,
+                    target_tree: TreeId::ROOT,
+                    target_node: *input_target,
+                    data: None,
+                })],
+                ..Default::default()
+            },
+            |ui| {
+                review.show(ui, command);
+            },
+        );
+        focused.textures_delta.clear();
+
+        let mut typed = context.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 480.0))),
+                events: vec![Event::Text("limit to 5 rows first".to_owned())],
+                ..Default::default()
+            },
+            |ui| {
+                review.show(ui, command);
+            },
+        );
+        typed.textures_delta.clear();
+
+        let mut clicked = context.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 480.0))),
+                events: vec![Event::AccessKitActionRequest(ActionRequest {
+                    action: Action::Click,
+                    target_tree: TreeId::ROOT,
+                    target_node: *deny_target,
+                    data: None,
+                })],
+                ..Default::default()
+            },
+            |ui| {
+                review.show(ui, command);
+            },
+        );
+        clicked.textures_delta.clear();
+
+        let AgentChatPipelineReviewAction::Decide(AgentChatReviewDecision::DenyAndContinue {
+            reason,
+        }) = decision.try_recv()?
+        else {
+            panic!("expected DenyAndContinue decision with reason");
+        };
+        assert_eq!(reason.as_deref(), Some("limit to 5 rows first"));
+        let mut transcript = String::new();
+        review.write_transcript(&mut transcript);
+        assert!(transcript.contains("Deny reason · limit to 5 rows first"));
         Ok(())
     }
 }

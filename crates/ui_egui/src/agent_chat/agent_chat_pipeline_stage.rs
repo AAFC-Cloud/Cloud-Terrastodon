@@ -23,6 +23,7 @@ use eframe::egui::CollapsingHeader;
 use eframe::egui::ComboBox;
 use eframe::egui::Layout;
 use eframe::egui::RichText;
+use eframe::egui::TextEdit;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
 use eyre::Result;
@@ -38,6 +39,7 @@ pub(super) struct AgentChatPipelineStage {
     evaluation: AgentCommandRuleEvaluation,
     draft: AgentChatPermitDraft,
     decision: Option<AgentChatReviewDecision<Option<AgentChatPipelinePermission>>>,
+    deny_reason: String,
     deferred_after_results: bool,
     rule_error: Option<DiagnosticReport>,
 }
@@ -52,6 +54,7 @@ impl AgentChatPipelineStage {
             evaluation,
             draft: AgentChatPermitDraft::for_context(scope_context),
             decision: None,
+            deny_reason: String::new(),
             deferred_after_results: false,
             rule_error: None,
         }
@@ -106,7 +109,10 @@ impl AgentChatPipelineStage {
     pub(super) fn denied_by_user(&self) -> bool {
         matches!(
             self.decision,
-            Some(AgentChatReviewDecision::DenyAndContinue | AgentChatReviewDecision::DenyAndStop)
+            Some(
+                AgentChatReviewDecision::DenyAndContinue { .. }
+                    | AgentChatReviewDecision::DenyAndStop { .. }
+            )
         )
     }
 
@@ -154,8 +160,8 @@ impl AgentChatPipelineStage {
             Some(AgentChatReviewDecision::Approve(Some(
                 AgentChatPipelinePermission::SaveRule(_),
             ))) => "Permit rule requested",
-            Some(AgentChatReviewDecision::DenyAndContinue) => "Denied · continued",
-            Some(AgentChatReviewDecision::DenyAndStop) => "Denied · reply stopped",
+            Some(AgentChatReviewDecision::DenyAndContinue { .. }) => "Denied · continued",
+            Some(AgentChatReviewDecision::DenyAndStop { .. }) => "Denied · reply stopped",
             None => match self.evaluation.effective_rule {
                 AgentApprovalRule::Allow if self.evaluation.matched_permit.is_some() => {
                     "Permitted by active grant"
@@ -319,6 +325,13 @@ impl AgentChatPipelineStage {
                 }
             }
         }
+        if let Some(reason) = self
+            .decision
+            .as_ref()
+            .and_then(AgentChatReviewDecision::deny_reason)
+        {
+            ui.weak(escape_display(&format!("Deny reason · {reason}")));
+        }
         if !self.evaluation.matched_rule_ids.is_empty() {
             CollapsingHeader::new(format!(
                 "{} matching rule(s)",
@@ -362,6 +375,13 @@ impl AgentChatPipelineStage {
                     );
                 }
             }
+        }
+        if let Some(reason) = self
+            .decision
+            .as_ref()
+            .and_then(AgentChatReviewDecision::deny_reason)
+        {
+            let _ = writeln!(transcript, "  Deny reason · {reason}");
         }
     }
 
@@ -714,11 +734,20 @@ impl AgentChatPipelineStage {
             }
         }
         if ui.button("Deny and continue").clicked() {
-            self.decision = Some(AgentChatReviewDecision::DenyAndContinue);
+            self.decision = Some(AgentChatReviewDecision::deny_and_continue(Some(
+                self.deny_reason.clone(),
+            )));
         }
         if ui.button("Deny and stop").clicked() {
-            self.decision = Some(AgentChatReviewDecision::DenyAndStop);
+            self.decision = Some(AgentChatReviewDecision::deny_and_stop(Some(
+                self.deny_reason.clone(),
+            )));
         }
+        ui.add(
+            TextEdit::singleline(&mut self.deny_reason)
+                .desired_width(220.0)
+                .hint_text("Optional deny reason…"),
+        );
         refinement
     }
 

@@ -9,6 +9,7 @@ use crate::portal_tab_open::PortalTabOpen;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use eframe::egui::Button;
 use eframe::egui::ScrollArea;
+use eframe::egui::TextEdit;
 use eframe::egui::Ui;
 use teamy_cancellation::CancellationScope;
 use tokio::sync::oneshot::Sender;
@@ -23,6 +24,7 @@ pub(super) struct AgentChatReview {
     pub deferred_stages: Vec<AgentChatDeferredPermitStage>,
     pub offer_scoped_permits: bool,
     pub scope_context: OperationAuthorizationScopeContext,
+    pub deny_reason: String,
     pub answer: Sender<AgentChatReviewReply>,
 }
 
@@ -92,19 +94,32 @@ impl AgentChatReview {
                     } else {
                         "Approve once"
                     };
-                    if ui.add_enabled(can_share, Button::new(approve)).clicked() {
+                    let clicked = if ui.add_enabled(can_share, Button::new(approve)).clicked() {
                         Some(AgentChatReviewDecision::Approve(()))
                     } else if ui.button("Deny and continue").clicked() {
-                        Some(AgentChatReviewDecision::DenyAndContinue)
+                        Some(AgentChatReviewDecision::deny_and_continue(Some(
+                            self.deny_reason.clone(),
+                        )))
                     } else if ui.button("Deny and stop").clicked() {
-                        Some(AgentChatReviewDecision::DenyAndStop)
+                        Some(AgentChatReviewDecision::deny_and_stop(Some(
+                            self.deny_reason.clone(),
+                        )))
                     } else {
                         None
-                    }
+                    };
+                    ui.add(
+                        TextEdit::singleline(&mut self.deny_reason)
+                            .desired_width(220.0)
+                            .hint_text("Optional deny reason…"),
+                    );
+                    clicked
                 })
                 .inner;
             decision.map(|decision| {
-                let promoted_permissions = if matches!(decision, AgentChatReviewDecision::DenyAndStop) {
+                let promoted_permissions = if matches!(
+                    decision,
+                    AgentChatReviewDecision::DenyAndStop { .. }
+                ) {
                     Vec::new()
                 } else {
                     self.deferred_stages
@@ -132,9 +147,21 @@ impl AgentChatReview {
             })
         } else {
             let stopped = ui
-                .horizontal_wrapped(|ui| ui.button("Stop reply").clicked())
+                .horizontal_wrapped(|ui| {
+                    let stop = ui.button("Stop reply").clicked();
+                    ui.add(
+                        TextEdit::singleline(&mut self.deny_reason)
+                            .desired_width(220.0)
+                            .hint_text("Optional stop reason…"),
+                    );
+                    stop
+                })
                 .inner;
-            stopped.then(|| AgentChatReviewReply::decision_only(AgentChatReviewDecision::DenyAndStop))
+            stopped.then(|| {
+                AgentChatReviewReply::decision_only(AgentChatReviewDecision::deny_and_stop(Some(
+                    self.deny_reason.clone(),
+                )))
+            })
         };
 
         if reply.is_none()
@@ -185,12 +212,14 @@ mod tests {
             deferred_stages: vec![AgentChatDeferredPermitStage::new(stage, &scope_context)],
             offer_scoped_permits: true,
             scope_context,
+            deny_reason: String::new(),
             answer,
         };
         let result = AgentChatToolResult {
             index: 0,
             output: CliOutput::facet(String::from("preview body")),
             status: AgentChatToolResultStatus::Shared,
+            model_text: Some("\"preview body\"".to_owned()),
             estimated_response_tokens: Some(4),
         };
         let ctx = Context::default();

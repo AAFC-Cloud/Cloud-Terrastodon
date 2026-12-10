@@ -2,12 +2,14 @@ use crate::OllamaChatRequest;
 use crate::OllamaPromptTooLong;
 use crate::OllamaToolHandler;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_ollama_types::OllamaChatBody;
 use cloud_terrastodon_ollama_types::OllamaChatResponse;
 use cloud_terrastodon_ollama_types::OllamaMessage;
 use cloud_terrastodon_ollama_types::OllamaMessageRole;
 use cloud_terrastodon_ollama_types::OllamaModelName;
 use cloud_terrastodon_ollama_types::OllamaServerUrl;
 use cloud_terrastodon_ollama_types::OllamaToolCall;
+use cloud_terrastodon_ollama_types::OllamaToolDefinition;
 use eyre::Result;
 use eyre::bail;
 use eyre::ensure;
@@ -22,6 +24,7 @@ pub struct OllamaConversation {
     model: OllamaModelName,
     system_message: Option<OllamaMessage>,
     messages: Vec<OllamaMessage>,
+    last_tools: Vec<OllamaToolDefinition>,
 }
 
 impl OllamaConversation {
@@ -32,6 +35,7 @@ impl OllamaConversation {
             model,
             system_message: None,
             messages: Vec::new(),
+            last_tools: Vec::new(),
         }
     }
 
@@ -50,6 +54,21 @@ impl OllamaConversation {
         &self.messages
     }
 
+    /// Snapshot the `/api/chat` request payload representing committed messages so far.
+    pub fn snapshot_body(&self) -> OllamaChatBody {
+        OllamaChatBody {
+            model: self.model.clone(),
+            messages: self
+                .system_message
+                .iter()
+                .chain(&self.messages)
+                .cloned()
+                .collect(),
+            stream: true,
+            tools: self.last_tools.clone(),
+        }
+    }
+
     /// Stream a turn with an optional caller-provided tool handler.
     /// The transcript is committed once the assistant finishes the whole turn.
     /// If the daemon rejects a prompt after tool execution, try the generation
@@ -59,6 +78,20 @@ impl OllamaConversation {
         user: OllamaMessage,
         executor: &CloudTerrastodonExecutor,
         tools: Option<&dyn OllamaToolHandler>,
+        on_chunk: impl FnMut(&OllamaChatResponse) -> Result<()> + Send,
+    ) -> Result<OllamaChatResponse> {
+        self.send_observing_requests(user, executor, tools, |_| {}, on_chunk)
+            .await
+    }
+
+    /// Like [`Self::send`], invoking `on_request` with each `/api/chat` payload
+    /// right before sending it and again once the completed turn commits.
+    pub async fn send_observing_requests(
+        &mut self,
+        user: OllamaMessage,
+        executor: &CloudTerrastodonExecutor,
+        tools: Option<&dyn OllamaToolHandler>,
+        mut on_request: impl FnMut(&OllamaChatBody) + Send,
         mut on_chunk: impl FnMut(&OllamaChatResponse) -> Result<()> + Send,
     ) -> Result<OllamaChatResponse> {
         ensure!(
@@ -77,22 +110,30 @@ impl OllamaConversation {
                 definition.function.name
             );
         }
+        self.last_tools = definitions.clone();
         let mut pending = vec![user];
         let mut retried_with_shorter_results = false;
         let mut sent_unavailable_tool_feedback = false;
         loop {
             executor.cancellation().bail_if_cancelled()?;
             let mut received_frame = false;
+            let messages: Vec<_> = self
+                .system_message
+                .iter()
+                .chain(&self.messages)
+                .chain(&pending)
+                .cloned()
+                .collect();
+            on_request(&OllamaChatBody {
+                model: self.model.clone(),
+                messages: messages.clone(),
+                stream: true,
+                tools: definitions.clone(),
+            });
             let response = OllamaChatRequest {
                 server: self.server.clone(),
                 model: self.model.clone(),
-                messages: self
-                    .system_message
-                    .iter()
-                    .chain(&self.messages)
-                    .chain(&pending)
-                    .cloned()
-                    .collect(),
+                messages,
                 tools: definitions.clone(),
             }
             .receive(executor, |chunk| {
@@ -123,6 +164,7 @@ impl OllamaConversation {
             if calls.is_empty() {
                 self.messages.extend(pending);
                 self.messages.push(response.message.clone());
+                on_request(&self.snapshot_body());
                 return Ok(response);
             }
             let Some(tools) = tools.filter(|_| !advertised.is_empty()) else {
@@ -345,5 +387,21 @@ mod tests {
                 eyre::Ok(())
             })
             .await
+    }
+
+    #[test]
+    fn snapshot_body_includes_system_prompt_and_model() -> Result<()> {
+        let mut conversation = OllamaConversation::new(
+            OllamaServerUrl::local()?,
+            "test:latest".parse()?,
+        );
+        conversation.set_system_prompt("Be concise.".to_owned());
+        let body = conversation.snapshot_body();
+        assert_eq!(body.model.as_str(), "test:latest");
+        assert!(body.stream);
+        assert_eq!(body.messages.len(), 1);
+        assert_eq!(body.messages[0].role, OllamaMessageRole::System);
+        assert_eq!(body.messages[0].content, "Be concise.");
+        Ok(())
     }
 }

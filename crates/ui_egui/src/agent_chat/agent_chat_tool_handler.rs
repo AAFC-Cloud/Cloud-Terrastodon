@@ -95,10 +95,10 @@ impl AgentChatToolHandler {
         title: &'static str,
         summary: String,
         notes: &[&'static str],
-    ) -> Result<bool> {
+    ) -> Result<Result<(), Option<String>>> {
         match rule {
-            AgentApprovalRule::Allow => Ok(true),
-            AgentApprovalRule::Deny => Ok(false),
+            AgentApprovalRule::Allow => Ok(Ok(())),
+            AgentApprovalRule::Deny => Ok(Err(None)),
             AgentApprovalRule::Ask => {
                 let (answer, decision) = oneshot::channel();
                 self.publish(AgentChatTurnEvent::Review(AgentChatReview {
@@ -110,12 +110,13 @@ impl AgentChatToolHandler {
                     deferred_stages: Vec::new(),
                     offer_scoped_permits: false,
                     scope_context: self.scope_context.clone(),
+                    deny_reason: String::new(),
                     answer,
                 }))?;
                 let reply = decision
                     .await
                     .wrap_err("agent chat approval was dismissed")?;
-                Ok(reply.decision.into_permission()?.is_some())
+                reply.decision.into_outcome()
             }
         }
     }
@@ -124,7 +125,7 @@ impl AgentChatToolHandler {
         &self,
         prepared: &[AgentShellStage],
         executor: &CloudTerrastodonExecutor,
-    ) -> Result<Option<AgentChatPipelineReviewOutcome>> {
+    ) -> Result<Result<AgentChatPipelineReviewOutcome, Option<String>>> {
         let scope_context = executor.scope_context();
         let tool_result_rule = self.rules.rule(&AgentApprovalTarget::ToolResult);
         let stages = self.evaluate_pipeline(prepared, scope_context)?;
@@ -147,10 +148,14 @@ impl AgentChatToolHandler {
                     tool_result_rule,
                 ),
             ))?;
-            return Ok((!denied).then_some(AgentChatPipelineReviewOutcome {
-                output_sharing: None,
-                deferred_stages: Vec::new(),
-            }));
+            return Ok(if denied {
+                Err(None)
+            } else {
+                Ok(AgentChatPipelineReviewOutcome {
+                    output_sharing: None,
+                    deferred_stages: Vec::new(),
+                })
+            });
         }
 
         let (actions, mut receive) = unbounded_channel();
@@ -179,14 +184,15 @@ impl AgentChatToolHandler {
                 AgentChatPipelineReviewAction::Decide(decision) => break decision,
             }
         };
-        let Some(approval) = decision.into_permission()? else {
-            return Ok(None);
+        let approval = match decision.into_outcome()? {
+            Ok(approval) => approval,
+            Err(reason) => return Ok(Err(reason)),
         };
         let refreshed = self.evaluate_pipeline(prepared, scope_context)?;
         if refreshed.iter().any(|stage| {
             stage.stage.will_execute && stage.evaluation.effective_rule == AgentApprovalRule::Deny
         }) {
-            return Ok(None);
+            return Ok(Err(None));
         }
         let mut rules = Vec::new();
         let mut permits = Vec::new();
@@ -228,7 +234,7 @@ impl AgentChatToolHandler {
             })
             .map(|evaluated| evaluated.stage.clone())
             .collect();
-        Ok(Some(AgentChatPipelineReviewOutcome {
+        Ok(Ok(AgentChatPipelineReviewOutcome {
             output_sharing: approval.output_sharing,
             deferred_stages,
         }))
@@ -358,10 +364,16 @@ impl AgentChatToolHandler {
     }
 
     fn reject(&self, message: String) -> Result<String> {
-        let concise = message.lines().next().unwrap_or_default();
-        let tool_result = plain_message_text(concise);
+        const MAX_REJECTION_BYTES: usize = 8 * 1024;
+        let budget = self
+            .result_budget
+            .available_bytes()
+            .clamp(1024, MAX_REJECTION_BYTES);
+        let plain = plain_message_text(&message);
+        let tool_result = truncate_utf8_for_model(&plain, budget);
         self.publish(AgentChatTurnEvent::Tool {
             message,
+            model_text: Some(tool_result.clone()),
             estimated_response_tokens: Some(estimate_text_tokens(&tool_result)),
         })?;
         Ok(tool_result)
@@ -413,6 +425,7 @@ impl AgentChatToolHandler {
                 let diagnostic = plain_message_text(&message);
                 self.publish(AgentChatTurnEvent::Tool {
                     message,
+                    model_text: None,
                     estimated_response_tokens: None,
                 })?;
                 CliOutput::facet_with_text(diagnostic, |diagnostic, writer, _| {
@@ -436,7 +449,12 @@ impl AgentChatToolHandler {
         } else {
             render_shell_tool_output(&output, budget, executor)
         };
-        let withheld_reply = || format!("{completion} The user kept tool result #{index} private.");
+        let withheld_reply = |reason: Option<&str>| match reason {
+            Some(reason) => {
+                format!("{completion} The user kept tool result #{index} private. Reason: {reason}")
+            }
+            None => format!("{completion} The user kept tool result #{index} private."),
+        };
         let inspection = || {
             if failed {
                 return format!(
@@ -454,7 +472,7 @@ impl AgentChatToolHandler {
                 (AgentChatToolResultStatus::Cancelled, String::new())
             }
             _ if rule == AgentApprovalRule::Deny => {
-                (AgentChatToolResultStatus::Withheld, withheld_reply())
+                (AgentChatToolResultStatus::Withheld, withheld_reply(None))
             }
             Ok(Some(payload)) if rule == AgentApprovalRule::Allow => {
                 (AgentChatToolResultStatus::Shared, payload)
@@ -480,21 +498,26 @@ impl AgentChatToolHandler {
                 )
             }
         };
+        let immediate_model_text = (!matches!(
+            status,
+            AgentChatToolResultStatus::Cancelled | AgentChatToolResultStatus::AwaitingApproval
+        ))
+        .then(|| payload.clone());
         self.publish(AgentChatTurnEvent::ToolResult(AgentChatToolResult {
             index,
             output,
             status,
-            estimated_response_tokens: (!matches!(
-                status,
-                AgentChatToolResultStatus::Cancelled | AgentChatToolResultStatus::AwaitingApproval
-            ))
-            .then(|| estimate_text_tokens(&payload)),
+            estimated_response_tokens: immediate_model_text
+                .as_deref()
+                .map(estimate_text_tokens),
+            model_text: immediate_model_text,
         }))?;
         executor.cancellation().bail_if_cancelled()?;
         if let Some(error) = serialization_error {
             let report = capture_gui_failure(error, "Could not serialize Agent Chat tool result");
             self.publish(AgentChatTurnEvent::Tool {
                 message: format!("{:#}", report.report),
+                model_text: None,
                 estimated_response_tokens: None,
             })?;
         }
@@ -533,13 +556,14 @@ impl AgentChatToolHandler {
             deferred_stages: deferred_reviews,
             offer_scoped_permits,
             scope_context,
+            deny_reason: String::new(),
             answer,
         }))?;
         let reply = decision
             .await
             .wrap_err("tool result review was dismissed")?;
         executor.cancellation().bail_if_cancelled()?;
-        if !matches!(reply.decision, AgentChatReviewDecision::DenyAndStop) {
+        if !matches!(reply.decision, AgentChatReviewDecision::DenyAndStop { .. }) {
             let mut rules = Vec::new();
             let mut permits = Vec::new();
             let mut promoted_events = Vec::new();
@@ -582,7 +606,7 @@ impl AgentChatToolHandler {
             }
         }
         if !awaiting_output_disclosure {
-            reply.decision.into_permission()?;
+            let _ = reply.decision.into_outcome()?;
             if status == AgentChatToolResultStatus::Shared {
                 self.result_budget.record_shared_bytes(payload.len());
             }
@@ -593,16 +617,14 @@ impl AgentChatToolHandler {
         } else {
             AgentChatToolResultStatus::Withheld
         };
-        let response = reply.decision.into_permission().map(|permission| {
-            if permission.is_some() {
-                payload
-            } else {
-                withheld_reply()
-            }
+        let response = reply.decision.into_outcome().map(|outcome| match outcome {
+            Ok(()) => payload,
+            Err(reason) => withheld_reply(reason.as_deref()),
         });
         self.publish(AgentChatTurnEvent::ToolResultStatus {
             index,
             status,
+            model_text: response.as_ref().ok().cloned(),
             estimated_response_tokens: response.as_deref().ok().map(estimate_text_tokens),
         })?;
         if status == AgentChatToolResultStatus::Shared
@@ -682,7 +704,7 @@ impl OllamaToolHandler for AgentChatToolHandler {
                 Err(_) => return self.reject("Invalid shell_execute command string".to_owned()),
             };
             self.publish(AgentChatTurnEvent::ToolCommand(command.clone()))?;
-            if !self
+            if let Err(reason) = self
                 .review(
                     self.rules.rule(&AgentApprovalTarget::ShellTool),
                     "Approve Ollama tool · shell_execute",
@@ -691,7 +713,7 @@ impl OllamaToolHandler for AgentChatToolHandler {
                 )
                 .await?
             {
-                return self.reject("Tool call denied".to_owned());
+                return self.reject(format_denial("Tool call denied", reason.as_deref()));
             }
             executor.cancellation().bail_if_cancelled()?;
             let expression = match command.parse::<CloudTerrastodonShellExpression>() {
@@ -739,10 +761,11 @@ impl OllamaToolHandler for AgentChatToolHandler {
                 Ok(changes_rules) => changes_rules,
                 Err(error) => return self.reject(format!("Command rejected: {error:#}")),
             };
-            let Some(initial_outcome) =
-                self.review_pipeline(prepared.stages(), &executor).await?
-            else {
-                return self.reject("Parsed pipeline denied".to_owned());
+            let initial_outcome = match self.review_pipeline(prepared.stages(), &executor).await? {
+                Ok(outcome) => outcome,
+                Err(reason) => {
+                    return self.reject(format_denial("Parsed pipeline denied", reason.as_deref()));
+                }
             };
             executor.cancellation().bail_if_cancelled()?;
             // Re-read the live GUI authentication provider after approval in
@@ -854,4 +877,26 @@ fn render_shell_tool_output(
     String::from_utf8(writer.into_bytes())
         .map(Some)
         .wrap_err("decoding agent shell output")
+}
+
+fn format_denial(prefix: &str, reason: Option<&str>) -> String {
+    match reason {
+        Some(reason) => format!("{prefix}: {reason}"),
+        None => prefix.to_owned(),
+    }
+}
+
+fn truncate_utf8_for_model(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    const SUFFIX: &str = "\n… (truncated for context)";
+    let keep_bytes = max_bytes.saturating_sub(SUFFIX.len());
+    let mut end = keep_bytes.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut truncated = text[..end].trim_end().to_owned();
+    truncated.push_str(SUFFIX);
+    truncated
 }

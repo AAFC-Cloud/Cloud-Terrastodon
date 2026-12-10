@@ -1,11 +1,15 @@
 use super::agent_chat_pipeline_review::AgentChatPipelineReview;
 use super::agent_chat_tool_result::AgentChatToolResult;
+use super::estimate_text_tokens::estimate_text_tokens;
 use eframe::egui::TextureHandle;
 
 /// One visible transcript entry owned by a window-local thread.
 pub(super) struct AgentChatEntry {
     pub label: &'static str,
     pub text: String,
+    /// Exact text sent to Ollama for this entry when it differs from or confirms
+    /// the visible local text. `None` on `"Tool"` means a local-only notice.
+    pub model_text: Option<String>,
     pub estimated_text_tokens: Option<u64>,
     pub thumbnails: Vec<TextureHandle>,
     pub tool_result: Option<AgentChatToolResult>,
@@ -17,6 +21,7 @@ impl AgentChatEntry {
         Self {
             label,
             text: text.into(),
+            model_text: None,
             estimated_text_tokens: None,
             thumbnails: Vec::new(),
             tool_result: None,
@@ -24,8 +29,21 @@ impl AgentChatEntry {
         }
     }
 
+    pub(super) fn assistant(text: impl Into<String>) -> Self {
+        let text = text.into();
+        let estimated_text_tokens = Some(estimate_text_tokens(&text));
+        Self {
+            estimated_text_tokens,
+            ..Self::new("Assistant", text)
+        }
+    }
+
     pub(super) fn tool_command(command: String) -> Self {
-        Self::new("Tool command", command)
+        let estimated_text_tokens = Some(estimate_text_tokens(&command));
+        Self {
+            estimated_text_tokens,
+            ..Self::new("Tool command", command)
+        }
     }
 
     pub(super) fn tool_result(result: AgentChatToolResult) -> Self {

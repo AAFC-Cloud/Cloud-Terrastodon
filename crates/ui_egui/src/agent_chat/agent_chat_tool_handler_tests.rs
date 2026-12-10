@@ -202,8 +202,8 @@ async fn forced_approval_reviews_the_tool_command_and_result_separately() -> Res
                     .await;
                     let tool_decision = match (command_decision, stop_on_denial) {
                         (Some(_), _) => AgentChatReviewDecision::Approve(()),
-                        (None, true) => AgentChatReviewDecision::DenyAndStop,
-                        (None, false) => AgentChatReviewDecision::DenyAndContinue,
+                        (None, true) => AgentChatReviewDecision::deny_and_stop(None),
+                        (None, false) => AgentChatReviewDecision::deny_and_continue(None),
                     };
                     assert!(review.answer.send(tool_decision.into()).is_ok());
 
@@ -217,8 +217,8 @@ async fn forced_approval_reviews_the_tool_command_and_result_separately() -> Res
                             (true, _) => AgentChatReviewDecision::Approve(
                                 AgentChatPipelineApproval::permissions_only(Vec::new()),
                             ),
-                            (false, true) => AgentChatReviewDecision::DenyAndStop,
-                            (false, false) => AgentChatReviewDecision::DenyAndContinue,
+                            (false, true) => AgentChatReviewDecision::deny_and_stop(None),
+                            (false, false) => AgentChatReviewDecision::deny_and_continue(None),
                         };
                         assert!(
                             review
@@ -249,13 +249,14 @@ async fn forced_approval_reviews_the_tool_command_and_result_separately() -> Res
                         assert_eq!(review.tool_result_index, Some(0));
                         let decision = match (shared, stop_on_denial) {
                             (true, _) => AgentChatReviewDecision::Approve(()),
-                            (false, true) => AgentChatReviewDecision::DenyAndStop,
-                            (false, false) => AgentChatReviewDecision::DenyAndContinue,
+                            (false, true) => AgentChatReviewDecision::deny_and_stop(None),
+                            (false, false) => AgentChatReviewDecision::deny_and_continue(None),
                         };
                         assert!(review.answer.send(decision.into()).is_ok());
                         let Some(AgentChatTurnEvent::ToolResultStatus {
                             index,
                             status,
+                            model_text,
                             estimated_response_tokens,
                         }) = received.recv().await
                         else {
@@ -270,6 +271,17 @@ async fn forced_approval_reviews_the_tool_command_and_result_separately() -> Res
                                 AgentChatToolResultStatus::Withheld
                             }
                         );
+                        if stop_on_denial {
+                            assert_eq!(model_text, None);
+                        } else if shared {
+                            assert_eq!(
+                                facet_json::from_str::<String>(model_text.as_deref().unwrap())
+                                    .unwrap(),
+                                "approval | test"
+                            );
+                        } else {
+                            assert_eq!(model_text.as_deref(), Some(outcome));
+                        }
                         assert_eq!(
                             estimated_response_tokens,
                             if stop_on_denial {
@@ -437,9 +449,9 @@ async fn piped_organization_gets_its_own_agent_review_before_lookup() -> Result<
                         panic!("expected a second review for the organization");
                     };
                     let decision = if stop {
-                        AgentChatReviewDecision::DenyAndStop
+                        AgentChatReviewDecision::deny_and_stop(None)
                     } else {
-                        AgentChatReviewDecision::DenyAndContinue
+                        AgentChatReviewDecision::deny_and_continue(None)
                     };
                     assert!(concrete.take_actions().unwrap().send(AgentChatPipelineReviewAction::Decide(decision)).is_ok());
                 };
@@ -599,12 +611,14 @@ async fn failed_pipeline_diagnostics_follow_the_result_sharing_rules() -> Result
                     ));
                     let Some(AgentChatTurnEvent::Tool {
                         message,
+                        model_text,
                         estimated_response_tokens,
                     }) = received.recv().await
                     else {
                         panic!("expected the local command failure");
                     };
                     assert!(message.contains("decoding JSON"));
+                    assert_eq!(model_text, None);
                     assert_eq!(estimated_response_tokens, None);
                     let Some(AgentChatTurnEvent::ToolResult(entry)) = received.recv().await else {
                         panic!("expected a retained command failure");
@@ -1427,7 +1441,7 @@ async fn thread_scoped_permit_applies_within_budget_and_stops_after_revocation()
                             .take_actions()
                             .unwrap()
                             .send(AgentChatPipelineReviewAction::Decide(
-                                AgentChatReviewDecision::DenyAndContinue
+                                AgentChatReviewDecision::deny_and_continue(None)
                             ))
                             .is_ok()
                     );
@@ -1520,7 +1534,7 @@ async fn pipeline_approval_output_sharing_override_works_without_overriding_hard
                         assert!(
                             result_review
                                 .answer
-                                .send(AgentChatReviewDecision::DenyAndContinue.into())
+                                .send(AgentChatReviewDecision::deny_and_continue(None).into())
                                 .is_ok()
                         );
                     })
@@ -1806,12 +1820,14 @@ async fn deferred_permit_decision_pauses_after_results_and_covers_subsequent_cal
 async fn expect_tool_event(events: &mut UnboundedReceiver<AgentChatTurnEvent>, expected: &str) {
     let Some(AgentChatTurnEvent::Tool {
         message,
+        model_text,
         estimated_response_tokens,
     }) = events.recv().await
     else {
         panic!("expected tool transcript event {expected:?}");
     };
     assert_eq!(message, expected);
+    assert_eq!(model_text.as_deref(), Some(expected));
     assert_eq!(
         estimated_response_tokens,
         Some(estimate_text_tokens(expected))
@@ -1883,6 +1899,233 @@ async fn tool_handler_refreshes_closed_authentication_provider_when_replacement_
             assert!(!replacement.is_closed());
             // The refreshed executor now uses the open replacement provider.
             refreshed.admit(&cloud_terrastodon_auth_types::AuthenticationSelection::Anonymous)?;
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn multiline_command_rejection_forwards_full_diagnostic_to_model() -> Result<()> {
+    let call = shell_call("not-exist")?;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            let (events, mut received) = mpsc::unbounded_channel();
+            let rules = AgentApprovalPolicy::default();
+            let handler = AgentChatToolHandler {
+                rule_refinement: None,
+                thread_id: None,
+                rule_store: AgentApprovalStore::new(executor.cache()?.root().join("agent-chat")),
+                decision_log: OperationAuthorizationDecisionLog::in_memory(),
+                scope_context: OperationAuthorizationScopeContext::default()
+                    .with_thread_id("test-thread")
+                    .with_fresh_turn_id(),
+                result_budget: AgentToolResultBudget::new(None, rules.settings),
+                rules,
+                supports_tools: true,
+                work_cache: GuiWorkCache::CallerOwned,
+                live_authentication: None,
+                tool_results: Default::default(),
+                events,
+                ctx: Context::default(),
+            };
+            let reply = timeout(Duration::from_secs(5), handler.invoke(&call, &executor)).await??;
+            assert!(reply.contains("could not parse command-line arguments"));
+            assert!(
+                reply.contains("unexpected argument: not-exist"),
+                "full multi-line parser detail should reach the model: {reply}"
+            );
+            assert!(!reply.contains('\x1b'));
+            assert!(matches!(
+                received.try_recv()?,
+                AgentChatTurnEvent::ToolCommand(_)
+            ));
+            let AgentChatTurnEvent::Tool {
+                model_text,
+                estimated_response_tokens,
+                ..
+            } = received.try_recv()?
+            else {
+                panic!("expected tool rejection event");
+            };
+            assert_eq!(model_text.as_deref(), Some(reply.as_str()));
+            assert_eq!(estimated_response_tokens, Some(estimate_text_tokens(&reply)));
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn optional_deny_reasons_reach_model_and_stopped_notice() -> Result<()> {
+    let call = shell_call("echo hello")?;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+
+            // 1. Deny tool call and continue with reason.
+            {
+                let (events, mut received) = mpsc::unbounded_channel();
+                let mut rules = AgentApprovalPolicy::default();
+                rules.settings = AgentChatApprovalMode::AlwaysAsk.apply(rules.settings);
+                let handler = AgentChatToolHandler {
+                    rule_refinement: None,
+                    thread_id: None,
+                    rule_store: AgentApprovalStore::new(executor.cache()?.root().join("deny-tool")),
+                    decision_log: OperationAuthorizationDecisionLog::in_memory(),
+                    scope_context: OperationAuthorizationScopeContext::default(),
+                    result_budget: AgentToolResultBudget::new(None, rules.settings),
+                    rules,
+                    supports_tools: true,
+                    work_cache: GuiWorkCache::CallerOwned,
+                    live_authentication: None,
+                    tool_results: Default::default(),
+                    events,
+                    ctx: Context::default(),
+                };
+                let (reply, ()) = timeout(Duration::from_secs(5), async {
+                    tokio::join!(handler.invoke(&call, &executor), async {
+                        assert!(matches!(
+                            received.recv().await,
+                            Some(AgentChatTurnEvent::ToolCommand(_))
+                        ));
+                        let Some(AgentChatTurnEvent::Review(review)) = received.recv().await else {
+                            panic!("expected tool call review");
+                        };
+                        assert!(
+                            review
+                                .answer
+                                .send(
+                                    AgentChatReviewDecision::deny_and_continue(Some(
+                                        "use a narrower query".to_owned()
+                                    ))
+                                    .into()
+                                )
+                                .is_ok()
+                        );
+                    })
+                })
+                .await?;
+                assert_eq!(reply?, "Tool call denied: use a narrower query");
+            }
+
+            // 2. Deny output sharing and continue with reason.
+            {
+                let (events, mut received) = mpsc::unbounded_channel();
+                let mut rules = AgentApprovalPolicy::default();
+                rules.set(&AgentApprovalTarget::ToolResult, AgentApprovalRule::Ask);
+                let handler = AgentChatToolHandler {
+                    rule_refinement: None,
+                    thread_id: None,
+                    rule_store: AgentApprovalStore::new(
+                        executor.cache()?.root().join("deny-output"),
+                    ),
+                    decision_log: OperationAuthorizationDecisionLog::in_memory(),
+                    scope_context: OperationAuthorizationScopeContext::default(),
+                    result_budget: AgentToolResultBudget::new(None, rules.settings),
+                    rules,
+                    supports_tools: true,
+                    work_cache: GuiWorkCache::CallerOwned,
+                    live_authentication: None,
+                    tool_results: Default::default(),
+                    events,
+                    ctx: Context::default(),
+                };
+                let (reply, ()) = timeout(Duration::from_secs(5), async {
+                    tokio::join!(handler.invoke(&call, &executor), async {
+                        assert!(matches!(
+                            received.recv().await,
+                            Some(AgentChatTurnEvent::ToolCommand(_))
+                        ));
+                        assert!(matches!(
+                            received.recv().await,
+                            Some(AgentChatTurnEvent::PipelineReview(_))
+                        ));
+                        assert!(matches!(
+                            received.recv().await,
+                            Some(AgentChatTurnEvent::ToolResult(_))
+                        ));
+                        let Some(AgentChatTurnEvent::Review(review)) = received.recv().await else {
+                            panic!("expected output disclosure review");
+                        };
+                        assert!(
+                            review
+                                .answer
+                                .send(
+                                    AgentChatReviewDecision::deny_and_continue(Some(
+                                        "contains internal names".to_owned()
+                                    ))
+                                    .into()
+                                )
+                                .is_ok()
+                        );
+                    })
+                })
+                .await?;
+                assert_eq!(
+                    reply?,
+                    "The command succeeded. The user kept tool result #0 private. Reason: contains internal names"
+                );
+            }
+
+            // 3. Deny and stop carries the reason on AgentChatReplyStopped.
+            {
+                let (events, mut received) = mpsc::unbounded_channel();
+                let mut rules = AgentApprovalPolicy::default();
+                rules.settings = AgentChatApprovalMode::AlwaysAsk.apply(rules.settings);
+                let handler = AgentChatToolHandler {
+                    rule_refinement: None,
+                    thread_id: None,
+                    rule_store: AgentApprovalStore::new(executor.cache()?.root().join("deny-stop")),
+                    decision_log: OperationAuthorizationDecisionLog::in_memory(),
+                    scope_context: OperationAuthorizationScopeContext::default(),
+                    result_budget: AgentToolResultBudget::new(None, rules.settings),
+                    rules,
+                    supports_tools: true,
+                    work_cache: GuiWorkCache::CallerOwned,
+                    live_authentication: None,
+                    tool_results: Default::default(),
+                    events,
+                    ctx: Context::default(),
+                };
+                let (result, ()) = timeout(Duration::from_secs(5), async {
+                    tokio::join!(handler.invoke(&call, &executor), async {
+                        assert!(matches!(
+                            received.recv().await,
+                            Some(AgentChatTurnEvent::ToolCommand(_))
+                        ));
+                        let Some(AgentChatTurnEvent::Review(review)) = received.recv().await else {
+                            panic!("expected tool call review");
+                        };
+                        assert!(
+                            review
+                                .answer
+                                .send(
+                                    AgentChatReviewDecision::deny_and_stop(Some(
+                                        "wrong account selected".to_owned()
+                                    ))
+                                    .into()
+                                )
+                                .is_ok()
+                        );
+                    })
+                })
+                .await?;
+                let error = result.unwrap_err();
+                let stopped = error
+                    .downcast_ref::<AgentChatReplyStopped>()
+                    .expect("expected AgentChatReplyStopped");
+                assert_eq!(stopped.reason.as_deref(), Some("wrong account selected"));
+                assert!(stopped.to_string().contains("wrong account selected"));
+            }
+
             Ok(())
         })
         .await

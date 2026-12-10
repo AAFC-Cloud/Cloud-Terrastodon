@@ -27,6 +27,7 @@ use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_ollama::OllamaConversation;
 use cloud_terrastodon_ollama::OllamaRunningModelListRequest;
+use cloud_terrastodon_ollama_types::OllamaChatBody;
 use cloud_terrastodon_ollama_types::OllamaMessage;
 use cloud_terrastodon_ollama_types::OllamaMessageRole;
 use cloud_terrastodon_ollama_types::OllamaModel;
@@ -46,6 +47,7 @@ use eframe::egui::Context;
 use eyre::Result;
 use eyre::WrapErr;
 use eyre::ensure;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use teamy_cancellation::CancellationScope;
 use teamy_tracing::DiagnosticReport;
@@ -73,6 +75,10 @@ pub(super) struct AgentChatThread {
     pub turn: Option<AgentChatTurn>,
     pub approval_mode: AgentChatApprovalMode,
     pub decision_log: OperationAuthorizationDecisionLog,
+    pub selection_mode: bool,
+    pub selected_entries: BTreeSet<usize>,
+    selection_anchor: Option<usize>,
+    last_ollama_payload: Option<OllamaChatBody>,
     server: OllamaServerUrl,
     rule_refinement: Option<String>,
     conversation: Arc<Mutex<OllamaConversation>>,
@@ -146,6 +152,10 @@ impl AgentChatThread {
             turn: None,
             approval_mode: AgentChatApprovalMode::default(),
             decision_log,
+            selection_mode: false,
+            selected_entries: BTreeSet::new(),
+            selection_anchor: None,
+            last_ollama_payload: None,
             server,
             rule_refinement: None,
             conversation: Arc::new(Mutex::new(conversation)),
@@ -185,6 +195,68 @@ impl AgentChatThread {
         let suggest_title = self.is_first_message()
             && self.can_choose_title(rules.unwrap_or(&AgentApprovalPolicy::default()));
         agent_chat_system_prompt::render(&self.base_system_prompt, self.id(), suggest_title)
+    }
+
+    pub(super) fn set_selection_mode(&mut self, enabled: bool) {
+        self.selection_mode = enabled;
+        if !enabled {
+            self.selected_entries.clear();
+            self.selection_anchor = None;
+        }
+    }
+
+    pub(super) fn toggle_entry_selection(&mut self, index: usize, shift_held: bool) {
+        if index >= self.entries.len() {
+            return;
+        }
+        if shift_held && let Some(anchor) = self.selection_anchor {
+            let select = !self.selected_entries.contains(&index);
+            let start = anchor.min(index);
+            let end = anchor.max(index).min(self.entries.len().saturating_sub(1));
+            for current in start..=end {
+                if select {
+                    self.selected_entries.insert(current);
+                } else {
+                    self.selected_entries.remove(&current);
+                }
+            }
+        } else if !self.selected_entries.remove(&index) {
+            self.selected_entries.insert(index);
+        }
+        self.selection_anchor = Some(index);
+    }
+
+    pub(super) fn select_all_entries(&mut self) {
+        self.selected_entries = (0..self.entries.len()).collect();
+        self.selection_anchor = self.entries.len().checked_sub(1);
+    }
+
+    pub(super) fn clear_selection(&mut self) {
+        self.selected_entries.clear();
+        self.selection_anchor = None;
+    }
+
+    pub(super) fn raw_ollama_json(
+        &self,
+        rules: Option<&AgentApprovalPolicy>,
+        include_tools: bool,
+    ) -> Result<String> {
+        let mut body = self.last_ollama_payload.clone().unwrap_or_else(|| {
+            OllamaChatBody {
+                model: self.model.name.clone(),
+                messages: vec![OllamaMessage::new(
+                    OllamaMessageRole::System,
+                    self.system_prompt_preview(rules),
+                )],
+                stream: true,
+                tools: Vec::new(),
+            }
+        });
+        if !include_tools {
+            body.tools.clear();
+        }
+        facet_json::to_string_pretty(&body)
+            .wrap_err("serializing raw Ollama conversation JSON")
     }
 
     fn is_first_message(&self) -> bool {
@@ -330,31 +402,44 @@ impl AgentChatThread {
                     let mut conversation = conversation.lock().await;
                     conversation.set_system_prompt(system_prompt);
                     conversation
-                        .send(user, &executor, Some(&handler), |chunk| {
-                            if !chunk.message.content.is_empty() {
-                                handler.publish(AgentChatTurnEvent::Delta(
-                                    chunk.message.content.clone(),
-                                ))?;
-                            }
-                            if chunk.done {
-                                // The reported prompt count already includes cached input tokens.
-                                let used = chunk.prompt_eval_count.map(|prompt| {
-                                    prompt.saturating_add(chunk.eval_count.unwrap_or_default())
-                                });
-                                handler.result_budget.observe_response(used);
-                                if let Some(used) = used {
-                                    handler.publish(AgentChatTurnEvent::ContextUsed(used))?;
+                        .send_observing_requests(
+                            user,
+                            &executor,
+                            Some(&handler),
+                            |body| {
+                                let _ = handler
+                                    .publish(AgentChatTurnEvent::OllamaPayload(Box::new(body.clone())));
+                            },
+                            |chunk| {
+                                if !chunk.message.content.is_empty() {
+                                    handler.publish(AgentChatTurnEvent::Delta(
+                                        chunk.message.content.clone(),
+                                    ))?;
                                 }
-                            }
-                            Ok(())
-                        })
+                                if chunk.done {
+                                    // The reported prompt count already includes cached input tokens.
+                                    let used = chunk.prompt_eval_count.map(|prompt| {
+                                        prompt.saturating_add(chunk.eval_count.unwrap_or_default())
+                                    });
+                                    handler.result_budget.observe_response(used);
+                                    if let Some(used) = used {
+                                        handler.publish(AgentChatTurnEvent::ContextUsed(used))?;
+                                    }
+                                }
+                                Ok(())
+                            },
+                        )
                         .await
                 };
                 let outcome = match outcome {
-                    Err(error) if error.is::<AgentChatReplyStopped>() => {
-                        return handler.publish(AgentChatTurnEvent::StoppedByDenial);
+                    Err(error) => {
+                        if let Some(stopped) = error.downcast_ref::<AgentChatReplyStopped>() {
+                            return handler.publish(AgentChatTurnEvent::StoppedByDenial {
+                                reason: stopped.reason.clone(),
+                            });
+                        }
+                        Err(capture_gui_failure(error, "Agent chat failed"))
                     }
-                    Err(error) => Err(capture_gui_failure(error, "Agent chat failed")),
                     Ok(response) => Ok(response.message.content),
                 };
                 handler.publish(AgentChatTurnEvent::Finished(outcome))?;
@@ -491,23 +576,26 @@ impl AgentChatThread {
             match turn.events.try_recv() {
                 Ok(AgentChatTurnEvent::Delta(delta)) => self.preview.push_str(&delta),
                 Ok(AgentChatTurnEvent::ContextUsed(tokens)) => self.last_used_tokens = Some(tokens),
+                Ok(AgentChatTurnEvent::OllamaPayload(body)) => {
+                    self.last_ollama_payload = Some(*body);
+                }
                 Ok(
                     event @ (AgentChatTurnEvent::Tool { .. }
                     | AgentChatTurnEvent::ToolCommand(_)
                     | AgentChatTurnEvent::ToolResult(_)),
                 ) => {
                     if !self.preview.is_empty() {
-                        self.entries.push(AgentChatEntry::new(
-                            "Assistant",
-                            std::mem::take(&mut self.preview),
-                        ));
+                        self.entries
+                            .push(AgentChatEntry::assistant(std::mem::take(&mut self.preview)));
                     }
                     match event {
                         AgentChatTurnEvent::Tool {
                             message,
+                            model_text,
                             estimated_response_tokens,
                         } => {
                             let mut entry = AgentChatEntry::new("Tool", message);
+                            entry.model_text = model_text;
                             entry.estimated_text_tokens = estimated_response_tokens;
                             self.entries.push(entry);
                         }
@@ -523,6 +611,7 @@ impl AgentChatThread {
                 Ok(AgentChatTurnEvent::ToolResultStatus {
                     index,
                     status,
+                    model_text,
                     estimated_response_tokens,
                 }) => {
                     if let Some(result) = self
@@ -533,6 +622,7 @@ impl AgentChatThread {
                         .find(|result| result.index == index)
                     {
                         result.status = status;
+                        result.model_text = model_text;
                         result.estimated_response_tokens = estimated_response_tokens;
                     }
                 }
@@ -616,13 +706,13 @@ impl AgentChatThread {
                         sign_ins.push(request);
                     }
                 }
-                Ok(AgentChatTurnEvent::StoppedByDenial) => {
+                Ok(AgentChatTurnEvent::StoppedByDenial { reason }) => {
                     self.turn = None;
                     self.cancel_pending_reviews();
                     self.keep_partial_reply();
                     self.entries.push(AgentChatEntry::new(
                         "Stopped",
-                        AgentChatReplyStopped.to_string(),
+                        AgentChatReplyStopped { reason }.to_string(),
                     ));
                     return rules_changed;
                 }
@@ -631,7 +721,7 @@ impl AgentChatThread {
                     self.cancel_pending_reviews();
                     match outcome {
                         Ok(reply) if !reply.is_empty() => {
-                            self.entries.push(AgentChatEntry::new("Assistant", reply))
+                            self.entries.push(AgentChatEntry::assistant(reply))
                         }
                         Ok(_) => {}
                         Err(error) => {
@@ -665,10 +755,8 @@ impl AgentChatThread {
 
     fn keep_partial_reply(&mut self) {
         if !self.preview.is_empty() {
-            self.entries.push(AgentChatEntry::new(
-                "Assistant",
-                std::mem::take(&mut self.preview),
-            ));
+            self.entries
+                .push(AgentChatEntry::assistant(std::mem::take(&mut self.preview)));
         }
     }
 

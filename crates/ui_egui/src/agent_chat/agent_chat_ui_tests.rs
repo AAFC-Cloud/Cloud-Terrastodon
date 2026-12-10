@@ -262,7 +262,7 @@ fn transcript_export_preserves_errors_and_strips_terminal_formatting() -> eyre::
     thread.preview = "Partial **reply**".into();
 
     let export = CancellationToken::new().with_scope(|scope| {
-        conversation_text(&thread, AgentChatTranscriptMode::Summaries, &scope)
+        conversation_text(&thread, AgentChatTranscriptMode::Summaries, None, &scope)
     })?;
     assert!(export.starts_with("## Tool\n\nCommand rejected\n\n## Error\n\n"));
     assert!(export.contains("prompt exceeds model context"));
@@ -281,21 +281,26 @@ fn transcript_export_includes_full_private_results_only_when_selected() -> eyre:
             status: AgentChatToolResultStatus::TooLarge {
                 allowance_bytes: 2048,
             },
+            model_text: Some(
+                "The command succeeded. Tool result #3 was withheld because its JSON exceeds the current 2048-byte allowance."
+                    .to_owned(),
+            ),
             estimated_response_tokens: None,
             output: CliOutput::facet(["a".repeat(32 * 1024), "last row".to_owned()]),
         }));
 
     CancellationToken::new().with_scope(|scope| {
-        let summary = conversation_text(&thread, AgentChatTranscriptMode::Summaries, &scope)?;
+        let summary =
+            conversation_text(&thread, AgentChatTranscriptMode::Summaries, None, &scope)?;
         assert!(summary.contains("Tool result #3 · Too large to share"));
         assert!(!summary.contains("last row"));
 
-        let shapes = conversation_text(&thread, AgentChatTranscriptMode::Shapes, &scope)?;
+        let shapes = conversation_text(&thread, AgentChatTranscriptMode::Shapes, None, &scope)?;
         assert!(shapes.contains("\"name\": \"item\""));
         assert!(shapes.contains("\"type_name\": \"String\""));
         assert!(!shapes.contains("last row"));
 
-        let full = conversation_text(&thread, AgentChatTranscriptMode::Results, &scope)?;
+        let full = conversation_text(&thread, AgentChatTranscriptMode::Results, None, &scope)?;
         let data = full
             .split_once("\n\n```json\n")
             .and_then(|(_, json)| json.strip_suffix("\n```"))
@@ -591,5 +596,139 @@ fn failed_tool_command_and_tool_error_offer_one_click_combined_copy() -> eyre::R
             "{button_label} should copy command and error together"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn message_selection_supports_shift_range_and_model_sent_export() -> eyre::Result<()> {
+    let (_cache, mut thread) = thread();
+    thread.entries.push(AgentChatEntry::new("You", "First question"));
+    thread
+        .entries
+        .push(AgentChatEntry::assistant("First answer".to_owned()));
+    thread
+        .entries
+        .push(AgentChatEntry::tool_command("echo hi".to_owned()));
+    thread.entries.push(AgentChatEntry::new(
+        "Tool",
+        "Command failed\nLocal-only error summary",
+    ));
+    thread
+        .entries
+        .push(AgentChatEntry::tool_result(AgentChatToolResult {
+            index: 0,
+            status: AgentChatToolResultStatus::Withheld,
+            model_text: Some(
+                "The command succeeded. The user kept tool result #0 private.".to_owned(),
+            ),
+            estimated_response_tokens: Some(15),
+            output: CliOutput::facet("secret-value".to_owned()),
+        }));
+    thread
+        .entries
+        .push(AgentChatEntry::assistant("Final reply".to_owned()));
+
+    thread.set_selection_mode(true);
+    thread.toggle_entry_selection(2, false);
+    thread.toggle_entry_selection(5, true);
+    assert_eq!(
+        thread.selected_entries.iter().copied().collect::<Vec<_>>(),
+        vec![2, 3, 4, 5]
+    );
+
+    CancellationToken::new().with_scope(|scope| {
+        let selected_model_sent = conversation_text(
+            &thread,
+            AgentChatTranscriptMode::ModelSent,
+            Some(&thread.selected_entries),
+            &scope,
+        )?;
+        assert!(!selected_model_sent.contains("First question"));
+        assert!(!selected_model_sent.contains("Local-only error summary"));
+        assert!(!selected_model_sent.contains("secret-value"));
+        assert!(selected_model_sent.contains("echo hi"));
+        assert!(
+            selected_model_sent
+                .contains("The command succeeded. The user kept tool result #0 private.")
+        );
+        assert!(selected_model_sent.contains("Final reply"));
+        eyre::Ok(())
+    })?;
+
+    thread.set_selection_mode(false);
+    assert!(thread.selected_entries.is_empty());
+    Ok(())
+}
+
+#[test]
+fn raw_ollama_json_exports_valid_request_payload() -> eyre::Result<()> {
+    use cloud_terrastodon_ollama_types::OllamaChatBody;
+    use cloud_terrastodon_ollama_types::OllamaMessageRole;
+
+    let (_cache, thread) = thread();
+    let json = thread.raw_ollama_json(None, false)?;
+    let body: OllamaChatBody = facet_json::from_str(&json)?;
+    assert_eq!(body.model, thread.model.name);
+    assert_eq!(body.messages.len(), 1);
+    assert_eq!(body.messages[0].role, OllamaMessageRole::System);
+    assert!(body.tools.is_empty());
+    Ok(())
+}
+
+#[test]
+fn assistant_and_tool_command_entries_display_token_counts() -> eyre::Result<()> {
+    use super::agent_chat_bubble_palette::AgentChatBubblePalette;
+    use super::agent_chat_transcript::show_entry;
+    use eframe::egui::Color32;
+    use eframe::egui::Pos2;
+    use eframe::egui::Rect;
+    use eframe::egui::Shape;
+    use eframe::egui::Vec2;
+    use eframe::egui::Visuals;
+
+    let context = Context::default();
+    context.set_visuals(Visuals::light());
+    let palette =
+        AgentChatBubblePalette::from_user_accent(Color32::from_rgb(0, 120, 212), &Visuals::light());
+    let mut entries = [
+        AgentChatEntry::tool_command("az rg list --account personal --tenant personal".to_owned()),
+        AgentChatEntry::assistant("Found two resource groups in your subscription.".to_owned()),
+    ];
+    let mut output = context.run_ui(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 500.0))),
+            ..Default::default()
+        },
+        |ui| {
+            let _ = CancellationToken::new().with_scope(|scope| {
+                for index in 0..entries.len() {
+                    let (before, rest) = entries.split_at_mut(index);
+                    let (entry, after) = rest.split_first_mut().unwrap();
+                    ui.push_id(index, |ui| {
+                        show_entry(ui, before, entry, after, &palette, &scope, &mut None);
+                    });
+                }
+                eyre::Ok(())
+            });
+        },
+    );
+    output.textures_delta.clear();
+
+    fn count_text(shape: &Shape, needle: &str) -> usize {
+        match shape {
+            Shape::Text(text) => usize::from(text.galley.text().contains(needle)),
+            Shape::Vec(children) => children.iter().map(|child| count_text(child, needle)).sum(),
+            _ => 0,
+        }
+    }
+    let token_labels: usize = output
+        .shapes
+        .iter()
+        .map(|clipped| count_text(&clipped.shape, "text tokens"))
+        .sum();
+    assert_eq!(
+        token_labels, 2,
+        "both Tool command and Assistant entries should show estimated text tokens"
+    );
     Ok(())
 }

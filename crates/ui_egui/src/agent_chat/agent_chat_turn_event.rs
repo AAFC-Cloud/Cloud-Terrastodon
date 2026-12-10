@@ -4,6 +4,7 @@ use super::agent_chat_pipeline_review::AgentChatPipelineReview;
 use super::agent_chat_review::AgentChatReview;
 use super::agent_chat_tool_result::AgentChatToolResult;
 use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
+use cloud_terrastodon_ollama_types::OllamaChatBody;
 use cloud_terrastodon_shell::AgentShellStageEvaluation;
 use teamy_tracing::DiagnosticReport;
 
@@ -11,8 +12,10 @@ use teamy_tracing::DiagnosticReport;
 pub(super) enum AgentChatTurnEvent {
     Delta(String),
     ContextUsed(u64),
+    OllamaPayload(Box<OllamaChatBody>),
     Tool {
         message: String,
+        model_text: Option<String>,
         estimated_response_tokens: Option<u64>,
     },
     ToolCommand(String),
@@ -30,9 +33,12 @@ pub(super) enum AgentChatTurnEvent {
     ToolResultStatus {
         index: usize,
         status: AgentChatToolResultStatus,
+        model_text: Option<String>,
         estimated_response_tokens: Option<u64>,
     },
     Review(AgentChatReview),
-    StoppedByDenial,
+    StoppedByDenial {
+        reason: Option<String>,
+    },
     Finished(Result<String, DiagnosticReport>),
 }

@@ -17,6 +17,7 @@ use super::agent_chat_transcript::show_message;
 use super::agent_chat_transcript::show_system_prompt_bubble;
 use super::agent_chat_transcript_action::AgentChatTranscriptAction;
 use super::agent_chat_transcript_mode::AgentChatTranscriptMode;
+use super::estimate_text_tokens::estimate_text_tokens;
 use crate::app::MyApp;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::format_token_count::format_token_count;
@@ -35,6 +36,7 @@ use cloud_terrastodon_shell::AgentApprovalTarget;
 use cloud_terrastodon_shell::AgentChatSettings;
 use cloud_terrastodon_shell::AgentRuleState;
 use cloud_terrastodon_shell::AgentShellCommand;
+use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::CentralPanel;
 use eframe::egui::Color32;
@@ -45,6 +47,7 @@ use eframe::egui::Frame;
 use eframe::egui::Grid;
 use eframe::egui::Image;
 use eframe::egui::Label;
+use eframe::egui::Layout;
 use eframe::egui::Margin;
 use eframe::egui::Panel;
 use eframe::egui::RichText;
@@ -427,11 +430,12 @@ fn show_thread(
     };
 
     let palette = AgentChatBubblePalette::for_visuals(ui.visuals());
+    let rules = app.agent_chat.rules.as_ref();
     let system_prompt = app
         .agent_chat
         .threads
         .get(index)?
-        .system_prompt_preview(app.agent_chat.rules.as_ref());
+        .system_prompt_preview(rules);
     let thread = app.agent_chat.threads.get_mut(index)?;
     ui.horizontal_wrapped(|ui| {
         let width = ui.available_width();
@@ -441,47 +445,38 @@ fn show_thread(
         )
         .on_hover_text(&thread.title);
         show_thread_options(ui, thread);
-        let copy_mode = ui
-            .add_enabled_ui(
-                !thread.entries.is_empty() || !thread.preview.is_empty(),
-                |ui| {
-                    ui.menu_button("Copy conversation", |ui| {
-                        let mode = [
-                            (
-                                "Copy with tool results",
-                                "Includes private and oversized results as JSON",
-                                AgentChatTranscriptMode::Results,
-                            ),
-                            (
-                                "Copy with result shapes",
-                                "Includes field names and types",
-                                AgentChatTranscriptMode::Shapes,
-                            ),
-                            (
-                                "Copy with result summaries",
-                                "Includes tool result numbers and status",
-                                AgentChatTranscriptMode::Summaries,
-                            ),
-                        ]
-                        .into_iter()
-                        .find_map(|(label, tooltip, mode)| {
-                            ui.button(label)
-                                .on_hover_text(tooltip)
-                                .clicked()
-                                .then_some(mode)
-                        });
-                        if mode.is_some() {
-                            ui.close();
-                        }
-                        mode
-                    })
-                    .inner
-                    .flatten()
-                },
-            )
-            .inner;
+        let has_messages = !thread.entries.is_empty() || !thread.preview.is_empty();
+        let mut copy_mode = None;
+        let mut copy_raw_json = None;
+        ui.menu_button("Copy conversation", |ui| {
+            ui.add_enabled_ui(has_messages, |ui| {
+                copy_mode = show_transcript_copy_modes(ui);
+            });
+            ui.separator();
+            if ui
+                .button("Copy raw Ollama JSON (messages)")
+                .on_hover_text(
+                    "Copies the latest /api/chat request JSON without tool definitions",
+                )
+                .clicked()
+            {
+                copy_raw_json = Some(false);
+            }
+            if ui
+                .button("Copy raw Ollama JSON (full request)")
+                .on_hover_text(
+                    "Copies the latest /api/chat request JSON including advertised tools",
+                )
+                .clicked()
+            {
+                copy_raw_json = Some(true);
+            }
+            if copy_mode.is_some() || copy_raw_json.is_some() {
+                ui.close();
+            }
+        });
         if let Some(mode) = copy_mode {
-            match conversation_text(thread, mode, app.executor.cancellation()) {
+            match conversation_text(thread, mode, None, app.executor.cancellation()) {
                 Ok(text) => ui.ctx().copy_text(text),
                 Err(error) => thread.record_error(capture_gui_failure(
                     error,
@@ -489,8 +484,90 @@ fn show_thread(
                 )),
             }
         }
+        if let Some(include_tools) = copy_raw_json {
+            match thread.raw_ollama_json(rules, include_tools) {
+                Ok(json) => ui.ctx().copy_text(json),
+                Err(error) => thread.record_error(capture_gui_failure(
+                    error,
+                    "Could not copy raw Ollama conversation JSON",
+                )),
+            }
+        }
     });
     show_thread_status(ui, thread);
+    if thread.selection_mode {
+        ui.add_space(4.0);
+        let selected_count = thread.selected_entries.len();
+        Frame::NONE
+            .fill(ui.visuals().faint_bg_color)
+            .corner_radius(6)
+            .inner_margin(Margin::symmetric(8, 5))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if selected_count == 0 {
+                        ui.weak("Select messages to copy · Shift+click to select a range");
+                    } else {
+                        let noun = if selected_count == 1 {
+                            "message"
+                        } else {
+                            "messages"
+                        };
+                        ui.strong(format!("{selected_count} {noun} selected"));
+                    }
+                    let copy_selected_mode = ui
+                        .add_enabled_ui(selected_count > 0, |ui| {
+                            ui.menu_button("Copy selected", |ui| {
+                                let mode = show_transcript_copy_modes(ui);
+                                if mode.is_some() {
+                                    ui.close();
+                                }
+                                mode
+                            })
+                            .inner
+                            .flatten()
+                        })
+                        .inner;
+                    if let Some(mode) = copy_selected_mode {
+                        match conversation_text(
+                            thread,
+                            mode,
+                            Some(&thread.selected_entries),
+                            app.executor.cancellation(),
+                        ) {
+                            Ok(text) => ui.ctx().copy_text(text),
+                            Err(error) => thread.record_error(capture_gui_failure(
+                                error,
+                                "Could not copy selected Agent Chat messages",
+                            )),
+                        }
+                    }
+                    if ui
+                        .add_enabled(
+                            !thread.entries.is_empty(),
+                            Button::new("Select all").frame_when_inactive(false),
+                        )
+                        .clicked()
+                    {
+                        thread.select_all_entries();
+                    }
+                    if ui
+                        .add_enabled(
+                            selected_count > 0,
+                            Button::new("Clear").frame_when_inactive(false),
+                        )
+                        .clicked()
+                    {
+                        thread.clear_selection();
+                    }
+                    if ui
+                        .add(Button::new("Done").frame_when_inactive(false))
+                        .clicked()
+                    {
+                        thread.set_selection_mode(false);
+                    }
+                });
+            });
+    }
     ui.add_space(6.0);
 
     let approval_pending = thread
@@ -571,24 +648,60 @@ fn show_thread(
             });
             ui.add_space(12.0);
             let mut refinement = None;
+            let selection_mode = thread.selection_mode;
             for entry_index in 0..thread.entries.len() {
+                let mut toggle_selection = None;
+                let selected = selection_mode && thread.selected_entries.contains(&entry_index);
                 let (before, rest) = thread.entries.split_at_mut(entry_index);
                 let Some((entry, after)) = rest.split_first_mut() else {
                     break;
                 };
                 let clicked = ui
                     .push_id(entry_index, |ui| {
-                        show_entry(
-                            ui,
-                            before,
-                            entry,
-                            after,
-                            &palette,
-                            app.executor.cancellation(),
-                            navigation,
-                        )
+                        if selection_mode {
+                            ui.horizontal_top(|ui| {
+                                let mut checked = selected;
+                                let checkbox = ui.checkbox(&mut checked, "").on_hover_text(
+                                    "Select message to copy (Shift+click for range)",
+                                );
+                                if checkbox.clicked() {
+                                    let shift_held = ui.input(|input| input.modifiers.shift);
+                                    toggle_selection = Some((entry_index, shift_held));
+                                }
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(ui.available_width().max(1.0), 0.0),
+                                    Layout::top_down(Align::Min),
+                                    |ui| {
+                                        show_entry(
+                                            ui,
+                                            before,
+                                            entry,
+                                            after,
+                                            &palette,
+                                            app.executor.cancellation(),
+                                            navigation,
+                                        )
+                                    },
+                                )
+                                .inner
+                            })
+                            .inner
+                        } else {
+                            show_entry(
+                                ui,
+                                before,
+                                entry,
+                                after,
+                                &palette,
+                                app.executor.cancellation(),
+                                navigation,
+                            )
+                        }
                     })
                     .inner;
+                if let Some((index, shift_held)) = toggle_selection {
+                    thread.toggle_entry_selection(index, shift_held);
+                }
                 match clicked {
                     Some(AgentChatTranscriptAction::Refine(request)) => {
                         refinement = refinement.or(Some(request));
@@ -605,7 +718,15 @@ fn show_thread(
             }
             if !thread.preview.is_empty() {
                 ui.push_id(thread.entries.len(), |ui| {
-                    show_message(ui, "Assistant", &thread.preview, &[], None, &palette, true);
+                    show_message(
+                        ui,
+                        "Assistant",
+                        &thread.preview,
+                        &[],
+                        Some(estimate_text_tokens(&thread.preview)),
+                        &palette,
+                        true,
+                    );
                 });
             }
             refinement
@@ -643,6 +764,38 @@ fn show_thread(
         app.agent_chat.reload_approvals();
     }
     composer_refinement.or(transcript_refinement)
+}
+
+fn show_transcript_copy_modes(ui: &mut Ui) -> Option<AgentChatTranscriptMode> {
+    [
+        (
+            "Copy with model-sent tool text",
+            "Includes the exact tool text sent to Ollama and omits local-only notices",
+            AgentChatTranscriptMode::ModelSent,
+        ),
+        (
+            "Copy with tool results",
+            "Includes private and oversized results as JSON",
+            AgentChatTranscriptMode::Results,
+        ),
+        (
+            "Copy with result shapes",
+            "Includes field names and types",
+            AgentChatTranscriptMode::Shapes,
+        ),
+        (
+            "Copy with result summaries",
+            "Includes tool result numbers and status",
+            AgentChatTranscriptMode::Summaries,
+        ),
+    ]
+    .into_iter()
+    .find_map(|(label, tooltip, mode)| {
+        ui.button(label)
+            .on_hover_text(tooltip)
+            .clicked()
+            .then_some(mode)
+    })
 }
 
 fn show_thread_status(ui: &mut Ui, thread: &AgentChatThread) {

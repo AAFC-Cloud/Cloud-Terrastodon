@@ -5,7 +5,7 @@ use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_shell::AgentShellStage;
 use cloud_terrastodon_shell::ShellInvocationApproval;
 use eyre::Result;
-use eyre::ensure;
+use eyre::eyre;
 use std::sync::Mutex;
 
 /// Scopes per-call output-sharing overrides and deferred post-result permit reviews
@@ -63,13 +63,14 @@ impl ShellInvocationApproval for AgentChatCallApproval<'_> {
         Box::pin(async move {
             let stages = std::slice::from_ref(stage);
             self.handler.check_rule_access(stages)?;
-            let approval = self.handler.review_pipeline(stages, executor).await?;
-            let Some(outcome) = approval else {
-                ensure!(false, "Input-bound shell command denied");
-                unreachable!();
-            };
-            self.merge_outcome(outcome);
-            Ok(())
+            match self.handler.review_pipeline(stages, executor).await? {
+                Ok(outcome) => {
+                    self.merge_outcome(outcome);
+                    Ok(())
+                }
+                Err(Some(reason)) => Err(eyre!("Input-bound shell command denied: {reason}")),
+                Err(None) => Err(eyre!("Input-bound shell command denied")),
+            }
         })
     }
 

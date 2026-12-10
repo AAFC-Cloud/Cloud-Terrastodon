@@ -17,6 +17,17 @@ pub(super) fn show_thread_options(ui: &mut Ui, thread: &mut AgentChatThread) {
             focus_rename = true;
             ui.close();
         }
+        let mut selection_mode = thread.selection_mode;
+        if ui
+            .checkbox(&mut selection_mode, "Select messages to copy")
+            .on_hover_text(
+                "Show checkboxes beside messages so you can Shift-click a range and copy only those messages.",
+            )
+            .changed()
+        {
+            thread.set_selection_mode(selection_mode);
+            ui.close();
+        }
         if ui
             .button("Copy thread ID")
             .on_hover_text(format!(
