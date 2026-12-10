@@ -15,6 +15,7 @@ use crate::SelectCommand;
 use crate::ShapeCommand;
 use crate::ShellCommand;
 use crate::ShellCommandArgs;
+use crate::ShellCommandArgsSnapshot;
 use crate::ShellToolResults;
 use crate::ShellVariables;
 use crate::pipeline_rewrite::PipelineRewrite;
@@ -39,11 +40,16 @@ use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::RegisteredCliFamily;
 use cloud_terrastodon_app::RegisteredCliLeaf;
 use cloud_terrastodon_auth_cli::AccountLoginAzureArgs;
+use cloud_terrastodon_auth_types::CloudTerrastodonAccountArgument;
+use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_cache::WorkCache;
 use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+use cloud_terrastodon_execution::ArgumentPresentationChoice;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_execution::PresentedArgumentSlot;
+use cloud_terrastodon_execution::PresentedOperationArguments;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
 use eyre::Report;
 use eyre::Result;
@@ -434,6 +440,7 @@ impl CloudTerrastodonShellExpression {
                 registered.push((&command.cli_path, leaf));
             }
         }
+        let mut shell_args_snapshot = None;
         let parsed = match figue::Driver::new(config)
             .run_with(|value| {
                 for (path, leaf) in registered {
@@ -443,7 +450,14 @@ impl CloudTerrastodonShellExpression {
                         return Ok(ShellStageCommand::Registered(command));
                     }
                 }
-                Ok(ShellStageCommand::Shell(figue::from_config_value(value)?))
+                let decoded: ShellCommandArgs = figue::from_config_value(value)?;
+                if let Ok(snapshot) = figue::from_config_value::<ShellCommandArgs>(value)
+                    && let Ok(output) = CliOutput::facet(snapshot)
+                        .view_facet(|peek| RegisteredCliLeaf::selected_value(peek).ok().flatten())
+                {
+                    shell_args_snapshot = Some(ShellCommandArgsSnapshot::new(output));
+                }
+                Ok(ShellStageCommand::Shell(decoded))
             })
             .into_result()
         {
@@ -458,6 +472,7 @@ impl CloudTerrastodonShellExpression {
             }
         };
         let mut args = parsed.value;
+        let args_snapshot = args.args_snapshot().or(shell_args_snapshot);
         let invocation_plan = args.invocation_plan();
         let leaf = args.planning_arguments()?;
         let selected = parsed.report.layers.cli.value.as_ref().and_then(|cli| {
@@ -472,7 +487,7 @@ impl CloudTerrastodonShellExpression {
             })
         });
         let approval = selected.map(|(command, arguments)| {
-            command.stage(invocation, arguments, leaf, invocation_plan)
+            command.stage(invocation, arguments, leaf, invocation_plan, args_snapshot)
         });
         Ok(ShellPipelineStage {
             args,
@@ -841,6 +856,13 @@ impl CloudTerrastodonShellExpression {
                 let sign_in = login
                     .prepare_notebook(executor)
                     .wrap_err("Preparing notebook account sign-in")?;
+                command.args.canonicalize_arguments(stage, executor).await?;
+                Self::ensure_resolved_account_slot(
+                    stage,
+                    sign_in.authentication().account_id,
+                    Some(sign_in.alias.as_str()),
+                    executor,
+                );
                 stage.resolved_scope = Some(ResolvedAuthenticationScope::Azure(
                     sign_in.authentication(),
                 ));
@@ -905,6 +927,65 @@ impl CloudTerrastodonShellExpression {
             .await
     }
 
+    fn ensure_resolved_account_slot(
+        stage: &mut AgentShellStage,
+        account_id: CloudTerrastodonAccountId,
+        known_alias: Option<&str>,
+        executor: &CloudTerrastodonExecutor,
+    ) {
+        let canonical_id = account_id.to_string();
+        let alias = known_alias.map(str::to_owned).or_else(|| {
+            executor
+                .lookup_account_metadata(&CloudTerrastodonAccountArgument::Id(account_id))
+                .ok()
+                .flatten()
+                .map(|profile| profile.alias.to_string())
+        });
+        let presented = stage
+            .presented_arguments
+            .get_or_insert_with(|| PresentedOperationArguments { slots: Vec::new() });
+        let slot = if let Some(slot) = presented
+            .slots
+            .iter_mut()
+            .find(|slot| slot.path.as_slice() == ["account"])
+        {
+            slot
+        } else {
+            presented.slots.push(PresentedArgumentSlot {
+                path: vec!["account".to_owned()],
+                display: canonical_id.clone(),
+                canonical_value: canonical_id.clone(),
+                choices: vec![ArgumentPresentationChoice {
+                    label: canonical_id.clone(),
+                    value: canonical_id.clone(),
+                    is_canonical: true,
+                }],
+                unresolved_note: None,
+            });
+            let last = presented.slots.len() - 1;
+            &mut presented.slots[last]
+        };
+        if slot.unresolved_note.is_some() || slot.choices.len() < 2 {
+            slot.canonical_value = canonical_id.clone();
+            slot.unresolved_note = None;
+            if let Some(alias) = alias {
+                slot.display = alias.clone();
+                slot.choices = vec![
+                    ArgumentPresentationChoice {
+                        label: alias.clone(),
+                        value: alias,
+                        is_canonical: false,
+                    },
+                    ArgumentPresentationChoice {
+                        label: canonical_id.clone(),
+                        value: canonical_id,
+                        is_canonical: true,
+                    },
+                ];
+            }
+        }
+    }
+
     fn require_notebook_access(stage: &AgentShellStage) -> Result<()> {
         let command = AgentShellCommand::resolve(&stage.command)?;
         ensure!(
@@ -957,6 +1038,16 @@ impl CloudTerrastodonShellExpression {
                     let sign_in = login
                         .prepare_agent(executor)
                         .wrap_err("Preparing account sign-in")?;
+                    command
+                        .args
+                        .canonicalize_arguments(&mut stage, executor)
+                        .await?;
+                    Self::ensure_resolved_account_slot(
+                        &mut stage,
+                        sign_in.authentication().account_id,
+                        None,
+                        executor,
+                    );
                     stage.resolved_scope = Some(ResolvedAuthenticationScope::Azure(
                         sign_in.authentication(),
                     ));

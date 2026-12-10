@@ -521,3 +521,10 @@ Standalone examples may remain self-contained, as described in
   tests for documentation-only or routine reversible edits.
 - Preserve user edits and staging. Do not stage, commit, or change unrelated
   dependencies and lockfiles as part of a refactor unless requested.
+- If a build, test, or tool command fails because the disk is full
+  (`os error 112`, `ENOSPC`, or no space left on device), stop immediately,
+  report the failure to the user, and wait for them to free space before running
+  further commands.
+- Do not create alternate Cargo target directories (for example via
+  `CARGO_TARGET_DIR`) when the default `target/` directory or binary is locked
+  because the app is running; stop and ask the user to close the app instead.

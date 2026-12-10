@@ -337,3 +337,142 @@ fn prompt_advertises_only_eligible_titles_and_tracks_cli_renames() -> eyre::Resu
     assert_eq!(thread.title, "Manual title");
     Ok(())
 }
+
+#[test]
+fn transcript_renders_centered_system_prompt_and_messenger_bubbles() -> eyre::Result<()> {
+    use super::agent_chat_bubble_palette::AgentChatBubblePalette;
+    use super::agent_chat_transcript::show_entry;
+    use super::agent_chat_transcript::show_system_prompt_bubble;
+    use eframe::egui::Color32;
+    use eframe::egui::PointerButton;
+    use eframe::egui::Pos2;
+    use eframe::egui::Rect;
+    use eframe::egui::Shape;
+    use eframe::egui::Vec2;
+    use eframe::egui::Visuals;
+
+    let context = Context::default();
+    context.set_visuals(Visuals::light());
+    let palette =
+        AgentChatBubblePalette::from_user_accent(Color32::from_rgb(0, 120, 212), &Visuals::light());
+    let system_prompt =
+        "Line one of the system prompt.\nLine two of the system prompt.\nLine three hidden until expanded.";
+    let mut entries = vec![
+        AgentChatEntry::new("You", "Hello there"),
+        AgentChatEntry::new("Assistant", "Hi! Checking your resources."),
+        AgentChatEntry::tool_command("az rg list".to_owned()),
+    ];
+
+    let draw = |entries: &mut [AgentChatEntry], events| {
+        let mut output = context.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.push_id("system-prompt", |ui| {
+                    show_system_prompt_bubble(ui, system_prompt, &palette);
+                });
+                ui.add_space(12.0);
+                let _ = CancellationToken::new().with_scope(|scope| {
+                    for (index, entry) in entries.iter_mut().enumerate() {
+                        ui.push_id(index, |ui| {
+                            show_entry(ui, entry, &palette, &scope, &mut None);
+                        });
+                        ui.add_space(12.0);
+                    }
+                    eyre::Ok(())
+                });
+            },
+        );
+        output.textures_delta.clear();
+        output
+    };
+
+    let find_bubble_rect = |frame: &eframe::egui::FullOutput, fill: Color32| {
+        fn walk_shape(shape: &Shape, fill: Color32) -> Option<Rect> {
+            match shape {
+                Shape::Rect(rect) if rect.fill == fill => Some(rect.rect),
+                Shape::Vec(children) => children.iter().find_map(|child| walk_shape(child, fill)),
+                _ => None,
+            }
+        }
+        frame
+            .shapes
+            .iter()
+            .find_map(|clipped| walk_shape(&clipped.shape, fill))
+    };
+    let find_text = |frame: &eframe::egui::FullOutput, needle: &str| {
+        fn walk_shape(shape: &Shape, needle: &str) -> Option<Pos2> {
+            match shape {
+                Shape::Text(text) if text.galley.text().contains(needle) => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                Shape::Vec(children) => {
+                    children.iter().find_map(|child| walk_shape(child, needle))
+                }
+                _ => None,
+            }
+        }
+        frame
+            .shapes
+            .iter()
+            .find_map(|clipped| walk_shape(&clipped.shape, needle))
+    };
+
+    let frame = draw(&mut entries, vec![]);
+    let system_rect = find_bubble_rect(&frame, palette.system.fill)
+        .expect("centered system prompt bubble should render");
+    let user_rect =
+        find_bubble_rect(&frame, palette.user.fill).expect("user bubble should render");
+    let agent_rect =
+        find_bubble_rect(&frame, palette.agent.fill).expect("agent bubble should render");
+    let tool_rect =
+        find_bubble_rect(&frame, palette.tool.fill).expect("tool bubble should render");
+
+    let viewport_center = 450.0;
+    // System prompt sits at the top and is horizontally centered.
+    assert!(system_rect.bottom() < user_rect.top());
+    assert!(
+        (system_rect.center().x - viewport_center).abs() < 20.0,
+        "system prompt should be centered: {system_rect:?}"
+    );
+    // User bubble aligns to the right; agent and tool bubbles align to the left.
+    assert!(user_rect.center().x > viewport_center, "{user_rect:?}");
+    assert!(agent_rect.center().x < viewport_center, "{agent_rect:?}");
+    assert!(tool_rect.center().x < viewport_center, "{tool_rect:?}");
+    assert!(user_rect.right() > agent_rect.right());
+    assert!((agent_rect.left() - tool_rect.left()).abs() < 2.0);
+
+    // System prompt begins collapsed and expands to show hidden lines when clicked.
+    assert!(find_text(&frame, "Line three hidden until expanded.").is_none());
+    let expand_pos = find_text(&frame, "Show full").expect("Show full button should be visible");
+    let _ = draw(
+        &mut entries,
+        vec![
+            Event::PointerMoved(expand_pos),
+            Event::PointerButton {
+                pos: expand_pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = draw(
+        &mut entries,
+        vec![
+            Event::PointerMoved(expand_pos),
+            Event::PointerButton {
+                pos: expand_pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    let expanded = draw(&mut entries, vec![]);
+    assert!(find_text(&expanded, "Line three hidden until expanded.").is_some());
+    Ok(())
+}

@@ -32,6 +32,11 @@ pub trait CliCommand: CliCommandArguments + SharedFacetValue {
         None
     }
 
+    /// Snapshot the typed command arguments for structured inspection in UIs.
+    fn args_output(&self) -> Option<CliOutput> {
+        None
+    }
+
     /// Bind any identity the command will use so the shell can show it for approval.
     fn prepare<'a>(
         &'a mut self,
@@ -74,6 +79,10 @@ where
 
     fn invocation_plan(&self) -> Option<InvocationPlan> {
         ExecutableRequest::invocation_plan(self)
+    }
+
+    fn args_output(&self) -> Option<CliOutput> {
+        Some(CliOutput::facet(self.clone()))
     }
 
     fn prepare<'a>(

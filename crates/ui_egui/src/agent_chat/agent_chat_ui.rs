@@ -1,5 +1,6 @@
 use super::agent_chat::AgentChat;
 use super::agent_chat_attachment::AgentChatAttachment;
+use super::agent_chat_bubble_palette::AgentChatBubblePalette;
 use super::agent_chat_composer::attach_dropped_images;
 use super::agent_chat_composer::show_composer;
 use super::agent_chat_model_load::AgentChatModelLoad;
@@ -13,6 +14,7 @@ use super::agent_chat_thread_options::show_thread_options;
 use super::agent_chat_transcript::conversation_text;
 use super::agent_chat_transcript::show_entry;
 use super::agent_chat_transcript::show_message;
+use super::agent_chat_transcript::show_system_prompt_bubble;
 use super::agent_chat_transcript_action::AgentChatTranscriptAction;
 use super::agent_chat_transcript_mode::AgentChatTranscriptMode;
 use crate::app::MyApp;
@@ -424,6 +426,12 @@ fn show_thread(
         ..Margin::ZERO
     };
 
+    let palette = AgentChatBubblePalette::for_visuals(ui.visuals());
+    let system_prompt = app
+        .agent_chat
+        .threads
+        .get(index)?
+        .system_prompt_preview(app.agent_chat.rules.as_ref());
     let thread = app.agent_chat.threads.get_mut(index)?;
     ui.horizontal_wrapped(|ui| {
         let width = ui.available_width();
@@ -552,11 +560,15 @@ fn show_thread(
         .min_scrolled_height(0.0)
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            ui.push_id("system-prompt", |ui| {
+                show_system_prompt_bubble(ui, &system_prompt, &palette);
+            });
+            ui.add_space(12.0);
             let mut refinement = None;
             for (entry_index, entry) in thread.entries.iter_mut().enumerate() {
                 let clicked = ui
                     .push_id(entry_index, |ui| {
-                        show_entry(ui, entry, app.executor.cancellation(), navigation)
+                        show_entry(ui, entry, &palette, app.executor.cancellation(), navigation)
                     })
                     .inner;
                 match clicked {
@@ -575,7 +587,7 @@ fn show_thread(
             }
             if !thread.preview.is_empty() {
                 ui.push_id(thread.entries.len(), |ui| {
-                    show_message(ui, "Assistant", &thread.preview, &[], None);
+                    show_message(ui, "Assistant", &thread.preview, &[], None, &palette, true);
                 });
             }
             refinement

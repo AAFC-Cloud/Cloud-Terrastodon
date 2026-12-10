@@ -1127,4 +1127,55 @@ mod tests {
             })
             .await
     }
+
+    #[tokio::test]
+    async fn standalone_account_argument_resolves_alias_and_guid_choices() -> Result<()> {
+        use crate::AccountLoginAzureArgs;
+        use cloud_terrastodon_auth_types::AzureBearerAuthSource;
+
+        let fixture = build_fixture()?;
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    fixture.provider,
+                    scope,
+                );
+
+                let by_guid = AccountLoginAzureArgs {
+                    account: CloudTerrastodonAccountArgument::Id(fixture.work_account),
+                    source: Some(AzureBearerAuthSource::AzureCli),
+                    device_code: false,
+                    reauthenticate: true,
+                };
+                let by_alias = AccountLoginAzureArgs {
+                    account: "work".parse()?,
+                    source: Some(AzureBearerAuthSource::AzureCli),
+                    device_code: false,
+                    reauthenticate: true,
+                };
+
+                let guid_res =
+                    start_canonicalizing_arguments(Peek::new(&by_guid), &executor).await?;
+                let alias_res =
+                    start_canonicalizing_arguments(Peek::new(&by_alias), &executor).await?;
+
+                assert_eq!(guid_res.canonical, alias_res.canonical);
+                for result in [&guid_res, &alias_res] {
+                    let slot = result
+                        .presented
+                        .slot(&["account"])
+                        .expect("standalone account slot");
+                    assert_eq!(slot.display, "work");
+                    assert_eq!(slot.canonical_value, fixture.work_account.to_string());
+                    assert_eq!(slot.choices.len(), 2);
+                    assert_eq!(slot.choices[0].label, "work");
+                    assert!(!slot.choices[0].is_canonical);
+                    assert_eq!(slot.choices[1].label, fixture.work_account.to_string());
+                    assert!(slot.choices[1].is_canonical);
+                }
+                eyre::Ok(())
+            })
+            .await
+    }
 }

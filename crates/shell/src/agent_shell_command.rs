@@ -4,6 +4,7 @@ use crate::ShapeCommand;
 use crate::ShapeShowCommand;
 use crate::ShellCommand;
 use crate::ShellCommandArgs;
+use crate::ShellCommandArgsSnapshot;
 use crate::ShellCommandContextRequirement;
 use crate::ShellContextKind;
 use crate::shell_cli_route::ShellCliRoute;
@@ -289,6 +290,7 @@ impl AgentShellCommand {
         arguments: BTreeMap<String, String>,
         leaf: Option<Peek<'_, 'static>>,
         invocation_plan: Option<InvocationPlan>,
+        args_snapshot: Option<ShellCommandArgsSnapshot>,
     ) -> AgentShellStage {
         let canonical_arguments = leaf.and_then(|peek| {
             let json = facet_json::peek_to_string(peek).ok()?;
@@ -303,6 +305,7 @@ impl AgentShellCommand {
             argument_shapes: collect_argument_shapes(self.registration.shape),
             canonical_arguments,
             presented_arguments: None,
+            args_snapshot,
             will_execute: true,
             invocation_plan,
             notes: Vec::new(),

@@ -1,3 +1,4 @@
+use super::agent_chat_command_view_mode::AgentChatCommandViewMode;
 use super::agent_chat_output_sharing_choice::AgentChatOutputSharingChoice;
 use super::agent_chat_pipeline_approval::AgentChatPipelineApproval;
 use super::agent_chat_pipeline_permission::AgentChatPipelinePermission;
@@ -5,14 +6,18 @@ use super::agent_chat_pipeline_review_action::AgentChatPipelineReviewAction;
 use super::agent_chat_pipeline_stage::AgentChatPipelineStage;
 use super::agent_chat_review_decision::AgentChatReviewDecision;
 use super::agent_chat_transcript_action::AgentChatTranscriptAction;
+use crate::portal_tab_open::PortalTabOpen;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_shell::AgentApprovalRule;
 use cloud_terrastodon_shell::AgentShellStageEvaluation;
 use eframe::egui::Align;
 use eframe::egui::Button;
+use eframe::egui::Color32;
 use eframe::egui::Layout;
+use eframe::egui::RichText;
 use eframe::egui::Ui;
 use std::fmt::Write;
+use teamy_cancellation::CancellationScope;
 use teamy_tracing::DiagnosticReport;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -29,6 +34,7 @@ pub(super) struct AgentChatPipelineReview {
     permits_recorded: bool,
     tool_result_rule: AgentApprovalRule,
     output_sharing: AgentChatOutputSharingChoice,
+    view_mode: AgentChatCommandViewMode,
 }
 
 impl AgentChatPipelineReview {
@@ -55,6 +61,7 @@ impl AgentChatPipelineReview {
             permits_recorded: false,
             tool_result_rule,
             output_sharing: AgentChatOutputSharingChoice::default_for_rule(tool_result_rule),
+            view_mode: AgentChatCommandViewMode::default(),
         }
     }
 
@@ -158,9 +165,44 @@ impl AgentChatPipelineReview {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn show(&mut self, ui: &mut Ui, command: &str) -> Option<AgentChatTranscriptAction> {
-        ui.horizontal(|ui| {
-            ui.strong("Tool command");
+        let mut navigation = None;
+        teamy_cancellation::CancellationToken::new()
+            .with_scope(|scope| {
+                eyre::Ok(self.show_with_heading_color(
+                    ui,
+                    command,
+                    ui.visuals().strong_text_color(),
+                    &scope,
+                    &mut navigation,
+                ))
+            })
+            .unwrap()
+    }
+
+    pub(super) fn show_with_heading_color(
+        &mut self,
+        ui: &mut Ui,
+        command: &str,
+        heading_color: Color32,
+        scope: &CancellationScope,
+        navigation: &mut Option<PortalTabOpen>,
+    ) -> Option<AgentChatTranscriptAction> {
+        let has_structured_view = self
+            .stages
+            .iter()
+            .any(AgentChatPipelineStage::has_args_snapshot);
+        if !has_structured_view {
+            self.view_mode = AgentChatCommandViewMode::Cli;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Tool command").strong().color(heading_color));
+            if has_structured_view {
+                for mode in AgentChatCommandViewMode::ALL {
+                    ui.selectable_value(&mut self.view_mode, mode, mode.label());
+                }
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add(Button::new("Copy command").frame_when_inactive(false))
@@ -225,6 +267,9 @@ impl AgentChatPipelineReview {
                         self.offer_scoped_permits,
                         &self.scope_context,
                         status,
+                        self.view_mode,
+                        scope,
+                        navigation,
                     )
                 })
                 .inner;

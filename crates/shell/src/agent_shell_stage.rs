@@ -2,6 +2,7 @@ use crate::AgentApprovalPolicy;
 use crate::AgentApprovalRule;
 use crate::AgentShellCommand;
 use crate::AgentShellStageEvaluation;
+use crate::ShellCommandArgsSnapshot;
 use crate::ShellRuleExpression;
 use cloud_terrastodon_execution::CanonicalOperationArguments;
 use cloud_terrastodon_execution::ExecutionOrigin;
@@ -35,6 +36,9 @@ pub struct AgentShellStage {
     /// Human presentation metadata (alias/GUID choices) produced during canonicalization.
     #[facet(skip, opaque, default)]
     pub presented_arguments: Option<PresentedOperationArguments>,
+    /// Reflected snapshot of the parsed command argument struct for structured UI views.
+    #[facet(skip, opaque, default)]
+    pub args_snapshot: Option<ShellCommandArgsSnapshot>,
     /// Type inspection can use a stage's output shape without invoking it.
     pub will_execute: bool,
     #[facet(skip, opaque, default)]
@@ -173,6 +177,7 @@ impl AgentShellStage {
         self.arguments = stage.arguments.clone();
         self.canonical_arguments = stage.canonical_arguments.clone();
         self.presented_arguments = stage.presented_arguments.clone();
+        self.args_snapshot = stage.args_snapshot.clone();
         Ok(())
     }
 

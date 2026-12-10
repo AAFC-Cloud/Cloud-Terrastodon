@@ -4,6 +4,7 @@ use crate::CloudTerrastodonShellExpression;
 use crate::PipelineInput;
 use crate::ShellCommand;
 use crate::ShellCommandArgs;
+use crate::ShellCommandArgsSnapshot;
 use crate::ShellRuleEngine;
 use crate::ShellRuleExpression;
 use crate::ShellToolResults;
@@ -100,13 +101,18 @@ impl ShellStageCommand {
         Ok(bound.clone())
     }
 
-    pub(crate) async fn prepare_stage(
-        &mut self,
+    pub(crate) fn args_snapshot(&self) -> Option<ShellCommandArgsSnapshot> {
+        match self {
+            Self::Shell(_) => None,
+            Self::Registered(leaf) => leaf.args_output().map(ShellCommandArgsSnapshot::new),
+        }
+    }
+
+    pub(crate) async fn canonicalize_arguments(
+        &self,
         stage: &mut AgentShellStage,
-        position: usize,
         executor: &CloudTerrastodonExecutor,
-        tool_results: Option<&ShellToolResults>,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         let canonicalized = {
             let future = self
                 .planning_arguments()?
@@ -120,6 +126,20 @@ impl ShellStageCommand {
             stage.canonical_arguments = Some(canonicalized.canonical);
             stage.presented_arguments = Some(canonicalized.presented);
         }
+        if let Some(snapshot) = self.args_snapshot() {
+            stage.args_snapshot = Some(snapshot);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn prepare_stage(
+        &mut self,
+        stage: &mut AgentShellStage,
+        position: usize,
+        executor: &CloudTerrastodonExecutor,
+        tool_results: Option<&ShellToolResults>,
+    ) -> Result<bool> {
+        self.canonicalize_arguments(stage, executor).await?;
 
         let decision_request =
             stage.to_decision_request(executor.origin(), executor.scope_context().clone());
@@ -155,19 +175,7 @@ impl ShellStageCommand {
         stage.notes.extend(notes.into_iter().map(str::to_owned));
         if scope.is_some() && executor.origin() == ExecutionOrigin::Agent {
             let mut bound = self.bound_stage(stage, position)?;
-            let pinned_canonicalized = {
-                let future = self
-                    .planning_arguments()?
-                    .map(|arguments| start_canonicalizing_arguments(arguments, executor));
-                match future {
-                    Some(future) => Some(future.await?),
-                    None => None,
-                }
-            };
-            if let Some(canonicalized) = pinned_canonicalized {
-                bound.canonical_arguments = Some(canonicalized.canonical);
-                bound.presented_arguments = Some(canonicalized.presented);
-            }
+            self.canonicalize_arguments(&mut bound, executor).await?;
             stage.pin_exact_arguments_from(&bound)?;
         }
         stage.resolved_scope = scope;

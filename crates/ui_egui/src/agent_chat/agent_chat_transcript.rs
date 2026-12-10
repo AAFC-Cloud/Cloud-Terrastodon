@@ -1,3 +1,5 @@
+use super::agent_chat_bubble_palette::AgentChatBubblePalette;
+use super::agent_chat_bubble_style::AgentChatBubbleStyle;
 use super::agent_chat_composer::show_thumbnail;
 use super::agent_chat_entry::AgentChatEntry;
 use super::agent_chat_message_body::plain_message_text;
@@ -7,6 +9,7 @@ use super::agent_chat_terminal_style::AgentChatTerminalStyle;
 use super::agent_chat_thread::AgentChatThread;
 use super::agent_chat_transcript_action::AgentChatTranscriptAction;
 use super::agent_chat_transcript_mode::AgentChatTranscriptMode;
+use super::estimate_text_tokens::estimate_text_tokens;
 use crate::format_token_count::format_token_count;
 use crate::portal_tab_open::PortalTabOpen;
 use cloud_terrastodon_app::OutputFormat;
@@ -14,14 +17,22 @@ use cloud_terrastodon_shell::ShellShapeType;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::Color32;
+use eframe::egui::CursorIcon;
+use eframe::egui::Frame;
 use eframe::egui::Label;
 use eframe::egui::Layout;
+use eframe::egui::Margin;
 use eframe::egui::Rect;
 use eframe::egui::RichText;
+use eframe::egui::Sense;
+use eframe::egui::TextStyle;
 use eframe::egui::TextureHandle;
 use eframe::egui::Ui;
+use eframe::egui::Vec2;
 use eyre::Result;
 use teamy_cancellation::CancellationScope;
+
+const BUBBLE_MARGIN: Margin = Margin::symmetric(12, 9);
 
 pub(super) fn conversation_text(
     thread: &AgentChatThread,
@@ -85,26 +96,132 @@ fn append_heading(transcript: &mut String, label: &str) {
     transcript.push_str("\n\n");
 }
 
+pub(super) fn show_system_prompt_bubble(
+    ui: &mut Ui,
+    prompt: &str,
+    palette: &AgentChatBubblePalette,
+) {
+    let available = ui.available_width().max(1.0);
+    let width = (available * 0.82).min(720.0).max(available.min(280.0));
+    let expanded_id = ui.make_persistent_id("system-prompt-expanded");
+    let mut expanded = ui
+        .data(|data| data.get_temp::<bool>(expanded_id))
+        .unwrap_or_default();
+    let (preview, truncated) = system_prompt_preview_snippet(prompt);
+    let tokens = estimate_text_tokens(prompt);
+
+    show_aligned_bubble(ui, Align::Center, width, palette.system, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("System prompt")
+                    .strong()
+                    .color(palette.system.label),
+            );
+            ui.weak(format!("≈{} text tokens", format_token_count(tokens)))
+                .on_hover_text("Estimate for the system prompt text sent for this thread.");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add(Button::new("Copy").frame_when_inactive(false))
+                    .clicked()
+                {
+                    ui.ctx().copy_text(prompt.to_owned());
+                }
+                if truncated
+                    && ui
+                        .add(
+                            Button::new(if expanded { "Hide" } else { "Show full" })
+                                .frame_when_inactive(false),
+                        )
+                        .clicked()
+                {
+                    expanded = !expanded;
+                    ui.data_mut(|data| data.insert_temp(expanded_id, expanded));
+                }
+            });
+        });
+        if expanded || !truncated {
+            ui.add(Label::new(prompt).wrap().selectable(true));
+        } else {
+            let response = ui
+                .add(
+                    Label::new(RichText::new(preview).weak())
+                        .wrap()
+                        .sense(Sense::click()),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text("Click to show the full system prompt");
+            if response.clicked() {
+                ui.data_mut(|data| data.insert_temp(expanded_id, true));
+            }
+        }
+    });
+}
+
+fn system_prompt_preview_snippet(prompt: &str) -> (String, bool) {
+    const MAX_PREVIEW_LINES: usize = 2;
+    const MAX_PREVIEW_CHARS: usize = 220;
+
+    let normalized = prompt.replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let joined = lines
+        .iter()
+        .take(MAX_PREVIEW_LINES)
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut truncated = lines.len() > MAX_PREVIEW_LINES;
+    let mut snippet = String::new();
+    for (index, ch) in joined.chars().enumerate() {
+        if index >= MAX_PREVIEW_CHARS {
+            truncated = true;
+            break;
+        }
+        snippet.push(ch);
+    }
+    if truncated {
+        let trimmed = snippet.trim_end();
+        let mut out = trimmed.to_owned();
+        out.push('…');
+        (out, true)
+    } else {
+        (snippet, false)
+    }
+}
+
 pub(super) fn show_entry(
     ui: &mut Ui,
     entry: &mut AgentChatEntry,
+    palette: &AgentChatBubblePalette,
     scope: &CancellationScope,
     navigation: &mut Option<PortalTabOpen>,
 ) -> Option<AgentChatTranscriptAction> {
+    let available = ui.available_width().max(1.0);
+    let tool_width = (available * 0.88).min(880.0).max(available.min(280.0));
     if let Some(review) = &mut entry.pipeline_review {
-        return review.show(ui, &entry.text);
+        return show_aligned_bubble(ui, Align::Min, tool_width, palette.tool, |ui| {
+            review.show_with_heading_color(ui, &entry.text, palette.tool.label, scope, navigation)
+        })
+        .1;
     }
     if let Some(result) = &entry.tool_result {
-        result.show(ui, scope, navigation);
-    } else {
-        show_message(
-            ui,
-            entry.label,
-            &entry.text,
-            &entry.thumbnails,
-            entry.estimated_text_tokens,
-        );
+        show_aligned_bubble(ui, Align::Min, tool_width, palette.tool, |ui| {
+            result.show(ui, scope, navigation);
+        });
+        return None;
     }
+    show_message(
+        ui,
+        entry.label,
+        &entry.text,
+        &entry.thumbnails,
+        entry.estimated_text_tokens,
+        palette,
+        false,
+    );
     None
 }
 
@@ -114,6 +231,8 @@ pub(super) fn show_message(
     text: &str,
     thumbnails: &[TextureHandle],
     estimated_text_tokens: Option<u64>,
+    palette: &AgentChatBubblePalette,
+    streaming: bool,
 ) {
     let rect_id = ui.make_persistent_id("message-rect");
     let plain_id = ui.make_persistent_id("plain-message");
@@ -123,15 +242,28 @@ pub(super) fn show_message(
     let mut plain = ui
         .data(|data| data.get_temp::<bool>(plain_id))
         .unwrap_or_default();
-    let response = ui.vertical(|ui| {
+
+    let (alignment, style, width_fraction, width_cap) = match label {
+        "You" => (Align::Max, palette.user, 0.78, 740.0),
+        "Tool" | "Tool command" => (Align::Min, palette.tool, 0.88, 880.0),
+        "Stopped" => (Align::Center, palette.system, 0.72, 560.0),
+        "Error" => (Align::Min, palette.error, 0.84, 820.0),
+        _ => (Align::Min, palette.agent, 0.84, 820.0),
+    };
+    let bubble_width = preferred_bubble_width(
+        ui,
+        label,
+        text,
+        thumbnails,
+        estimated_text_tokens,
+        width_fraction,
+        width_cap,
+        streaming,
+    );
+
+    let (bubble_rect, ()) = show_aligned_bubble(ui, alignment, bubble_width, style, |ui| {
         ui.horizontal(|ui| {
-            let heading = RichText::new(label).strong();
-            ui.label(match label {
-                "You" => heading.color(Color32::from_rgb(0, 94, 162)),
-                "Tool" | "Tool command" => heading.color(Color32::from_rgb(121, 77, 0)),
-                "Error" => heading.color(ui.visuals().error_fg_color),
-                _ => heading,
-            });
+            ui.label(RichText::new(label).strong().color(style.label));
             if let Some(tokens) = estimated_text_tokens {
                 let tooltip = if label == "Tool" {
                     "Estimate for the tool reply given to Ollama."
@@ -184,5 +316,105 @@ pub(super) fn show_message(
             });
         }
     });
-    ui.data_mut(|data| data.insert_temp(rect_id, response.response.rect));
+    ui.data_mut(|data| data.insert_temp(rect_id, bubble_rect));
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Bubble sizing uses the message content and lane constraints directly without a parameter bag."
+)]
+fn preferred_bubble_width(
+    ui: &Ui,
+    label: &str,
+    text: &str,
+    thumbnails: &[TextureHandle],
+    estimated_text_tokens: Option<u64>,
+    width_fraction: f32,
+    width_cap: f32,
+    streaming: bool,
+) -> f32 {
+    let available = ui.available_width().max(1.0);
+    let max_width = (available * width_fraction)
+        .min(width_cap)
+        .max(available.min(260.0))
+        .min(available);
+    if streaming
+        || !thumbnails.is_empty()
+        || matches!(label, "Tool command" | "Error")
+    {
+        return max_width;
+    }
+    let plain = plain_message_text(&text.replace("\r\n", "\n"));
+    let lines: Vec<&str> = plain.lines().collect();
+    if lines.len() > 4 || plain.contains("```") || plain.contains('|') {
+        return max_width;
+    }
+    let min_width = if estimated_text_tokens.is_some() {
+        290.0_f32
+    } else {
+        220.0_f32
+    }
+    .min(max_width);
+    let body_font = TextStyle::Body.resolve(ui.style());
+    let longest_line = lines
+        .into_iter()
+        .max_by_key(|line| line.len())
+        .unwrap_or_default();
+    let measured = ui.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(longest_line.to_owned(), body_font, Color32::TRANSPARENT)
+            .size()
+            .x
+    });
+    let horizontal_chrome = f32::from(BUBBLE_MARGIN.left + BUBBLE_MARGIN.right) + 20.0;
+    (measured + horizontal_chrome).clamp(min_width, max_width)
+}
+
+fn show_aligned_bubble<R>(
+    ui: &mut Ui,
+    alignment: Align,
+    bubble_width: f32,
+    style: AgentChatBubbleStyle,
+    content: impl FnOnce(&mut Ui) -> R,
+) -> (Rect, R) {
+    let available = ui.available_width().max(1.0);
+    let width = bubble_width.min(available).max(1.0);
+    let gutter = match alignment {
+        Align::Min => 0.0,
+        Align::Center => ((available - width) * 0.5).max(0.0),
+        Align::Max => (available - width).max(0.0),
+    };
+    let inner_width = (width - f32::from(BUBBLE_MARGIN.left + BUBBLE_MARGIN.right)).max(1.0);
+    let draw_bubble = |ui: &mut Ui| {
+        let frame = Frame::new()
+            .fill(style.fill)
+            .stroke(style.stroke)
+            .corner_radius(style.corner_radius)
+            .inner_margin(BUBBLE_MARGIN);
+        let response = frame.show(ui, |ui| {
+            ui.set_width(inner_width);
+            ui.with_layout(Layout::top_down(Align::Min), content).inner
+        });
+        (response.response.rect, response.inner)
+    };
+    if gutter > 0.0 {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(gutter);
+            ui.allocate_ui_with_layout(
+                Vec2::new(width, 0.0),
+                Layout::top_down(Align::Min),
+                draw_bubble,
+            )
+            .inner
+        })
+        .inner
+    } else {
+        ui.allocate_ui_with_layout(
+            Vec2::new(width, 0.0),
+            Layout::top_down(Align::Min),
+            draw_bubble,
+        )
+        .inner
+    }
 }

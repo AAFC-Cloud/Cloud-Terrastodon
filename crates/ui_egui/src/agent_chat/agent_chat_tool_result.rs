@@ -117,6 +117,29 @@ impl AgentChatToolResult {
             }
         });
         ui.data_mut(|data| data.insert_temp(picker_id, format));
+        Self::show_cli_output_in_format(
+            ui,
+            &self.output,
+            picker_id,
+            format,
+            scope,
+            resizable,
+            navigation,
+        );
+    }
+
+    /// Render any [`CliOutput`] using the shared preview viewer (`Rich`/`Table`, `Tree`, `JSON`, `Facet Pretty`, `Text`).
+    pub(super) fn show_cli_output_in_format(
+        ui: &mut Ui,
+        output: &CliOutput,
+        picker_id: Id,
+        format: AgentChatResultPreviewFormat,
+        scope: &CancellationScope,
+        resizable: bool,
+        navigation: &mut Option<PortalTabOpen>,
+    ) {
+        let value = output.peek_facet();
+        let table = value.and_then(ReflectedOutputTable::new);
         let resize_id = resizable.then(|| picker_id.with("preview-height"));
 
         let format = match (format, value) {
@@ -136,7 +159,8 @@ impl AgentChatToolResult {
                         ui,
                         ScrollArea::both()
                             .id_salt(picker_id.with("tree"))
-                            .max_height(height),
+                            .max_height(height)
+                            .auto_shrink([false, !resizable]),
                         false,
                     );
                 }
@@ -170,7 +194,7 @@ impl AgentChatToolResult {
             .filter(|(cached_offset, _)| *cached_offset == offset)
             .map(|(_, preview)| preview);
         let preview = preview.unwrap_or_else(|| {
-            let preview = Arc::new(self.render_preview(format, offset, scope));
+            let preview = Arc::new(Self::render_output_preview(output, format, offset, scope));
             if !scope.is_cancelled() {
                 ui.data_mut(|data| data.insert_temp(preview_id, (offset, Arc::clone(&preview))));
             }
@@ -219,7 +243,7 @@ impl AgentChatToolResult {
                 Self::show_output(ui, preview_id.with(offset), resize_id, text);
             }
             Err(error) => {
-                ui.weak(format!("Could not render the tool result · {error}"));
+                ui.weak(format!("Could not render the preview · {error}"));
             }
         }
     }
@@ -275,15 +299,24 @@ impl AgentChatToolResult {
         }
     }
 
+    #[cfg(test)]
     fn render_preview(
         &self,
         format: OutputFormat,
         offset: usize,
         scope: &CancellationScope,
     ) -> Result<(String, Option<usize>)> {
+        Self::render_output_preview(&self.output, format, offset, scope)
+    }
+
+    fn render_output_preview(
+        output: &CliOutput,
+        format: OutputFormat,
+        offset: usize,
+        scope: &CancellationScope,
+    ) -> Result<(String, Option<usize>)> {
         let mut buffer = AgentChatOutputBuffer::window(offset, Self::PREVIEW_BYTES);
-        let rendered = self
-            .output
+        let rendered = output
             .clone_value()
             .write_to(Some(format), false, &mut buffer, scope);
         let has_more = buffer.exceeded();

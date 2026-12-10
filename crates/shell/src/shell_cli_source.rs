@@ -1,5 +1,6 @@
 use crate::AgentShellCommand;
 use crate::ShellCommandArgs;
+use crate::ShellCommandArgsSnapshot;
 use crate::shell_cli_route::ShellCliRoute;
 use crate::shell_help_command::ShellHelpCommand;
 use crate::shell_pipeline_stage::ShellPipelineStage;
@@ -132,6 +133,7 @@ impl ShellCliSource {
             arguments,
             Some(leaf.as_ref().peek()),
             leaf.invocation_plan(),
+            leaf.args_output().map(ShellCommandArgsSnapshot::new),
         );
         Ok(ShellPipelineStage {
             args: ShellStageCommand::Registered(leaf),

@@ -1,10 +1,13 @@
+use super::agent_chat_command_view_mode::AgentChatCommandViewMode;
 use super::agent_chat_permit_draft::AgentChatPermitDraft;
 use super::agent_chat_pipeline_permission::AgentChatPipelinePermission;
 use super::agent_chat_review_decision::AgentChatReviewDecision;
 use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
 use super::agent_chat_terminal_style::AgentChatTerminalStyle;
+use super::agent_chat_tool_result::AgentChatToolResult;
 use super::agent_chat_transcript_action::AgentChatTranscriptAction;
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::portal_tab_open::PortalTabOpen;
 use cloud_terrastodon_execution::OperationAuthorizationScope;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_registry::Effect;
@@ -25,6 +28,7 @@ use eframe::egui::Vec2;
 use eyre::Result;
 use jiff::Timestamp;
 use std::fmt::Write;
+use teamy_cancellation::CancellationScope;
 use teamy_tracing::DiagnosticReport;
 use teamy_tracing::gui::escape_display;
 
@@ -55,6 +59,10 @@ impl AgentChatPipelineStage {
 
     pub(super) fn invocation(&self) -> &str {
         &self.stage.invocation
+    }
+
+    pub(super) fn has_args_snapshot(&self) -> bool {
+        self.stage.args_snapshot.is_some()
     }
 
     pub(super) fn deferred_after_results(&self) -> bool {
@@ -188,10 +196,15 @@ impl AgentChatPipelineStage {
         offer_scoped_permits: bool,
         scope_context: &OperationAuthorizationScopeContext,
         status: &str,
+        view_mode: AgentChatCommandViewMode,
+        scope: &CancellationScope,
+        navigation: &mut Option<PortalTabOpen>,
     ) -> Option<AgentChatTranscriptAction> {
         let can_decide = pending && self.needs_decision();
         let prefix = if stage_index != 0 { "| " } else { "  " };
-        let command = format!("{prefix}{}", self.invocation());
+        let preview_format = view_mode
+            .preview_format()
+            .filter(|_| self.stage.args_snapshot.is_some());
         let row_height =
             AgentChatTerminalStyle::command_line_height(ui).max(ui.spacing().interact_size.y);
         ui.allocate_ui_with_layout(
@@ -200,10 +213,38 @@ impl AgentChatPipelineStage {
             |ui| {
                 self.show_status(ui, status, can_decide);
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    AgentChatTerminalStyle::show_command_line(ui, &command);
+                    if preview_format.is_some() {
+                        let short_name = self
+                            .stage
+                            .operation_name
+                            .rsplit("::")
+                            .next()
+                            .unwrap_or(&self.stage.operation_name);
+                        let label = if stage_index != 0 {
+                            format!("| {short_name}")
+                        } else {
+                            short_name.to_owned()
+                        };
+                        ui.label(RichText::new(escape_display(&label)).monospace().strong())
+                            .on_hover_text(escape_display(&self.stage.operation_name));
+                    } else {
+                        let command = format!("{prefix}{}", self.invocation());
+                        AgentChatTerminalStyle::show_command_line(ui, &command);
+                    }
                 });
             },
         );
+        if let (Some(format), Some(snapshot)) = (preview_format, &self.stage.args_snapshot) {
+            AgentChatToolResult::show_cli_output_in_format(
+                ui,
+                snapshot.output(),
+                ui.make_persistent_id(("stage-args", stage_index)),
+                format,
+                scope,
+                false,
+                navigation,
+            );
+        }
         if let Some(rule) = &self.stage.rule_change {
             ui.label(escape_display(&format!("Propose rule · {}", rule.as_str())));
         }
@@ -230,6 +271,8 @@ impl AgentChatPipelineStage {
                 self.draft
                     .show_options(ui, &self.stage.operation_name, scope_context);
             }
+        } else {
+            self.show_presented_argument_summary(ui);
         }
         let mut action = can_decide
             .then(|| {
@@ -375,6 +418,39 @@ impl AgentChatPipelineStage {
                             slot.canonical_value
                         )));
                 }
+                if let Some(note) = &slot.unresolved_note {
+                    ui.colored_label(ui.visuals().warn_fg_color, escape_display(note));
+                }
+            }
+        });
+    }
+
+    fn show_presented_argument_summary(&self, ui: &mut Ui) {
+        let Some(presented) = &self.stage.presented_arguments else {
+            return;
+        };
+        let notable: Vec<_> = presented
+            .slots
+            .iter()
+            .filter(|slot| slot.display != slot.canonical_value || slot.unresolved_note.is_some())
+            .collect();
+        if notable.is_empty() {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            for slot in notable {
+                let slot_key = slot.path.join(".");
+                let label = if slot_key.is_empty() {
+                    "argument".to_owned()
+                } else {
+                    slot_key
+                };
+                ui.weak(format!("{label}:"));
+                ui.label(RichText::new(escape_display(&slot.display)).monospace())
+                    .on_hover_text(escape_display(&format!(
+                        "Canonical value: {}",
+                        slot.canonical_value
+                    )));
                 if let Some(note) = &slot.unresolved_note {
                     ui.colored_label(ui.visuals().warn_fg_color, escape_display(note));
                 }
@@ -770,7 +846,23 @@ mod tests {
             |ui| {
                 let status = stage.status(false, false, false, false);
                 let top = ui.cursor().min.y;
-                stage.show(ui, 0, false, false, false, &scope_context, status);
+                teamy_cancellation::CancellationToken::new()
+                    .with_scope(|scope| {
+                        stage.show(
+                            ui,
+                            0,
+                            false,
+                            false,
+                            false,
+                            &scope_context,
+                            status,
+                            AgentChatCommandViewMode::Cli,
+                            &scope,
+                            &mut None,
+                        );
+                        eyre::Ok(())
+                    })
+                    .unwrap();
                 let consumed_height = ui.cursor().min.y - top;
                 assert!(
                     (0.0..64.0).contains(&consumed_height),
@@ -848,7 +940,23 @@ mod tests {
             },
             |ui| {
                 let status = stage.status(false, false, false, false);
-                stage.show(ui, 0, true, false, true, &scope_context, status);
+                teamy_cancellation::CancellationToken::new()
+                    .with_scope(|scope| {
+                        stage.show(
+                            ui,
+                            0,
+                            true,
+                            false,
+                            true,
+                            &scope_context,
+                            status,
+                            AgentChatCommandViewMode::Cli,
+                            &scope,
+                            &mut None,
+                        );
+                        eyre::Ok(())
+                    })
+                    .unwrap();
             },
         );
         output.textures_delta.clear();
@@ -892,6 +1000,68 @@ mod tests {
             rendered_texts.iter().any(|text| text == "work"),
             "expected account alias presentation dropdown in rendered text: {rendered_texts:?}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn command_stage_can_render_args_struct_in_tree_and_facet_pretty_views() -> Result<()> {
+        let evaluation = "account login azure 11111111-1111-4111-8111-111111111111 --source azure-cli --reauthenticate"
+            .parse::<CloudTerrastodonShellExpression>()?
+            .approval_evaluations(&AgentApprovalPolicy::default())?
+            .remove(0);
+        assert!(
+            evaluation.stage.args_snapshot.is_some(),
+            "parsed account login azure stage should capture its command args snapshot"
+        );
+        let scope_context = OperationAuthorizationScopeContext::default();
+        let mut stage = AgentChatPipelineStage::new(evaluation, &scope_context);
+        let context = Context::default();
+
+        for (mode, expected_snippet) in [
+            (AgentChatCommandViewMode::Tree, "AccountLoginAzureArgs"),
+            (AgentChatCommandViewMode::Tree, "reauthenticate"),
+            (AgentChatCommandViewMode::FacetPretty, "AccountLoginAzureArgs"),
+            (AgentChatCommandViewMode::FacetPretty, "reauthenticate: true"),
+            (AgentChatCommandViewMode::Json, "\"reauthenticate\": true"),
+        ] {
+            let mut output = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let status = stage.status(false, false, false, false);
+                    teamy_cancellation::CancellationToken::new()
+                        .with_scope(|scope| {
+                            stage.show(
+                                ui,
+                                0,
+                                true,
+                                false,
+                                false,
+                                &scope_context,
+                                status,
+                                mode,
+                                &scope,
+                                &mut None,
+                            );
+                            eyre::Ok(())
+                        })
+                        .unwrap();
+                },
+            );
+            output.textures_delta.clear();
+            let mut rendered_texts = Vec::new();
+            for clipped in &output.shapes {
+                collect_shape_texts(&clipped.shape, &mut rendered_texts);
+            }
+            assert!(
+                rendered_texts
+                    .iter()
+                    .any(|text| text.contains(expected_snippet)),
+                "expected {expected_snippet:?} in {mode:?} view: {rendered_texts:?}"
+            );
+        }
         Ok(())
     }
 }
