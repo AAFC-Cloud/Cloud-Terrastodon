@@ -6,6 +6,7 @@ use facet::Shape;
 use facet::Type;
 use facet::UserType;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::collections::VecDeque;
 use teamy_cancellation::CancellationScope;
 
@@ -95,6 +96,109 @@ mod tests {
             Ok(())
         })
     }
+
+    #[test]
+    fn unwraps_arc_and_other_transparent_pointers_without_pointee_hops() -> Result<()> {
+        use std::borrow::Cow;
+        use std::collections::BTreeMap;
+        use std::rc::Rc;
+        use std::sync::Arc;
+
+        #[derive(Clone, Facet)]
+        struct Leaf {
+            label: String,
+        }
+
+        #[derive(Facet)]
+        struct Record {
+            shared: Arc<Leaf>,
+            boxed: Box<Leaf>,
+            counted: Rc<Leaf>,
+            borrowed: Cow<'static, Leaf>,
+            optional: Option<Arc<Leaf>>,
+            grouped: BTreeMap<String, Vec<Arc<Leaf>>>,
+        }
+
+        CancellationToken::new().with_scope(|scope| {
+            // Default depth 2 on Vec<Arc<Record>> exposes Record's fields directly.
+            let list = ShellShapeType::describe(<Vec<Arc<Record>>>::SHAPE, 2, &scope)?;
+            assert_eq!(list.len(), 2);
+            assert_eq!(list[0].type_name, "Vec<Record>");
+            assert_eq!(list[0].members.len(), 1);
+            assert_eq!(list[0].members[0].name, "item");
+            assert_eq!(list[0].members[0].type_name, "Record");
+            let record = list[0].members[0].described_type(&list).unwrap();
+            assert_eq!(record.type_name, "Record");
+            assert!(
+                record
+                    .members
+                    .iter()
+                    .all(|member| member.name != "pointee" && !member.type_name.contains("Arc<"))
+            );
+            let member_type = |name: &str| {
+                record
+                    .members
+                    .iter()
+                    .find(|member| member.name == name)
+                    .map(|member| member.type_name.as_str())
+            };
+            assert_eq!(member_type("shared"), Some("Leaf"));
+            assert_eq!(member_type("boxed"), Some("Leaf"));
+            assert_eq!(member_type("counted"), Some("Leaf"));
+            assert_eq!(member_type("borrowed"), Some("Leaf"));
+            assert_eq!(member_type("optional"), Some("Option<Leaf>"));
+            assert_eq!(member_type("grouped"), Some("BTreeMap<String, Vec<Leaf>>"));
+
+            // Root Arc<Record> unwraps immediately at depth 1 and deduplicates with Record.
+            let root_arc = ShellShapeType::describe(<Arc<Record>>::SHAPE, 1, &scope)?;
+            assert_eq!(root_arc.len(), 1);
+            assert_eq!(root_arc[0].type_name, "Record");
+            assert!(root_arc[0].members.iter().any(|m| m.name == "shared"));
+
+            // Depth 3 on Vec<Arc<Record>> reaches Leaf's fields without wasting a hop on Arc.
+            let deep = ShellShapeType::describe(<Vec<Arc<Record>>>::SHAPE, 3, &scope)?;
+            let deep_record = deep[0].members[0].described_type(&deep).unwrap();
+            let shared_member = deep_record
+                .members
+                .iter()
+                .find(|member| member.name == "shared")
+                .unwrap();
+            let leaf = shared_member.described_type(&deep).unwrap();
+            assert_eq!(leaf.type_name, "Leaf");
+            assert_eq!(leaf.members.len(), 1);
+            assert_eq!(leaf.members[0].name, "label");
+
+            // List and projection helpers also unwrap transparent pointer items and fields.
+            let described_list = ShellShapeType::describe_list(<Arc<Leaf>>::SHAPE, 2, &scope)?;
+            assert_eq!(described_list[0].type_name, "Vec<Leaf>");
+            assert_eq!(described_list[0].members[0].type_name, "Leaf");
+            assert_eq!(
+                described_list[0].members[0]
+                    .described_type(&described_list)
+                    .unwrap()
+                    .members[0]
+                    .name,
+                "label"
+            );
+
+            let projected = ShellShapeType::describe_projection(
+                vec![("leaf".to_owned(), <Arc<Leaf>>::SHAPE)],
+                false,
+                2,
+                &scope,
+            )?;
+            assert_eq!(projected[0].members[0].type_name, "Leaf");
+            assert_eq!(
+                projected[0].members[0]
+                    .described_type(&projected)
+                    .unwrap()
+                    .members[0]
+                    .name,
+                "label"
+            );
+            eyre::Ok(())
+        })
+    }
 }
 
 impl ShellShapeType {
@@ -120,6 +224,7 @@ impl ShellShapeType {
         let mut pending = VecDeque::new();
         for shape in roots {
             scope.bail_if_cancelled()?;
+            let shape = Self::unwrap_transparent_pointers(shape);
             let next_index = first + indices.len();
             indices.entry(shape).or_insert_with(|| {
                 pending.push_back((shape, 0));
@@ -134,6 +239,7 @@ impl ShellShapeType {
                 Self::members(shape)
                     .into_iter()
                     .map(|(name, child)| {
+                        let child = Self::unwrap_transparent_pointers(child);
                         let described_type_index = (level + 1 < depth).then(|| {
                             let next_index = first + indices.len();
                             *indices.entry(child).or_insert_with(|| {
@@ -143,7 +249,7 @@ impl ShellShapeType {
                         });
                         ShellShapeMember::new(
                             name,
-                            child.type_name().to_string(),
+                            Self::display_type_name(child),
                             described_type_index,
                         )
                     })
@@ -152,7 +258,7 @@ impl ShellShapeType {
                 Vec::new()
             };
             types.push(Self {
-                type_name: shape.type_name().to_string(),
+                type_name: Self::display_type_name(shape),
                 members,
             });
         }
@@ -164,7 +270,8 @@ impl ShellShapeType {
         depth: usize,
         scope: &CancellationScope,
     ) -> Result<Vec<Self>> {
-        let mut types = vec![Self::list(item.type_name().to_string(), depth)];
+        let item = Self::unwrap_transparent_pointers(item);
+        let mut types = vec![Self::list(Self::display_type_name(item), depth)];
         if depth > 1 {
             Self::append_descriptions(&mut types, [item], depth - 1, scope)?;
         }
@@ -189,6 +296,10 @@ impl ShellShapeType {
             depth
         };
 
+        let unwrapped_fields: Vec<_> = fields
+            .into_iter()
+            .map(|(name, child)| (name, Self::unwrap_transparent_pointers(child)))
+            .collect();
         let record_index = types.len();
         types.push(Self {
             type_name: RECORD_NAME.to_owned(),
@@ -197,7 +308,7 @@ impl ShellShapeType {
         let indices = if depth > 1 {
             Self::append_descriptions(
                 &mut types,
-                fields.iter().map(|(_, child)| *child),
+                unwrapped_fields.iter().map(|(_, child)| *child),
                 depth - 1,
                 scope,
             )?
@@ -205,16 +316,93 @@ impl ShellShapeType {
             HashMap::new()
         };
         if depth > 0 {
-            for (name, child) in fields {
+            for (name, child) in unwrapped_fields {
                 scope.bail_if_cancelled()?;
                 types[record_index].members.push(ShellShapeMember::new(
                     name,
-                    child.type_name().to_string(),
+                    Self::display_type_name(child),
                     indices.get(child).copied(),
                 ));
             }
         }
         Ok(types)
+    }
+
+    /// Unwrap borrowable smart-pointer wrappers (`Arc`, `Rc`, `Box`, `Cow`, `&T`)
+    /// that are transparent in JSON and shell projections.
+    pub(crate) fn unwrap_transparent_pointers(mut shape: &'static Shape) -> &'static Shape {
+        let mut visited = HashSet::new();
+        while visited.insert(shape) {
+            let Def::Pointer(pointer) = shape.def else {
+                break;
+            };
+            if pointer.vtable.borrow_fn.is_none() {
+                break;
+            }
+            let Some(pointee) = pointer.pointee() else {
+                break;
+            };
+            shape = pointee;
+        }
+        shape
+    }
+
+    /// Render a concise type name with transparent pointer wrappers removed
+    /// from the root and nested standard containers.
+    pub(crate) fn display_type_name(shape: &'static Shape) -> String {
+        let mut visited = HashSet::new();
+        Self::display_type_name_inner(shape, &mut visited)
+    }
+
+    fn display_type_name_inner(
+        shape: &'static Shape,
+        visited: &mut HashSet<&'static Shape>,
+    ) -> String {
+        let shape = Self::unwrap_transparent_pointers(shape);
+        if !visited.insert(shape) {
+            return shape.type_name().to_string();
+        }
+        let rendered = match shape.def {
+            Def::List(list) if !shape.type_params.is_empty() => format!(
+                "{}<{}>",
+                shape.type_identifier,
+                Self::display_type_name_inner(list.t(), visited),
+            ),
+            Def::Set(set) if !shape.type_params.is_empty() => format!(
+                "{}<{}>",
+                shape.type_identifier,
+                Self::display_type_name_inner(set.t(), visited),
+            ),
+            Def::Option(option) if !shape.type_params.is_empty() => format!(
+                "{}<{}>",
+                shape.type_identifier,
+                Self::display_type_name_inner(option.t(), visited),
+            ),
+            Def::Map(map) if !shape.type_params.is_empty() => format!(
+                "{}<{}, {}>",
+                shape.type_identifier,
+                Self::display_type_name_inner(map.k(), visited),
+                Self::display_type_name_inner(map.v(), visited),
+            ),
+            Def::Result(result) if !shape.type_params.is_empty() => format!(
+                "{}<{}, {}>",
+                shape.type_identifier,
+                Self::display_type_name_inner(result.t(), visited),
+                Self::display_type_name_inner(result.e(), visited),
+            ),
+            Def::Array(array) => format!(
+                "[{}; {}]",
+                Self::display_type_name_inner(array.t(), visited),
+                array.n,
+            ),
+            Def::Slice(slice) => format!(
+                "[{}]",
+                Self::display_type_name_inner(slice.t(), visited),
+            ),
+            _ => shape.type_name().to_string(),
+        };
+        visited.remove(shape);
+        rendered
     }
 
     fn list(item_name: String, depth: usize) -> Self {
