@@ -37,6 +37,7 @@ mod agent_chat_system_prompt;
 mod agent_chat_terminal_style;
 mod agent_chat_thread;
 mod agent_chat_thread_options;
+mod agent_chat_token_rate;
 mod agent_chat_tool_handler;
 #[cfg(test)]
 mod agent_chat_tool_handler_tests;

@@ -9,6 +9,7 @@ use super::agent_chat_reply_stopped::AgentChatReplyStopped;
 use super::agent_chat_review_reply::AgentChatReviewReply;
 use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
 use super::agent_chat_system_prompt;
+use super::agent_chat_token_rate::AgentChatTokenRate;
 use super::agent_chat_tool_handler::AgentChatToolHandler;
 use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
 use super::agent_chat_turn::AgentChatTurn;
@@ -49,6 +50,8 @@ use eyre::WrapErr;
 use eyre::ensure;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
+use std::time::Instant;
 use teamy_cancellation::CancellationScope;
 use teamy_tracing::DiagnosticReport;
 use tokio::runtime::Handle;
@@ -70,8 +73,11 @@ pub(super) struct AgentChatThread {
     pub model: OllamaModel,
     pub entries: Vec<AgentChatEntry>,
     pub draft: String,
+    pub draft_started_at: Option<Instant>,
     pub attachments: Vec<AgentChatAttachment>,
     pub preview: String,
+    pub preview_started_at: Option<Instant>,
+    last_generation_rate: Option<AgentChatTokenRate>,
     pub turn: Option<AgentChatTurn>,
     pub approval_mode: AgentChatApprovalMode,
     pub decision_log: OperationAuthorizationDecisionLog,
@@ -147,8 +153,11 @@ impl AgentChatThread {
             model,
             entries: Vec::new(),
             draft: String::new(),
+            draft_started_at: None,
             attachments: Vec::new(),
             preview: String::new(),
+            preview_started_at: None,
+            last_generation_rate: None,
             turn: None,
             approval_mode: AgentChatApprovalMode::default(),
             decision_log,
@@ -398,6 +407,7 @@ impl AgentChatThread {
                 let executor = worker_executor.with_cancellation_scope(scope);
                 // Keep the conversation outside the cancellable task. Dropping
                 // a pending turn releases the lock and preserves completed turns.
+                let mut step_started: Option<Instant> = None;
                 let outcome = {
                     let mut conversation = conversation.lock().await;
                     conversation.set_system_prompt(system_prompt);
@@ -411,6 +421,7 @@ impl AgentChatThread {
                                     .publish(AgentChatTurnEvent::OllamaPayload(Box::new(body.clone())));
                             },
                             |chunk| {
+                                let _ = step_started.get_or_insert_with(Instant::now);
                                 if !chunk.message.content.is_empty() {
                                     handler.publish(AgentChatTurnEvent::Delta(
                                         chunk.message.content.clone(),
@@ -425,6 +436,22 @@ impl AgentChatThread {
                                     if let Some(used) = used {
                                         handler.publish(AgentChatTurnEvent::ContextUsed(used))?;
                                     }
+                                    let elapsed = step_started
+                                        .take()
+                                        .map_or(Duration::ZERO, |started| started.elapsed());
+                                    let rate = chunk
+                                        .eval_count
+                                        .zip(chunk.eval_duration)
+                                        .and_then(|(count, duration)| {
+                                            AgentChatTokenRate::from_ollama_eval(count, duration)
+                                        })
+                                        .or_else(|| {
+                                            AgentChatTokenRate::from_estimated(
+                                                estimate_text_tokens(&chunk.message.content),
+                                                elapsed,
+                                            )
+                                        });
+                                    handler.publish(AgentChatTurnEvent::GenerationRate(rate))?;
                                 }
                                 Ok(())
                             },
@@ -471,6 +498,9 @@ impl AgentChatThread {
         }
         let mut text = std::mem::take(&mut self.draft);
         let estimated_text_tokens = estimate_text_tokens(&text);
+        let user_token_rate = self.draft_started_at.take().and_then(|started| {
+            AgentChatTokenRate::from_estimated(estimated_text_tokens, started.elapsed())
+        });
         let image_count = self.attachments.len();
         if image_count > 0 {
             if !text.is_empty() {
@@ -483,12 +513,15 @@ impl AgentChatThread {
         }
         let mut entry = AgentChatEntry::new("You", text);
         entry.estimated_text_tokens = Some(estimated_text_tokens);
+        entry.token_rate = user_token_rate;
         entry.thumbnails = self
             .attachments
             .drain(..)
             .map(|attachment| attachment.thumbnail)
             .collect();
         self.entries.push(entry);
+        self.preview_started_at = None;
+        self.last_generation_rate = None;
         self.pending_context = Some(receive_context);
         self.turn = Some(AgentChatTurn {
             events,
@@ -574,8 +607,17 @@ impl AgentChatThread {
         let mut rules_changed = false;
         loop {
             match turn.events.try_recv() {
-                Ok(AgentChatTurnEvent::Delta(delta)) => self.preview.push_str(&delta),
+                Ok(AgentChatTurnEvent::Delta(delta)) => {
+                    if self.preview.is_empty() {
+                        self.preview_started_at = Some(Instant::now());
+                        self.last_generation_rate = None;
+                    }
+                    self.preview.push_str(&delta);
+                }
                 Ok(AgentChatTurnEvent::ContextUsed(tokens)) => self.last_used_tokens = Some(tokens),
+                Ok(AgentChatTurnEvent::GenerationRate(rate)) => {
+                    self.last_generation_rate = rate;
+                }
                 Ok(AgentChatTurnEvent::OllamaPayload(body)) => {
                     self.last_ollama_payload = Some(*body);
                 }
@@ -585,23 +627,42 @@ impl AgentChatThread {
                     | AgentChatTurnEvent::ToolResult(_)),
                 ) => {
                     if !self.preview.is_empty() {
+                        let preview = std::mem::take(&mut self.preview);
+                        let rate = self.last_generation_rate.or_else(|| {
+                            self.preview_started_at.and_then(|started| {
+                                AgentChatTokenRate::from_estimated(
+                                    estimate_text_tokens(&preview),
+                                    started.elapsed(),
+                                )
+                            })
+                        });
+                        self.preview_started_at = None;
                         self.entries
-                            .push(AgentChatEntry::assistant(std::mem::take(&mut self.preview)));
+                            .push(AgentChatEntry::assistant_with_rate(preview, rate));
                     }
                     match event {
                         AgentChatTurnEvent::Tool {
                             message,
                             model_text,
                             estimated_response_tokens,
+                            duration,
                         } => {
                             let mut entry = AgentChatEntry::new("Tool", message);
                             entry.model_text = model_text;
                             entry.estimated_text_tokens = estimated_response_tokens;
+                            entry.token_rate = estimated_response_tokens.zip(duration).and_then(
+                                |(tokens, duration)| {
+                                    AgentChatTokenRate::from_estimated(tokens, duration)
+                                },
+                            );
                             self.entries.push(entry);
                         }
-                        AgentChatTurnEvent::ToolCommand(command) => {
-                            self.entries.push(AgentChatEntry::tool_command(command))
-                        }
+                        AgentChatTurnEvent::ToolCommand(command) => self.entries.push(
+                            AgentChatEntry::tool_command_with_rate(
+                                command,
+                                self.last_generation_rate,
+                            ),
+                        ),
                         AgentChatTurnEvent::ToolResult(result) => {
                             self.entries.push(AgentChatEntry::tool_result(result))
                         }
@@ -721,7 +782,16 @@ impl AgentChatThread {
                     self.cancel_pending_reviews();
                     match outcome {
                         Ok(reply) if !reply.is_empty() => {
-                            self.entries.push(AgentChatEntry::assistant(reply))
+                            let rate = self.last_generation_rate.take().or_else(|| {
+                                self.preview_started_at.and_then(|started| {
+                                    AgentChatTokenRate::from_estimated(
+                                        estimate_text_tokens(&reply),
+                                        started.elapsed(),
+                                    )
+                                })
+                            });
+                            self.entries
+                                .push(AgentChatEntry::assistant_with_rate(reply, rate));
                         }
                         Ok(_) => {}
                         Err(error) => {
@@ -730,6 +800,8 @@ impl AgentChatThread {
                         }
                     }
                     self.preview.clear();
+                    self.preview_started_at = None;
+                    self.last_generation_rate = None;
                     return rules_changed;
                 }
                 Err(TryRecvError::Empty) => return rules_changed,
@@ -755,9 +827,20 @@ impl AgentChatThread {
 
     fn keep_partial_reply(&mut self) {
         if !self.preview.is_empty() {
+            let preview = std::mem::take(&mut self.preview);
+            let rate = self.last_generation_rate.take().or_else(|| {
+                self.preview_started_at.and_then(|started| {
+                    AgentChatTokenRate::from_estimated(
+                        estimate_text_tokens(&preview),
+                        started.elapsed(),
+                    )
+                })
+            });
             self.entries
-                .push(AgentChatEntry::assistant(std::mem::take(&mut self.preview)));
+                .push(AgentChatEntry::assistant_with_rate(preview, rate));
         }
+        self.preview_started_at = None;
+        self.last_generation_rate = None;
     }
 
     fn cancel_pending_reviews(&mut self) {

@@ -239,6 +239,7 @@ mod tests {
             status: AgentChatToolResultStatus::Shared,
             model_text: Some("\"preview body\"".to_owned()),
             estimated_response_tokens: Some(4),
+            execution_duration: None,
         };
         let ctx = Context::default();
         ctx.enable_accesskit();
@@ -323,6 +324,7 @@ mod tests {
             status: AgentChatToolResultStatus::Shared,
             model_text: Some("\"preview body\"".to_owned()),
             estimated_response_tokens: Some(4),
+            execution_duration: None,
         };
         let ctx = Context::default();
         ctx.enable_accesskit();

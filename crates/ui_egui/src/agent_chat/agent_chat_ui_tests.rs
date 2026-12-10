@@ -3,10 +3,12 @@ use super::agent_chat_composer::show_composer;
 use super::agent_chat_entry::AgentChatEntry;
 use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
 use super::agent_chat_thread::AgentChatThread;
+use super::agent_chat_token_rate::AgentChatTokenRate;
 use super::agent_chat_tool_result::AgentChatToolResult;
 use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
 use super::agent_chat_transcript::conversation_text;
 use super::agent_chat_transcript_mode::AgentChatTranscriptMode;
+use super::agent_chat_ui::show_agent_chat_header_bar;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_cache::WorkCache;
 use cloud_terrastodon_ollama_types::OllamaModel;
@@ -286,6 +288,7 @@ fn transcript_export_includes_full_private_results_only_when_selected() -> eyre:
                     .to_owned(),
             ),
             estimated_response_tokens: None,
+            execution_duration: None,
             output: CliOutput::facet(["a".repeat(32 * 1024), "last row".to_owned()]),
         }));
 
@@ -622,6 +625,7 @@ fn message_selection_supports_shift_range_and_model_sent_export() -> eyre::Resul
                 "The command succeeded. The user kept tool result #0 private.".to_owned(),
             ),
             estimated_response_tokens: Some(15),
+            execution_duration: None,
             output: CliOutput::facet("secret-value".to_owned()),
         }));
     thread
@@ -730,5 +734,239 @@ fn assistant_and_tool_command_entries_display_token_counts() -> eyre::Result<()>
         token_labels, 2,
         "both Tool command and Assistant entries should show estimated text tokens"
     );
+    Ok(())
+}
+
+#[test]
+fn header_bar_places_thread_metadata_and_controls_in_the_agent_chat_row() -> eyre::Result<()> {
+    use eframe::egui::Pos2;
+    use eframe::egui::Rect;
+    use eframe::egui::Shape;
+    use eframe::egui::Vec2;
+
+    let context = Context::default();
+    let (_cache, mut thread) = thread();
+    thread.title = "Inspect resource groups".to_owned();
+    let mut header_rect = Rect::NOTHING;
+    let mut output = context.run_ui(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 400.0))),
+            ..Default::default()
+        },
+        |ui| {
+            let start_y = ui.cursor().top();
+            CancellationToken::new()
+                .with_scope(|scope| {
+                    show_agent_chat_header_bar(ui, Some(&mut thread), None, &scope);
+                    eyre::Ok(())
+                })
+                .unwrap();
+            let end_y = ui.cursor().top();
+            header_rect = Rect::from_min_max(Pos2::new(0.0, start_y), Pos2::new(1100.0, end_y));
+        },
+    );
+    output.textures_delta.clear();
+
+    let find_text_rect = |needle: &str| {
+        fn walk(shape: &Shape, needle: &str) -> Option<Rect> {
+            match shape {
+                Shape::Text(text) if text.galley.text().contains(needle) => {
+                    Some(text.visual_bounding_rect())
+                }
+                Shape::Vec(children) => children.iter().find_map(|child| walk(child, needle)),
+                _ => None,
+            }
+        }
+        output
+            .shapes
+            .iter()
+            .find_map(|clipped| walk(&clipped.shape, needle))
+    };
+
+    let heading = find_text_rect("Agent Chat").expect("Agent Chat heading");
+    let title = find_text_rect("Inspect resource groups").expect("thread title");
+    let model = find_text_rect("test:latest").expect("thread model status");
+    let options = find_text_rect("Chat options").expect("Chat options button");
+    let copy = find_text_rect("Copy conversation").expect("Copy conversation button");
+
+    assert!(
+        header_rect.height() <= 60.0,
+        "combined header should stay a single compact row, got {header_rect:?}"
+    );
+    for rect in [heading, title, model, options, copy] {
+        assert!(
+            rect.top() >= header_rect.top() && rect.bottom() <= header_rect.bottom() + 2.0,
+            "element {rect:?} should sit inside compact header {header_rect:?}"
+        );
+    }
+    let metadata_mid_y = (title.top() + model.bottom()) * 0.5;
+    assert!(
+        (metadata_mid_y - heading.center().y).abs() <= 6.0,
+        "title/status stack (mid_y={metadata_mid_y}) should align vertically with Agent Chat heading ({heading:?})"
+    );
+    assert!(heading.right() < title.left());
+    assert!(title.right() < options.left());
+    assert!(options.right() < copy.left());
+    Ok(())
+}
+
+#[test]
+fn composer_tracks_first_input_timestamp_and_clears_when_draft_empties() {
+    let context = Context::default();
+    let (_cache, mut thread) = thread();
+    let frame = |thread: &mut AgentChatThread, events, focus| {
+        let mut output = context.run_ui(
+            RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                if focus {
+                    let id = ui.make_persistent_id("agent-chat-draft");
+                    ui.memory_mut(|memory| memory.request_focus(id));
+                }
+                let _ = CancellationToken::new()
+                    .with_scope(|scope| {
+                        eyre::Ok(show_composer(ui, thread, &scope, &mut None, &mut None))
+                    })
+                    .unwrap();
+            },
+        );
+        output.textures_delta.clear();
+    };
+
+    assert!(thread.draft_started_at.is_none());
+    frame(&mut thread, vec![], true);
+    assert!(thread.draft_started_at.is_none());
+
+    frame(&mut thread, vec![Event::Text("hello".into())], false);
+    let started = thread
+        .draft_started_at
+        .expect("first typed input should record draft_started_at");
+
+    frame(&mut thread, vec![Event::Text(" world".into())], false);
+    assert_eq!(
+        thread.draft_started_at,
+        Some(started),
+        "subsequent edits should keep the original first-input timestamp"
+    );
+
+    let backspace = Event::Key {
+        key: Key::Backspace,
+        physical_key: Some(Key::Backspace),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    let select_all = Event::Key {
+        key: Key::A,
+        physical_key: Some(Key::A),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    };
+    frame(&mut thread, vec![select_all, backspace], false);
+    assert!(thread.draft.is_empty());
+    assert!(
+        thread.draft_started_at.is_none(),
+        "clearing the draft should reset draft_started_at"
+    );
+}
+
+#[test]
+fn user_assistant_and_tool_entries_display_tokens_per_second() -> eyre::Result<()> {
+    use super::agent_chat_bubble_palette::AgentChatBubblePalette;
+    use super::agent_chat_transcript::show_entry;
+    use eframe::egui::Color32;
+    use eframe::egui::Pos2;
+    use eframe::egui::Rect;
+    use eframe::egui::Shape;
+    use eframe::egui::Vec2;
+    use eframe::egui::Visuals;
+    use std::time::Duration;
+
+    let context = Context::default();
+    context.set_visuals(Visuals::light());
+    let palette =
+        AgentChatBubblePalette::from_user_accent(Color32::from_rgb(0, 120, 212), &Visuals::light());
+
+    let mut user_entry = AgentChatEntry::new("You", "List my resource groups please.");
+    user_entry.estimated_text_tokens = Some(8);
+    user_entry.token_rate = AgentChatTokenRate::from_estimated(8, Duration::from_secs(4));
+
+    let mut tool_error = AgentChatEntry::new("Tool", "Command rejected: unknown flag");
+    tool_error.model_text = Some("Command rejected: unknown flag".to_owned());
+    tool_error.estimated_text_tokens = Some(8);
+    tool_error.token_rate = AgentChatTokenRate::from_estimated(8, Duration::from_millis(500));
+
+    let mut entries = [
+        user_entry,
+        AgentChatEntry::tool_command_with_rate(
+            "az rg list --account personal --tenant personal".to_owned(),
+            AgentChatTokenRate::from_ollama_eval(45, Duration::from_secs(1)),
+        ),
+        tool_error,
+        AgentChatEntry::tool_result(AgentChatToolResult {
+            index: 0,
+            output: CliOutput::facet("ok".to_owned()),
+            status: AgentChatToolResultStatus::Shared,
+            model_text: Some("\"ok\"".to_owned()),
+            estimated_response_tokens: Some(12),
+            execution_duration: Some(Duration::from_millis(250)),
+        }),
+        AgentChatEntry::assistant_with_rate(
+            "Found two resource groups in your subscription.".to_owned(),
+            AgentChatTokenRate::from_ollama_eval(192, Duration::from_secs(5)),
+        ),
+    ];
+
+    let mut output = context.run_ui(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 720.0))),
+            ..Default::default()
+        },
+        |ui| {
+            let _ = CancellationToken::new().with_scope(|scope| {
+                for index in 0..entries.len() {
+                    let (before, rest) = entries.split_at_mut(index);
+                    let (entry, after) = rest.split_first_mut().unwrap();
+                    ui.push_id(index, |ui| {
+                        show_entry(ui, before, entry, after, &palette, &scope, &mut None);
+                    });
+                }
+                eyre::Ok(())
+            });
+        },
+    );
+    output.textures_delta.clear();
+
+    let mut texts = Vec::new();
+    fn collect_text(shape: &Shape, out: &mut Vec<String>) {
+        match shape {
+            Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            Shape::Vec(children) => {
+                for child in children {
+                    collect_text(child, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    for clipped in &output.shapes {
+        collect_text(&clipped.shape, &mut texts);
+    }
+
+    for expected in [
+        "2.0 tok/s",
+        "45.0 tok/s",
+        "16.0 tok/s",
+        "48.0 tok/s",
+        "38.4 tok/s",
+    ] {
+        assert!(
+            texts.iter().any(|text| text.contains(expected)),
+            "expected {expected:?} in transcript labels: {texts:?}"
+        );
+    }
     Ok(())
 }

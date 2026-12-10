@@ -6,6 +6,7 @@ use super::agent_chat_pipeline_permission::AgentChatPipelinePermission;
 use super::agent_chat_pipeline_review_action::AgentChatPipelineReviewAction;
 use super::agent_chat_pipeline_stage::AgentChatPipelineStage;
 use super::agent_chat_review_decision::AgentChatReviewDecision;
+use super::agent_chat_token_rate::AgentChatTokenRate;
 use super::agent_chat_tool_result::AgentChatToolResult;
 use super::agent_chat_transcript_action::AgentChatTranscriptAction;
 use super::estimate_text_tokens::estimate_text_tokens;
@@ -177,6 +178,7 @@ impl AgentChatPipelineReview {
                 eyre::Ok(self.show_with_heading_color(
                     ui,
                     command,
+                    None,
                     ui.visuals().strong_text_color(),
                     None,
                     None,
@@ -195,6 +197,7 @@ impl AgentChatPipelineReview {
         &mut self,
         ui: &mut Ui,
         command: &str,
+        token_rate: Option<AgentChatTokenRate>,
         heading_color: Color32,
         paired_error: Option<&str>,
         paired_result: Option<&AgentChatToolResult>,
@@ -210,11 +213,22 @@ impl AgentChatPipelineReview {
         }
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Tool command").strong().color(heading_color));
-            ui.weak(format!(
+            let mut metric = format!(
                 "≈{} text tokens",
                 format_token_count(estimate_text_tokens(command))
-            ))
-            .on_hover_text("Estimate for the tool command string requested by the model.");
+            );
+            if let Some(rate) = token_rate {
+                metric.push_str(" · ");
+                metric.push_str(&rate.format_rate());
+            }
+            let tooltip = match token_rate {
+                Some(rate) => format!(
+                    "Estimate for the tool command string requested by the model.\n{}",
+                    rate.format_detail("Ollama generated", None)
+                ),
+                None => "Estimate for the tool command string requested by the model.".to_owned(),
+            };
+            ui.weak(metric).on_hover_text(tooltip);
             if has_structured_view {
                 for mode in AgentChatCommandViewMode::ALL {
                     ui.selectable_value(&mut self.view_mode, mode, mode.label());

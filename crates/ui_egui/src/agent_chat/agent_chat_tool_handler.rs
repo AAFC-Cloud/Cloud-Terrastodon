@@ -55,6 +55,8 @@ use jiff::Timestamp;
 use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::sync::Arc;
+use std::time::Duration;
+use std::time::Instant;
 use teamy_cancellation::CancellationScope;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::mpsc::unbounded_channel;
@@ -363,7 +365,7 @@ impl AgentChatToolHandler {
         Ok(changes_rules)
     }
 
-    fn reject(&self, message: String) -> Result<String> {
+    fn reject(&self, message: String, duration: Option<Duration>) -> Result<String> {
         const MAX_REJECTION_BYTES: usize = 8 * 1024;
         let budget = self
             .result_budget
@@ -375,6 +377,7 @@ impl AgentChatToolHandler {
             message,
             model_text: Some(tool_result.clone()),
             estimated_response_tokens: Some(estimate_text_tokens(&tool_result)),
+            duration,
         })?;
         Ok(tool_result)
     }
@@ -404,6 +407,7 @@ impl AgentChatToolHandler {
         output: Result<CliOutput>,
         output_sharing_override: Option<AgentChatOutputSharingChoice>,
         deferred_stages: Vec<AgentShellStage>,
+        execution_duration: Duration,
         executor: &CloudTerrastodonExecutor,
     ) -> Result<String> {
         let failed = output.is_err();
@@ -427,6 +431,7 @@ impl AgentChatToolHandler {
                     message,
                     model_text: None,
                     estimated_response_tokens: None,
+                    duration: None,
                 })?;
                 CliOutput::facet_with_text(diagnostic, |diagnostic, writer, _| {
                     writer.write_all(diagnostic.as_bytes())?;
@@ -511,6 +516,7 @@ impl AgentChatToolHandler {
                 .as_deref()
                 .map(estimate_text_tokens),
             model_text: immediate_model_text,
+            execution_duration: Some(execution_duration),
         }))?;
         executor.cancellation().bail_if_cancelled()?;
         if let Some(error) = serialization_error {
@@ -519,6 +525,7 @@ impl AgentChatToolHandler {
                 message: format!("{:#}", report.report),
                 model_text: None,
                 estimated_response_tokens: None,
+                duration: None,
             })?;
         }
         let awaiting_output_disclosure = status == AgentChatToolResultStatus::AwaitingApproval;
@@ -718,8 +725,9 @@ impl OllamaToolHandler for AgentChatToolHandler {
         executor: &'a CloudTerrastodonExecutor,
     ) -> ExecutionFuture<'a, String> {
         Box::pin(async move {
+            let mut phase_started = Instant::now();
             if call.function.name.as_str() != Self::NAME {
-                return self.reject("Unsupported tool".to_owned());
+                return self.reject("Unsupported tool".to_owned(), Some(phase_started.elapsed()));
             }
             let arguments = &call.function.arguments;
             let Some(raw) = arguments.get("command").filter(|value| {
@@ -727,13 +735,22 @@ impl OllamaToolHandler for AgentChatToolHandler {
                     && value.as_ref().trim_start().starts_with('"')
                     && value.as_ref().len() <= 16 * 1024
             }) else {
-                return self.reject("shell_execute requires one command string".to_owned());
+                return self.reject(
+                    "shell_execute requires one command string".to_owned(),
+                    Some(phase_started.elapsed()),
+                );
             };
             let command: String = match facet_json::from_str(raw.as_ref()) {
                 Ok(command) => command,
-                Err(_) => return self.reject("Invalid shell_execute command string".to_owned()),
+                Err(_) => {
+                    return self.reject(
+                        "Invalid shell_execute command string".to_owned(),
+                        Some(phase_started.elapsed()),
+                    );
+                }
             };
             self.publish(AgentChatTurnEvent::ToolCommand(command.clone()))?;
+            let review_started = Instant::now();
             if let Err(reason) = self
                 .review(
                     self.rules.rule(&AgentApprovalTarget::ShellTool),
@@ -743,17 +760,31 @@ impl OllamaToolHandler for AgentChatToolHandler {
                 )
                 .await?
             {
-                return self.reject(format_denial("Tool call denied", reason.as_deref()));
+                return self.reject(
+                    format_denial("Tool call denied", reason.as_deref()),
+                    Some(review_started.elapsed()),
+                );
             }
             executor.cancellation().bail_if_cancelled()?;
+            phase_started = Instant::now();
             let expression = match command.parse::<CloudTerrastodonShellExpression>() {
                 Ok(expression) => expression,
-                Err(error) => return self.reject(format!("Command rejected: {error:#}")),
+                Err(error) => {
+                    return self.reject(
+                        format!("Command rejected: {error:#}"),
+                        Some(phase_started.elapsed()),
+                    );
+                }
             };
             let call_scope = self.scope_context.clone().with_fresh_tool_call_id();
             let rule_engine = match self.rules.shell_rule_engine() {
                 Ok(engine) => Arc::new(engine),
-                Err(error) => return self.reject(format!("Command rejected: {error:#}")),
+                Err(error) => {
+                    return self.reject(
+                        format!("Command rejected: {error:#}"),
+                        Some(phase_started.elapsed()),
+                    );
+                }
             };
             let mut executor = self
                 .refresh_authentication(executor)
@@ -781,23 +812,39 @@ impl OllamaToolHandler for AgentChatToolHandler {
                 Ok(prepared) => prepared,
                 Err(error) => {
                     executor.cancellation().bail_if_cancelled()?;
-                    return self.reject(format!("Command could not be prepared: {error:#}"));
+                    return self.reject(
+                        format!("Command could not be prepared: {error:#}"),
+                        Some(phase_started.elapsed()),
+                    );
                 }
             };
             if let Err(error) = prepared.ensure_chat_thread_access(self.thread_id) {
-                return self.reject(format!("Command rejected: {error:#}"));
+                return self.reject(
+                    format!("Command rejected: {error:#}"),
+                    Some(phase_started.elapsed()),
+                );
             }
             let changes_rules = match self.check_rule_access(prepared.stages()) {
                 Ok(changes_rules) => changes_rules,
-                Err(error) => return self.reject(format!("Command rejected: {error:#}")),
+                Err(error) => {
+                    return self.reject(
+                        format!("Command rejected: {error:#}"),
+                        Some(phase_started.elapsed()),
+                    );
+                }
             };
+            let pipeline_review_started = Instant::now();
             let initial_outcome = match self.review_pipeline(prepared.stages(), &executor).await? {
                 Ok(outcome) => outcome,
                 Err(reason) => {
-                    return self.reject(format_denial("Parsed pipeline denied", reason.as_deref()));
+                    return self.reject(
+                        format_denial("Parsed pipeline denied", reason.as_deref()),
+                        Some(pipeline_review_started.elapsed()),
+                    );
                 }
             };
             executor.cancellation().bail_if_cancelled()?;
+            let execution_started = Instant::now();
             // Re-read the live GUI authentication provider after approval in
             // case the user signed in or reloaded accounts while reviewing.
             let executor = self.refresh_authentication(&executor).await?;
@@ -822,6 +869,7 @@ impl OllamaToolHandler for AgentChatToolHandler {
                     .await
             }
             .await;
+            let execution_duration = execution_started.elapsed();
             let review_outcome = call_approval.into_review_outcome();
             if changes_rules {
                 self.publish(AgentChatTurnEvent::PipelineRulesSaved)?;
@@ -835,6 +883,7 @@ impl OllamaToolHandler for AgentChatToolHandler {
                 output,
                 review_outcome.output_sharing,
                 review_outcome.deferred_stages,
+                execution_duration,
                 &executor,
             )
             .await

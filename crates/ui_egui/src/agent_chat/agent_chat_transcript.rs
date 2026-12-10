@@ -7,6 +7,7 @@ use super::agent_chat_message_body::show_markdown;
 use super::agent_chat_message_body::show_terminal_text;
 use super::agent_chat_terminal_style::AgentChatTerminalStyle;
 use super::agent_chat_thread::AgentChatThread;
+use super::agent_chat_token_rate::AgentChatTokenRate;
 use super::agent_chat_tool_result::AgentChatToolResult;
 use super::agent_chat_transcript_action::AgentChatTranscriptAction;
 use super::agent_chat_transcript_mode::AgentChatTranscriptMode;
@@ -267,6 +268,7 @@ pub(super) fn show_entry(
             review.show_with_heading_color(
                 ui,
                 &entry.text,
+                entry.token_rate,
                 palette.tool.label,
                 paired_error,
                 paired_result,
@@ -296,6 +298,7 @@ pub(super) fn show_entry(
         entry.model_text.as_deref(),
         &entry.thumbnails,
         entry.estimated_text_tokens,
+        entry.token_rate,
         preceding_command,
         paired_error,
         palette,
@@ -304,12 +307,17 @@ pub(super) fn show_entry(
     None
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Standalone message rendering accepts explicit label, content, metrics, and palette fields."
+)]
 pub(super) fn show_message(
     ui: &mut Ui,
     label: &str,
     text: &str,
     thumbnails: &[TextureHandle],
     estimated_text_tokens: Option<u64>,
+    token_rate: Option<AgentChatTokenRate>,
     palette: &AgentChatBubblePalette,
     streaming: bool,
 ) {
@@ -320,6 +328,7 @@ pub(super) fn show_message(
         None,
         thumbnails,
         estimated_text_tokens,
+        token_rate,
         None,
         None,
         palette,
@@ -338,6 +347,7 @@ fn show_message_with_pairing(
     model_text: Option<&str>,
     thumbnails: &[TextureHandle],
     estimated_text_tokens: Option<u64>,
+    token_rate: Option<AgentChatTokenRate>,
     preceding_command: Option<&str>,
     paired_error: Option<&str>,
     palette: &AgentChatBubblePalette,
@@ -373,6 +383,7 @@ fn show_message_with_pairing(
         text,
         thumbnails,
         estimated_text_tokens,
+        token_rate,
         width_fraction,
         width_cap,
         streaming,
@@ -382,14 +393,13 @@ fn show_message_with_pairing(
         ui.horizontal(|ui| {
             ui.label(RichText::new(label).strong().color(style.label));
             if let Some(tokens) = estimated_text_tokens {
-                let tooltip = match label {
-                    "Tool" => "Estimate for the tool reply sent to Ollama.",
-                    "Tool command" => "Estimate for the tool command string requested by Ollama.",
-                    "Assistant" => "Estimate for the assistant text.",
-                    _ => "Estimate for submitted text. Images and chat formatting are excluded.",
-                };
-                ui.weak(format!("≈{} text tokens", format_token_count(tokens)))
-                    .on_hover_text(tooltip);
+                let mut metric = format!("≈{} text tokens", format_token_count(tokens));
+                if let Some(rate) = token_rate {
+                    metric.push_str(" · ");
+                    metric.push_str(&rate.format_rate());
+                }
+                let tooltip = token_metrics_tooltip(label, token_rate, streaming);
+                ui.weak(metric).on_hover_text(tooltip);
             }
             if local_only {
                 ui.weak("· Local only")
@@ -494,6 +504,32 @@ fn show_message_with_pairing(
     ui.data_mut(|data| data.insert_temp(rect_id, bubble_rect));
 }
 
+fn token_metrics_tooltip(
+    label: &str,
+    token_rate: Option<AgentChatTokenRate>,
+    streaming: bool,
+) -> String {
+    let base = match label {
+        "Tool" => "Estimate for the tool reply sent to Ollama.",
+        "Tool command" => "Estimate for the tool command string requested by Ollama.",
+        "Assistant" => "Estimate for the assistant text.",
+        _ => "Estimate for submitted text. Images and chat formatting are excluded.",
+    };
+    let Some(rate) = token_rate else {
+        return base.to_owned();
+    };
+    let detail = match label {
+        "You" => rate.format_detail("Typed", Some("from first input to send")),
+        "Tool" => rate.format_detail("Handled", None),
+        "Tool command" => rate.format_detail("Ollama generated", None),
+        "Assistant" if streaming => rate.format_detail("Streamed", Some("so far")),
+        "Assistant" if rate.exact_tokens() => rate.format_detail("Ollama generated", None),
+        "Assistant" => rate.format_detail("Generated", None),
+        _ => rate.format_detail("Measured", None),
+    };
+    format!("{base}\n{detail}")
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "Bubble sizing uses the message content and lane constraints directly without a parameter bag."
@@ -504,6 +540,7 @@ fn preferred_bubble_width(
     text: &str,
     thumbnails: &[TextureHandle],
     estimated_text_tokens: Option<u64>,
+    token_rate: Option<AgentChatTokenRate>,
     width_fraction: f32,
     width_cap: f32,
     streaming: bool,
@@ -524,7 +561,9 @@ fn preferred_bubble_width(
     if lines.len() > 4 || plain.contains("```") || plain.contains('|') {
         return max_width;
     }
-    let min_width = if estimated_text_tokens.is_some() {
+    let min_width = if token_rate.is_some() {
+        360.0_f32
+    } else if estimated_text_tokens.is_some() {
         290.0_f32
     } else {
         220.0_f32

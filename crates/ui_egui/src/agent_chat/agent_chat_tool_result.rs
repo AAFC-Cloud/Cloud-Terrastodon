@@ -1,6 +1,7 @@
 use super::agent_chat_message_body::plain_message_text;
 use super::agent_chat_output_buffer::AgentChatOutputBuffer;
 use super::agent_chat_result_preview_format::AgentChatResultPreviewFormat;
+use super::agent_chat_token_rate::AgentChatTokenRate;
 use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
 use crate::format_token_count::format_token_count;
 use crate::portal_tab_open::PortalTabOpen;
@@ -21,6 +22,7 @@ use eframe::egui::TextWrapMode;
 use eframe::egui::Ui;
 use eyre::Result;
 use std::sync::Arc;
+use std::time::Duration;
 use teamy_cancellation::CancellationScope;
 use teamy_tracing::gui::escape_display;
 
@@ -35,6 +37,7 @@ pub(super) struct AgentChatToolResult {
     /// once a sharing decision has been reached.
     pub model_text: Option<String>,
     pub estimated_response_tokens: Option<u64>,
+    pub execution_duration: Option<Duration>,
 }
 
 impl AgentChatToolResult {
@@ -42,6 +45,12 @@ impl AgentChatToolResult {
     const MIN_PREVIEW_HEIGHT: f32 = 120.0;
     const DEFAULT_PREVIEW_HEIGHT: f32 = 400.0;
     const APPROVAL_PREVIEW_HEIGHT: f32 = 260.0;
+
+    pub(super) fn token_rate(&self) -> Option<AgentChatTokenRate> {
+        let tokens = self.estimated_response_tokens?;
+        let duration = self.execution_duration?;
+        AgentChatTokenRate::from_estimated(tokens, duration)
+    }
 
     pub(super) fn summary(&self) -> String {
         let label = self.status.label();
@@ -61,6 +70,9 @@ impl AgentChatToolResult {
                 "notice"
             };
             summary.push_str(&format!(" · ≈{} {kind} tokens", format_token_count(tokens)));
+            if let Some(rate) = self.token_rate() {
+                summary.push_str(&format!(" · {}", rate.format_rate()));
+            }
         }
         summary
     }
@@ -88,11 +100,15 @@ impl AgentChatToolResult {
         scope: &CancellationScope,
         navigation: &mut Option<PortalTabOpen>,
     ) {
-        CollapsingHeader::new(self.summary())
+        let response = CollapsingHeader::new(self.summary())
             .id_salt(("tool-result", self.index))
             .show(ui, |ui| {
                 self.show_preview(ui, preceding_command, scope, true, navigation)
             });
+        if let Some(rate) = self.token_rate() {
+            let tooltip = rate.format_detail("Command produced", Some("of tool output"));
+            response.header_response.on_hover_text(tooltip);
+        }
     }
 
     pub(super) fn show_preview(
@@ -446,6 +462,7 @@ mod tests {
             status: AgentChatToolResultStatus::TooLarge { allowance_bytes: 0 },
             model_text: Some("The command succeeded. Tool result #0 was withheld.".to_owned()),
             estimated_response_tokens: None,
+            execution_duration: None,
         };
         let context = Context::default();
         CancellationToken::new().with_scope(|scope| {
@@ -549,6 +566,7 @@ mod tests {
             },
             model_text: None,
             estimated_response_tokens: None,
+            execution_duration: None,
         };
         CancellationToken::new().with_scope(|scope| {
             let (first, next) = result.render_preview(OutputFormat::Text, 0, &scope)?;

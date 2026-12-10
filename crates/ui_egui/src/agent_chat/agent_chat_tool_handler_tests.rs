@@ -236,6 +236,7 @@ async fn forced_approval_reviews_the_tool_command_and_result_separately() -> Res
                         assert_eq!(entry.index, 0);
                         assert_eq!(entry.status, AgentChatToolResultStatus::AwaitingApproval);
                         assert_eq!(entry.estimated_response_tokens, None);
+                        assert!(entry.execution_duration.is_some());
                         assert_eq!(
                             entry.output.peek_facet().unwrap().get::<String>().unwrap(),
                             "approval | test"
@@ -613,6 +614,7 @@ async fn failed_pipeline_diagnostics_follow_the_result_sharing_rules() -> Result
                         message,
                         model_text,
                         estimated_response_tokens,
+                        duration,
                     }) = received.recv().await
                     else {
                         panic!("expected the local command failure");
@@ -620,6 +622,7 @@ async fn failed_pipeline_diagnostics_follow_the_result_sharing_rules() -> Result
                     assert!(message.contains("decoding JSON"));
                     assert_eq!(model_text, None);
                     assert_eq!(estimated_response_tokens, None);
+                    assert_eq!(duration, None);
                     let Some(AgentChatTurnEvent::ToolResult(entry)) = received.recv().await else {
                         panic!("expected a retained command failure");
                     };
@@ -1822,6 +1825,7 @@ async fn expect_tool_event(events: &mut UnboundedReceiver<AgentChatTurnEvent>, e
         message,
         model_text,
         estimated_response_tokens,
+        duration,
     }) = events.recv().await
     else {
         panic!("expected tool transcript event {expected:?}");
@@ -1832,6 +1836,7 @@ async fn expect_tool_event(events: &mut UnboundedReceiver<AgentChatTurnEvent>, e
         estimated_response_tokens,
         Some(estimate_text_tokens(expected))
     );
+    assert!(duration.is_some());
 }
 
 async fn expect_review(

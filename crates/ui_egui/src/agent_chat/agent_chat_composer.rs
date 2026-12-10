@@ -29,6 +29,7 @@ use eframe::egui::Ui;
 use eframe::egui::Vec2;
 use jiff::Timestamp;
 use std::path::PathBuf;
+use std::time::Instant;
 use teamy_cancellation::CancellationScope;
 use teamy_tracing::gui::escape_display;
 
@@ -139,6 +140,9 @@ pub(super) fn show_composer(
             }
             if let Some(index) = remove {
                 thread.attachments.remove(index);
+                if thread.draft.is_empty() && thread.attachments.is_empty() {
+                    thread.draft_started_at = None;
+                }
             }
             let min_edit_height = (ui.available_height() - 40.0).max(54.0);
             let edit = ui.add(
@@ -151,6 +155,13 @@ pub(super) fn show_composer(
                     .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
                     .hint_text("Message the model"),
             );
+            if edit.changed() {
+                if thread.draft.is_empty() && thread.attachments.is_empty() {
+                    thread.draft_started_at = None;
+                } else {
+                    thread.draft_started_at.get_or_insert_with(Instant::now);
+                }
+            }
             edit_response = Some(edit);
             if AgentChatAttachment::take_paste_shortcut(ui, draft_id) {
                 let available = AgentChatThread::MAX_ATTACHMENTS - thread.attachments.len();
