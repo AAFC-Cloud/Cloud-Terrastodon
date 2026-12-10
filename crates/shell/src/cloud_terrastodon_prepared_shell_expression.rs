@@ -11,6 +11,7 @@ use crate::shell_pipeline_source::ShellPipelineSource;
 use crate::shell_variable_access::ShellVariableAccess;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_cli::AgentAccountSignIn;
+use cloud_terrastodon_auth_cli::NotebookAccountSignIn;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::ExecutionOrigin;
@@ -228,6 +229,9 @@ impl CloudTerrastodonPreparedShellExpression {
                     ShellExecutionPlan::AgentAccountSignIn(_) => {
                         eyre::bail!("Agent account sign-in requires the Agent Chat window");
                     }
+                    ShellExecutionPlan::NotebookAccountSignIn(sign_in) => {
+                        return Ok(Self::notebook_account_sign_in_output(sign_in));
+                    }
                     ShellExecutionPlan::Pipeline {
                         commands,
                         stage_count,
@@ -328,6 +332,28 @@ impl CloudTerrastodonPreparedShellExpression {
                 }
             }
             Ok(last)
+        })
+    }
+
+    fn notebook_account_sign_in_output(sign_in: NotebookAccountSignIn) -> CliOutput {
+        CliOutput::facet_with_text(sign_in, |sign_in, writer, _| {
+            let authentication = sign_in.authentication();
+            let action = if sign_in.reauthenticate {
+                "reauthenticate"
+            } else {
+                "sign in to"
+            };
+            let method = if sign_in.uses_device_code() {
+                format!("{}, device code", authentication.auth_source)
+            } else {
+                authentication.auth_source.to_string()
+            };
+            write!(
+                writer,
+                "Open the Accounts page to {action} {} (tenant {}, {method}).",
+                sign_in.alias, authentication.tenant_id,
+            )?;
+            Ok(())
         })
     }
 }

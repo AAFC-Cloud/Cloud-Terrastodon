@@ -38,6 +38,7 @@ use crate::where_command::WhereCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::RegisteredCliFamily;
 use cloud_terrastodon_app::RegisteredCliLeaf;
+use cloud_terrastodon_auth_cli::AccountLoginAzureArgs;
 use cloud_terrastodon_cache::WorkCache;
 use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
@@ -690,7 +691,14 @@ impl CloudTerrastodonShellExpression {
     }
 
     /// Review a notebook pipeline, including assignments to its own workspace.
-    pub fn review_notebook(self) -> Result<Vec<AgentShellStage>> {
+    pub fn review_notebook(mut self) -> Result<Vec<AgentShellStage>> {
+        if self.standalone_azure_login().is_some() {
+            return self.review_stages(None);
+        }
+        ensure!(
+            !self.contains_azure_login(),
+            "account login azure must run as a standalone notebook command"
+        );
         self.review(Self::require_notebook_access)
     }
 
@@ -708,6 +716,13 @@ impl CloudTerrastodonShellExpression {
         }) {
             return Ok(None);
         }
+        if self.standalone_azure_login().is_some() {
+            return Ok(Some(stages));
+        }
+        ensure!(
+            !self.contains_azure_login(),
+            "account login azure must run as a standalone notebook command"
+        );
         for stage in &stages {
             Self::require_notebook_access(stage)?;
         }
@@ -809,19 +824,74 @@ impl CloudTerrastodonShellExpression {
             executor.origin() == ExecutionOrigin::User,
             "Notebook evaluation requires a human shell workspace"
         );
+        let shell_context = CloudTerrastodonShellContext::notebook();
+        if !read_only {
+            if let Some(login) = self.standalone_azure_login() {
+                let rewrite = self.preflight(variables, None)?;
+                let mut stages = self.planned_stages(rewrite.as_ref())?;
+                let command = &self.commands[0];
+                let stage = &mut stages[0];
+                let resolved = AgentShellCommand::resolve(&stage.command)?;
+                resolved.require_context(&shell_context).wrap_err_with(|| {
+                    format!(
+                        "Shell stage {} (`{}`)",
+                        command.position, command.command_path
+                    )
+                })?;
+                let sign_in = login
+                    .prepare_notebook(executor)
+                    .wrap_err("Preparing notebook account sign-in")?;
+                stage.resolved_scope = Some(ResolvedAuthenticationScope::Azure(
+                    sign_in.authentication(),
+                ));
+                stage.notes.push(if sign_in.reauthenticate {
+                    "Opens an account reauthentication widget in the notebook.".to_owned()
+                } else {
+                    "Opens an account sign-in widget in the notebook.".to_owned()
+                });
+                return Ok(CloudTerrastodonPreparedShellExpression {
+                    execution: ShellExecutionPlan::NotebookAccountSignIn(sign_in),
+                    stages,
+                    needs_work_cache: false,
+                });
+            }
+            ensure!(
+                !self.contains_azure_login(),
+                "account login azure must run as a standalone notebook command"
+            );
+        }
         let admit = if read_only {
             AgentShellStage::require_read_only
         } else {
             Self::require_notebook_access
         };
-        self.prepare_in(
-            executor,
-            None,
-            variables,
-            Some(admit),
-            CloudTerrastodonShellContext::notebook(),
-        )
-        .await
+        self.prepare_in(executor, None, variables, Some(admit), shell_context)
+            .await
+    }
+
+    fn standalone_azure_login(&self) -> Option<&AccountLoginAzureArgs> {
+        if self.commands.len() != 1
+            || !self.following_statements.is_empty()
+            || self.input.is_some()
+        {
+            return None;
+        }
+        let ShellCommand::Account(account) = self.commands[0].args.shell_command()? else {
+            return None;
+        };
+        account.azure_login()
+    }
+
+    fn contains_azure_login(&self) -> bool {
+        self.commands.iter().any(|command| {
+            matches!(
+                command.args.shell_command(),
+                Some(ShellCommand::Account(account)) if account.azure_login().is_some()
+            )
+        }) || self
+            .following_statements
+            .iter()
+            .any(Self::contains_azure_login)
     }
 
     /// Resolve a pipeline against the saved results belonging to the current chat thread.
@@ -2488,6 +2558,110 @@ mod tests {
                 let prepared = inspect_prune.prepare_read_only(&base_executor, None).await?;
                 assert!(!prepared.stages()[0].will_execute);
                 assert!(prepared.stages()[1].will_execute);
+                Ok(())
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn notebook_allows_standalone_azure_login_handoff_and_blocks_piped_or_auto_runs()
+    -> Result<()> {
+        use cloud_terrastodon_app::OutputFormat;
+        use cloud_terrastodon_auth_cli::NotebookAccountSignIn;
+        use cloud_terrastodon_auth_types::AzureBearerAuthSource;
+        use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
+
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                let variables = ShellVariables::default();
+
+                let mut standalone: CloudTerrastodonShellExpression =
+                    "account login azure admin".parse()?;
+                assert!(!standalone.is_read_only_with_variables(&variables)?);
+
+                let stages = "account login azure admin"
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .review_notebook()?;
+                assert_eq!(stages.len(), 1);
+                assert_eq!(stages[0].command, "account login azure");
+
+                let reviewed = "account login azure admin --reauthenticate"
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .review_notebook_with_variables(&variables)?
+                    .expect("account login azure should still require review when untrusted");
+                assert_eq!(reviewed.len(), 1);
+                assert_eq!(reviewed[0].command, "account login azure");
+
+                // Automatic read-only notebook evaluation never runs account login azure.
+                assert!(
+                    "account login azure admin"
+                        .parse::<CloudTerrastodonShellExpression>()?
+                        .prepare_notebook_with_variables(&executor, Some(&variables), true)
+                        .await
+                        .is_err()
+                );
+
+                // Piped and sequenced invocations are rejected cleanly.
+                for invalid in [
+                    "account login azure admin | count",
+                    "account login azure admin; echo done",
+                    "echo start; account login azure admin",
+                ] {
+                    let review_err = invalid
+                        .parse::<CloudTerrastodonShellExpression>()?
+                        .review_notebook()
+                        .unwrap_err();
+                    assert!(
+                        format!("{review_err:#}").contains("standalone notebook command"),
+                        "{invalid}: {review_err:#}"
+                    );
+                    let prepare_err = invalid
+                        .parse::<CloudTerrastodonShellExpression>()?
+                        .prepare_notebook(&executor)
+                        .await
+                        .err()
+                        .unwrap_or_else(|| panic!("expected {invalid:?} to fail"));
+                    assert!(
+                        format!("{prepare_err:#}").contains("standalone notebook command"),
+                        "{invalid}: {prepare_err:#}"
+                    );
+                }
+
+                // Invoking a prepared notebook sign-in emits the typed handoff and plain text.
+                let authentication = AzureBearerAuthenticationSelection {
+                    account_id: "22222222-2222-4222-8222-222222222222".parse()?,
+                    auth_source: AzureBearerAuthSource::AzureCli,
+                    tenant_id: "11111111-1111-4111-8111-111111111111".parse()?,
+                };
+                let sign_in =
+                    NotebookAccountSignIn::new("admin".parse()?, authentication, true, true)?;
+                let prepared = CloudTerrastodonPreparedShellExpression {
+                    execution: ShellExecutionPlan::NotebookAccountSignIn(sign_in.clone()),
+                    stages,
+                    needs_work_cache: false,
+                };
+                let mut writable_vars = ShellVariables::default();
+                let output = prepared
+                    .invoke_with_variables_mut(&executor, &mut writable_vars)
+                    .await?;
+                assert_eq!(
+                    output
+                        .peek_facet()
+                        .expect("notebook sign-in should emit a Facet value")
+                        .get::<NotebookAccountSignIn>()?,
+                    &sign_in
+                );
+                let text = output
+                    .render(Some(OutputFormat::Text), false, executor.cancellation())?
+                    .expect("notebook sign-in should render text");
+                assert!(text.contains("Accounts page"), "{text}");
+                assert!(text.contains("reauthenticate admin"), "{text}");
+                assert!(text.contains("device code"), "{text}");
                 Ok(())
             })
             .await

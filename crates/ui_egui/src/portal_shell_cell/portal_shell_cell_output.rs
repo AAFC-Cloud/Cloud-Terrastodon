@@ -2,9 +2,12 @@ use super::PortalShellCellAction;
 use super::portal_shell_cell_preview::show_cell_preview;
 use super::portal_shell_mapped_table::PortalShellMappedTable;
 use crate::azure_account_picker::ACCOUNT_CONTROL_HEIGHT;
+use crate::azure_account_picker::AzureAccountPicker;
+use crate::azure_account_registration_form::source_label;
 use crate::entra_directory_ui::entra_group_columns;
 use crate::entra_directory_ui::entra_group_header;
 use crate::entra_directory_ui::show_entra_group_overview;
+use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_output_table::ReflectedOutputTable;
 use crate::reflected_table::ReflectedTable;
@@ -13,6 +16,7 @@ use crate::resource_output::format_label;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::OutputFormat;
 use cloud_terrastodon_app::OutputPresentation;
+use cloud_terrastodon_auth_cli::NotebookAccountSignIn;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_azure::EntraGroup;
 use cloud_terrastodon_shell::ShellEntraGroupSelection;
@@ -226,6 +230,9 @@ impl PortalShellCellOutput {
     ) -> Option<PortalShellCellAction> {
         if let Some(value) = self.value.peek_facet() {
             let inner = value.innermost_peek();
+            if let Ok(sign_in) = inner.get::<NotebookAccountSignIn>() {
+                return Self::show_account_sign_in(ui, sign_in, show_account);
+            }
             if let Ok(selection) = inner.get::<ShellEntraGroupSelection>() {
                 return Self::show_group_selection(ui, height, selection, demo_mode, show_account);
             }
@@ -333,6 +340,91 @@ impl PortalShellCellOutput {
             .id_salt(id)
             .max_height(height)
             .min_scrolled_height(height)
+    }
+
+    fn show_account_sign_in(
+        ui: &mut Ui,
+        sign_in: &NotebookAccountSignIn,
+        show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
+    ) -> Option<PortalShellCellAction> {
+        let authentication = sign_in.authentication();
+        let title = if sign_in.reauthenticate {
+            "Reauthenticate Azure account"
+        } else {
+            "Azure account sign-in"
+        };
+        let source = source_label(AzureAccountPicker::selected_source(authentication));
+        let mut details = vec![source];
+        if sign_in.uses_device_code() {
+            details.push("Device code");
+        }
+        if sign_in.reauthenticate {
+            details.push("Replaces the current session");
+        }
+        let detail_text = details.join(" · ");
+        let status_id = ui.make_persistent_id("account-sign-in-status");
+        let mut action = None;
+
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), ACCOUNT_CONTROL_HEIGHT),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    show_account(ui, authentication);
+                    ui.add_space(12.0);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.strong(title);
+                    });
+                },
+            );
+            if sign_in.interactive_sign_in().is_some() {
+                ui.weak(detail_text);
+            } else {
+                ui.weak(format!(
+                    "{detail_text} · Manage workload identity credentials on the Accounts page."
+                ));
+            }
+            ui.horizontal_wrapped(|ui| {
+                let open_button = ui.button("Open account page").on_hover_text(
+                    "Open this account on the Accounts page. Middle-click or Ctrl+click opens a background tab.",
+                );
+                if PortalTabOpen::opens_in_background(&open_button) {
+                    ui.data_mut(|data| data.remove::<String>(status_id));
+                    action = Some(PortalShellCellAction::OpenAccount {
+                        authentication,
+                        reauthenticate: sign_in.reauthenticate,
+                        background: true,
+                    });
+                } else if open_button.clicked() {
+                    ui.data_mut(|data| data.remove::<String>(status_id));
+                    action = Some(PortalShellCellAction::OpenAccount {
+                        authentication,
+                        reauthenticate: sign_in.reauthenticate,
+                        background: false,
+                    });
+                }
+                if let Some(interactive) = sign_in.interactive_sign_in() {
+                    let label = match (sign_in.reauthenticate, sign_in.uses_device_code()) {
+                        (true, true) => "Reauthenticate with device code",
+                        (true, false) => "Reauthenticate",
+                        (false, true) => "Sign in with device code",
+                        (false, false) => "Sign in",
+                    };
+                    if ui.button(label).clicked() {
+                        action = Some(PortalShellCellAction::StartAccountSignIn {
+                            status_id,
+                            sign_in: interactive,
+                        });
+                    }
+                }
+            });
+            if let Some(status) = ui.data(|data| data.get_temp::<String>(status_id)) {
+                ui.colored_label(ui.visuals().warn_fg_color, status);
+            }
+        });
+
+        action
     }
 
     fn show_group_selection<T: Facet<'static>>(
@@ -860,5 +952,148 @@ mod tests {
             }
             Ok(())
         }).await
+    }
+
+    #[test]
+    fn account_sign_in_handoff_renders_rich_actions_and_respects_source_capabilities() -> Result<()>
+    {
+        use cloud_terrastodon_auth_types::AzureBearerAuthSource;
+        use cloud_terrastodon_azure::AzureTenantId;
+
+        CancellationToken::new().with_scope(|scope| {
+            let tenant_id: AzureTenantId = "11111111-1111-4111-8111-111111111111".parse()?;
+            let cli_selection = AzureBearerAuthenticationSelection {
+                account_id: "22222222-2222-4222-8222-222222222222".parse()?,
+                auth_source: AzureBearerAuthSource::AzureCli,
+                tenant_id,
+            };
+            let handoff =
+                NotebookAccountSignIn::new("admin".parse()?, cli_selection, false, false)?;
+            let cell = PortalShellCellOutput::new(CliOutput::facet(handoff.clone()), &scope)?;
+            let context = Context::default();
+            let draw = |events| {
+                let mut action = None;
+                let mut frame = context.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 360.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        action = cell.show(
+                            ui,
+                            Id::new("sign-in-height"),
+                            false,
+                            &scope,
+                            |ui, selection| {
+                                assert_eq!(selection, cli_selection);
+                                ui.add_sized(
+                                    vec2(160.0, ACCOUNT_CONTROL_HEIGHT),
+                                    Label::new("Account badge"),
+                                );
+                            },
+                        );
+                    },
+                );
+                frame.textures_delta.clear();
+                (frame, action)
+            };
+            let visible_label = |frame: &FullOutput, label| {
+                frame.shapes.iter().find_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        let center = text.visual_bounding_rect().center();
+                        clipped.clip_rect.contains(center).then_some(center)
+                    }
+                    _ => None,
+                })
+            };
+            let click = |position, button| {
+                draw(vec![
+                    Event::PointerMoved(position),
+                    Event::PointerButton {
+                        pos: position,
+                        button,
+                        pressed: true,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+                draw(vec![
+                    Event::PointerMoved(position),
+                    Event::PointerButton {
+                        pos: position,
+                        button,
+                        pressed: false,
+                        modifiers: Modifiers::NONE,
+                    },
+                ])
+                .1
+            };
+
+            let (frame, _) = draw(vec![]);
+            assert!(visible_label(&frame, "Azure account sign-in").is_some());
+            assert!(visible_label(&frame, "Account badge").is_some());
+            assert!(visible_label(&frame, "Azure CLI").is_some());
+            let open_pos = visible_label(&frame, "Open account page").unwrap();
+            let sign_in_pos = visible_label(&frame, "Sign in").unwrap();
+
+            assert!(matches!(
+                click(open_pos, PointerButton::Primary),
+                Some(PortalShellCellAction::OpenAccount {
+                    authentication,
+                    reauthenticate: false,
+                    background: false,
+                }) if authentication == cli_selection
+            ));
+            assert!(matches!(
+                click(open_pos, PointerButton::Middle),
+                Some(PortalShellCellAction::OpenAccount {
+                    authentication,
+                    reauthenticate: false,
+                    background: true,
+                }) if authentication == cli_selection
+            ));
+            let sign_in_action = click(sign_in_pos, PointerButton::Primary);
+            let Some(PortalShellCellAction::StartAccountSignIn { status_id, sign_in }) =
+                sign_in_action
+            else {
+                panic!("expected StartAccountSignIn action");
+            };
+            assert_eq!(sign_in, handoff.interactive_sign_in().unwrap());
+
+            // A status message stored under `status_id` appears in the widget and clears on open.
+            context.data_mut(|data| {
+                data.insert_temp(status_id, "Already signed in.".to_owned());
+            });
+            let (frame, _) = draw(vec![]);
+            assert!(visible_label(&frame, "Already signed in.").is_some());
+            let _ = click(open_pos, PointerButton::Primary);
+            let (frame, _) = draw(vec![]);
+            assert!(visible_label(&frame, "Already signed in.").is_none());
+
+            // Workload identity offers account navigation without an interactive sign-in button.
+            let workload_selection = AzureBearerAuthenticationSelection {
+                account_id: "33333333-3333-4333-8333-333333333333".parse()?,
+                auth_source: AzureBearerAuthSource::WorkloadIdentity,
+                tenant_id,
+            };
+            let workload =
+                NotebookAccountSignIn::new("ci".parse()?, workload_selection, false, false)?;
+            let workload_cell = PortalShellCellOutput::new(CliOutput::facet(workload), &scope)?;
+            let mut frame = Context::default().run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 360.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    workload_cell.show(ui, Id::new("workload-height"), false, &scope, |ui, _| {
+                        ui.label("Workload badge");
+                    });
+                },
+            );
+            frame.textures_delta.clear();
+            assert!(visible_label(&frame, "Open account page").is_some());
+            assert!(visible_label(&frame, "Sign in").is_none());
+            Ok(())
+        })
     }
 }

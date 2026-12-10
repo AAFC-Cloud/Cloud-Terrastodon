@@ -205,10 +205,69 @@ impl MyApp {
         }
     }
 
+    pub(crate) fn open_account_sign_in_page(
+        &mut self,
+        selection: AzureBearerAuthenticationSelection,
+        reauthenticate: bool,
+        background: bool,
+    ) {
+        if !self.demo_allows_account(selection.account_id)
+            || !self.demo_allows_tenant(selection.tenant_id)
+        {
+            return;
+        }
+        if reauthenticate {
+            self.account_manager.open_reauthentication(
+                selection.account_id,
+                AzureAccountPicker::selected_source(selection),
+            );
+        } else {
+            self.account_manager.open_account(selection.account_id);
+        }
+        let target = PortalTabTarget::Page(PortalPage::Accounts);
+        if background {
+            self.open_background_tab_with(target, |_, _| {});
+        } else {
+            self.tabs.open_kept(target);
+            self.sync_azure_content();
+        }
+    }
+
     pub(crate) fn start_agent_account_sign_in(
         &mut self,
         sign_in: AgentAccountSignIn,
         ctx: &Context,
+    ) -> Result<(), &'static str> {
+        self.start_handoff_account_sign_in(
+            sign_in,
+            ctx,
+            "The reviewed sign-in is unavailable. Reload the account list and try again.",
+            "The account already has a session for this source. Use --reauthenticate to replace it.",
+            "Could not start sign-in. Ask the user to check the sign-in dialog.",
+        )
+    }
+
+    pub(crate) fn start_notebook_account_sign_in(
+        &mut self,
+        sign_in: AgentAccountSignIn,
+        ctx: &Context,
+    ) -> Result<(), &'static str> {
+        self.start_handoff_account_sign_in(
+            sign_in,
+            ctx,
+            "This account credential is no longer available. Reload accounts and try again.",
+            "This account already has an active session for this source. Use --reauthenticate or open the account page to sign in again.",
+            "Could not start sign-in.",
+        )
+    }
+
+    fn start_handoff_account_sign_in(
+        &mut self,
+        sign_in: AgentAccountSignIn,
+        ctx: &Context,
+        unavailable_message: &'static str,
+        active_session_message: &'static str,
+        launch_failure_message: &'static str,
     ) -> Result<(), &'static str> {
         if self.account_operation.is_some() {
             return Err("Another account operation is running. Wait for it to finish.");
@@ -225,16 +284,14 @@ impl MyApp {
             .as_ref()
             .ok()
             .and_then(|catalogue| selected_registration(catalogue, selection))
-            .ok_or("The reviewed sign-in is unavailable. Reload the account list and try again.")?;
+            .ok_or(unavailable_message)?;
         if !sign_in.reauthenticate
             && matches!(
                 registration.session,
                 CloudTerrastodonAccountSession::Active { .. }
             )
         {
-            return Err(
-                "The account already has a session for this source. Use --reauthenticate to replace it.",
-            );
+            return Err(active_session_message);
         }
         let method = if sign_in.uses_device_code() {
             AzureAccountSignInMethod::AzureCliDeviceCode
@@ -251,7 +308,7 @@ impl MyApp {
         };
         self.start_account_operation(action, None, ctx)
             .then_some(())
-            .ok_or("Could not start sign-in. Ask the user to check the sign-in dialog.")
+            .ok_or(launch_failure_message)
     }
 
     fn start_account_operation(

@@ -255,6 +255,26 @@ fn show_notebook(app: &mut MyApp, ui: &mut Ui) {
                 open.apply(app);
                 None
             }
+            Some((
+                _,
+                PortalShellCellAction::OpenAccount {
+                    authentication,
+                    reauthenticate,
+                    background,
+                },
+            )) => {
+                app.open_account_sign_in_page(authentication, reauthenticate, background);
+                None
+            }
+            Some((_, PortalShellCellAction::StartAccountSignIn { status_id, sign_in })) => {
+                match app.start_notebook_account_sign_in(sign_in, ui.ctx()) {
+                    Ok(()) => ui.data_mut(|data| data.remove::<String>(status_id)),
+                    Err(message) => {
+                        ui.data_mut(|data| data.insert_temp(status_id, message.to_owned()));
+                    }
+                }
+                None
+            }
             None => None,
         }
     };
