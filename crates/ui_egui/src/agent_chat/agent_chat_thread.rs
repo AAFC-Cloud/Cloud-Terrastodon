@@ -18,6 +18,7 @@ use super::estimate_text_tokens::estimate_text_tokens;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::gui_work_cache::GuiWorkCache;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
+use cloud_terrastodon_auth::CredentialAuthenticationProvider;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
@@ -53,6 +54,7 @@ use tokio::sync::Mutex;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::oneshot;
+use tokio::sync::watch;
 use tracing::debug;
 
 /// One window-session conversation and its independent composer.
@@ -243,11 +245,12 @@ impl AgentChatThread {
     pub(super) fn start_from_ui(
         &mut self,
         executor: &CloudTerrastodonExecutor,
+        live_authentication: watch::Receiver<Arc<CredentialAuthenticationProvider>>,
         cache: &GuiWorkCache,
         tracker: &AppWorkTracker,
         ctx: &Context,
     ) {
-        if let Err(error) = self.start(executor, cache, tracker, ctx) {
+        if let Err(error) = self.start(executor, live_authentication, cache, tracker, ctx) {
             self.record_error(capture_gui_failure(
                 error,
                 "Could not start Agent Chat reply",
@@ -258,6 +261,7 @@ impl AgentChatThread {
     fn start(
         &mut self,
         executor: &CloudTerrastodonExecutor,
+        live_authentication: watch::Receiver<Arc<CredentialAuthenticationProvider>>,
         cache: &GuiWorkCache,
         tracker: &AppWorkTracker,
         ctx: &Context,
@@ -309,6 +313,7 @@ impl AgentChatThread {
             thread_id: can_choose_title.then_some(self.id()),
             supports_tools: self.supports(OllamaModelCapability::Tools),
             work_cache: cache.clone(),
+            live_authentication: Some(live_authentication),
             tool_results: self.tool_results.clone(),
             events: tx,
             ctx: ctx.clone(),

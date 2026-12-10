@@ -390,6 +390,13 @@ impl CredentialAuthenticationProvider {
             .await
     }
 
+    /// Whether account admission has been permanently closed via [`Self::close_and_drain`].
+    pub fn is_closed(&self) -> bool {
+        self.accounts
+            .lock()
+            .map_or(true, |accounts| accounts.closed)
+    }
+
     /// Permanently close account admission, cancel optional credential work,
     /// and wait for required completion through existing leases.
     ///

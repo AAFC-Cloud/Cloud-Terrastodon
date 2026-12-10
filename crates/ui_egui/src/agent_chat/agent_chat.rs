@@ -161,7 +161,13 @@ impl MyApp {
                     return;
                 }
             };
-        thread.start_from_ui(&self.executor, &self.work_cache, &self.work_tracker, ctx);
+        thread.start_from_ui(
+            &self.executor,
+            self.account_authentication_updates.subscribe(),
+            &self.work_cache,
+            &self.work_tracker,
+            ctx,
+        );
         let index = self.agent_chat.threads.len();
         self.agent_chat.threads.push(thread);
         self.agent_chat

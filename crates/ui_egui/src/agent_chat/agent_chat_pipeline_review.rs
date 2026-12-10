@@ -1,10 +1,12 @@
 use super::agent_chat_command_view_mode::AgentChatCommandViewMode;
+use super::agent_chat_message_body::plain_message_text;
 use super::agent_chat_output_sharing_choice::AgentChatOutputSharingChoice;
 use super::agent_chat_pipeline_approval::AgentChatPipelineApproval;
 use super::agent_chat_pipeline_permission::AgentChatPipelinePermission;
 use super::agent_chat_pipeline_review_action::AgentChatPipelineReviewAction;
 use super::agent_chat_pipeline_stage::AgentChatPipelineStage;
 use super::agent_chat_review_decision::AgentChatReviewDecision;
+use super::agent_chat_tool_result::AgentChatToolResult;
 use super::agent_chat_transcript_action::AgentChatTranscriptAction;
 use crate::portal_tab_open::PortalTabOpen;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
@@ -174,6 +176,8 @@ impl AgentChatPipelineReview {
                     ui,
                     command,
                     ui.visuals().strong_text_color(),
+                    None,
+                    None,
                     &scope,
                     &mut navigation,
                 ))
@@ -181,11 +185,17 @@ impl AgentChatPipelineReview {
             .unwrap()
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Pipeline review renders the command card with optional paired error/result copy context."
+    )]
     pub(super) fn show_with_heading_color(
         &mut self,
         ui: &mut Ui,
         command: &str,
         heading_color: Color32,
+        paired_error: Option<&str>,
+        paired_result: Option<&AgentChatToolResult>,
         scope: &CancellationScope,
         navigation: &mut Option<PortalTabOpen>,
     ) -> Option<AgentChatTranscriptAction> {
@@ -209,6 +219,22 @@ impl AgentChatPipelineReview {
                     .clicked()
                 {
                     ui.ctx().copy_text(command.to_owned());
+                }
+                if let Some(error) = paired_error {
+                    if ui
+                        .add(Button::new("Copy with error").frame_when_inactive(false))
+                        .clicked()
+                    {
+                        ui.ctx()
+                            .copy_text(format!("{command}\n\n{}", plain_message_text(error)));
+                    }
+                } else if let Some(result) = paired_result
+                    && ui
+                        .add(Button::new("Copy with output").frame_when_inactive(false))
+                        .clicked()
+                {
+                    ui.ctx()
+                        .copy_text(format!("{command}\n\n{}", result.render_for_copy(scope)));
                 }
                 if self.refreshing {
                     ui.weak("Checking rules…");

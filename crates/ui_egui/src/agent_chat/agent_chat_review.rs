@@ -140,7 +140,7 @@ impl AgentChatReview {
         if reply.is_none()
             && let Some(result) = result
         {
-            result.show_preview(ui, scope, false, navigation);
+            result.show_preview(ui, None, scope, false, navigation);
         }
         reply
     }

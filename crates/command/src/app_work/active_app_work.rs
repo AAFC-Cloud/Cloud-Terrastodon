@@ -1,3 +1,4 @@
+use super::AppWorkId;
 use std::time::Instant;
 use tokio::task::Id;
 
@@ -5,6 +6,8 @@ use tokio::task::Id;
 #[derive(Debug, Clone)]
 pub struct ActiveAppWork {
     pub id: Id,
+    pub work_id: AppWorkId,
     pub description: String,
     pub started_at: Instant,
+    pub cancel_requested: bool,
 }

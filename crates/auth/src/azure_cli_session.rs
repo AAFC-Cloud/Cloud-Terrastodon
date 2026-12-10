@@ -23,6 +23,7 @@ use std::fs::OpenOptions;
 use std::fs::TryLockError;
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::Output;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
@@ -145,24 +146,84 @@ impl AzureCliSession {
     ) -> Result<Vec<u8>> {
         let mut command = Self::credential_process(directory, cancellation).await?;
         command.args(args).arg("--only-show-errors");
-        // Keep the session lease until the CLI launcher has finished. In
-        // particular, cancelling az.cmd must not release a lease while its
-        // Python child is still updating the credential cache.
-        let output = cancellation
-            .deferred(
-                "finishing an isolated Azure CLI credential operation",
-                |_| async {
-                    command
-                        .output()
-                        .await
-                        .wrap_err("executing an isolated Azure CLI credential operation")
-                },
-            )
-            .await?;
+        let output = Self::run_credential_process(&mut command, cancellation).await?;
         if !output.status.success() {
             return Err(AzureCliCredentialError::from_output(&output).into());
         }
         Ok(output.stdout)
+    }
+
+    /// Run a non-interactive credential command inside an isolated process tree.
+    ///
+    /// Keeps the enclosing session lease alive until the launcher and any
+    /// Python descendants have finished or been terminated after cancellation.
+    async fn run_credential_process(
+        command: &mut Command,
+        cancellation: &CancellationScope,
+    ) -> Result<Output> {
+        cancellation
+            .deferred(
+                "finishing or stopping an isolated Azure CLI credential operation",
+                async |protected| {
+                    let mut process = AzureCliSignInProcess::spawn(command)?;
+                    let mut stdout_pipe = process.take_stdout()?;
+                    let mut stderr_pipe = process.take_stderr()?;
+                    let outcome = tokio::select! {
+                        biased;
+                        () = protected.cancelled() => Err(CancellationError::new(
+                            protected
+                                .cancellation_reason()
+                                .unwrap_or_else(|| {
+                                    "Azure CLI credential operation cancelled".to_owned()
+                                }),
+                        )
+                        .into()),
+                        outcome = async {
+                            let (stdout_res, stderr_res, status_res) = tokio::join!(
+                                async {
+                                    let mut bytes = Vec::new();
+                                    stdout_pipe
+                                        .read_to_end(&mut bytes)
+                                        .await
+                                        .map(|_| bytes)
+                                        .wrap_err("reading isolated Azure CLI credential stdout")
+                                },
+                                async {
+                                    let mut bytes = Vec::new();
+                                    stderr_pipe
+                                        .read_to_end(&mut bytes)
+                                        .await
+                                        .map(|_| bytes)
+                                        .wrap_err("reading isolated Azure CLI credential stderr")
+                                },
+                                process.wait_strict(),
+                            );
+                            let status = status_res?;
+                            let stdout = stdout_res?;
+                            let stderr = stderr_res?;
+                            eyre::Ok(Output {
+                                status,
+                                stdout,
+                                stderr,
+                            })
+                        } => outcome,
+                    };
+                    match outcome {
+                        Ok(output) => Ok(output),
+                        Err(error) => {
+                            drop(stdout_pipe);
+                            drop(stderr_pipe);
+                            process.terminate().await.wrap_err_with(|| {
+                                format!(
+                                    "stopping interrupted Azure CLI credential operation ({error})"
+                                )
+                            })?;
+                            Err(error)
+                        }
+                    }
+                },
+            )
+            .await
     }
 
     /// Azure CLI writes its device-flow prompt to stderr when explicitly
@@ -534,6 +595,92 @@ mod tests {
                 drop(held);
                 contender.try_lock()?;
                 Ok(())
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn cancelled_credential_command_stops_launcher_and_descendant() -> Result<()> {
+        const ROLE: &str = "CT_SYNTHETIC_CREDENTIAL_ROLE";
+        const LOCK: &str = "CT_SYNTHETIC_CREDENTIAL_LOCK";
+        let mut command = Command::new(std::env::current_exe()?);
+        command
+            .args([
+                "--exact",
+                "azure_cli_session::tests::cancelled_credential_command_stops_launcher_and_descendant",
+                "--nocapture",
+            ])
+            .stdin(Stdio::null());
+        if let Some(role) = std::env::var_os(ROLE) {
+            if role == "launcher" {
+                let status = command
+                    .env(ROLE, "descendant")
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .await?;
+                ensure!(status.success(), "the synthetic descendant failed");
+            } else {
+                let file = File::create(std::env::var(LOCK)?)?;
+                file.lock()?;
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+            return Ok(());
+        }
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("synthetic-credential-command.lock");
+        command
+            .env(ROLE, "launcher")
+            .env(LOCK, &path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let run = AzureCliSession::run_credential_process(&mut command, &scope);
+                tokio::pin!(run);
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    loop {
+                        if let Ok(file) = OpenOptions::new().read(true).write(true).open(&path)
+                            && matches!(file.try_lock(), Err(TryLockError::WouldBlock))
+                        {
+                            break;
+                        }
+                        tokio::select! {
+                            result = &mut run => {
+                                panic!("credential subprocess exited before acquiring lock: {result:?}");
+                            }
+                            () = tokio::time::sleep(Duration::from_millis(15)) => {}
+                        }
+                    }
+                })
+                .await?;
+
+                scope.request_cancel("synthetic credential command cancelled");
+                let error = tokio::time::timeout(Duration::from_secs(5), run)
+                    .await?
+                    .unwrap_err();
+                assert_eq!(
+                    error.downcast_ref::<CancellationError>().unwrap().reason,
+                    "synthetic credential command cancelled"
+                );
+                let lease = OpenOptions::new().read(true).write(true).open(&path)?;
+                #[cfg(windows)]
+                lease.try_lock()?;
+                #[cfg(unix)]
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    loop {
+                        match lease.try_lock() {
+                            Ok(()) => break Ok(()),
+                            Err(TryLockError::WouldBlock) => {
+                                tokio::time::sleep(Duration::from_millis(10)).await;
+                            }
+                            Err(TryLockError::Error(error)) => break Err(error),
+                        }
+                    }
+                })
+                .await??;
+                eyre::Ok(())
             })
             .await
     }

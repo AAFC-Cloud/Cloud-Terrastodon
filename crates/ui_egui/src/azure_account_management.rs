@@ -576,7 +576,9 @@ impl MyApp {
             match self.executor.with_authentication(authentication.clone()) {
                 Ok(executor) => {
                     self.executor = executor;
-                    self.account_authentication = authentication;
+                    self.account_authentication = Arc::clone(&authentication);
+                    self.account_authentication_updates
+                        .send_replace(authentication);
                 }
                 Err(error) => {
                     self.account_picker.catalogue = Err(capture_gui_failure(

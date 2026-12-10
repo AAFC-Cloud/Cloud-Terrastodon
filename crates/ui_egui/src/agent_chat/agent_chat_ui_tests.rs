@@ -376,9 +376,11 @@ fn transcript_renders_centered_system_prompt_and_messenger_bubbles() -> eyre::Re
                 });
                 ui.add_space(12.0);
                 let _ = CancellationToken::new().with_scope(|scope| {
-                    for (index, entry) in entries.iter_mut().enumerate() {
+                    for index in 0..entries.len() {
+                        let (before, rest) = entries.split_at_mut(index);
+                        let (entry, after) = rest.split_first_mut().unwrap();
                         ui.push_id(index, |ui| {
-                            show_entry(ui, entry, &palette, &scope, &mut None);
+                            show_entry(ui, before, entry, after, &palette, &scope, &mut None);
                         });
                         ui.add_space(12.0);
                     }
@@ -474,5 +476,120 @@ fn transcript_renders_centered_system_prompt_and_messenger_bubbles() -> eyre::Re
     );
     let expanded = draw(&mut entries, vec![]);
     assert!(find_text(&expanded, "Line three hidden until expanded.").is_some());
+    Ok(())
+}
+
+#[test]
+fn failed_tool_command_and_tool_error_offer_one_click_combined_copy() -> eyre::Result<()> {
+    use super::agent_chat_bubble_palette::AgentChatBubblePalette;
+    use super::agent_chat_transcript::show_entry;
+    use eframe::egui::Color32;
+    use eframe::egui::OutputCommand;
+    use eframe::egui::PointerButton;
+    use eframe::egui::Pos2;
+    use eframe::egui::Rect;
+    use eframe::egui::Shape;
+    use eframe::egui::Vec2;
+    use eframe::egui::Visuals;
+
+    let context = Context::default();
+    context.set_visuals(Visuals::light());
+    let palette =
+        AgentChatBubblePalette::from_user_accent(Color32::from_rgb(0, 120, 212), &Visuals::light());
+    let command = "azure dev-ops project list --organization synthetic";
+    let error = "Command failed\nExecuting shell stage 1\nsynthetic error";
+    let mut entries = vec![
+        AgentChatEntry::tool_command(command.to_owned()),
+        AgentChatEntry::new("Tool", error),
+    ];
+
+    let draw = |entries: &mut [AgentChatEntry], events| {
+        let mut output = context.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 500.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let _ = CancellationToken::new().with_scope(|scope| {
+                    for index in 0..entries.len() {
+                        let (before, rest) = entries.split_at_mut(index);
+                        let (entry, after) = rest.split_first_mut().unwrap();
+                        ui.push_id(index, |ui| {
+                            show_entry(ui, before, entry, after, &palette, &scope, &mut None);
+                        });
+                        ui.add_space(12.0);
+                    }
+                    eyre::Ok(())
+                });
+            },
+        );
+        output.textures_delta.clear();
+        output
+    };
+
+    let find_text = |frame: &eframe::egui::FullOutput, needle: &str| {
+        fn walk_shape(shape: &Shape, needle: &str) -> Option<Pos2> {
+            match shape {
+                Shape::Text(text) if text.galley.text() == needle => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                Shape::Vec(children) => {
+                    children.iter().find_map(|child| walk_shape(child, needle))
+                }
+                _ => None,
+            }
+        }
+        frame
+            .shapes
+            .iter()
+            .find_map(|clipped| walk_shape(&clipped.shape, needle))
+    };
+
+    let _ = draw(&mut entries, vec![]);
+    let frame = draw(&mut entries, vec![]);
+    let expected = format!("{command}\n\n{error}");
+
+    for button_label in ["Copy with error", "Copy with command"] {
+        let pos = find_text(&frame, button_label)
+            .unwrap_or_else(|| panic!("expected {button_label:?} button"));
+        let _ = draw(
+            &mut entries,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let release = draw(
+            &mut entries,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let copied = release
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|cmd| match cmd {
+                OutputCommand::CopyText(text) => Some(text.as_str()),
+                _ => None,
+            });
+        assert_eq!(
+            copied,
+            Some(expected.as_str()),
+            "{button_label} should copy command and error together"
+        );
+    }
     Ok(())
 }

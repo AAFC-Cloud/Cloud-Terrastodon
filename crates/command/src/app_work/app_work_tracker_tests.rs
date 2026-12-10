@@ -429,3 +429,115 @@ async fn closed_receiver_ignores_success_but_reports_failure_after_draining_sibl
     .await
     .expect("a closed receiver must not discard required work");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn cancelling_work_by_id_stops_only_that_job_and_records_work_id_span() -> eyre::Result<()> {
+    let buffer = LogBuffer::new();
+    let subscriber =
+        tracing_subscriber::registry().with(CaptureLayer::new(&buffer, Arc::new(|| true), |_| {}));
+    let _subscriber = tracing::subscriber::set_default(subscriber);
+
+    timeout(DEADLOCK_GUARD, async {
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let mut app = AppWorkState::<Loadable<usize>>::new();
+                let mut first_state = Loadable::NotLoaded;
+                let (first_started, first_ready) = oneshot::channel();
+                let (second_started, second_ready) = oneshot::channel();
+                let (second_release, second_released) = oneshot::channel();
+
+                LoadableWorkBuilder::new()
+                    .description("First job")
+                    .setter(|state, result| *state = result)
+                    .work(async move |child| {
+                        tracing::info!("first job started");
+                        first_started.send(()).unwrap();
+                        child.cancelled().await;
+                        child.bail_if_cancelled()?;
+                        eyre::Ok(1)
+                    })
+                    .build()
+                    .enqueue(
+                        &app.work_tracker,
+                        app.work_response_sender.clone(),
+                        &mut first_state,
+                        &scope,
+                    )?;
+                app.work_tracker.spawn(
+                    &scope,
+                    &Handle::current(),
+                    "Second job".to_owned(),
+                    async move |_child| {
+                        tracing::info!("second job started");
+                        second_started.send(()).unwrap();
+                        second_released.await?;
+                        eyre::Ok(())
+                    },
+                )?;
+                first_ready.await.unwrap();
+                second_ready.await.unwrap();
+
+                let active = app.work_tracker.active_work()?;
+                assert_eq!(active.len(), 2);
+                let first = active.iter().find(|job| job.description == "First job").unwrap();
+                let second = active.iter().find(|job| job.description == "Second job").unwrap();
+                assert_ne!(first.work_id, second.work_id);
+                assert!(!first.cancel_requested);
+
+                assert!(
+                    app.work_tracker
+                        .cancel(first.work_id, "Cancelled from background work page")?
+                );
+                let active_after = app.work_tracker.active_work()?;
+                let first_after = active_after.iter().find(|job| job.work_id == first.work_id);
+                if let Some(job) = first_after {
+                    assert!(job.cancel_requested);
+                }
+
+                while !matches!(first_state, Loadable::Failed { .. }) {
+                    app.handle_messages(&mut first_state)?;
+                    app.work_tracker.prune()?;
+                    tokio::task::yield_now().await;
+                }
+                let Loadable::Failed { error, .. } = first_state else {
+                    panic!("cancelled loadable work must transition out of Loading");
+                };
+                assert!(
+                    error
+                        .to_string()
+                        .contains("Cancelled from background work page")
+                );
+
+                // Second job must still be running.
+                let remaining = app.work_tracker.active_work()?;
+                assert_eq!(remaining.len(), 1);
+                assert_eq!(remaining[0].work_id, second.work_id);
+                assert!(!remaining[0].cancel_requested);
+
+                second_release.send(()).unwrap();
+                app.work_tracker.finish(&scope).await?;
+
+                let first_id = first.work_id.to_string();
+                let second_id = second.work_id.to_string();
+                let records = buffer.records_since(&mut 0);
+                let has_work_log = |work_id: &str, message: &str| {
+                    records.iter().any(|record| {
+                        record.message.as_ref() == message
+                            && record.spans.iter().any(|span| {
+                                span.name.as_ref() == AppWorkTracker::SPAN_NAME
+                                    && span.fields.iter().any(|(name, value)| {
+                                        name == AppWorkTracker::WORK_ID_FIELD
+                                            && matches!(value, LogValue::Text(text) if text == work_id)
+                                    })
+                            })
+                    })
+                };
+                assert!(has_work_log(&first_id, "first job started"));
+                assert!(has_work_log(&second_id, "second job started"));
+                assert!(!has_work_log(&first_id, "second job started"));
+                eyre::Ok(())
+            })
+            .await
+    })
+    .await?
+}

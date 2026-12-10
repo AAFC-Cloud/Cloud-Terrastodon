@@ -15,6 +15,8 @@ use super::estimate_text_tokens::estimate_text_tokens;
 use crate::gui_work_cache::GuiWorkCache;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::OutputFormat;
+use cloud_terrastodon_auth::CloudTerrastodonAccountStore;
+use cloud_terrastodon_auth::CredentialAuthenticationProvider;
 use cloud_terrastodon_auth_cli::AgentAccountSignIn;
 use cloud_terrastodon_auth_types::AzureBearerAuthSource;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
@@ -51,6 +53,7 @@ use teamy_cancellation::CancellationToken;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::mpsc::error::TryRecvError;
+use tokio::sync::watch;
 use tokio::time::timeout;
 
 fn shell_call(command: &str) -> Result<OllamaToolCall> {
@@ -91,6 +94,7 @@ async fn account_sign_in_reports_the_windows_launch_decision() -> Result<()> {
                 rules,
                 supports_tools: true,
                 work_cache: GuiWorkCache::CallerOwned,
+                live_authentication: None,
                 tool_results: Default::default(),
                 events,
                 ctx: Context::default(),
@@ -179,6 +183,7 @@ async fn forced_approval_reviews_the_tool_command_and_result_separately() -> Res
                     rules,
                     supports_tools: true,
                     work_cache: GuiWorkCache::CallerOwned,
+                live_authentication: None,
                     tool_results: Default::default(),
                     events,
                     ctx: Context::default(),
@@ -324,6 +329,7 @@ async fn read_only_thread_denies_prompt_changes_with_a_saved_allow_rule() -> Res
                 rules,
                 supports_tools: true,
                 work_cache: GuiWorkCache::CallerOwned,
+                live_authentication: None,
                 tool_results: Default::default(),
                 events,
                 ctx: Context::default(),
@@ -370,6 +376,7 @@ async fn an_invalid_projection_returns_field_names_before_pipeline_approval() ->
                 rules,
                 supports_tools: true,
                 work_cache: GuiWorkCache::CallerOwned,
+                live_authentication: None,
                 tool_results: Default::default(),
                 events,
                 ctx: Context::default(),
@@ -418,6 +425,7 @@ async fn piped_organization_gets_its_own_agent_review_before_lookup() -> Result<
                     rules,
                     supports_tools: true,
                     work_cache: GuiWorkCache::CallerOwned,
+                live_authentication: None,
                     tool_results: Default::default(),
                     events,
                     ctx: Context::default(),
@@ -476,6 +484,7 @@ async fn large_tool_result_stays_local_without_a_share_review() -> Result<()> {
                 rules,
                 supports_tools: true,
                 work_cache: GuiWorkCache::CallerOwned,
+                live_authentication: None,
                 tool_results: Default::default(),
                 events,
                 ctx: Context::default(),
@@ -574,6 +583,7 @@ async fn failed_pipeline_diagnostics_follow_the_result_sharing_rules() -> Result
                     rules,
                     supports_tools: true,
                     work_cache: GuiWorkCache::CallerOwned,
+                live_authentication: None,
                     tool_results: Default::default(),
                     events,
                     ctx: Context::default(),
@@ -984,6 +994,7 @@ async fn a_permit_saved_in_chat_applies_to_the_next_tool_call() -> Result<()> {
                     .with_fresh_turn_id(),
                 supports_tools: true,
                 work_cache: GuiWorkCache::CallerOwned,
+                live_authentication: None,
                 tool_results: Default::default(),
                 events,
                 ctx: Context::default(),
@@ -1088,6 +1099,7 @@ async fn retry_reevaluates_a_waiting_pipeline_with_saved_rules() -> Result<()> {
                         .with_fresh_turn_id(),
                     supports_tools: true,
                     work_cache: GuiWorkCache::CallerOwned,
+                live_authentication: None,
                     tool_results: Default::default(),
                     events,
                     ctx: Context::default(),
@@ -1162,6 +1174,7 @@ async fn refinement_allows_speculation_and_requires_approval_to_save_a_scoped_ru
                 thread_id: None,
                 supports_tools: true,
                 work_cache: GuiWorkCache::CallerOwned,
+                live_authentication: None,
                 tool_results: Default::default(),
                 events,
                 ctx: Context::default(),
@@ -1311,6 +1324,7 @@ async fn thread_scoped_permit_applies_within_budget_and_stops_after_revocation()
                 scope_context,
                 supports_tools: true,
                 work_cache: GuiWorkCache::CallerOwned,
+                live_authentication: None,
                 tool_results: Default::default(),
                 events,
                 ctx: Context::default(),
@@ -1459,6 +1473,7 @@ async fn pipeline_approval_output_sharing_override_works_without_overriding_hard
                     rules: ask_rules,
                     supports_tools: true,
                     work_cache: GuiWorkCache::CallerOwned,
+                live_authentication: None,
                     tool_results: Default::default(),
                     events,
                     ctx: Context::default(),
@@ -1533,6 +1548,7 @@ async fn pipeline_approval_output_sharing_override_works_without_overriding_hard
                     rules,
                     supports_tools: true,
                     work_cache: GuiWorkCache::CallerOwned,
+                live_authentication: None,
                     tool_results: Default::default(),
                     events,
                     ctx: Context::default(),
@@ -1594,6 +1610,7 @@ async fn pipeline_approval_output_sharing_override_works_without_overriding_hard
                     rules,
                     supports_tools: true,
                     work_cache: GuiWorkCache::CallerOwned,
+                live_authentication: None,
                     tool_results: Default::default(),
                     events,
                     ctx: Context::default(),
@@ -1673,6 +1690,7 @@ async fn deferred_permit_decision_pauses_after_results_and_covers_subsequent_cal
                 rules,
                 supports_tools: true,
                 work_cache: GuiWorkCache::CallerOwned,
+                live_authentication: None,
                 tool_results: Default::default(),
                 events,
                 ctx: Context::default(),
@@ -1812,4 +1830,60 @@ async fn expect_review(
     assert_eq!(review.summary, summary);
     assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
     review
+}
+
+#[tokio::test]
+async fn tool_handler_refreshes_closed_authentication_provider_when_replacement_arrives()
+-> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let cache = WorkCache::temporary()?;
+            let store = CloudTerrastodonAccountStore::new(cache.root().join("accounts"))?;
+            let initial = Arc::new(CredentialAuthenticationProvider::from_store(store.clone()));
+            let (tx, rx) = watch::channel(Arc::clone(&initial));
+            let executor = CloudTerrastodonExecutor::new(
+                cache,
+                Arc::clone(&initial) as Arc<dyn cloud_terrastodon_execution::AuthenticationProvider>,
+                scope.clone(),
+            );
+            let (events, _received) = mpsc::unbounded_channel();
+            let rules = AgentApprovalPolicy::default();
+            let handler = AgentChatToolHandler {
+                rule_refinement: None,
+                thread_id: None,
+                rule_store: AgentApprovalStore::new(executor.cache()?.root().join("live-auth")),
+                decision_log: OperationAuthorizationDecisionLog::in_memory(),
+                scope_context: OperationAuthorizationScopeContext::default(),
+                result_budget: AgentToolResultBudget::new(None, rules.settings),
+                rules,
+                supports_tools: true,
+                work_cache: GuiWorkCache::CallerOwned,
+                live_authentication: Some(rx),
+                tool_results: Default::default(),
+                events,
+                ctx: Context::default(),
+            };
+
+            // Simulate an account operation closing the old provider before the
+            // GUI installs its replacement provider on the watch channel.
+            initial.close_and_drain(&scope).await?;
+            assert!(initial.is_closed());
+
+            let replacement = Arc::new(CredentialAuthenticationProvider::from_store(store));
+            let refresh = handler.refresh_authentication(&executor);
+            let publish = async {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                tx.send_replace(Arc::clone(&replacement));
+            };
+            let (refreshed, ()) = timeout(Duration::from_secs(5), async {
+                tokio::join!(refresh, publish)
+            })
+            .await?;
+            let refreshed = refreshed?;
+            assert!(!replacement.is_closed());
+            // The refreshed executor now uses the open replacement provider.
+            refreshed.admit(&cloud_terrastodon_auth_types::AuthenticationSelection::Anonymous)?;
+            Ok(())
+        })
+        .await
 }

@@ -1,4 +1,5 @@
 use super::ActiveAppWork;
+use super::AppWorkId;
 use super::TrackedAppWork;
 use super::WorkHandle;
 use eyre::Result;
@@ -10,7 +11,9 @@ use std::time::Instant;
 use teamy_cancellation::CancellationScope;
 use teamy_cancellation::CancellationToken;
 use tokio::runtime::Handle;
+use tracing::Instrument;
 use tracing::info;
+use tracing::info_span;
 
 /// Owns admitted background tasks until their outcomes have been observed.
 ///
@@ -33,6 +36,12 @@ impl Default for AppWorkTracker {
 }
 
 impl AppWorkTracker {
+    /// Tracing span name wrapping every task admitted to [`Self`].
+    pub const SPAN_NAME: &str = "background_work";
+
+    /// Tracing span field carrying the job's [`AppWorkId`].
+    pub const WORK_ID_FIELD: &str = "work_id";
+
     pub fn new() -> Self {
         Self {
             work: Arc::new(Mutex::new(Some(TrackedAppWork::default()))),
@@ -87,18 +96,48 @@ impl AppWorkTracker {
         // Scheduling owns admission; the factory itself receives the child
         // scope and needs no redundant entry cancellation check.
         cancellation.bail_if_cancelled()?;
+        let work_id = AppWorkId::new();
         let started_at = Instant::now();
+        let span = info_span!(
+            AppWorkTracker::SPAN_NAME,
+            work_id = %work_id,
+            description = %description,
+        );
         let (cancellation, future) = cancellation.cancellable_child_scope(factory);
-        let task = work.tasks.spawn_on(future, runtime);
+        let task = work.tasks.spawn_on(future.instrument(span), runtime);
         work.handles.insert(
             task.id(),
             WorkHandle {
+                work_id,
                 description,
                 started_at,
                 cancellation: cancellation.clone(),
             },
         );
         Ok(cancellation)
+    }
+
+    /// Request cooperative cancellation for one admitted background job.
+    ///
+    /// Returns `Ok(true)` if the job is still tracked, or `Ok(false)` if it has
+    /// already finished or shutdown has started.
+    pub fn cancel(&self, work_id: AppWorkId, reason: impl Into<String>) -> Result<bool> {
+        let token = {
+            let work = self.work.lock().map_err(|_| {
+                eyre!("Background work lock was poisoned by a panic while it was held")
+            })?;
+            work.as_ref().and_then(|work| {
+                work.handles
+                    .values()
+                    .find(|handle| handle.work_id == work_id)
+                    .map(|handle| handle.cancellation.clone())
+            })
+        };
+        let Some(token) = token else {
+            return Ok(false);
+        };
+        token.request_cancel(reason);
+        Ok(true)
     }
 
     pub fn len(&self) -> Result<usize> {
@@ -124,8 +163,10 @@ impl AppWorkTracker {
                 .flat_map(|work| work.handles.iter())
                 .map(|(&id, handle)| ActiveAppWork {
                     id,
+                    work_id: handle.work_id,
                     description: handle.description.clone(),
                     started_at: handle.started_at,
+                    cancel_requested: handle.cancellation.is_cancelled(),
                 })
                 .collect()
         };

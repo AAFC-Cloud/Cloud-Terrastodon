@@ -20,6 +20,7 @@ use crate::capture_gui_failure::capture_gui_failure;
 use crate::gui_work_cache::GuiWorkCache;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::OutputFormat;
+use cloud_terrastodon_auth::CredentialAuthenticationProvider;
 use cloud_terrastodon_auth_cli::AgentAccountSignIn;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
@@ -58,6 +59,7 @@ use teamy_cancellation::CancellationScope;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::sync::oneshot;
+use tokio::sync::watch;
 
 /// Admits tool calls, parsed shell commands, and disclosure of their results.
 pub(super) struct AgentChatToolHandler {
@@ -69,6 +71,7 @@ pub(super) struct AgentChatToolHandler {
     pub thread_id: Option<AgentChatThreadId>,
     pub supports_tools: bool,
     pub work_cache: GuiWorkCache,
+    pub live_authentication: Option<watch::Receiver<Arc<CredentialAuthenticationProvider>>>,
     pub tool_results: ShellToolResults,
     pub result_budget: AgentToolResultBudget,
     pub events: UnboundedSender<AgentChatTurnEvent>,
@@ -700,21 +703,27 @@ impl OllamaToolHandler for AgentChatToolHandler {
                 Ok(engine) => Arc::new(engine),
                 Err(error) => return self.reject(format!("Command rejected: {error:#}")),
             };
-            let mut executor = executor
+            let mut executor = self
+                .refresh_authentication(executor)
+                .await?
                 .with_origin(ExecutionOrigin::Agent)
                 .with_scope_context(call_scope);
             if self.rules.settings.read_only {
                 executor = executor.with_read_only_policy();
             }
-            let prepare_executor = executor.with_authorization_policy(rule_engine);
-            let preparation = if self.rules.settings.read_only {
-                expression
-                    .prepare_read_only(&prepare_executor, Some(&self.tool_results))
-                    .await
-            } else {
-                expression
-                    .prepare_with_tool_results(&prepare_executor, &self.tool_results)
-                    .await
+            let preparation = {
+                let prepare_executor = self
+                    .work_cache
+                    .job_executor(&executor.with_authorization_policy(rule_engine))?;
+                if self.rules.settings.read_only {
+                    expression
+                        .prepare_read_only(&prepare_executor, Some(&self.tool_results))
+                        .await
+                } else {
+                    expression
+                        .prepare_with_tool_results(&prepare_executor, &self.tool_results)
+                        .await
+                }
             };
             let prepared = match preparation {
                 Ok(prepared) => prepared,
@@ -736,6 +745,9 @@ impl OllamaToolHandler for AgentChatToolHandler {
                 return self.reject("Parsed pipeline denied".to_owned());
             };
             executor.cancellation().bail_if_cancelled()?;
+            // Re-read the live GUI authentication provider after approval in
+            // case the user signed in or reloaded accounts while reviewing.
+            let executor = self.refresh_authentication(&executor).await?;
             let call_approval = AgentChatCallApproval::new(self, initial_outcome);
             let output = async {
                 if let Some(sign_in) = prepared.agent_account_sign_in() {
@@ -743,13 +755,13 @@ impl OllamaToolHandler for AgentChatToolHandler {
                         .request_account_sign_in(sign_in, executor.cancellation())
                         .await;
                 }
-                let job_executor = prepared
-                    .needs_work_cache()
-                    .then(|| self.work_cache.job_executor(&executor))
-                    .transpose()?;
+                // Always bind the activity-scoped cache lazily so no shell
+                // stage (including pipelined or anonymous commands) can acquire
+                // MyApp.executor's permanent standalone cache handle.
+                let job_executor = self.work_cache.job_executor(&executor)?;
                 prepared
                     .invoke_with_agent_review(
-                        job_executor.as_ref().unwrap_or(&executor),
+                        &job_executor,
                         &self.rule_store,
                         self.thread_id,
                         &call_approval,
@@ -778,6 +790,35 @@ impl OllamaToolHandler for AgentChatToolHandler {
 }
 
 impl AgentChatToolHandler {
+    pub(super) async fn refresh_authentication(
+        &self,
+        executor: &CloudTerrastodonExecutor,
+    ) -> Result<CloudTerrastodonExecutor> {
+        let Some(receiver) = &self.live_authentication else {
+            return Ok(executor.clone());
+        };
+        let mut receiver = receiver.clone();
+        loop {
+            let provider = receiver.borrow_and_update().clone();
+            if !provider.is_closed() {
+                return executor.with_authentication(provider);
+            }
+            // Wait cancellably while an in-flight account operation completes
+            // close_and_drain and publishes its replacement provider.
+            let changed = tokio::select! {
+                biased;
+                () = executor.cancellation().cancelled() => {
+                    executor.cancellation().bail_if_cancelled()?;
+                    return executor.with_authentication(provider);
+                }
+                result = receiver.changed() => result,
+            };
+            if changed.is_err() {
+                return executor.with_authentication(provider);
+            }
+        }
+    }
+
     pub(super) fn stage_executor_for_call(
         &self,
         _stage: &AgentShellStage,

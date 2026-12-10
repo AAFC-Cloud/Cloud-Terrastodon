@@ -549,7 +549,13 @@ fn show_thread(
         })
         .inner;
     if send {
-        thread.start_from_ui(&app.executor, &app.work_cache, &app.work_tracker, ui.ctx());
+        thread.start_from_ui(
+            &app.executor,
+            app.account_authentication_updates.subscribe(),
+            &app.work_cache,
+            &app.work_tracker,
+            ui.ctx(),
+        );
     }
 
     let mut promotions = Vec::new();
@@ -565,10 +571,22 @@ fn show_thread(
             });
             ui.add_space(12.0);
             let mut refinement = None;
-            for (entry_index, entry) in thread.entries.iter_mut().enumerate() {
+            for entry_index in 0..thread.entries.len() {
+                let (before, rest) = thread.entries.split_at_mut(entry_index);
+                let Some((entry, after)) = rest.split_first_mut() else {
+                    break;
+                };
                 let clicked = ui
                     .push_id(entry_index, |ui| {
-                        show_entry(ui, entry, &palette, app.executor.cancellation(), navigation)
+                        show_entry(
+                            ui,
+                            before,
+                            entry,
+                            after,
+                            &palette,
+                            app.executor.cancellation(),
+                            navigation,
+                        )
                     })
                     .inner;
                 match clicked {

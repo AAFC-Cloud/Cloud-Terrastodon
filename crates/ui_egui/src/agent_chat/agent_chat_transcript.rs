@@ -7,6 +7,7 @@ use super::agent_chat_message_body::show_markdown;
 use super::agent_chat_message_body::show_terminal_text;
 use super::agent_chat_terminal_style::AgentChatTerminalStyle;
 use super::agent_chat_thread::AgentChatThread;
+use super::agent_chat_tool_result::AgentChatToolResult;
 use super::agent_chat_transcript_action::AgentChatTranscriptAction;
 use super::agent_chat_transcript_mode::AgentChatTranscriptMode;
 use super::estimate_text_tokens::estimate_text_tokens;
@@ -192,9 +193,40 @@ fn system_prompt_preview_snippet(prompt: &str) -> (String, bool) {
     }
 }
 
+fn preceding_tool_command(before: &[AgentChatEntry]) -> Option<&str> {
+    for entry in before.iter().rev() {
+        if entry.label == "Tool command" {
+            return Some(entry.text.as_str());
+        }
+        if !matches!(entry.label, "Tool" | "Tool result") {
+            return None;
+        }
+    }
+    None
+}
+
+fn following_tool_outcome(
+    after: &[AgentChatEntry],
+) -> (Option<&str>, Option<&AgentChatToolResult>) {
+    let mut paired_error = None;
+    let mut paired_result = None;
+    for entry in after {
+        if entry.label == "Tool" {
+            paired_error.get_or_insert(entry.text.as_str());
+        } else if entry.label == "Tool result" {
+            paired_result = paired_result.or(entry.tool_result.as_ref());
+        } else {
+            break;
+        }
+    }
+    (paired_error, paired_result)
+}
+
 pub(super) fn show_entry(
     ui: &mut Ui,
+    before: &[AgentChatEntry],
     entry: &mut AgentChatEntry,
+    after: &[AgentChatEntry],
     palette: &AgentChatBubblePalette,
     scope: &CancellationScope,
     navigation: &mut Option<PortalTabOpen>,
@@ -202,23 +234,41 @@ pub(super) fn show_entry(
     let available = ui.available_width().max(1.0);
     let tool_width = (available * 0.88).min(880.0).max(available.min(280.0));
     if let Some(review) = &mut entry.pipeline_review {
+        let (paired_error, paired_result) = following_tool_outcome(after);
         return show_aligned_bubble(ui, Align::Min, tool_width, palette.tool, |ui| {
-            review.show_with_heading_color(ui, &entry.text, palette.tool.label, scope, navigation)
+            review.show_with_heading_color(
+                ui,
+                &entry.text,
+                palette.tool.label,
+                paired_error,
+                paired_result,
+                scope,
+                navigation,
+            )
         })
         .1;
     }
     if let Some(result) = &entry.tool_result {
+        let preceding_command = preceding_tool_command(before);
         show_aligned_bubble(ui, Align::Min, tool_width, palette.tool, |ui| {
-            result.show(ui, scope, navigation);
+            result.show(ui, preceding_command, scope, navigation);
         });
         return None;
     }
-    show_message(
+    let preceding_command = (entry.label == "Tool")
+        .then(|| preceding_tool_command(before))
+        .flatten();
+    let paired_error = (entry.label == "Tool command")
+        .then(|| following_tool_outcome(after).0)
+        .flatten();
+    show_message_with_pairing(
         ui,
         entry.label,
         &entry.text,
         &entry.thumbnails,
         entry.estimated_text_tokens,
+        preceding_command,
+        paired_error,
         palette,
         false,
     );
@@ -231,6 +281,34 @@ pub(super) fn show_message(
     text: &str,
     thumbnails: &[TextureHandle],
     estimated_text_tokens: Option<u64>,
+    palette: &AgentChatBubblePalette,
+    streaming: bool,
+) {
+    show_message_with_pairing(
+        ui,
+        label,
+        text,
+        thumbnails,
+        estimated_text_tokens,
+        None,
+        None,
+        palette,
+        streaming,
+    );
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Bubble rendering receives the explicit message fields and optional tool command/error pairing."
+)]
+fn show_message_with_pairing(
+    ui: &mut Ui,
+    label: &str,
+    text: &str,
+    thumbnails: &[TextureHandle],
+    estimated_text_tokens: Option<u64>,
+    preceding_command: Option<&str>,
+    paired_error: Option<&str>,
     palette: &AgentChatBubblePalette,
     streaming: bool,
 ) {
@@ -275,11 +353,30 @@ pub(super) fn show_message(
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.set_min_height(24.0);
+                let show_paired_copy = preceding_command.is_some() || paired_error.is_some();
                 if ui
-                    .add_visible(hovered, Button::new("Copy").frame_when_inactive(false))
+                    .add_visible(
+                        hovered || show_paired_copy,
+                        Button::new("Copy").frame_when_inactive(false),
+                    )
                     .clicked()
                 {
                     ui.ctx().copy_text(plain_message_text(text));
+                }
+                if let Some(command) = preceding_command
+                    && ui
+                        .add(Button::new("Copy with command").frame_when_inactive(false))
+                        .clicked()
+                {
+                    ui.ctx()
+                        .copy_text(format!("{command}\n\n{}", plain_message_text(text)));
+                } else if let Some(error) = paired_error
+                    && ui
+                        .add(Button::new("Copy with error").frame_when_inactive(false))
+                        .clicked()
+                {
+                    ui.ctx()
+                        .copy_text(format!("{text}\n\n{}", plain_message_text(error)));
                 }
                 let formatted_label = if matches!(label, "Tool" | "Tool command" | "Error") {
                     "Formatted"

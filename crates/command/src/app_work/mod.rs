@@ -1,5 +1,6 @@
 mod active_app_work;
 mod app_state_mutator;
+mod app_work_id;
 mod app_work_message;
 mod app_work_state;
 mod app_work_tracker;
@@ -11,10 +12,12 @@ mod loadable;
 mod loadable_work_builder;
 mod tracked_app_work;
 mod work;
+mod work_cancellation_guard;
 mod work_handle;
 
 pub use active_app_work::*;
 pub use app_state_mutator::*;
+pub use app_work_id::*;
 pub use app_work_message::*;
 pub use app_work_state::*;
 pub use app_work_tracker::*;
@@ -24,4 +27,5 @@ pub use loadable::*;
 pub use loadable_work_builder::*;
 use tracked_app_work::TrackedAppWork;
 pub use work::*;
+use work_cancellation_guard::WorkCancellationGuard;
 use work_handle::WorkHandle;

@@ -14,6 +14,7 @@ use crate::gui_work_cache::GuiWorkCache;
 use crate::local_path_preview::LocalPathPreview;
 use crate::portal_address::PortalAddress;
 use crate::portal_azure_content::PortalAzureContent;
+use crate::portal_background_work::PortalBackgroundWorkLogs;
 use crate::portal_demo_workspace::PortalDemoWorkspace;
 use crate::portal_helix_content::PortalHelixContent;
 use crate::portal_history::PortalHistory;
@@ -81,6 +82,11 @@ pub struct MyApp {
     pub(crate) account_profiles: AzureAccountProfiles,
     pub(crate) account_store: CloudTerrastodonAccountStore,
     pub(crate) account_authentication: Arc<CredentialAuthenticationProvider>,
+    /// Publishes each replacement authentication provider installed after account
+    /// operations so long-lived background tasks (such as active Agent Chat turns)
+    /// do not keep admitting work against a permanently closed provider.
+    pub(crate) account_authentication_updates:
+        tokio::sync::watch::Sender<Arc<CredentialAuthenticationProvider>>,
     pub(crate) account_manager: AzureAccountManager,
     pub(crate) account_operation: Option<AzureAccountOperation>,
     pub(crate) account_sign_in_failure: Option<DiagnosticReport>,
@@ -88,6 +94,7 @@ pub struct MyApp {
     /// Shared bounded history owned by the application, not a second GUI collector.
     pub log_capture: LogBuffer,
     pub log_view: LogView,
+    pub(crate) background_work_logs: Option<PortalBackgroundWorkLogs>,
     pub(crate) log_toast_cursor: usize,
     pub(crate) log_toasts: Vec<PortalLogToast>,
     pub(crate) pending_log_jumps: HashMap<PortalTabId, usize>,
@@ -151,6 +158,8 @@ impl MyApp {
         let account_authentication = Arc::new(CredentialAuthenticationProvider::from_store(
             account_store.clone(),
         ));
+        let (account_authentication_updates, _) =
+            tokio::sync::watch::channel(Arc::clone(&account_authentication));
         let executor = executor.with_authentication(account_authentication.clone())?;
         let mut tabs = PortalTabs::default();
         let mut open_dirs: Vec<_> = egui_config.open_dirs.keys().cloned().collect();
@@ -182,12 +191,14 @@ impl MyApp {
             account_profiles: Default::default(),
             account_store,
             account_authentication,
+            account_authentication_updates,
             account_manager: AzureAccountManager::default(),
             account_operation: None,
             account_sign_in_failure: None,
             tenant_manager: AzureTenantManager::default(),
             log_capture,
             log_view: LogView::default(),
+            background_work_logs: None,
             log_toast_cursor,
             log_toasts: Vec::new(),
             pending_log_jumps: HashMap::new(),
@@ -328,6 +339,7 @@ impl MyApp {
         self.azure_devops_license_updates.clear();
         self.local_path_previews.clear();
         self.pending_log_jumps.clear();
+        self.background_work_logs = None;
         self.log_toasts.clear();
         self.log_capture.records_since(&mut self.log_toast_cursor);
         self.portal_address = None;

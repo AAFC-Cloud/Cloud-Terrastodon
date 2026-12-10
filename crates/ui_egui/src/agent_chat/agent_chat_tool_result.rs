@@ -62,20 +62,40 @@ impl AgentChatToolResult {
         summary
     }
 
+    pub(super) fn render_for_copy(&self, scope: &CancellationScope) -> String {
+        let format = if matches!(
+            self.output.presentation(),
+            Some(OutputPresentation::Terminal(OutputFormat::Text))
+        ) {
+            OutputFormat::Text
+        } else {
+            OutputFormat::Json
+        };
+        match self.output.render(Some(format), false, scope) {
+            Ok(Some(rendered)) if format == OutputFormat::Json => rendered,
+            Ok(Some(rendered)) => plain_message_text(&rendered),
+            _ => self.summary(),
+        }
+    }
+
     pub(super) fn show(
         &self,
         ui: &mut Ui,
+        preceding_command: Option<&str>,
         scope: &CancellationScope,
         navigation: &mut Option<PortalTabOpen>,
     ) {
         CollapsingHeader::new(self.summary())
             .id_salt(("tool-result", self.index))
-            .show(ui, |ui| self.show_preview(ui, scope, true, navigation));
+            .show(ui, |ui| {
+                self.show_preview(ui, preceding_command, scope, true, navigation)
+            });
     }
 
     pub(super) fn show_preview(
         &self,
         ui: &mut Ui,
+        preceding_command: Option<&str>,
         scope: &CancellationScope,
         resizable: bool,
         navigation: &mut Option<PortalTabOpen>,
@@ -122,6 +142,7 @@ impl AgentChatToolResult {
             &self.output,
             picker_id,
             format,
+            preceding_command,
             scope,
             resizable,
             navigation,
@@ -129,11 +150,16 @@ impl AgentChatToolResult {
     }
 
     /// Render any [`CliOutput`] using the shared preview viewer (`Rich`/`Table`, `Tree`, `JSON`, `Facet Pretty`, `Text`).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Shared output preview renders an explicit CliOutput with format, scope, and optional command copy pairing."
+    )]
     pub(super) fn show_cli_output_in_format(
         ui: &mut Ui,
         output: &CliOutput,
         picker_id: Id,
         format: AgentChatResultPreviewFormat,
+        preceding_command: Option<&str>,
         scope: &CancellationScope,
         resizable: bool,
         navigation: &mut Option<PortalTabOpen>,
@@ -235,6 +261,13 @@ impl AgentChatToolResult {
                         .clicked()
                     {
                         ui.ctx().copy_text(text.clone());
+                    }
+                    if let Some(command) = preceding_command
+                        && ui
+                            .add(Button::new("Copy with command").frame_when_inactive(false))
+                            .clicked()
+                    {
+                        ui.ctx().copy_text(format!("{command}\n\n{text}"));
                     }
                 });
                 if let Some(offsets) = offsets {
@@ -389,7 +422,7 @@ mod tests {
                         if let Some(format) = format {
                             ui.data_mut(|data| data.insert_temp(picker_id, format));
                         }
-                        result.show_preview(ui, &scope, true, &mut None);
+                        result.show_preview(ui, None, &scope, true, &mut None);
                         shown = ui.data(|data| data.get_temp(picker_id));
                     },
                 );

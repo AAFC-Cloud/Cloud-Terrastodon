@@ -1,3 +1,4 @@
+use super::AppWorkTracker;
 use super::WorkHandle;
 use crate::CancellationErrorExt;
 use eyre::Report;
@@ -8,6 +9,7 @@ use tokio::task::JoinError;
 use tokio::task::JoinSet;
 use tracing::error;
 use tracing::info;
+use tracing::info_span;
 
 /// Task ownership and observed failures for one background-work lifetime.
 #[derive(Debug, Default)]
@@ -23,10 +25,17 @@ impl TrackedAppWork {
             Ok((id, result)) => (id, result),
             Err(error) => (error.id(), Err(Report::new(error))),
         };
-        let description = self
-            .handles
-            .remove(&id)
-            .map_or_else(|| format!("task {id}"), |handle| handle.description);
+        let handle = self.handles.remove(&id);
+        let work_id = handle.as_ref().map(|handle| handle.work_id);
+        let description = handle.map_or_else(|| format!("task {id}"), |handle| handle.description);
+        let span = work_id.map(|work_id| {
+            info_span!(
+                AppWorkTracker::SPAN_NAME,
+                work_id = %work_id,
+                description = %description,
+            )
+        });
+        let _entered = span.as_ref().map(|span| span.enter());
         if let Err(error) = result {
             if error.is_cancellation() {
                 info!(%description, "Background work acknowledged cancellation");

@@ -1,17 +1,22 @@
 use crate::app::MyApp;
 use crate::icons::page_icon;
+use crate::portal_background_work::format_elapsed_duration;
 use crate::portal_log_toast::PortalLogToast;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_command::app_work::ActiveAppWork;
+use cloud_terrastodon_command::app_work::AppWorkId;
+use eframe::egui::Align;
 use eframe::egui::Align2;
 use eframe::egui::Area;
+use eframe::egui::Color32;
 use eframe::egui::CursorIcon;
 use eframe::egui::Frame;
 use eframe::egui::Id;
 use eframe::egui::Image;
 use eframe::egui::Label;
+use eframe::egui::Layout;
 use eframe::egui::Order;
 use eframe::egui::Response;
 use eframe::egui::RichText;
@@ -19,6 +24,7 @@ use eframe::egui::ScrollArea;
 use eframe::egui::Sense;
 use eframe::egui::Shadow;
 use eframe::egui::Stroke;
+use eframe::egui::TextStyle;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
 use eframe::egui::WidgetInfo;
@@ -37,7 +43,7 @@ impl MyApp {
         let now = Instant::now();
         self.collect_log_toasts(now);
         let work = self.work_tracker.active_work().unwrap_or_default();
-        if let Some((open, record)) = show_toast_stack(
+        if let Some((open, record, work_job)) = show_toast_stack(
             ui,
             &mut self.log_toasts,
             &work,
@@ -47,6 +53,9 @@ impl MyApp {
             open.open_with(self, move |app, tab| {
                 if let Some(record) = record {
                     app.pending_log_jumps.insert(tab, record);
+                }
+                if let Some((work_id, description)) = work_job {
+                    app.select_background_work_logs(work_id, description);
                 }
             });
             ui.ctx().request_repaint();
@@ -78,13 +87,17 @@ impl MyApp {
     }
 }
 
+type ToastWorkSelection = (AppWorkId, String);
+type WorkToastClick = (PortalTabOpen, ToastWorkSelection);
+type ToastClick = (PortalTabOpen, Option<usize>, Option<ToastWorkSelection>);
+
 fn show_toast_stack(
     ui: &mut Ui,
     logs: &mut Vec<PortalLogToast>,
     work: &[ActiveAppWork],
     demo_mode: bool,
     now: Instant,
-) -> Option<(PortalTabOpen, Option<usize>)> {
+) -> Option<ToastClick> {
     let viewport = ui.ctx().content_rect();
     let width = (viewport.width() - 2.0 * TOAST_MARGIN).min(TOAST_WIDTH);
     if width <= 2.0 * TOAST_MARGIN {
@@ -92,7 +105,7 @@ fn show_toast_stack(
     }
     let (work_open, reserved_height) =
         show_background_work_toasts(ui, work, demo_mode, now, width, viewport.height() * 0.5);
-    let mut open = work_open.map(|open| (open, None));
+    let mut open = work_open.map(|(open, job)| (open, None, Some(job)));
     let mut bottom = TOAST_MARGIN + reserved_height;
     let count = logs.len();
     for toast in logs.iter_mut() {
@@ -126,7 +139,7 @@ fn show_toast_stack(
             });
         bottom += area.response.rect.height() + TOAST_MARGIN;
         if let Some(destination) = area.inner {
-            open = Some((destination, Some(toast.record_index)));
+            open = Some((destination, Some(toast.record_index), None));
             toast.dismiss();
         }
     }
@@ -145,7 +158,7 @@ fn show_background_work_toasts(
     now: Instant,
     width: f32,
     max_height: f32,
-) -> (Option<PortalTabOpen>, f32) {
+) -> (Option<WorkToastClick>, f32) {
     if work.is_empty() {
         return (None, 0.0);
     }
@@ -173,7 +186,7 @@ fn show_background_work_toasts(
                         if let Some(destination) = PortalTabOpen::from_response(&response, || {
                             PortalTabTarget::Page(PortalPage::BackgroundWork)
                         }) {
-                            open = Some(destination);
+                            open = Some((destination, (job.work_id, job.description.clone())));
                         }
                     }
                     open
@@ -189,14 +202,65 @@ fn show_background_work_toast(
     now: Instant,
     demo_mode: bool,
 ) -> Response {
-    let elapsed = now.saturating_duration_since(job.started_at).as_secs_f64();
+    let elapsed_text = format_elapsed_duration(now.saturating_duration_since(job.started_at));
     let description = if demo_mode {
         "Background work".to_owned()
     } else {
         escape_display(&job.description)
     };
-    let text = format!("{elapsed:.1} s · {description}");
-    toast_frame(ui, PortalPage::BackgroundWork, RichText::new(text))
+    let display_description = if job.cancel_requested {
+        format!("Cancelling · {description}")
+    } else {
+        description
+    };
+    let accessible_text = format!("{elapsed_text} · {display_description}");
+    let content_width = (ui.available_width() - 2.0 * TOAST_MARGIN).max(0.0);
+    let mono_font = TextStyle::Monospace.resolve(ui.style());
+    // Reserve enough width for `59m 59s` in monospace so the description stays
+    // horizontally anchored as seconds and minutes tick upward.
+    let target_prefix_width = ui.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap("59m 59s".to_owned(), mono_font, Color32::TRANSPARENT)
+            .size()
+            .x
+    });
+    let prefix_width = target_prefix_width.min((content_width - 24.0).max(0.0) * 0.45);
+    let row_height = ui.text_style_height(&TextStyle::Body).max(16.0);
+    let response = Frame::window(ui.style())
+        .inner_margin(TOAST_MARGIN)
+        .shadow(Shadow::NONE)
+        .stroke(Stroke::NONE)
+        .show(ui, |ui| {
+            ui.set_width(content_width);
+            ui.horizontal(|ui| {
+                ui.add(
+                    Image::new(page_icon(PortalPage::BackgroundWork))
+                        .fit_to_exact_size(Vec2::splat(16.0)),
+                );
+                ui.allocate_ui_with_layout(
+                    Vec2::new(prefix_width, row_height),
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        ui.add(
+                            Label::new(
+                                RichText::new(&elapsed_text)
+                                    .monospace()
+                                    .color(ui.visuals().weak_text_color()),
+                            )
+                            .truncate(),
+                        );
+                    },
+                );
+                ui.add(Label::new(RichText::new(&display_description)).truncate());
+            });
+        })
+        .response
+        .interact(Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    response.widget_info(|| {
+        WidgetInfo::labeled(WidgetType::Button, response.enabled(), &accessible_text)
+    });
+    response.on_hover_text(accessible_text)
 }
 
 fn toast_frame(ui: &mut Ui, page: PortalPage, text: RichText) -> Response {
@@ -263,13 +327,17 @@ mod tests {
         let work = [
             ActiveAppWork {
                 id: first.id(),
+                work_id: AppWorkId::new(),
                 description: "Inspect resource inventory".to_owned(),
-                started_at: now - Duration::from_secs(12),
+                started_at: now - Duration::from_secs(72),
+                cancel_requested: false,
             },
             ActiveAppWork {
                 id: second.id(),
+                work_id: AppWorkId::new(),
                 description: "Load management group hierarchy".to_owned(),
                 started_at: now - Duration::from_secs(3),
+                cancel_requested: false,
             },
         ];
         first.await?;
@@ -310,19 +378,20 @@ mod tests {
         let mut stacked_log = Rect::NOTHING;
         for _ in 0..8 {
             let painted = draw(&work, false, 700.0);
-            let (first_label, first_rect, first_elided) = painted
+            let (_, first_rect, first_elided) = painted
                 .iter()
-                .find(|(text, _, _)| text.ends_with("Inspect resource inventory"))
+                .find(|(text, _, _)| text == "Inspect resource inventory")
                 .unwrap();
-            let (second_label, second_rect, second_elided) = painted
+            let (_, second_rect, second_elided) = painted
                 .iter()
-                .find(|(text, _, _)| text.ends_with("Load management group hierarchy"))
+                .find(|(text, _, _)| text == "Load management group hierarchy")
                 .unwrap();
             assert!(!first_elided && !second_elided);
-            let first_elapsed = first_label.split(" s · ").next().unwrap().parse::<f64>()?;
-            let second_elapsed = second_label.split(" s · ").next().unwrap().parse::<f64>()?;
-            assert!(first_elapsed >= 12.0 && second_elapsed >= 3.0);
-            assert!((first_elapsed - second_elapsed - 9.0).abs() <= 0.2);
+            // humantime elapsed prefixes render in minutes and seconds without
+            // shifting the description start column between `3s` and `1m 12s`.
+            assert!(painted.iter().any(|(text, _, _)| text == "1m 12s"));
+            assert!(painted.iter().any(|(text, _, _)| text == "3s"));
+            assert!((first_rect.left() - second_rect.left()).abs() <= 0.5);
             assert!(second_rect.bottom() < first_rect.top());
             let (_, log_label, _) = painted
                 .iter()
@@ -335,33 +404,33 @@ mod tests {
         let demo = draw(&work, true, 700.0);
         assert_eq!(
             demo.iter()
-                .filter(|(text, _, _)| text.ends_with("Background work"))
+                .filter(|(text, _, _)| text == "Background work")
                 .count(),
             2
         );
         assert!(
             !demo
                 .iter()
-                .any(|(text, _, _)| work.iter().any(|job| text.ends_with(&job.description)))
+                .any(|(text, _, _)| work.iter().any(|job| text == &job.description))
         );
 
         let remaining = draw(&work[1..], false, 700.0);
         assert!(
             remaining
                 .iter()
-                .any(|(text, _, _)| text.ends_with(&work[1].description))
+                .any(|(text, _, _)| text == &work[1].description)
         );
         assert!(
             !remaining
                 .iter()
-                .any(|(text, _, _)| text.ends_with(&work[0].description))
+                .any(|(text, _, _)| text == &work[0].description)
         );
 
         let finished = draw(&[], false, 700.0);
         assert!(
             !finished
                 .iter()
-                .any(|(text, _, _)| text.ends_with(&work[1].description))
+                .any(|(text, _, _)| text == &work[1].description)
         );
         let (_, log_at_bottom, _) = finished
             .iter()
@@ -375,11 +444,14 @@ mod tests {
     async fn clicking_log_and_work_toasts_requests_the_expected_tab_navigation() -> eyre::Result<()>
     {
         let task = tokio::spawn(async {});
+        let work_id = AppWorkId::new();
         let now = Instant::now();
         let work = [ActiveAppWork {
             id: task.id(),
+            work_id,
             description: "Inspect resource inventory".to_owned(),
             started_at: now,
+            cancel_requested: false,
         }];
         task.await?;
         let context = Context::default();
@@ -411,6 +483,7 @@ mod tests {
                 (
                     PortalTabOpen::Background(PortalTabTarget::Page(PortalPage::Logs)),
                     Some(42),
+                    None,
                 ),
             ),
             (
@@ -419,6 +492,7 @@ mod tests {
                 (
                     PortalTabOpen::Current(PortalTabTarget::Page(PortalPage::BackgroundWork)),
                     None,
+                    Some((work_id, "Inspect resource inventory".to_owned())),
                 ),
             ),
         ] {

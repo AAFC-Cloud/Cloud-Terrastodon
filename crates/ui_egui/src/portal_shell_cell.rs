@@ -647,27 +647,25 @@ impl PortalShellCell {
             async move |scope| {
                 let executor = job_executor.with_cancellation_scope(scope);
                 let result = async {
+                    let job_executor = cache.job_executor(&executor)?;
                     let prepared = expression
-                        .prepare_notebook_with_variables(&executor, Some(&variables), automatic)
+                        .prepare_notebook_with_variables(&job_executor, Some(&variables), automatic)
                         .await?;
                     let names = prepared
                         .assigned_variable_names()
                         .map(str::to_owned)
                         .collect::<BTreeSet<_>>();
-                    let job_executor = prepared
-                        .needs_work_cache()
-                        .then(|| cache.job_executor(&executor))
-                        .transpose()?;
-                    let executor = job_executor.as_ref().unwrap_or(&executor);
                     let output = if automatic {
-                        prepared.invoke_with_variables(executor, &variables).await?
+                        prepared
+                            .invoke_with_variables(&job_executor, &variables)
+                            .await?
                     } else {
                         prepared
-                            .invoke_with_variables_mut(executor, &mut variables)
+                            .invoke_with_variables_mut(&job_executor, &mut variables)
                             .await?
                     };
-                    let output = PortalShellCellOutput::new(output, executor.cancellation())?;
-                    executor.cancellation().bail_if_cancelled()?;
+                    let output = PortalShellCellOutput::new(output, job_executor.cancellation())?;
+                    job_executor.cancellation().bail_if_cancelled()?;
                     let assignments = names
                         .into_iter()
                         .map(|name| {

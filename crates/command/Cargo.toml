@@ -28,6 +28,7 @@ facet.workspace = true
 facet-json.workspace = true
 tempfile.workspace = true
 tracing.workspace = true
+uuid.workspace = true
 humantime.workspace = true
 bstr.workspace = true
 compact_str.workspace=true

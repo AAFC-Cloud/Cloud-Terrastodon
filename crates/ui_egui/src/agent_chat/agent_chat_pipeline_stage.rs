@@ -240,6 +240,7 @@ impl AgentChatPipelineStage {
                 snapshot.output(),
                 ui.make_persistent_id(("stage-args", stage_index)),
                 format,
+                None,
                 scope,
                 false,
                 navigation,

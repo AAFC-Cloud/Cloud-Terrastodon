@@ -10,6 +10,7 @@ use std::os::windows::io::OwnedHandle;
 use std::process::ExitStatus;
 use tokio::process::Child;
 use tokio::process::ChildStderr;
+use tokio::process::ChildStdout;
 use tokio::process::Command;
 #[cfg(windows)]
 use windows::Win32::Foundation::HANDLE;
@@ -109,6 +110,12 @@ impl AzureCliSignInProcess {
         }
     }
 
+    pub(crate) fn take_stdout(&mut self) -> Result<ChildStdout> {
+        self.child.stdout.take().ok_or_else(|| {
+            eyre::eyre!("the isolated Azure CLI process did not expose its stdout pipe")
+        })
+    }
+
     pub(crate) fn take_stderr(&mut self) -> Result<ChildStderr> {
         self.child.stderr.take().ok_or_else(|| {
             eyre::eyre!("the Azure CLI sign-in process did not expose its prompt pipe")
@@ -129,6 +136,20 @@ impl AzureCliSignInProcess {
         // If the CLI opened the browser in our job, allow it to remain open
         // after normal completion. Cancellation terminates the whole job.
         Self::set_job_limits(&self.job, JOB_OBJECT_LIMIT(0))?;
+        Ok(status)
+    }
+
+    /// Wait for the isolated launcher without relaxing job termination limits.
+    pub(crate) async fn wait_strict(&mut self) -> Result<ExitStatus> {
+        let status = self
+            .child
+            .wait()
+            .await
+            .wrap_err("waiting for isolated Azure CLI credential operation")?;
+        #[cfg(unix)]
+        {
+            self.process_group = None;
+        }
         Ok(status)
     }
 
