@@ -1,6 +1,8 @@
 use super::agent_chat::AgentChat;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::portal_tab_id::PortalTabId;
+use cloud_terrastodon_shell::AGENT_CHAT_SYSTEM_PROMPT_TEMPLATE;
+use eframe::egui::Button;
 use eframe::egui::ComboBox;
 use eframe::egui::Label;
 use eframe::egui::RichText;
@@ -69,6 +71,16 @@ fn show_prompt_template(ui: &mut Ui, chat: &mut AgentChat) {
                 keep_editing = false;
                 chat.prompt_error = None;
             }
+            if ui
+                .add_enabled(
+                    draft != AGENT_CHAT_SYSTEM_PROMPT_TEMPLATE,
+                    Button::new("Load built-in default"),
+                )
+                .on_hover_text("Replace the draft with the current built-in system prompt template")
+                .clicked()
+            {
+                draft = AGENT_CHAT_SYSTEM_PROMPT_TEMPLATE.to_owned();
+            }
             if ui.button("Copy prompt").clicked() {
                 ui.ctx().copy_text(draft.clone());
             }
@@ -108,10 +120,34 @@ fn show_prompt_template(ui: &mut Ui, chat: &mut AgentChat) {
         if ui.button("Edit prompt").clicked() {
             chat.prompt_draft = Some(prompt.clone());
         }
+        if prompt != AGENT_CHAT_SYSTEM_PROMPT_TEMPLATE
+            && ui
+                .button("Reset to default")
+                .on_hover_text("Save the current built-in system prompt template for new threads")
+                .clicked()
+        {
+            match store.save(AGENT_CHAT_SYSTEM_PROMPT_TEMPLATE) {
+                Ok(()) => {
+                    chat.prompt_error = None;
+                    ui.ctx().request_repaint();
+                }
+                Err(error) => {
+                    chat.prompt_error = Some(capture_gui_failure(
+                        error,
+                        "Could not reset the system prompt",
+                    ));
+                }
+            }
+        }
         if ui.button("Copy prompt").clicked() {
             ui.ctx().copy_text(prompt.clone());
         }
     });
+    if let Some(error) = &chat.prompt_error {
+        ui.collapsing("System prompt could not be saved", |ui| {
+            DiagnosticReportView::new(error).show(ui);
+        });
+    }
     ui.separator();
     ScrollArea::vertical()
         .id_salt("prompt-template")

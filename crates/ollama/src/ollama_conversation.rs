@@ -1,6 +1,7 @@
 use crate::OllamaChatRequest;
 use crate::OllamaPromptTooLong;
 use crate::OllamaToolHandler;
+use crate::ollama_pending_turn::OllamaPendingTurn;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_ollama_types::OllamaChatBody;
 use cloud_terrastodon_ollama_types::OllamaChatResponse;
@@ -56,17 +57,26 @@ impl OllamaConversation {
 
     /// Snapshot the `/api/chat` request payload representing committed messages so far.
     pub fn snapshot_body(&self) -> OllamaChatBody {
+        self.build_body_with_pending(&[])
+    }
+
+    pub(crate) fn build_body_with_pending(&self, pending: &[OllamaMessage]) -> OllamaChatBody {
         OllamaChatBody {
             model: self.model.clone(),
             messages: self
                 .system_message
                 .iter()
                 .chain(&self.messages)
+                .chain(pending)
                 .cloned()
                 .collect(),
             stream: true,
             tools: self.last_tools.clone(),
         }
+    }
+
+    pub(crate) fn commit_pending(&mut self, pending: Vec<OllamaMessage>) {
+        self.messages.extend(pending);
     }
 
     /// Stream a turn with an optional caller-provided tool handler.
@@ -111,33 +121,28 @@ impl OllamaConversation {
             );
         }
         self.last_tools = definitions.clone();
-        let mut pending = vec![user];
+        let server = self.server.clone();
+        let model = self.model.clone();
+        let mut turn = OllamaPendingTurn::new(self, &mut on_request, user);
         let mut retried_with_shorter_results = false;
         let mut sent_unavailable_tool_feedback = false;
         loop {
             executor.cancellation().bail_if_cancelled()?;
             let mut received_frame = false;
-            let messages: Vec<_> = self
-                .system_message
-                .iter()
-                .chain(&self.messages)
-                .chain(&pending)
-                .cloned()
-                .collect();
-            on_request(&OllamaChatBody {
-                model: self.model.clone(),
-                messages: messages.clone(),
-                stream: true,
-                tools: definitions.clone(),
-            });
+            let body = turn.build_request_body();
+            turn.notify_request();
+            turn.begin_generation();
             let response = OllamaChatRequest {
-                server: self.server.clone(),
-                model: self.model.clone(),
-                messages,
-                tools: definitions.clone(),
+                server: server.clone(),
+                model: model.clone(),
+                messages: body.messages,
+                tools: body.tools,
             }
             .receive(executor, |chunk| {
                 received_frame = true;
+                if !chunk.message.content.is_empty() {
+                    turn.record_streamed_content(&chunk.message.content);
+                }
                 on_chunk(chunk)
             })
             .await;
@@ -146,7 +151,7 @@ impl OllamaConversation {
                     if !received_frame
                         && !retried_with_shorter_results
                         && error.downcast_ref::<OllamaPromptTooLong>().is_some()
-                        && Self::shorten_tool_results(&mut pending) =>
+                        && turn.shorten_tool_results() =>
                 {
                     // Retry the rejected generation. The assistant call and
                     // tool messages are already present, so nothing runs again.
@@ -160,11 +165,8 @@ impl OllamaConversation {
                 response.done && response.message.role == OllamaMessageRole::Assistant,
                 "Ollama did not return a complete assistant message"
             );
-            let calls = &response.message.tool_calls;
-            if calls.is_empty() {
-                self.messages.extend(pending);
-                self.messages.push(response.message.clone());
-                on_request(&self.snapshot_body());
+            if response.message.tool_calls.is_empty() {
+                turn.commit_final(response.message.clone());
                 return Ok(response);
             }
             let Some(tools) = tools.filter(|_| !advertised.is_empty()) else {
@@ -174,20 +176,25 @@ impl OllamaConversation {
                 response.done_reason.as_deref() != Some("length"),
                 "Ollama reached the response limit before completing its tool calls"
             );
-            let results = respond_to_tool_calls(
+            let (calls, replies) = turn.begin_tool_batch(response.message);
+            if let Err(error) = respond_to_tool_calls_into(
                 calls,
                 &advertised,
                 tools,
                 executor,
                 &mut sent_unavailable_tool_feedback,
+                replies,
             )
-            .await?;
-            pending.push(response.message);
-            pending.extend(results);
+            .await
+            {
+                turn.fail_tool_batch(&error.to_string());
+                return Err(error);
+            }
+            turn.finish_tool_batch();
         }
     }
 
-    fn shorten_tool_results(pending: &mut [OllamaMessage]) -> bool {
+    pub(crate) fn shorten_tool_results(pending: &mut [OllamaMessage]) -> bool {
         const TOO_LARGE: &str = "Tool result exceeded the model's context window. Request a smaller result or explain the limitation.";
         let mut shortened = false;
         for message in pending {
@@ -200,6 +207,7 @@ impl OllamaConversation {
     }
 }
 
+#[cfg(test)]
 async fn respond_to_tool_calls(
     calls: &[OllamaToolCall],
     advertised: &BTreeSet<&str>,
@@ -207,6 +215,27 @@ async fn respond_to_tool_calls(
     executor: &CloudTerrastodonExecutor,
     sent_unavailable_tool_feedback: &mut bool,
 ) -> Result<Vec<OllamaMessage>> {
+    let mut results = Vec::with_capacity(calls.len());
+    respond_to_tool_calls_into(
+        calls,
+        advertised,
+        tools,
+        executor,
+        sent_unavailable_tool_feedback,
+        &mut results,
+    )
+    .await?;
+    Ok(results)
+}
+
+async fn respond_to_tool_calls_into(
+    calls: &[OllamaToolCall],
+    advertised: &BTreeSet<&str>,
+    tools: &dyn OllamaToolHandler,
+    executor: &CloudTerrastodonExecutor,
+    sent_unavailable_tool_feedback: &mut bool,
+    results: &mut Vec<OllamaMessage>,
+) -> Result<()> {
     // Check the complete batch before allowing any of its calls to run.
     let unavailable = calls
         .iter()
@@ -226,7 +255,6 @@ async fn respond_to_tool_calls(
     };
     // Allow a correction without looping if the model repeats the mistake.
     *sent_unavailable_tool_feedback = rejection.is_some();
-    let mut results = Vec::with_capacity(calls.len());
     for call in calls {
         let content = match &rejection {
             Some(message) => message.clone(),
@@ -242,7 +270,7 @@ async fn respond_to_tool_calls(
         message.tool_call_id = call.id.clone();
         results.push(message);
     }
-    Ok(results)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -402,6 +430,96 @@ mod tests {
         assert_eq!(body.messages.len(), 1);
         assert_eq!(body.messages[0].role, OllamaMessageRole::System);
         assert_eq!(body.messages[0].content, "Be concise.");
+        Ok(())
+    }
+
+    #[test]
+    fn pending_turn_preserves_interrupted_tool_and_streamed_progress_but_rolls_back_unstarted_turns()
+    -> Result<()> {
+        let mut conversation = OllamaConversation::new(
+            OllamaServerUrl::local()?,
+            "test:latest".parse()?,
+        );
+        conversation.set_system_prompt("System".to_owned());
+        let mut snapshots = Vec::new();
+
+        // 1. An untouched turn (e.g. connection refused before any frame) rolls back cleanly.
+        {
+            let mut on_request = |body: &OllamaChatBody| snapshots.push(body.clone());
+            let _turn = OllamaPendingTurn::new(
+                &mut conversation,
+                &mut on_request,
+                OllamaMessage::new(OllamaMessageRole::User, "Never reached model"),
+            );
+        }
+        assert!(conversation.messages().is_empty());
+        assert!(snapshots.is_empty());
+
+        // 2. Stopping mid-tool-batch keeps prior rounds AND balances the interrupted batch.
+        {
+            let mut on_request = |body: &OllamaChatBody| snapshots.push(body.clone());
+            let mut turn = OllamaPendingTurn::new(
+                &mut conversation,
+                &mut on_request,
+                OllamaMessage::new(OllamaMessageRole::User, "Check user entitlement"),
+            );
+            let mut first_assistant = OllamaMessage::new(OllamaMessageRole::Assistant, "");
+            first_assistant.tool_calls = vec![call("shell_execute", "call-1")];
+            let (_, replies) = turn.begin_tool_batch(first_assistant);
+            let mut reply = OllamaMessage::new(OllamaMessageRole::Tool, "account info");
+            reply.tool_name = Some("shell_execute".to_owned());
+            reply.tool_call_id = Some("call-1".to_owned());
+            replies.push(reply);
+            turn.finish_tool_batch();
+
+            let mut second_assistant = OllamaMessage::new(OllamaMessageRole::Assistant, "");
+            second_assistant.tool_calls = vec![
+                call("shell_execute", "call-2"),
+                call("shell_execute", "call-3"),
+            ];
+            let _ = turn.begin_tool_batch(second_assistant);
+            turn.fail_tool_batch("Reply stopped after denial: use show instead");
+        }
+        assert_eq!(conversation.messages().len(), 6);
+        assert_eq!(conversation.messages()[0].content, "Check user entitlement");
+        assert_eq!(conversation.messages()[2].content, "account info");
+        assert_eq!(conversation.messages()[4].role, OllamaMessageRole::Tool);
+        assert_eq!(
+            conversation.messages()[4].content,
+            "Reply stopped after denial: use show instead"
+        );
+        assert_eq!(
+            conversation.messages()[4].tool_call_id.as_deref(),
+            Some("call-2")
+        );
+        assert_eq!(
+            conversation.messages()[5].content,
+            "Skipped because the turn stopped."
+        );
+        assert_eq!(
+            conversation.messages()[5].tool_call_id.as_deref(),
+            Some("call-3")
+        );
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0].messages.len(), 7);
+
+        // 3. Dropping mid-stream preserves the user prompt and streamed partial reply.
+        {
+            let mut on_request = |body: &OllamaChatBody| snapshots.push(body.clone());
+            let mut turn = OllamaPendingTurn::new(
+                &mut conversation,
+                &mut on_request,
+                OllamaMessage::new(OllamaMessageRole::User, "What were we doing?"),
+            );
+            turn.record_streamed_content("We were checking ");
+            turn.record_streamed_content("the entitlement");
+        }
+        assert_eq!(conversation.messages().len(), 8);
+        assert_eq!(conversation.messages()[6].content, "What were we doing?");
+        assert_eq!(
+            conversation.messages()[7].content,
+            "We were checking the entitlement"
+        );
         Ok(())
     }
 }

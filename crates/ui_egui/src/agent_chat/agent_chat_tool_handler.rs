@@ -663,8 +663,9 @@ impl OllamaToolHandler for AgentChatToolHandler {
                     concat!(
                         "Use {} as the only tool name. Pass the entire shell expression as its command string. ",
                         "Join commands with | inside that string to pass the previous result. ",
-                        "To inspect saved result 0, call the tool with {{\"command\":\"tool-result show 0 | shape --depth 1\"}}. ",
+                        "To inspect saved result 0, call the tool with {{\"command\":\"tool-result show 0 | shape\"}}. ",
                         "For a small projection of resource groups, pass {{\"command\":\"tool-result show 0 | select name, subscription_name | limit 5\"}}. ",
+                        "Prefer targeted show commands over list when the target is known, omit --no-cache unless fresh data is needed, and filter saved results with tool-result show N | where ... instead of re-fetching. ",
                         "Example: az resource-group list --account ACCOUNT --tenant TENANT | limit 3. ",
                         "Use account list | select id, alias, namespace to look up configured accounts. ",
                         "Use az tenant list | select tenant_id, aliases, default_account to look up tracked tenants. ",

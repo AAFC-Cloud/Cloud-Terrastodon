@@ -912,8 +912,8 @@ mod tests {
                         .map(|member| (member.name.as_str(), member.type_name.as_str()))
                         .collect::<Vec<_>>(),
                     [
-                        ("key", "Arc<EntraGroup>"),
-                        ("value", "Vec<Arc<EntraDirectoryObject>>")
+                        ("key", "EntraGroup"),
+                        ("value", "Vec<EntraDirectoryObject>")
                     ]
                 );
                 eyre::Ok(())

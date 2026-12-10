@@ -2,6 +2,7 @@ use crate::AccountCommand;
 use crate::AgentApprovalStore;
 use crate::AgentArgs;
 use crate::AgentShellCommand;
+use crate::CloudTerrastodonShellContext;
 use crate::DenyCommand;
 use crate::EchoCommand;
 use crate::HelpCommand;
@@ -47,6 +48,7 @@ use crate::where_variant_command::WhereVariantCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
 use cloud_terrastodon_execution::OperationAuthorizationDenyDetails;
 use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
@@ -301,7 +303,12 @@ impl ShellCommandArgs {
             ShellCommand::Flatten(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::ForEach(args) => args.invoke(input, executor, variables).await,
             ShellCommand::From(args) => args.invoke(input, executor.cancellation()),
-            ShellCommand::Help(args) => args.invoke(executor.cancellation()),
+            ShellCommand::Help(args) => {
+                let context = (executor.origin() == ExecutionOrigin::Agent).then(|| {
+                    CloudTerrastodonShellContext::agent_chat(tool_results.is_some(), true)
+                });
+                args.invoke_in_context(context.as_ref(), executor.cancellation())
+            }
             ShellCommand::If(args) => {
                 let (condition, then_branch, else_branch) = args.parse_branches()?;
                 let condition_output = Box::pin(
@@ -436,7 +443,10 @@ impl ShellCommandArgs {
                 ShellCommand::Field(args) => args.clone().invoke(input, cancellation),
                 ShellCommand::Flatten(args) => args.clone().invoke(input, cancellation),
                 ShellCommand::From(args) => args.clone().invoke(input, cancellation),
-                ShellCommand::Help(args) => args.clone().invoke(cancellation),
+                ShellCommand::Help(args) => args.clone().invoke_in_context(
+                    Some(&CloudTerrastodonShellContext::rule_evaluation()),
+                    cancellation,
+                ),
                 ShellCommand::Is(args) => args.clone().invoke(input, cancellation),
                 ShellCommand::Last(args) => args.clone().invoke(input, cancellation),
                 ShellCommand::Limit(args) => args.clone().invoke(input, cancellation),

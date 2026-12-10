@@ -26,7 +26,7 @@ pub enum AzureDevOpsLicenseEntitlementUserCommand {
     Update(AzureDevOpsLicenseEntitlementUserUpdateArgs),
     /// Update Azure DevOps user license entitlement via TUI picker.
     UpdateTui(AzureDevOpsLicenseEntitlementUserUpdateTuiArgs),
-    /// Show a specific user's license entitlement by id.
+    /// Show a specific user's license entitlement by email/UPN or user ID.
     Show(AzureDevOpsLicenseEntitlementUserShowArgs),
     /// Revoke group rule assignment (show groups that grant this user's license).
     Revoke(AzureDevOpsLicenseEntitlementUserRevokeArgs),

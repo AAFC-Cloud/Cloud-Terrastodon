@@ -36,6 +36,7 @@ pub struct AzureDevOpsLicenseEntitlementUserUpdateArgs {
     /// Azure DevOps organization name or URL.
     #[facet(figue::named, figue::alias = "org")]
     pub organization: AzureDevOpsOrganizationUrl,
+    /// User email/UPN or Azure DevOps user ID.
     #[facet(figue::named)]
     pub user: Vec<AzureDevOpsUserArgument<'static>>,
 

@@ -9,6 +9,7 @@ use eyre::Result;
 use eyre::eyre;
 use facet::Facet;
 use figue::Schema;
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 /// The command tree exposed by the shell, using the same schema as its parser.
@@ -70,6 +71,22 @@ impl ShellHelpCommand {
             || command_path
                 .strip_prefix(self.path.as_str())
                 .is_some_and(|suffix| suffix.starts_with(' '))
+    }
+
+    pub(crate) fn filter_allowed(&self, allowed: &BTreeSet<&str>) -> Option<Self> {
+        let subcommands: Vec<_> = self
+            .subcommands
+            .iter()
+            .filter_map(|child| child.filter_allowed(allowed))
+            .collect();
+        let is_allowed_leaf =
+            self.subcommands.is_empty() && allowed.contains(self.path.as_str());
+        if !is_allowed_leaf && subcommands.is_empty() {
+            return None;
+        }
+        let mut filtered = self.clone();
+        filtered.subcommands = subcommands;
+        Some(filtered)
     }
 
     fn build() -> Result<Self> {

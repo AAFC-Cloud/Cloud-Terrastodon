@@ -413,6 +413,17 @@ impl CloudTerrastodonShellExpression {
                 path_len += 1;
                 level = command.args();
             }
+            if path_len > 0
+                && path_len < args.len()
+                && level.has_subcommands()
+                && !args[path_len].starts_with('-')
+            {
+                let group = args[..path_len].join(" ");
+                let attempted = args[..=path_len].join(" ");
+                bail!(
+                    "Shell stage {position} (`{attempted}`) is not registered for the shell. Run `help list {group} --short` to see available subcommands"
+                );
+            }
             bail!(
                 "Shell stage {position} (`{}`) is not registered for the shell",
                 args[..path_len.max(1)].join(" ")
@@ -1788,6 +1799,31 @@ mod tests {
             let output = help("--help")?;
             let text = render_text(&output)?;
             assert!(text.contains("Shell commands"));
+
+            // Agent-context help omits human-workspace-only and rule-evaluation-only commands.
+            let agent_list = HelpCommand {
+                command: vec!["list".to_owned()],
+                short: true,
+                text: false,
+            }
+            .invoke_in_context(
+                Some(&CloudTerrastodonShellContext::agent_chat(true, true)),
+                &scope,
+            )?;
+            let agent_paths = agent_list.peek_facet().unwrap().get::<Vec<String>>()?;
+            assert!(agent_paths.iter().any(|path| path == "where"));
+            assert!(!agent_paths.iter().any(|path| path == "for-each"));
+            assert!(!agent_paths.iter().any(|path| path == "variable set"));
+            assert!(!agent_paths.iter().any(|path| path == "permit"));
+
+            // Unknown subcommands beneath a valid family name the attempted subcommand and suggest scoped help.
+            let unknown_subcommand = "azure dev-ops user search --help"
+                .parse::<CloudTerrastodonShellExpression>()
+                .err()
+                .unwrap();
+            let message = format!("{unknown_subcommand:#}");
+            assert!(message.contains("`azure dev-ops user`"));
+            assert!(message.contains("help list azure dev-ops --short"));
             let output = help("help --help")?;
             let text = render_text(&output)?;
             assert!(text.contains("Show only command paths"));

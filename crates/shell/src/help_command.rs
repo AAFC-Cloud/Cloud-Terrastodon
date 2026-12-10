@@ -1,4 +1,5 @@
 use crate::AgentShellCommand;
+use crate::CloudTerrastodonShellContext;
 use crate::shell_cli_source::ShellCliSource;
 use crate::shell_help_command::ShellHelpCommand;
 use crate::shell_pipeline_shape::ShellPipelineShape;
@@ -7,6 +8,7 @@ use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
 use facet::Facet;
+use std::collections::BTreeSet;
 use teamy_cancellation::CancellationScope;
 
 /// Show the commands available in the shell.
@@ -83,10 +85,19 @@ impl HelpCommand {
         Ok((command, summary, false))
     }
 
+    #[cfg(test)]
     pub(crate) fn invoke(self, scope: &CancellationScope) -> Result<CliOutput> {
+        self.invoke_in_context(None, scope)
+    }
+
+    pub(crate) fn invoke_in_context(
+        self,
+        context: Option<&CloudTerrastodonShellContext>,
+        scope: &CancellationScope,
+    ) -> Result<CliOutput> {
         if self.short {
             let paths: Vec<_> = self
-                .matching_commands()?
+                .matching_commands_in_context(context)?
                 .into_iter()
                 .map(|command| command.name.clone())
                 .collect();
@@ -98,7 +109,7 @@ impl HelpCommand {
 
         if self.text {
             return Ok(CliOutput::facet_with_text(
-                self.text(scope)?,
+                self.text_in_context(context, scope)?,
                 |help, writer, _| {
                     writer.write_all(help.as_bytes())?;
                     Ok(())
@@ -106,10 +117,29 @@ impl HelpCommand {
             ));
         }
 
+        let scope_tree = if let Some(context) = context {
+            let allowed: BTreeSet<&str> = self
+                .matching_commands_in_context(Some(context))?
+                .into_iter()
+                .map(|command| command.name.as_str())
+                .collect();
+            let root = self.command_scope()?;
+            root.filter_allowed(&allowed).unwrap_or_else(|| {
+                let mut empty = root.clone();
+                empty.subcommands.clear();
+                empty
+            })
+        } else {
+            self.command_scope()?.clone()
+        };
+        let owned_context = context.cloned();
         Ok(CliOutput::facet_with_text(
-            self.command_scope()?.clone(),
+            scope_tree,
             move |_, writer, scope| {
-                writer.write_all(self.text(scope)?.as_bytes())?;
+                writer.write_all(
+                    self.text_in_context(owned_context.as_ref(), scope)?
+                        .as_bytes(),
+                )?;
                 Ok(())
             },
         ))
@@ -129,7 +159,15 @@ impl HelpCommand {
 
     /// Render the same plain text as the shell's help command without executing a command.
     pub fn text(&self, scope: &CancellationScope) -> Result<String> {
-        let commands = self.matching_commands()?;
+        self.text_in_context(None, scope)
+    }
+
+    fn text_in_context(
+        &self,
+        context: Option<&CloudTerrastodonShellContext>,
+        scope: &CancellationScope,
+    ) -> Result<String> {
+        let commands = self.matching_commands_in_context(context)?;
         if self.short {
             return Ok(commands
                 .into_iter()
@@ -164,12 +202,20 @@ impl HelpCommand {
             .join("\n\n"))
     }
 
-    fn matching_commands(&self) -> Result<Vec<&'static AgentShellCommand>> {
+    fn matching_commands_in_context(
+        &self,
+        context: Option<&CloudTerrastodonShellContext>,
+    ) -> Result<Vec<&'static AgentShellCommand>> {
         let command_scope = self.command_scope()?;
-        let catalogue = AgentShellCommand::catalogue()
-            .map_err(|error| eyre!("reflecting the agent shell commands: {error:#}"))?;
-        Ok(catalogue
-            .iter()
+        let commands: Vec<&'static AgentShellCommand> = match context {
+            Some(context) => AgentShellCommand::catalogue_for_context(context)?,
+            None => AgentShellCommand::catalogue()
+                .map_err(|error| eyre!("reflecting the agent shell commands: {error:#}"))?
+                .iter()
+                .collect(),
+        };
+        Ok(commands
+            .into_iter()
             .filter(|command| {
                 command_scope.contains(&command.name)
                     || command

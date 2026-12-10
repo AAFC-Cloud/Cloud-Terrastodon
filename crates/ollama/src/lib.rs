@@ -5,6 +5,7 @@ mod ollama_connection_refused;
 mod ollama_conversation;
 mod ollama_model_list_request;
 mod ollama_model_show_request;
+mod ollama_pending_turn;
 mod ollama_prompt_too_long;
 mod ollama_running_model_list_request;
 mod ollama_server_start_request;

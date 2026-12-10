@@ -18,7 +18,7 @@ use facet::Facet;
 use facet::Shape;
 use std::borrow::Cow;
 
-/// Show a single Azure DevOps user license entitlement by user id.
+/// Show a single Azure DevOps user license entitlement by email/UPN or user ID.
 #[derive(Facet, Debug, Clone)]
 pub struct AzureDevOpsLicenseEntitlementUserShowArgs {
     #[facet(flatten)]
@@ -27,6 +27,7 @@ pub struct AzureDevOpsLicenseEntitlementUserShowArgs {
     /// Azure DevOps organization name or URL.
     #[facet(figue::named, figue::alias = "org")]
     pub organization: AzureDevOpsOrganizationUrl,
+    /// User email/UPN (for example user@example.com) or Azure DevOps user ID.
     #[facet(figue::positional, proxy = String)]
     pub user: AzureDevOpsUserArgument<'static>,
 }
