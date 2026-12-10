@@ -23,7 +23,7 @@ pub enum AccountDefaultCommand {
 impl AccountDefaultArgs {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         match self.command {
-            AccountDefaultCommand::List(args) => args.invoke(executor),
+            AccountDefaultCommand::List(args) => Box::pin(args.invoke(executor)).await,
             AccountDefaultCommand::Set(args) => {
                 Box::pin(args.invoke(executor.cancellation())).await
             }

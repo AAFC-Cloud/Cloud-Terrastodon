@@ -1,8 +1,12 @@
 use super::account_session_list_entry::AccountSessionListEntry;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth::CloudTerrastodonAccountCatalogue;
-use cloud_terrastodon_auth::CloudTerrastodonAccountStore;
+use cloud_terrastodon_auth_cli::load_visible_account_catalogue;
+use cloud_terrastodon_auth_cli::resolve_local_tenant_filter;
+use cloud_terrastodon_auth_types::CloudTerrastodonAccountNamespace;
 use cloud_terrastodon_auth_types::CloudTerrastodonCredentialSource;
+use cloud_terrastodon_azure::AzureTenantArgument;
+use cloud_terrastodon_azure::AzureTenantId;
 use cloud_terrastodon_cli_types::CloudTerrastodonAccountArgument;
 use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
@@ -17,38 +21,53 @@ use facet::Facet;
 use facet::Shape;
 
 /// List each credential registration's sign-in state and saved Helix server sessions.
-#[derive(Debug, Clone, Facet)]
+#[derive(Debug, Clone, Default, Facet)]
 pub struct AccountSessionListArgs {
+    /// Restrict the list to Entra accounts in this Azure tenant ID or tracked alias.
+    /// Also disambiguates shared --account aliases.
+    #[facet(figue::named)]
+    pub tenant: Option<AzureTenantArgument<'static>>,
+
     /// Restrict the list to this account UUID or alias.
     #[facet(figue::named)]
     pub account: Option<CloudTerrastodonAccountArgument>,
 }
 
 impl AccountSessionListArgs {
-    fn list_sessions(
+    async fn list_sessions(
         self,
         executor: &CloudTerrastodonExecutor,
     ) -> Result<Vec<AccountSessionListEntry>> {
-        let store = CloudTerrastodonAccountStore::configured();
-        let catalogue = match executor.account_scope() {
-            Some(scope) => store.load_for_account(scope.account_id())?,
-            None => store.load()?,
-        };
-        self.entries(catalogue, executor.cancellation())
+        let tenant_id = resolve_local_tenant_filter(self.tenant.as_ref(), executor).await?;
+        let catalogue = load_visible_account_catalogue(executor)?;
+        self.entries(catalogue, tenant_id, executor.cancellation())
     }
 
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
-        Ok(CliOutput::facet(self.list_sessions(executor)?))
+        Ok(CliOutput::facet(self.list_sessions(executor).await?))
     }
 
     fn entries(
         self,
         mut catalogue: CloudTerrastodonAccountCatalogue,
+        tenant_id: Option<AzureTenantId>,
         cancellation: &CancellationScope,
     ) -> Result<Vec<AccountSessionListEntry>> {
+        let namespace =
+            tenant_id.map(|tenant_id| CloudTerrastodonAccountNamespace::Entra { tenant_id });
         if let Some(selector) = &self.account {
-            let account_id = catalogue.resolve(Some(selector), None)?.id;
+            let account_id = catalogue.resolve(Some(selector), namespace.as_ref())?.id;
             catalogue.retain_account(account_id);
+        } else if let Some(namespace) = namespace {
+            catalogue
+                .accounts
+                .retain(|account| account.namespace == namespace);
+            catalogue.bmc_helix_sessions.retain(|record| {
+                catalogue
+                    .accounts
+                    .iter()
+                    .any(|account| account.id == record.account_id)
+            });
         }
         let mut entries = Vec::new();
         for account in &catalogue.accounts {
@@ -109,7 +128,7 @@ impl Operation for AccountSessionListArgs {
     where
         Self: 'a,
     {
-        Box::pin(async move { self.list_sessions(&executor) })
+        Box::pin(async move { self.list_sessions(&executor).await })
     }
 }
 
@@ -179,9 +198,13 @@ mod tests {
             ],
             ..Default::default()
         };
+        let azure_tenant = AzureTenantId::new(Uuid::from_u128(5));
         CancellationToken::new().with_scope(|scope| {
-            let all =
-                AccountSessionListArgs { account: None }.entries(catalogue.clone(), &scope)?;
+            let all = AccountSessionListArgs::default().entries(
+                catalogue.clone(),
+                None,
+                &scope,
+            )?;
             assert_eq!(all.len(), 3);
             let azure = all
                 .iter()
@@ -191,10 +214,19 @@ mod tests {
             assert_eq!(azure.server, None);
             assert_eq!(azure.session, CloudTerrastodonAccountSession::Unprovisioned);
 
+            let by_tenant = AccountSessionListArgs {
+                tenant: Some(azure_tenant.into()),
+                account: None,
+            }
+            .entries(catalogue.clone(), Some(azure_tenant), &scope)?;
+            assert_eq!(by_tenant.len(), 1);
+            assert_eq!(by_tenant[0].account_id, azure_id);
+
             let helix = AccountSessionListArgs {
+                tenant: None,
                 account: Some("helix".parse()?),
             }
-            .entries(catalogue, &scope)?;
+            .entries(catalogue, None, &scope)?;
             assert!(helix.iter().all(|entry| entry.account_id == helix_id));
             let sessions = helix
                 .iter()

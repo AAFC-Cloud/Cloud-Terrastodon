@@ -2130,3 +2130,112 @@ async fn optional_deny_reasons_reach_model_and_stopped_notice() -> Result<()> {
         })
         .await
 }
+
+#[tokio::test]
+async fn deferred_permit_review_deny_and_continue_withholds_result_with_reason() -> Result<()> {
+    let cancellation = CancellationToken::new();
+    cancellation
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            let (events, mut received) = mpsc::unbounded_channel();
+            let mut rules = AgentApprovalPolicy::default();
+            rules.set(&AgentApprovalTarget::ToolResult, AgentApprovalRule::Allow);
+            let initial_budget = rules.settings.max_result_bytes;
+            let handler = AgentChatToolHandler {
+                rule_refinement: None,
+                thread_id: None,
+                rule_store: AgentApprovalStore::new(
+                    executor.cache()?.root().join("deferred-deny-continue"),
+                ),
+                decision_log: OperationAuthorizationDecisionLog::in_memory(),
+                scope_context: OperationAuthorizationScopeContext::default()
+                    .with_thread_id("thread-deferred-deny")
+                    .with_fresh_turn_id(),
+                result_budget: AgentToolResultBudget::new(Some(128_000), rules.settings),
+                rules,
+                supports_tools: true,
+                work_cache: GuiWorkCache::CallerOwned,
+                live_authentication: None,
+                tool_results: Default::default(),
+                events,
+                ctx: Context::default(),
+            };
+            let ask_call = shell_call("account list | select id | limit 1")?;
+
+            let (reply, ()) = timeout(Duration::from_secs(5), async {
+                tokio::join!(handler.invoke(&ask_call, &executor), async {
+                    assert!(matches!(
+                        received.recv().await,
+                        Some(AgentChatTurnEvent::ToolCommand(_))
+                    ));
+                    let Some(AgentChatTurnEvent::PipelineReview(mut review)) =
+                        received.recv().await
+                    else {
+                        panic!("expected pending pipeline review");
+                    };
+                    assert!(
+                        review
+                            .take_actions()
+                            .unwrap()
+                            .send(AgentChatPipelineReviewAction::Decide(
+                                AgentChatReviewDecision::Approve(AgentChatPipelineApproval {
+                                    permissions: Vec::new(),
+                                    deferred_stages: vec![0],
+                                    output_sharing: Some(
+                                        AgentChatOutputSharingChoice::ShareAutomatically,
+                                    ),
+                                }),
+                            ))
+                            .is_ok()
+                    );
+                    assert!(matches!(
+                        received.recv().await,
+                        Some(AgentChatTurnEvent::ToolResult(_))
+                    ));
+                    let Some(AgentChatTurnEvent::Review(post_run)) = received.recv().await else {
+                        panic!("expected post-run deferred review");
+                    };
+                    assert!(!post_run.awaiting_output_disclosure);
+                    assert!(
+                        post_run
+                            .answer
+                            .send(AgentChatReviewReply::decision_only(
+                                AgentChatReviewDecision::deny_and_continue(Some(
+                                    "use show instead".to_owned(),
+                                ))
+                            ))
+                            .is_ok()
+                    );
+                    let Some(AgentChatTurnEvent::ToolResultStatus {
+                        index,
+                        status,
+                        model_text,
+                        ..
+                    }) = received.recv().await
+                    else {
+                        panic!("expected ToolResultStatus updating result to Withheld");
+                    };
+                    assert_eq!(index, 0);
+                    assert_eq!(status, AgentChatToolResultStatus::Withheld);
+                    assert_eq!(
+                        model_text.as_deref(),
+                        Some(
+                            "The command succeeded. The user kept tool result #0 private. Reason: use show instead"
+                        )
+                    );
+                })
+            })
+            .await?;
+            assert_eq!(
+                reply?,
+                "The command succeeded. The user kept tool result #0 private. Reason: use show instead"
+            );
+            assert_eq!(handler.result_budget.available_bytes(), initial_budget);
+            Ok(())
+        })
+        .await
+}

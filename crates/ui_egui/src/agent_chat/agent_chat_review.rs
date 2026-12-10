@@ -146,22 +146,40 @@ impl AgentChatReview {
                     .collect(),
             })
         } else {
-            let stopped = ui
+            let decision = ui
                 .horizontal_wrapped(|ui| {
-                    let stop = ui.button("Stop reply").clicked();
+                    let clicked = if ui
+                        .button("Deny and continue")
+                        .on_hover_text(
+                            "Keep this tool result private, do not grant future permits, and let the model continue.",
+                        )
+                        .clicked()
+                    {
+                        Some(AgentChatReviewDecision::deny_and_continue(Some(
+                            self.deny_reason.clone(),
+                        )))
+                    } else if ui
+                        .button("Deny and stop")
+                        .on_hover_text(
+                            "Keep this tool result private, do not grant future permits, and stop the reply.",
+                        )
+                        .clicked()
+                    {
+                        Some(AgentChatReviewDecision::deny_and_stop(Some(
+                            self.deny_reason.clone(),
+                        )))
+                    } else {
+                        None
+                    };
                     ui.add(
                         TextEdit::singleline(&mut self.deny_reason)
                             .desired_width(220.0)
-                            .hint_text("Optional stop reason…"),
+                            .hint_text("Optional deny reason…"),
                     );
-                    stop
+                    clicked
                 })
                 .inner;
-            stopped.then(|| {
-                AgentChatReviewReply::decision_only(AgentChatReviewDecision::deny_and_stop(Some(
-                    self.deny_reason.clone(),
-                )))
-            })
+            decision.map(AgentChatReviewReply::decision_only)
         };
 
         if reply.is_none()
@@ -271,6 +289,95 @@ mod tests {
             permit.scope,
             OperationAuthorizationScope::Thread("thread-post-run".to_owned())
         );
+        Ok(())
+    }
+
+    #[test]
+    fn post_run_deferred_review_can_deny_and_continue_with_reason() -> eyre::Result<()> {
+        use eframe::egui::accesskit::Role;
+
+        let stage = "az resource-group list --account personal --tenant personal"
+            .parse::<CloudTerrastodonShellExpression>()?
+            .review_read_only()?
+            .remove(0);
+        let scope_context = OperationAuthorizationScopeContext::default()
+            .with_thread_id("thread-post-run-deny")
+            .with_turn_id("turn-1")
+            .with_tool_call_id("call-1");
+        let (answer, _rx) = oneshot::channel();
+        let mut review = AgentChatReview {
+            title: "Permit command for future calls",
+            summary: "Tool result #0 · Shared".to_owned(),
+            notes: Vec::new(),
+            tool_result_index: Some(0),
+            awaiting_output_disclosure: false,
+            deferred_stages: vec![AgentChatDeferredPermitStage::new(stage, &scope_context)],
+            offer_scoped_permits: true,
+            scope_context,
+            deny_reason: String::new(),
+            answer,
+        };
+        let result = AgentChatToolResult {
+            index: 0,
+            output: CliOutput::facet(String::from("preview body")),
+            status: AgentChatToolResultStatus::Shared,
+            model_text: Some("\"preview body\"".to_owned()),
+            estimated_response_tokens: Some(4),
+        };
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let mut final_reply = None;
+        CancellationToken::new().with_scope(|scope| {
+            let mut draw = |events| {
+                let mut reply = None;
+                let mut frame = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 480.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        reply = review.show(ui, Some(&result), &scope, &mut None, &mut None);
+                    },
+                );
+                frame.textures_delta.clear();
+                (frame, reply)
+            };
+            let (first, _) = draw(Vec::new());
+            let tree = first.platform_output.accesskit_update.unwrap();
+            let (input_target, _) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::TextInput)
+                .expect("expected deny reason input in deferred post-run review");
+            let (deny_target, _) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some("Deny and continue"))
+                .expect("expected Deny and continue button in deferred post-run review");
+            draw(vec![Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Focus,
+                target_tree: TreeId::ROOT,
+                target_node: *input_target,
+                data: None,
+            })]);
+            draw(vec![Event::Text("too broad, narrow it".to_owned())]);
+            let (_, reply) = draw(vec![Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: *deny_target,
+                data: None,
+            })]);
+            final_reply = reply;
+            eyre::Ok(())
+        })?;
+
+        let reply = final_reply.expect("expected reply after clicking Deny and continue");
+        assert!(reply.promoted_permissions.is_empty());
+        let AgentChatReviewDecision::DenyAndContinue { reason } = reply.decision else {
+            panic!("expected DenyAndContinue decision");
+        };
+        assert_eq!(reason.as_deref(), Some("too broad, narrow it"));
         Ok(())
     }
 }

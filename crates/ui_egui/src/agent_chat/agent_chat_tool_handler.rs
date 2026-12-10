@@ -563,7 +563,12 @@ impl AgentChatToolHandler {
             .await
             .wrap_err("tool result review was dismissed")?;
         executor.cancellation().bail_if_cancelled()?;
-        if !matches!(reply.decision, AgentChatReviewDecision::DenyAndStop { .. }) {
+        let apply_promotions = if awaiting_output_disclosure {
+            !matches!(reply.decision, AgentChatReviewDecision::DenyAndStop { .. })
+        } else {
+            matches!(reply.decision, AgentChatReviewDecision::Approve(()))
+        };
+        if apply_promotions {
             let mut rules = Vec::new();
             let mut permits = Vec::new();
             let mut promoted_events = Vec::new();
@@ -606,11 +611,35 @@ impl AgentChatToolHandler {
             }
         }
         if !awaiting_output_disclosure {
-            let _ = reply.decision.into_outcome()?;
-            if status == AgentChatToolResultStatus::Shared {
-                self.result_budget.record_shared_bytes(payload.len());
+            match reply.decision.into_outcome() {
+                Ok(Ok(())) => {
+                    if status == AgentChatToolResultStatus::Shared {
+                        self.result_budget.record_shared_bytes(payload.len());
+                    }
+                    return Ok(payload);
+                }
+                Ok(Err(reason)) => {
+                    let reply_text = withheld_reply(reason.as_deref());
+                    self.publish(AgentChatTurnEvent::ToolResultStatus {
+                        index,
+                        status: AgentChatToolResultStatus::Withheld,
+                        model_text: Some(reply_text.clone()),
+                        estimated_response_tokens: Some(estimate_text_tokens(&reply_text)),
+                    })?;
+                    return Ok(reply_text);
+                }
+                Err(stopped) => {
+                    if status == AgentChatToolResultStatus::Shared {
+                        self.publish(AgentChatTurnEvent::ToolResultStatus {
+                            index,
+                            status: AgentChatToolResultStatus::Withheld,
+                            model_text: None,
+                            estimated_response_tokens: None,
+                        })?;
+                    }
+                    return Err(stopped);
+                }
             }
-            return Ok(payload);
         }
         let status = if matches!(reply.decision, AgentChatReviewDecision::Approve(())) {
             AgentChatToolResultStatus::Shared

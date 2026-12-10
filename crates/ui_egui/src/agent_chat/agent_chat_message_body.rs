@@ -266,6 +266,16 @@ fn show_table(ui: &mut Ui, id: usize, heading: &[&str], rows: &mut [Vec<&str>]) 
                                 .fold(min_row_height, f32::max)
                         })
                         .collect();
+                    let spacing_y = body.ui_mut().spacing().item_spacing.y;
+                    let total_body_height: f32 =
+                        heights.iter().map(|height| height + spacing_y).sum();
+                    // egui_extras::TableBody::heterogeneous_rows skips add_buffer when every row
+                    // sits above an outer scroll area's clip rect, which collapses the body to 0px
+                    // and causes scroll jumps or oscillation. Reserve the full body height upfront.
+                    body.ui_mut().set_min_height(total_body_height);
+                    if !body.ui_mut().clip_rect().is_positive() {
+                        return;
+                    }
                     body.heterogeneous_rows(heights.into_iter(), |mut row| {
                         let jobs = &row_jobs[row.index()];
                         for job in jobs {
@@ -443,5 +453,74 @@ mod tests {
             resized_second_col_x > initial_second_col_x + 40.0,
             "expected column divider drag to widen column 0 (before={initial_second_col_x}, after={resized_second_col_x})"
         );
+    }
+
+    #[test]
+    fn markdown_table_keeps_stable_height_when_scrolled_out_of_view() {
+        use eframe::egui::Context;
+        use eframe::egui::Pos2;
+        use eframe::egui::RawInput;
+        use eframe::egui::Rect;
+        use eframe::egui::Vec2;
+
+        let mut markdown = String::from("Intro paragraph before the table.\n\n| Column A | Column B |\n| --- | --- |\n");
+        for row in 0..16 {
+            markdown.push_str(&format!(
+                "| Row {row} | Value {row} with enough text to wrap onto multiple lines inside a narrow bubble |\n"
+            ));
+        }
+        markdown.push_str("\nParagraph immediately after the table.\n\n");
+        for line in 0..18 {
+            markdown.push_str(&format!("Trailing line {line} after the table.\n"));
+        }
+
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(560.0, 220.0));
+        let run_at = |offset: f32| {
+            let mut content_height = 0.0;
+            let mut post_table_y = 0.0;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    let area = ScrollArea::vertical()
+                        .id_salt("markdown-table-outer-scroll")
+                        .auto_shrink([false, false])
+                        .vertical_scroll_offset(offset)
+                        .show(ui, |ui| {
+                            show_markdown(ui, &markdown);
+                            let marker = ui.label("END_MARKER");
+                            marker.rect.top()
+                        });
+                    content_height = area.content_size.y;
+                    post_table_y = area.inner + offset;
+                },
+            );
+            output.textures_delta.clear();
+            (content_height, post_table_y)
+        };
+
+        // Warm up initial column widths, then capture baseline height and post-table layout Y.
+        let _ = run_at(0.0);
+        let (baseline_height, baseline_marker_y) = run_at(0.0);
+        assert!(
+            baseline_height > screen.height() * 2.5,
+            "test fixture should overflow vertically (height={baseline_height})"
+        );
+        let max_offset = (baseline_height - screen.height()).max(0.0);
+        for step in 1..=12 {
+            let offset = max_offset * (step as f32 / 12.0);
+            let (height, marker_y) = run_at(offset);
+            assert!(
+                (height - baseline_height).abs() < 1.0,
+                "markdown table collapsed or jumped at scroll offset {offset}: baseline={baseline_height}, observed={height}"
+            );
+            assert!(
+                (marker_y - baseline_marker_y).abs() < 1.0,
+                "post-table content jumped at scroll offset {offset}: baseline_y={baseline_marker_y}, observed_y={marker_y}"
+            );
+        }
     }
 }

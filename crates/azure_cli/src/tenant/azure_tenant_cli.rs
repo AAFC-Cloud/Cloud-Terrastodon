@@ -46,7 +46,7 @@ impl AzureTenantArgs {
             AzureTenantCommand::Default(args) => Box::pin(args.invoke(cancellation)).await,
             AzureTenantCommand::List(args) => Box::pin(args.invoke(executor)).await,
             AzureTenantCommand::Discover(args) => Box::pin(args.invoke(cancellation)).await,
-            AzureTenantCommand::Alias(args) => Box::pin(args.invoke(cancellation)).await,
+            AzureTenantCommand::Alias(args) => Box::pin(args.invoke(executor)).await,
             AzureTenantCommand::Add(args) => Box::pin(args.invoke(cancellation)).await,
             AzureTenantCommand::Show(args) => Box::pin(args.invoke(executor)).await,
             AzureTenantCommand::ShowDefault(args) => Box::pin(args.invoke(cancellation)).await,

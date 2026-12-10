@@ -46,7 +46,7 @@ impl AccountArgs {
                 Box::pin(args.invoke(executor.cancellation())).await
             }
             AccountCommand::List(args) => Box::pin(args.invoke(executor)).await,
-            AccountCommand::Show(args) => Box::pin(args.invoke(executor.cancellation())).await,
+            AccountCommand::Show(args) => Box::pin(args.invoke(executor)).await,
             AccountCommand::Login(args) => Box::pin(args.invoke(executor)).await,
             AccountCommand::Logout(args) => Box::pin(args.invoke(executor)).await,
             AccountCommand::Remove(args) => Box::pin(args.invoke(executor)).await,

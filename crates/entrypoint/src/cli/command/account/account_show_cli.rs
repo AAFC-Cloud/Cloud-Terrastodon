@@ -1,8 +1,8 @@
 use cloud_terrastodon_app::CliOutput;
-use cloud_terrastodon_auth::CloudTerrastodonAccountStore;
+use cloud_terrastodon_auth_cli::resolve_local_account_filter;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountArgument;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountProfile;
-use cloud_terrastodon_command::CancellationScope;
+use cloud_terrastodon_azure::AzureTenantArgument;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
@@ -20,18 +20,22 @@ pub struct AccountShowArgs {
     /// Account UUID or alias.
     #[facet(figue::positional)]
     pub account: CloudTerrastodonAccountArgument,
+
+    /// Optional Azure tenant ID or tracked alias to disambiguate shared Entra account aliases.
+    #[facet(figue::named)]
+    pub tenant: Option<AzureTenantArgument<'static>>,
 }
 
 impl AccountShowArgs {
-    fn show_account(self) -> Result<CloudTerrastodonAccountProfile> {
-        let store = CloudTerrastodonAccountStore::configured();
-        let catalogue = store.load()?;
-        let account = catalogue.resolve(Some(&self.account), None)?;
-        Ok(account.clone())
+    async fn show_account(
+        self,
+        executor: &CloudTerrastodonExecutor,
+    ) -> Result<CloudTerrastodonAccountProfile> {
+        resolve_local_account_filter(&self.account, self.tenant.as_ref(), executor).await
     }
 
-    pub async fn invoke(self, _cancellation: &CancellationScope) -> Result<CliOutput> {
-        Ok(CliOutput::facet(self.show_account()?))
+    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+        Ok(CliOutput::facet(self.show_account(executor).await?))
     }
 }
 
@@ -57,11 +61,11 @@ impl Operation for AccountShowArgs {
         ActionSubspaceSpec::leaf(&[Effect::Read])
     }
 
-    fn invoke<'a>(self, _executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
+    fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
     where
         Self: 'a,
     {
-        Box::pin(async move { self.show_account() })
+        Box::pin(async move { self.show_account(&executor).await })
     }
 }
 

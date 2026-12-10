@@ -9,7 +9,7 @@ pub use azure_tenant_alias_add_cli::AzureTenantAliasAddArgs;
 pub use azure_tenant_alias_list_cli::AzureTenantAliasListArgs;
 pub use azure_tenant_alias_list_output::AzureTenantAliasListOutput;
 pub use azure_tenant_alias_remove_cli::AzureTenantAliasRemoveArgs;
-use cloud_terrastodon_command::CancellationScope;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
 
 /// Alias-related commands for tracked Azure tenants.
@@ -31,10 +31,11 @@ pub enum AzureTenantAliasCommand {
 }
 
 impl AzureTenantAliasArgs {
-    pub async fn invoke(self, cancellation: &CancellationScope) -> Result<CliOutput> {
+    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+        let cancellation = executor.cancellation();
         match self.command {
             AzureTenantAliasCommand::Add(args) => Box::pin(args.invoke(cancellation)).await,
-            AzureTenantAliasCommand::List(args) => Box::pin(args.invoke(cancellation)).await,
+            AzureTenantAliasCommand::List(args) => Box::pin(args.invoke(executor)).await,
             AzureTenantAliasCommand::Remove(args) => Box::pin(args.invoke(cancellation)).await,
         }
     }

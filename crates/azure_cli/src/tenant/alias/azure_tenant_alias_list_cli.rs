@@ -1,10 +1,12 @@
 use super::AzureTenantAliasListOutput;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_auth_cli::resolve_local_account_filter;
+use cloud_terrastodon_auth_cli::resolve_local_tenant_filter;
+use cloud_terrastodon_auth_types::CloudTerrastodonAccountNamespace;
 use cloud_terrastodon_azure::AzureTenantArgument;
-use cloud_terrastodon_azure::AzureTenantArgumentExt;
 use cloud_terrastodon_azure::list_tracked_tenant_aliases;
 use cloud_terrastodon_azure::list_tracked_tenant_aliases_for;
-use cloud_terrastodon_command::CancellationScope;
+use cloud_terrastodon_cli_types::CloudTerrastodonAccountArgument;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
@@ -17,11 +19,16 @@ use facet::Facet;
 use facet::Shape;
 
 /// Arguments for listing aliases for tracked Azure tenants.
-#[derive(Facet, Debug, Clone)]
+#[derive(Facet, Debug, Clone, Default)]
 pub struct AzureTenantAliasListArgs {
     /// Optional tracked tenant id or Cloud Terrastodon alias to filter by.
     #[facet(figue::named)]
     pub tenant: Option<AzureTenantArgument<'static>>,
+
+    /// Filter aliases to the Entra tenant of this account ID or alias.
+    /// Use --tenant to disambiguate aliases shared across tenants.
+    #[facet(figue::named)]
+    pub account: Option<CloudTerrastodonAccountArgument>,
 }
 
 impl Operation for AzureTenantAliasListArgs {
@@ -50,14 +57,30 @@ impl Operation for AzureTenantAliasListArgs {
     where
         Self: 'a,
     {
-        Box::pin(async move { self.load(executor.cancellation()).await })
+        Box::pin(async move { self.load(&executor).await })
     }
 }
 
 impl AzureTenantAliasListArgs {
-    async fn load(self, cancellation: &CancellationScope) -> Result<AzureTenantAliasListOutput> {
-        if let Some(tenant) = self.tenant {
-            let tenant_id = tenant.resolve(cancellation).await?;
+    async fn load(self, executor: &CloudTerrastodonExecutor) -> Result<AzureTenantAliasListOutput> {
+        let target_tenant = if let Some(account) = &self.account {
+            let profile =
+                resolve_local_account_filter(account, self.tenant.as_ref(), executor).await?;
+            match profile.namespace {
+                CloudTerrastodonAccountNamespace::Entra { tenant_id } => Some(tenant_id),
+                _ => return Ok(AzureTenantAliasListOutput::ForTenant(Vec::new())),
+            }
+        } else if self.tenant.is_some() {
+            resolve_local_tenant_filter(self.tenant.as_ref(), executor).await?
+        } else if let Some(scope) = executor.account_scope() {
+            let Some(tenant_id) = scope.tenant_id() else {
+                return Ok(AzureTenantAliasListOutput::ForTenant(Vec::new()));
+            };
+            Some(tenant_id)
+        } else {
+            None
+        };
+        if let Some(tenant_id) = target_tenant {
             let mut aliases = list_tracked_tenant_aliases_for(tenant_id).await?;
             aliases.sort();
             Ok(AzureTenantAliasListOutput::ForTenant(aliases))
@@ -67,8 +90,8 @@ impl AzureTenantAliasListArgs {
         }
     }
 
-    pub async fn invoke(self, cancellation: &CancellationScope) -> Result<CliOutput> {
-        match self.load(cancellation).await? {
+    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+        match self.load(executor).await? {
             AzureTenantAliasListOutput::ForTenant(aliases) => Ok(CliOutput::facet(aliases)),
             AzureTenantAliasListOutput::All(aliases) => Ok(CliOutput::facet(aliases)),
         }
