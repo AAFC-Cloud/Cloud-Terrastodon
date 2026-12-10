@@ -13,6 +13,7 @@ use super::agent_chat_thread_options::show_thread_options;
 use super::agent_chat_transcript::conversation_text;
 use super::agent_chat_transcript::show_entry;
 use super::agent_chat_transcript::show_message;
+use super::agent_chat_transcript_action::AgentChatTranscriptAction;
 use super::agent_chat_transcript_mode::AgentChatTranscriptMode;
 use crate::app::MyApp;
 use crate::capture_gui_failure::capture_gui_failure;
@@ -488,12 +489,19 @@ fn show_thread(
         .turn
         .as_ref()
         .is_some_and(|turn| turn.review.is_some());
+    let deferred_permit_review_pending = thread
+        .turn
+        .as_ref()
+        .and_then(|turn| turn.review.as_ref())
+        .is_some_and(|review| review.has_deferred_permits());
     let result_review_pending = thread
         .turn
         .as_ref()
         .and_then(|turn| turn.review.as_ref())
         .is_some_and(|review| review.tool_result_index.is_some());
-    let composer_height: f32 = if result_review_pending {
+    let composer_height: f32 = if deferred_permit_review_pending {
+        440.0
+    } else if result_review_pending {
         372.0
     } else if approval_pending {
         226.0
@@ -504,6 +512,7 @@ fn show_thread(
     } else {
         240.0
     };
+    let mut composer_refinement = None;
     let send = Panel::bottom(ui.make_persistent_id("agent-chat-composer"))
         .exact_size(composer_height.min(ui.available_height() * 0.72))
         .resizable(false)
@@ -520,7 +529,13 @@ fn show_thread(
                 .min_scrolled_height(0.0)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    show_composer(ui, thread, app.executor.cancellation(), navigation)
+                    show_composer(
+                        ui,
+                        thread,
+                        app.executor.cancellation(),
+                        navigation,
+                        &mut composer_refinement,
+                    )
                 })
                 .inner
         })
@@ -529,7 +544,8 @@ fn show_thread(
         thread.start_from_ui(&app.executor, &app.work_cache, &app.work_tracker, ui.ctx());
     }
 
-    ScrollArea::vertical()
+    let mut promotions = Vec::new();
+    let transcript_refinement = ScrollArea::vertical()
         .id_salt("agent-chat-transcript")
         .content_margin(SCROLLBAR_GUTTER)
         .stick_to_bottom(true)
@@ -537,13 +553,24 @@ fn show_thread(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let mut refinement = None;
-            for (index, entry) in thread.entries.iter_mut().enumerate() {
+            for (entry_index, entry) in thread.entries.iter_mut().enumerate() {
                 let clicked = ui
-                    .push_id(index, |ui| {
+                    .push_id(entry_index, |ui| {
                         show_entry(ui, entry, app.executor.cancellation(), navigation)
                     })
                     .inner;
-                refinement = refinement.or(clicked);
+                match clicked {
+                    Some(AgentChatTranscriptAction::Refine(request)) => {
+                        refinement = refinement.or(Some(request));
+                    }
+                    Some(AgentChatTranscriptAction::Promote {
+                        stage_index,
+                        permission,
+                    }) => {
+                        promotions.push((entry_index, stage_index, permission));
+                    }
+                    None => {}
+                }
                 ui.add_space(12.0);
             }
             if !thread.preview.is_empty() {
@@ -553,7 +580,39 @@ fn show_thread(
             }
             refinement
         })
-        .inner
+        .inner;
+    let demo_account = app.executor.account_scope().map(|scope| scope.account_id());
+    let mut rules_changed = false;
+    for (entry_index, stage_index, permission) in promotions {
+        match thread.apply_post_run_promotion(demo_account, &permission) {
+            Ok(saved_rule) => {
+                rules_changed |= saved_rule;
+                if let Some(review) = thread
+                    .entries
+                    .get_mut(entry_index)
+                    .and_then(|entry| entry.pipeline_review.as_mut())
+                {
+                    review.apply_stage_promotion(stage_index, permission);
+                }
+            }
+            Err(error) => {
+                if let Some(review) = thread
+                    .entries
+                    .get_mut(entry_index)
+                    .and_then(|entry| entry.pipeline_review.as_mut())
+                {
+                    review.record_stage_error(
+                        stage_index,
+                        capture_gui_failure(error, "Could not save authorization"),
+                    );
+                }
+            }
+        }
+    }
+    if rules_changed {
+        app.agent_chat.reload_approvals();
+    }
+    composer_refinement.or(transcript_refinement)
 }
 
 fn show_thread_status(ui: &mut Ui, thread: &AgentChatThread) {

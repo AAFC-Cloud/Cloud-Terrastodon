@@ -219,6 +219,9 @@ impl<'a> ReflectedValue<'a> {
             if matches!(value.0.shape().def, Def::Scalar) && value.0.shape().vtable.has_display() {
                 return Some(value.0.to_string());
             }
+            if let Some(text) = Self::scalar_proxy_text(value.0) {
+                return Some(text);
+            }
             value = if let Ok(record) = value.0.into_struct() {
                 let [field] = record.ty().fields else {
                     return None;
@@ -236,6 +239,24 @@ impl<'a> ReflectedValue<'a> {
             };
         }
         None
+    }
+
+    /// Convert a type with a scalar Facet proxy (such as `#[facet(proxy = String)]`)
+    /// to its wire display text without exposing internal representation fields.
+    pub(crate) fn scalar_proxy_text(value: Peek<'_, 'static>) -> Option<String> {
+        let proxy = value.shape().effective_proxy(Some("json"))?;
+        if !matches!(proxy.shape.def, Def::Scalar) {
+            return None;
+        }
+        let proxied = value
+            .custom_serialization_from_shape_with_format(Some("json"))
+            .ok()??;
+        proxied.with_peek(|peek| {
+            peek.shape()
+                .vtable
+                .has_display()
+                .then(|| peek.to_string())
+        })
     }
 
     pub(crate) fn table_value(self) -> Option<Self> {
@@ -662,6 +683,22 @@ pub(crate) mod tests {
         let client = ReflectedValue::new(&client);
         assert_eq!(client.table_text().as_deref(), Some(id));
         assert!(client.navigation_target().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn tracked_azure_devops_organization_url_renders_actual_url_in_table_text() -> eyre::Result<()> {
+        let org = cloud_terrastodon_azure_devops::TrackedAzureDevOpsOrganization {
+            url: "https://dev.azure.com/synthetic".parse()?,
+            tenant_id: None,
+        };
+        let reflected = ReflectedValue::new(&org);
+        let url_cell = reflected.column("url").expect("expected url column");
+        assert_eq!(
+            url_cell.table_text().as_deref(),
+            Some("https://dev.azure.com/synthetic")
+        );
+        assert!(url_cell.navigation_target().is_some());
         Ok(())
     }
 }

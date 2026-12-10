@@ -3,6 +3,10 @@ use cloud_terrastodon_execution::OperationAuthorizationArgumentMatch;
 use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_shell::AgentShellStage;
+use eframe::egui::CollapsingHeader;
+use eframe::egui::ComboBox;
+use eframe::egui::Slider;
+use eframe::egui::Ui;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
@@ -202,6 +206,81 @@ impl AgentChatPermitDraft {
                 Self::timespan_label(self.timespan_step)
             )),
         })
+    }
+
+    /// Render the collapsible inline permit option controls (scope, arguments, duration, timeout, budget).
+    pub(super) fn show_options(
+        &mut self,
+        ui: &mut Ui,
+        id_salt: &str,
+        scope_context: &OperationAuthorizationScopeContext,
+    ) {
+        CollapsingHeader::new("Permit options")
+            .id_salt(("permit-options", id_salt))
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Scope");
+                    ComboBox::from_id_salt("permit-scope")
+                        .selected_text(self.scope.label())
+                        .show_ui(ui, |ui| {
+                            for choice in AgentChatPermitScopeChoice::ALL {
+                                let available = choice.resolve(scope_context).is_ok();
+                                ui.add_enabled_ui(available, |ui| {
+                                    ui.selectable_value(&mut self.scope, choice, choice.label());
+                                });
+                            }
+                        });
+
+                    ui.label("Arguments");
+                    let args_label = if self.any_arguments {
+                        "Any arguments"
+                    } else {
+                        "Equivalent arguments"
+                    };
+                    ComboBox::from_id_salt("permit-arg-match")
+                        .selected_text(args_label)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.any_arguments,
+                                false,
+                                "Equivalent arguments",
+                            );
+                            ui.selectable_value(&mut self.any_arguments, true, "Any arguments");
+                        });
+                });
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Valid for");
+                    ui.add(
+                        Slider::new(&mut self.timespan_step, 0..=Self::MAX_TIMESPAN_STEP)
+                            .custom_formatter(|value, _| {
+                                Self::timespan_label(value.round() as usize).to_owned()
+                            })
+                            .show_value(true),
+                    );
+                });
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Timeout");
+                    ComboBox::from_id_salt("permit-timeout")
+                        .selected_text(self.timeout_label())
+                        .show_ui(ui, |ui| {
+                            for (value, label) in Self::TIMEOUT_PRESETS {
+                                ui.selectable_value(&mut self.execution_timeout_secs, value, label);
+                            }
+                        });
+
+                    ui.label("Call budget");
+                    ComboBox::from_id_salt("permit-max-uses")
+                        .selected_text(self.max_uses_label())
+                        .show_ui(ui, |ui| {
+                            for (value, label) in Self::MAX_USES_PRESETS {
+                                ui.selectable_value(&mut self.max_uses, value, label);
+                            }
+                        });
+                });
+            });
     }
 
     /// Format a concise relative elapsed timestamp such as `2 days ago` or `3 hours ago`.

@@ -1,5 +1,6 @@
 use super::agent_chat_approval_mode::AgentChatApprovalMode;
 use super::agent_chat_attachment::AgentChatAttachment;
+use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
 use super::agent_chat_thread::AgentChatThread;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::portal_tab_open::PortalTabOpen;
@@ -36,21 +37,29 @@ pub(super) fn show_composer(
     thread: &mut AgentChatThread,
     scope: &CancellationScope,
     navigation: &mut Option<PortalTabOpen>,
+    refinement: &mut Option<AgentChatRuleRefinement>,
 ) -> bool {
-    if let Some(turn) = &thread.turn {
-        if let Some(review) = &turn.review {
-            let result = review
-                .tool_result_index
-                .and_then(|index| thread.tool_result(index));
-            let decision = Frame::NONE
+    if let Some(turn) = &mut thread.turn {
+        if let Some(review) = &mut turn.review {
+            let result = review.tool_result_index.and_then(|index| {
+                thread
+                    .entries
+                    .iter()
+                    .rev()
+                    .filter_map(|entry| entry.tool_result.as_ref())
+                    .find(|result| result.index == index)
+            });
+            let reply = Frame::NONE
                 .fill(Color32::from_rgb(255, 249, 237))
                 .stroke(Stroke::new(1.0, Color32::from_rgb(217, 183, 120)))
                 .corner_radius(4)
                 .inner_margin(8)
-                .show(ui, |ui| review.show(ui, result, scope, navigation))
+                .show(ui, |ui| {
+                    review.show(ui, result, scope, navigation, refinement)
+                })
                 .inner;
-            if let Some(decision) = decision {
-                thread.decide(decision);
+            if let Some(reply) = reply {
+                thread.decide(reply);
             }
         }
         let cancelled = thread

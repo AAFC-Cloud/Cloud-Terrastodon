@@ -6,6 +6,7 @@ use super::agent_chat_pipeline_review_action::AgentChatPipelineReviewAction;
 use super::agent_chat_reply_stopped::AgentChatReplyStopped;
 use super::agent_chat_review::AgentChatReview;
 use super::agent_chat_review_decision::AgentChatReviewDecision;
+use super::agent_chat_review_reply::AgentChatReviewReply;
 use super::agent_chat_tool_handler::AgentChatToolHandler;
 use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
 use super::agent_chat_turn_event::AgentChatTurnEvent;
@@ -199,7 +200,7 @@ async fn forced_approval_reviews_the_tool_command_and_result_separately() -> Res
                         (None, true) => AgentChatReviewDecision::DenyAndStop,
                         (None, false) => AgentChatReviewDecision::DenyAndContinue,
                     };
-                    assert!(review.answer.send(tool_decision).is_ok());
+                    assert!(review.answer.send(tool_decision.into()).is_ok());
 
                     if let Some(decision) = command_decision {
                         let Some(AgentChatTurnEvent::PipelineReview(mut review)) =
@@ -246,7 +247,7 @@ async fn forced_approval_reviews_the_tool_command_and_result_separately() -> Res
                             (false, true) => AgentChatReviewDecision::DenyAndStop,
                             (false, false) => AgentChatReviewDecision::DenyAndContinue,
                         };
-                        assert!(review.answer.send(decision).is_ok());
+                        assert!(review.answer.send(decision.into()).is_ok());
                         let Some(AgentChatTurnEvent::ToolResultStatus {
                             index,
                             status,
@@ -609,7 +610,7 @@ async fn failed_pipeline_diagnostics_follow_the_result_sharing_rules() -> Result
                         assert!(
                             review
                                 .answer
-                                .send(AgentChatReviewDecision::Approve(()))
+                                .send(AgentChatReviewDecision::Approve(()).into())
                                 .is_ok()
                         );
                         assert!(matches!(
@@ -1482,6 +1483,7 @@ async fn pipeline_approval_output_sharing_override_works_without_overriding_hard
                                 .send(AgentChatPipelineReviewAction::Decide(
                                     AgentChatReviewDecision::Approve(AgentChatPipelineApproval {
                                         permissions: Vec::new(),
+                                        deferred_stages: Vec::new(),
                                         output_sharing: Some(
                                             AgentChatOutputSharingChoice::ReviewBeforeSharing,
                                         ),
@@ -1503,7 +1505,7 @@ async fn pipeline_approval_output_sharing_override_works_without_overriding_hard
                         assert!(
                             result_review
                                 .answer
-                                .send(AgentChatReviewDecision::DenyAndContinue)
+                                .send(AgentChatReviewDecision::DenyAndContinue.into())
                                 .is_ok()
                         );
                     })
@@ -1554,6 +1556,7 @@ async fn pipeline_approval_output_sharing_override_works_without_overriding_hard
                                 .send(AgentChatPipelineReviewAction::Decide(
                                     AgentChatReviewDecision::Approve(AgentChatPipelineApproval {
                                         permissions: Vec::new(),
+                                        deferred_stages: Vec::new(),
                                         output_sharing: Some(
                                             AgentChatOutputSharingChoice::ShareAutomatically,
                                         ),
@@ -1614,6 +1617,7 @@ async fn pipeline_approval_output_sharing_override_works_without_overriding_hard
                                 .send(AgentChatPipelineReviewAction::Decide(
                                     AgentChatReviewDecision::Approve(AgentChatPipelineApproval {
                                         permissions: Vec::new(),
+                                        deferred_stages: Vec::new(),
                                         output_sharing: Some(
                                             AgentChatOutputSharingChoice::ShareAutomatically,
                                         ),
@@ -1631,6 +1635,151 @@ async fn pipeline_approval_output_sharing_override_works_without_overriding_hard
                 .await?;
                 assert!(result?.contains("kept tool result #0 private"));
             }
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn deferred_permit_decision_pauses_after_results_and_covers_subsequent_calls() -> Result<()> {
+    use cloud_terrastodon_execution::OperationAuthorizationArgumentMatch;
+    use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
+    use cloud_terrastodon_execution::OperationAuthorizationScope;
+    use jiff::Timestamp;
+    use jiff::ToSpan;
+
+    let cancellation = CancellationToken::new();
+    cancellation
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            let (events, mut received) = mpsc::unbounded_channel();
+            let mut rules = AgentApprovalPolicy::default();
+            rules.set(&AgentApprovalTarget::ToolResult, AgentApprovalRule::Allow);
+            let handler = AgentChatToolHandler {
+                rule_refinement: None,
+                thread_id: None,
+                rule_store: AgentApprovalStore::new(
+                    executor.cache()?.root().join("deferred-permit"),
+                ),
+                decision_log: OperationAuthorizationDecisionLog::in_memory(),
+                scope_context: OperationAuthorizationScopeContext::default()
+                    .with_thread_id("thread-deferred")
+                    .with_fresh_turn_id(),
+                result_budget: AgentToolResultBudget::new(Some(128_000), rules.settings),
+                rules,
+                supports_tools: true,
+                work_cache: GuiWorkCache::CallerOwned,
+                tool_results: Default::default(),
+                events,
+                ctx: Context::default(),
+            };
+            let ask_call = shell_call("account list | select id | limit 1")?;
+
+            // First call: user chooses "Permit once, decide after results".
+            let (first_result, ()) = timeout(Duration::from_secs(5), async {
+                tokio::join!(handler.invoke(&ask_call, &executor), async {
+                    assert!(matches!(
+                        received.recv().await,
+                        Some(AgentChatTurnEvent::ToolCommand(_))
+                    ));
+                    let Some(AgentChatTurnEvent::PipelineReview(mut review)) =
+                        received.recv().await
+                    else {
+                        panic!("expected pending pipeline review");
+                    };
+                    assert!(
+                        review
+                            .take_actions()
+                            .unwrap()
+                            .send(AgentChatPipelineReviewAction::Decide(
+                                AgentChatReviewDecision::Approve(AgentChatPipelineApproval {
+                                    permissions: Vec::new(),
+                                    deferred_stages: vec![0],
+                                    output_sharing: Some(
+                                        AgentChatOutputSharingChoice::ShareAutomatically,
+                                    ),
+                                }),
+                            ))
+                            .is_ok()
+                    );
+                    let Some(AgentChatTurnEvent::ToolResult(entry)) = received.recv().await else {
+                        panic!("expected shared tool result before post-run permit review");
+                    };
+                    assert_eq!(entry.status, AgentChatToolResultStatus::Shared);
+                    let Some(AgentChatTurnEvent::Review(post_run)) = received.recv().await else {
+                        panic!("expected post-run deferred permit review");
+                    };
+                    assert_eq!(post_run.title, "Permit command for future calls");
+                    assert_eq!(post_run.tool_result_index, Some(0));
+                    assert!(!post_run.awaiting_output_disclosure);
+                    assert_eq!(post_run.deferred_stages.len(), 1);
+                    let stage = &post_run.deferred_stages[0].stage;
+                    let permit = OperationAuthorizationPermitDetails {
+                        permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
+                        operation: stage.operation_name.clone(),
+                        granted_at: Timestamp::now(),
+                        grant_timespan: Some(8.hours()),
+                        execution_timeout: None,
+                        max_uses: None,
+                        scope: OperationAuthorizationScope::Thread("thread-deferred".to_owned()),
+                        argument_match: OperationAuthorizationArgumentMatch::AnyArguments,
+                        approved_subspace_snapshot: stage.subspace_snapshot(),
+                        rule_id: None,
+                        note: Some("Promoted after seeing results".to_owned()),
+                    };
+                    assert!(
+                        post_run
+                            .answer
+                            .send(AgentChatReviewReply {
+                                decision: AgentChatReviewDecision::Approve(()),
+                                promoted_permissions: vec![(
+                                    stage.invocation.clone(),
+                                    AgentChatPipelinePermission::RecordPermit(Box::new(permit)),
+                                )],
+                            })
+                            .is_ok()
+                    );
+                    assert!(matches!(
+                        received.recv().await,
+                        Some(AgentChatTurnEvent::PipelinePermitsRecorded)
+                    ));
+                    assert!(matches!(
+                        received.recv().await,
+                        Some(AgentChatTurnEvent::PipelineStagePromoted { .. })
+                    ));
+                    assert!(matches!(
+                        received.recv().await,
+                        Some(AgentChatTurnEvent::PipelineDeferredReviewCompleted)
+                    ));
+                })
+            })
+            .await?;
+            assert!(first_result.is_ok());
+
+            // Second call in the same thread should now run without asking again.
+            let (second_result, ()) = timeout(Duration::from_secs(5), async {
+                tokio::join!(handler.invoke(&ask_call, &executor), async {
+                    assert!(matches!(
+                        received.recv().await,
+                        Some(AgentChatTurnEvent::ToolCommand(_))
+                    ));
+                    let Some(AgentChatTurnEvent::PipelineReview(review)) = received.recv().await
+                    else {
+                        panic!("expected non-pending pipeline review covered by promoted permit");
+                    };
+                    assert!(!review.is_pending());
+                    let Some(AgentChatTurnEvent::ToolResult(entry)) = received.recv().await else {
+                        panic!("expected shared tool result on second call");
+                    };
+                    assert_eq!(entry.status, AgentChatToolResultStatus::Shared);
+                })
+            })
+            .await?;
+            assert!(second_result.is_ok());
             Ok(())
         })
         .await

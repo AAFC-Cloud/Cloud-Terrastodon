@@ -60,7 +60,12 @@ impl<'a> ReflectedOutputTable<'a> {
         {
             return Vec::new();
         }
-        if matches!(row.def, Def::Scalar) || row.inner.is_some() {
+        if matches!(row.def, Def::Scalar)
+            || row.inner.is_some()
+            || row
+                .effective_proxy(Some("json"))
+                .is_some_and(|proxy| matches!(proxy.shape.def, Def::Scalar))
+        {
             return vec![ReflectedTableColumn::new("Value", "")];
         }
         match row.ty {
@@ -133,5 +138,39 @@ mod tests {
             .collect();
         assert_eq!(labels, ["Name", "Subscription", "Location"]);
         assert_eq!(table.columns[0].link_field, Some("id"));
+    }
+
+    #[test]
+    fn scalar_proxied_organization_url_collections_render_url_values() -> eyre::Result<()> {
+        use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
+        use cloud_terrastodon_azure_devops::TrackedAzureDevOpsOrganization;
+
+        let url: AzureDevOpsOrganizationUrl = "https://dev.azure.com/synthetic".parse()?;
+        let bare_rows = vec![url.clone()];
+        let bare_table = ReflectedOutputTable::new(Peek::new(&bare_rows)).unwrap();
+        assert_eq!(bare_table.columns.len(), 1);
+        assert_eq!(bare_table.columns[0].label, "Value");
+        assert_eq!(
+            ReflectedValue::from_peek(bare_table.rows.get(0).unwrap())
+                .column(bare_table.columns[0].field)
+                .and_then(ReflectedValue::table_text)
+                .as_deref(),
+            Some("https://dev.azure.com/synthetic")
+        );
+
+        let tracked = vec![TrackedAzureDevOpsOrganization {
+            url,
+            tenant_id: None,
+        }];
+        let tracked_table = ReflectedOutputTable::new(Peek::new(&tracked)).unwrap();
+        assert_eq!(tracked_table.columns[0].field, "url");
+        assert_eq!(
+            ReflectedValue::from_peek(tracked_table.rows.get(0).unwrap())
+                .column("url")
+                .and_then(ReflectedValue::table_text)
+                .as_deref(),
+            Some("https://dev.azure.com/synthetic")
+        );
+        Ok(())
     }
 }

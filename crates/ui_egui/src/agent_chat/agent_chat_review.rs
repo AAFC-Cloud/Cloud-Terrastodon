@@ -1,7 +1,12 @@
+use super::agent_chat_deferred_permit_stage::AgentChatDeferredPermitStage;
+use super::agent_chat_review_decision::AgentChatReviewDecision;
+use super::agent_chat_review_reply::AgentChatReviewReply;
+use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
 use super::agent_chat_terminal_style::AgentChatTerminalStyle;
 use super::agent_chat_tool_result::AgentChatToolResult;
 use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
 use crate::portal_tab_open::PortalTabOpen;
+use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use eframe::egui::Button;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
@@ -14,24 +19,33 @@ pub(super) struct AgentChatReview {
     pub summary: String,
     pub notes: Vec<&'static str>,
     pub tool_result_index: Option<usize>,
-    pub answer: Sender<AgentChatReviewDecision>,
+    pub awaiting_output_disclosure: bool,
+    pub deferred_stages: Vec<AgentChatDeferredPermitStage>,
+    pub offer_scoped_permits: bool,
+    pub scope_context: OperationAuthorizationScopeContext,
+    pub answer: Sender<AgentChatReviewReply>,
 }
 
 impl AgentChatReview {
+    pub(super) fn has_deferred_permits(&self) -> bool {
+        !self.deferred_stages.is_empty()
+    }
+
     pub(super) fn show(
-        &self,
+        &mut self,
         ui: &mut Ui,
         result: Option<&AgentChatToolResult>,
         scope: &CancellationScope,
         navigation: &mut Option<PortalTabOpen>,
-    ) -> Option<AgentChatReviewDecision> {
+        refinement: &mut Option<AgentChatRuleRefinement>,
+    ) -> Option<AgentChatReviewReply> {
         ui.strong(self.title);
-        let disclosure = self.tool_result_index.is_some();
+        let has_result = self.tool_result_index.is_some();
         let result = result.filter(|result| Some(result.index) == self.tool_result_index);
-        let can_approve = !disclosure
+        let can_share = !self.awaiting_output_disclosure
             || result
                 .is_some_and(|result| result.status == AgentChatToolResultStatus::AwaitingApproval);
-        if disclosure {
+        if has_result {
             ui.label(&self.summary);
             if result.is_none() {
                 ui.weak("The result is unavailable for review.");
@@ -47,30 +61,187 @@ impl AgentChatReview {
                     }
                 });
         }
-        let decision = ui
-            .horizontal_wrapped(|ui| {
-                let approve = if disclosure {
-                    "Share once"
+
+        if !self.deferred_stages.is_empty() {
+            ui.add_space(4.0);
+            if self.awaiting_output_disclosure {
+                ui.weak("Permit for future calls (optional before sharing or withholding):");
+            }
+            for (index, stage) in self.deferred_stages.iter_mut().enumerate() {
+                let requested = ui
+                    .push_id(("deferred-stage", index), |ui| {
+                        stage.show(
+                            ui,
+                            self.awaiting_output_disclosure,
+                            self.offer_scoped_permits,
+                            &self.scope_context,
+                        )
+                    })
+                    .inner;
+                if requested.is_some() {
+                    *refinement = requested;
+                }
+            }
+        }
+
+        let reply = if !has_result || self.awaiting_output_disclosure {
+            let decision = ui
+                .horizontal_wrapped(|ui| {
+                    let approve = if self.awaiting_output_disclosure {
+                        "Share once"
+                    } else {
+                        "Approve once"
+                    };
+                    if ui.add_enabled(can_share, Button::new(approve)).clicked() {
+                        Some(AgentChatReviewDecision::Approve(()))
+                    } else if ui.button("Deny and continue").clicked() {
+                        Some(AgentChatReviewDecision::DenyAndContinue)
+                    } else if ui.button("Deny and stop").clicked() {
+                        Some(AgentChatReviewDecision::DenyAndStop)
+                    } else {
+                        None
+                    }
+                })
+                .inner;
+            decision.map(|decision| {
+                let promoted_permissions = if matches!(decision, AgentChatReviewDecision::DenyAndStop) {
+                    Vec::new()
                 } else {
-                    "Approve once"
+                    self.deferred_stages
+                        .iter_mut()
+                        .filter_map(AgentChatDeferredPermitStage::take_promotion)
+                        .collect()
                 };
-                if ui.add_enabled(can_approve, Button::new(approve)).clicked() {
-                    Some(AgentChatReviewDecision::Approve(()))
-                } else if ui.button("Deny and continue").clicked() {
-                    Some(AgentChatReviewDecision::DenyAndContinue)
-                } else if ui.button("Deny and stop").clicked() {
-                    Some(AgentChatReviewDecision::DenyAndStop)
-                } else {
-                    None
+                AgentChatReviewReply {
+                    decision,
+                    promoted_permissions,
                 }
             })
-            .inner;
-        if decision.is_none()
+        } else if self
+            .deferred_stages
+            .iter()
+            .all(AgentChatDeferredPermitStage::is_decided)
+        {
+            Some(AgentChatReviewReply {
+                decision: AgentChatReviewDecision::Approve(()),
+                promoted_permissions: self
+                    .deferred_stages
+                    .iter_mut()
+                    .filter_map(AgentChatDeferredPermitStage::take_promotion)
+                    .collect(),
+            })
+        } else {
+            let stopped = ui
+                .horizontal_wrapped(|ui| ui.button("Stop reply").clicked())
+                .inner;
+            stopped.then(|| AgentChatReviewReply::decision_only(AgentChatReviewDecision::DenyAndStop))
+        };
+
+        if reply.is_none()
             && let Some(result) = result
         {
             result.show_preview(ui, scope, false, navigation);
         }
-        decision
+        reply
     }
 }
-use super::agent_chat_review_decision::AgentChatReviewDecision;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_chat::agent_chat_pipeline_permission::AgentChatPipelinePermission;
+    use cloud_terrastodon_app::CliOutput;
+    use cloud_terrastodon_execution::OperationAuthorizationScope;
+    use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
+    use eframe::egui::Context;
+    use eframe::egui::Event;
+    use eframe::egui::Pos2;
+    use eframe::egui::RawInput;
+    use eframe::egui::Rect;
+    use eframe::egui::Vec2;
+    use eframe::egui::accesskit::Action;
+    use eframe::egui::accesskit::ActionRequest;
+    use eframe::egui::accesskit::TreeId;
+    use teamy_cancellation::CancellationToken;
+    use tokio::sync::oneshot;
+
+    #[test]
+    fn post_run_deferred_review_can_grant_thread_permit_in_one_click() -> eyre::Result<()> {
+        let stage = "az resource-group list --account personal --tenant personal"
+            .parse::<CloudTerrastodonShellExpression>()?
+            .review_read_only()?
+            .remove(0);
+        let scope_context = OperationAuthorizationScopeContext::default()
+            .with_thread_id("thread-post-run")
+            .with_turn_id("turn-1")
+            .with_tool_call_id("call-1");
+        let (answer, _rx) = oneshot::channel();
+        let mut review = AgentChatReview {
+            title: "Permit command for future calls",
+            summary: "Tool result #0 · Shared".to_owned(),
+            notes: Vec::new(),
+            tool_result_index: Some(0),
+            awaiting_output_disclosure: false,
+            deferred_stages: vec![AgentChatDeferredPermitStage::new(stage, &scope_context)],
+            offer_scoped_permits: true,
+            scope_context,
+            answer,
+        };
+        let result = AgentChatToolResult {
+            index: 0,
+            output: CliOutput::facet(String::from("preview body")),
+            status: AgentChatToolResultStatus::Shared,
+            estimated_response_tokens: Some(4),
+        };
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let mut final_reply = None;
+        CancellationToken::new().with_scope(|scope| {
+            let mut draw = |events| {
+                let mut reply = None;
+                let mut frame = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 480.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        reply = review.show(ui, Some(&result), &scope, &mut None, &mut None);
+                    },
+                );
+                frame.textures_delta.clear();
+                (frame, reply)
+            };
+            let (first, first_reply) = draw(Vec::new());
+            assert!(first_reply.is_none());
+            let tree = first.platform_output.accesskit_update.unwrap();
+            let (target, _) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some("Grant permit (This thread, 8 hours)"))
+                .expect("expected Grant permit button in deferred post-run review");
+            let (_, clicked_reply) = draw(vec![Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: *target,
+                data: None,
+            })]);
+            // Next frame resolves immediately once all deferred stages are decided.
+            final_reply = clicked_reply.or_else(|| draw(Vec::new()).1);
+            eyre::Ok(())
+        })?;
+
+        let reply = final_reply.expect("expected deferred review reply after clicking Grant permit");
+        assert!(matches!(reply.decision, AgentChatReviewDecision::Approve(())));
+        assert_eq!(reply.promoted_permissions.len(), 1);
+        let (_, AgentChatPipelinePermission::RecordPermit(permit)) = &reply.promoted_permissions[0]
+        else {
+            panic!("expected RecordPermit promotion");
+        };
+        assert_eq!(
+            permit.scope,
+            OperationAuthorizationScope::Thread("thread-post-run".to_owned())
+        );
+        Ok(())
+    }
+}

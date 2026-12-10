@@ -71,6 +71,8 @@ impl ReflectedValueTree<'_> {
             self.show_shape_type(ui, &root.type_name, root, shapes, &mut Vec::new());
         } else if let Ok(dynamic) = value.into_dynamic_value() {
             self.show_dynamic(ui, dynamic, None, 0, expand_lists);
+        } else if let Some(text) = ReflectedValue::scalar_proxy_text(value) {
+            ui.label(text);
         } else if let Ok(record) = value.into_struct() {
             self.show_record(ui, record, 0);
         } else {
@@ -187,6 +189,11 @@ impl ReflectedValueTree<'_> {
             && let Some(inner) = pointer.borrow_inner()
         {
             self.show_field(ui, inner, label, depth + 1, expand_lists);
+        } else if let Some(text) = ReflectedValue::scalar_proxy_text(value) {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(label);
+                ui.label(text);
+            });
         } else if let Ok(record) = value.into_struct() {
             if let [field] = record.ty().fields
                 && !field.is_sensitive()

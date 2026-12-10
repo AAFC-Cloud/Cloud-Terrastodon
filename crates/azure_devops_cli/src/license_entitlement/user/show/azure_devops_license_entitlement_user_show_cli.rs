@@ -27,7 +27,7 @@ pub struct AzureDevOpsLicenseEntitlementUserShowArgs {
     /// Azure DevOps organization name or URL.
     #[facet(figue::named, figue::alias = "org")]
     pub organization: AzureDevOpsOrganizationUrl,
-    #[facet(figue::named, proxy = String)]
+    #[facet(figue::positional, proxy = String)]
     pub user: AzureDevOpsUserArgument<'static>,
 }
 

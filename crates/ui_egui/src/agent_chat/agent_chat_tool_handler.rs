@@ -1,11 +1,13 @@
 use super::agent_chat_account_sign_in::AgentChatAccountSignIn;
 use super::agent_chat_call_approval::AgentChatCallApproval;
+use super::agent_chat_deferred_permit_stage::AgentChatDeferredPermitStage;
 use super::agent_chat_message_body::plain_message_text;
 use super::agent_chat_output_buffer::AgentChatOutputBuffer;
 use super::agent_chat_output_sharing_choice::AgentChatOutputSharingChoice;
 use super::agent_chat_pipeline_permission::AgentChatPipelinePermission;
 use super::agent_chat_pipeline_review::AgentChatPipelineReview;
 use super::agent_chat_pipeline_review_action::AgentChatPipelineReviewAction;
+use super::agent_chat_pipeline_review_outcome::AgentChatPipelineReviewOutcome;
 use super::agent_chat_reply_stopped::AgentChatReplyStopped;
 use super::agent_chat_review::AgentChatReview;
 use super::agent_chat_review_decision::AgentChatReviewDecision;
@@ -101,12 +103,16 @@ impl AgentChatToolHandler {
                     summary,
                     notes: notes.to_vec(),
                     tool_result_index: None,
+                    awaiting_output_disclosure: false,
+                    deferred_stages: Vec::new(),
+                    offer_scoped_permits: false,
+                    scope_context: self.scope_context.clone(),
                     answer,
                 }))?;
-                let decision = decision
+                let reply = decision
                     .await
                     .wrap_err("agent chat approval was dismissed")?;
-                Ok(decision.into_permission()?.is_some())
+                Ok(reply.decision.into_permission()?.is_some())
             }
         }
     }
@@ -115,7 +121,7 @@ impl AgentChatToolHandler {
         &self,
         prepared: &[AgentShellStage],
         executor: &CloudTerrastodonExecutor,
-    ) -> Result<Option<Option<AgentChatOutputSharingChoice>>> {
+    ) -> Result<Option<AgentChatPipelineReviewOutcome>> {
         let scope_context = executor.scope_context();
         let tool_result_rule = self.rules.rule(&AgentApprovalTarget::ToolResult);
         let stages = self.evaluate_pipeline(prepared, scope_context)?;
@@ -138,7 +144,10 @@ impl AgentChatToolHandler {
                     tool_result_rule,
                 ),
             ))?;
-            return Ok((!denied).then_some(None));
+            return Ok((!denied).then_some(AgentChatPipelineReviewOutcome {
+                output_sharing: None,
+                deferred_stages: Vec::new(),
+            }));
         }
 
         let (actions, mut receive) = unbounded_channel();
@@ -207,7 +216,19 @@ impl AgentChatToolHandler {
             self.publish(AgentChatTurnEvent::PipelinePermitsRecorded)?;
         }
         self.finalize_approved_stages(&refreshed, &explicit_stage_indexes, scope_context)?;
-        Ok(Some(approval.output_sharing))
+        let deferred_stages = approval
+            .deferred_stages
+            .into_iter()
+            .filter_map(|index| refreshed.get(index))
+            .filter(|evaluated| {
+                evaluated.stage.will_execute && evaluated.stage.rule_change.is_none()
+            })
+            .map(|evaluated| evaluated.stage.clone())
+            .collect();
+        Ok(Some(AgentChatPipelineReviewOutcome {
+            output_sharing: approval.output_sharing,
+            deferred_stages,
+        }))
     }
 
     fn finalize_approved_stages(
@@ -367,6 +388,7 @@ impl AgentChatToolHandler {
         &self,
         output: Result<CliOutput>,
         output_sharing_override: Option<AgentChatOutputSharingChoice>,
+        deferred_stages: Vec<AgentShellStage>,
         executor: &CloudTerrastodonExecutor,
     ) -> Result<String> {
         let failed = output.is_err();
@@ -473,30 +495,102 @@ impl AgentChatToolHandler {
                 estimated_response_tokens: None,
             })?;
         }
-        if status != AgentChatToolResultStatus::AwaitingApproval {
+        let awaiting_output_disclosure = status == AgentChatToolResultStatus::AwaitingApproval;
+        let has_deferred_permits = !deferred_stages.is_empty();
+        if !awaiting_output_disclosure && !has_deferred_permits {
             if status == AgentChatToolResultStatus::Shared {
                 self.result_budget.record_shared_bytes(payload.len());
             }
             return Ok(payload);
         }
+        let scope_context = executor.scope_context().clone();
+        let offer_scoped_permits = !self.rules.settings.force_approval;
+        let deferred_reviews: Vec<_> = deferred_stages
+            .into_iter()
+            .map(|stage| AgentChatDeferredPermitStage::new(stage, &scope_context))
+            .collect();
         let (answer, decision) = oneshot::channel();
+        let (title, summary) = if awaiting_output_disclosure {
+            (
+                "Share tool result with the model",
+                format!("Tool result #{index} · {} JSON bytes", payload.len()),
+            )
+        } else {
+            (
+                "Permit command for future calls",
+                format!("Tool result #{index} · {}", status.label()),
+            )
+        };
         self.publish(AgentChatTurnEvent::Review(AgentChatReview {
-            title: "Share tool result with the model",
-            summary: format!("Tool result #{index} · {} JSON bytes", payload.len()),
+            title,
+            summary,
             notes: Vec::new(),
             tool_result_index: Some(index),
+            awaiting_output_disclosure,
+            deferred_stages: deferred_reviews,
+            offer_scoped_permits,
+            scope_context,
             answer,
         }))?;
-        let decision = decision
+        let reply = decision
             .await
             .wrap_err("tool result review was dismissed")?;
         executor.cancellation().bail_if_cancelled()?;
-        let status = if matches!(decision, AgentChatReviewDecision::Approve(())) {
+        if !matches!(reply.decision, AgentChatReviewDecision::DenyAndStop) {
+            let mut rules = Vec::new();
+            let mut permits = Vec::new();
+            let mut promoted_events = Vec::new();
+            for (invocation, permission) in reply.promoted_permissions {
+                match &permission {
+                    AgentChatPipelinePermission::SaveRule(rule) => rules.push(rule.clone()),
+                    AgentChatPipelinePermission::RecordPermit(permit) => {
+                        ensure!(
+                            offer_scoped_permits
+                                || matches!(permit.scope, OperationAuthorizationScope::ToolCall(_)),
+                            "scoped permits are unavailable during forced review"
+                        );
+                        permits.push((**permit).clone());
+                    }
+                }
+                promoted_events.push((invocation, permission));
+            }
+            if !rules.is_empty() {
+                self.rule_store
+                    .enable_shell_rules(rules)
+                    .wrap_err("saving agent shell rules")?;
+                self.publish(AgentChatTurnEvent::PipelineRulesSaved)?;
+            }
+            if !permits.is_empty() {
+                for permit in permits {
+                    self.decision_log
+                        .record_decision(OperationAuthorizationDecisionResponse::permit(permit))
+                        .wrap_err("recording operation authorization permit")?;
+                }
+                self.publish(AgentChatTurnEvent::PipelinePermitsRecorded)?;
+            }
+            for (invocation, permission) in promoted_events {
+                self.publish(AgentChatTurnEvent::PipelineStagePromoted {
+                    invocation,
+                    permission,
+                })?;
+            }
+            if has_deferred_permits {
+                self.publish(AgentChatTurnEvent::PipelineDeferredReviewCompleted)?;
+            }
+        }
+        if !awaiting_output_disclosure {
+            reply.decision.into_permission()?;
+            if status == AgentChatToolResultStatus::Shared {
+                self.result_budget.record_shared_bytes(payload.len());
+            }
+            return Ok(payload);
+        }
+        let status = if matches!(reply.decision, AgentChatReviewDecision::Approve(())) {
             AgentChatToolResultStatus::Shared
         } else {
             AgentChatToolResultStatus::Withheld
         };
-        let response = decision.into_permission().map(|permission| {
+        let response = reply.decision.into_permission().map(|permission| {
             if permission.is_some() {
                 payload
             } else {
@@ -636,13 +730,13 @@ impl OllamaToolHandler for AgentChatToolHandler {
                 Ok(changes_rules) => changes_rules,
                 Err(error) => return self.reject(format!("Command rejected: {error:#}")),
             };
-            let Some(initial_output_sharing) =
+            let Some(initial_outcome) =
                 self.review_pipeline(prepared.stages(), &executor).await?
             else {
                 return self.reject("Parsed pipeline denied".to_owned());
             };
             executor.cancellation().bail_if_cancelled()?;
-            let call_approval = AgentChatCallApproval::new(self, initial_output_sharing);
+            let call_approval = AgentChatCallApproval::new(self, initial_outcome);
             let output = async {
                 if let Some(sign_in) = prepared.agent_account_sign_in() {
                     return self
@@ -663,7 +757,7 @@ impl OllamaToolHandler for AgentChatToolHandler {
                     .await
             }
             .await;
-            let output_sharing_override = call_approval.into_output_sharing();
+            let review_outcome = call_approval.into_review_outcome();
             if changes_rules {
                 self.publish(AgentChatTurnEvent::PipelineRulesSaved)?;
             }
@@ -672,8 +766,13 @@ impl OllamaToolHandler for AgentChatToolHandler {
                 output.into_result()?;
                 Ok(value)
             });
-            self.review_output(output, output_sharing_override, &executor)
-                .await
+            self.review_output(
+                output,
+                review_outcome.output_sharing,
+                review_outcome.deferred_stages,
+                &executor,
+            )
+            .await
         })
     }
 }

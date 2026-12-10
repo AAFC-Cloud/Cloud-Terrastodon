@@ -752,6 +752,47 @@ mod tests {
     }
 
     #[test]
+    fn azure_do_alias_parses_license_entitlement_user_show_and_help() -> eyre::Result<()> {
+        use cloud_terrastodon_azure_devops_cli::license_entitlement::user::AzureDevOpsLicenseEntitlementUserShowArgs;
+
+        let mounted = parse_cli(&[
+            "az",
+            "do",
+            "license-entitlement",
+            "user",
+            "show",
+            "someone@example.invalid",
+            "--organization",
+            "synthetic",
+        ])
+        .family
+        .expect("expected the azure mount");
+        let leaf = mounted
+            .registered_leaf()?
+            .expect("expected license-entitlement user show leaf");
+        let show = leaf.peek().get::<AzureDevOpsLicenseEntitlementUserShowArgs>()?;
+        assert_eq!(show.organization.name(), "synthetic");
+
+        let help_expr: CloudTerrastodonShellExpression =
+            "az do license-entitlement user help".parse()?;
+        let help_stages = help_expr.review_read_only()?;
+        assert_eq!(help_stages.len(), 1);
+        assert_eq!(help_stages[0].command, "help");
+        assert!(help_stages[0].invocation.contains("license-entitlement user"));
+
+        let show_expr: CloudTerrastodonShellExpression =
+            "az do license-entitlement user show someone@example.invalid --organization synthetic"
+                .parse()?;
+        let show_stages = show_expr.review_read_only()?;
+        assert_eq!(show_stages.len(), 1);
+        assert_eq!(
+            show_stages[0].command,
+            "azure dev-ops license-entitlement user show"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn parses_the_unauthenticated_pim_client_id_bootstrap() {
         let cli = parse_cli(&[
             "az",

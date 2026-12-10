@@ -111,7 +111,9 @@ fn composer_preserves_shift_enter_and_sends_on_enter() {
                     ui.memory_mut(|memory| memory.request_focus(id));
                 }
                 send = CancellationToken::new()
-                    .with_scope(|scope| eyre::Ok(show_composer(ui, thread, &scope, &mut None)))
+                    .with_scope(|scope| {
+                        eyre::Ok(show_composer(ui, thread, &scope, &mut None, &mut None))
+                    })
                     .unwrap();
             },
         );
@@ -172,7 +174,13 @@ fn composer_focuses_when_clicking_padding_inside_scroll_area_and_accepts_typing(
                     .show(ui, |ui| {
                         let _ = CancellationToken::new()
                             .with_scope(|scope| {
-                                eyre::Ok(show_composer(ui, &mut thread, &scope, &mut None))
+                                eyre::Ok(show_composer(
+                                    ui,
+                                    &mut thread,
+                                    &scope,
+                                    &mut None,
+                                    &mut None,
+                                ))
                             })
                             .unwrap();
                     })

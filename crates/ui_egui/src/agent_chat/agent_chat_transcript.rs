@@ -5,6 +5,7 @@ use super::agent_chat_message_body::show_markdown;
 use super::agent_chat_message_body::show_terminal_text;
 use super::agent_chat_terminal_style::AgentChatTerminalStyle;
 use super::agent_chat_thread::AgentChatThread;
+use super::agent_chat_transcript_action::AgentChatTranscriptAction;
 use super::agent_chat_transcript_mode::AgentChatTranscriptMode;
 use crate::format_token_count::format_token_count;
 use crate::portal_tab_open::PortalTabOpen;
@@ -89,7 +90,7 @@ pub(super) fn show_entry(
     entry: &mut AgentChatEntry,
     scope: &CancellationScope,
     navigation: &mut Option<PortalTabOpen>,
-) -> Option<AgentChatRuleRefinement> {
+) -> Option<AgentChatTranscriptAction> {
     if let Some(review) = &mut entry.pipeline_review {
         return review.show(ui, &entry.text);
     }
@@ -185,4 +186,3 @@ pub(super) fn show_message(
     });
     ui.data_mut(|data| data.insert_temp(rect_id, response.response.rect));
 }
-use super::agent_chat_rule_refinement::AgentChatRuleRefinement;

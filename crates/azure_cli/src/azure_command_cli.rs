@@ -107,7 +107,7 @@ pub enum AzureCommand {
     /// Manage tracked tenants for later login flows.
     Tenant(AzureTenantArgs),
     /// Azure DevOps-specific commands.
-    #[facet(figue::alias = "devops")]
+    #[facet(figue::alias = "devops", figue::alias = "do")]
     DevOps(AzureDevOpsArgs),
 }
 

@@ -1,4 +1,4 @@
-use super::agent_chat_output_sharing_choice::AgentChatOutputSharingChoice;
+use super::agent_chat_pipeline_review_outcome::AgentChatPipelineReviewOutcome;
 use super::agent_chat_tool_handler::AgentChatToolHandler;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
@@ -8,42 +8,49 @@ use eyre::Result;
 use eyre::ensure;
 use std::sync::Mutex;
 
-/// Scopes per-call output-sharing overrides across initial and input-bound
-/// pipeline approvals during one `shell_execute` invocation.
+/// Scopes per-call output-sharing overrides and deferred post-result permit reviews
+/// across initial and input-bound pipeline approvals during one `shell_execute` invocation.
 pub(super) struct AgentChatCallApproval<'a> {
     handler: &'a AgentChatToolHandler,
-    output_sharing: Mutex<Option<AgentChatOutputSharingChoice>>,
+    outcome: Mutex<AgentChatPipelineReviewOutcome>,
 }
 
 impl<'a> AgentChatCallApproval<'a> {
     pub(super) fn new(
         handler: &'a AgentChatToolHandler,
-        initial: Option<AgentChatOutputSharingChoice>,
+        initial: AgentChatPipelineReviewOutcome,
     ) -> Self {
         Self {
             handler,
-            output_sharing: Mutex::new(initial),
+            outcome: Mutex::new(initial),
         }
     }
 
-    pub(super) fn into_output_sharing(self) -> Option<AgentChatOutputSharingChoice> {
-        self.output_sharing
+    pub(super) fn into_review_outcome(self) -> AgentChatPipelineReviewOutcome {
+        self.outcome
             .into_inner()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn merge_output_sharing(&self, next: Option<AgentChatOutputSharingChoice>) {
-        let Some(next) = next else {
-            return;
-        };
+    fn merge_outcome(&self, next: AgentChatPipelineReviewOutcome) {
         let mut guard = self
-            .output_sharing
+            .outcome
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *guard = Some(match *guard {
-            Some(current) => current.stricter(next),
-            None => next,
-        });
+        if let Some(next_sharing) = next.output_sharing {
+            guard.output_sharing = Some(match guard.output_sharing {
+                Some(current) => current.stricter(next_sharing),
+                None => next_sharing,
+            });
+        }
+        for stage in next.deferred_stages {
+            if !guard.deferred_stages.iter().any(|existing| {
+                existing.operation_name == stage.operation_name
+                    && existing.invocation == stage.invocation
+            }) {
+                guard.deferred_stages.push(stage);
+            }
+        }
     }
 }
 
@@ -57,11 +64,11 @@ impl ShellInvocationApproval for AgentChatCallApproval<'_> {
             let stages = std::slice::from_ref(stage);
             self.handler.check_rule_access(stages)?;
             let approval = self.handler.review_pipeline(stages, executor).await?;
-            let Some(output_sharing) = approval else {
+            let Some(outcome) = approval else {
                 ensure!(false, "Input-bound shell command denied");
                 unreachable!();
             };
-            self.merge_output_sharing(output_sharing);
+            self.merge_outcome(outcome);
             Ok(())
         })
     }

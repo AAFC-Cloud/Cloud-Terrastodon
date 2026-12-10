@@ -1,16 +1,21 @@
 use crate::reflected_table_sort::ReflectedTableSort;
 use crate::terminal_text_style::TerminalTextStyle;
+use eframe::egui::Align;
 use eframe::egui::Frame;
-use eframe::egui::Grid;
 use eframe::egui::Label;
+use eframe::egui::Layout;
 use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
 use eframe::egui::Stroke;
 use eframe::egui::TextStyle;
 use eframe::egui::Ui;
 use eframe::egui::epaint::text::VariationCoords;
+use eframe::egui::scroll_area::DragScroll;
+use eframe::egui::scroll_area::ScrollSource;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::text::TextFormat;
+use egui_extras::Column;
+use egui_extras::TableBuilder;
 use teamy_tracing::gui::escape_display;
 
 pub(super) fn plain_message_text(text: &str) -> String {
@@ -177,7 +182,12 @@ fn table_cells(line: &str) -> Option<Vec<&str>> {
 
 fn show_table(ui: &mut Ui, id: usize, heading: &[&str], rows: &mut [Vec<&str>]) {
     let columns = heading.len();
-    let column_width = (ui.available_width() / columns as f32).clamp(92.0, 320.0);
+    if columns == 0 {
+        return;
+    }
+    let spacing_x = ui.spacing().item_spacing.x;
+    let total_spacing = spacing_x * columns.saturating_sub(1) as f32;
+    let column_width = ((ui.available_width() - total_spacing) / columns as f32).clamp(92.0, 320.0);
     let sort_id = ui.make_persistent_id(("markdown-table-sort", id));
     let mut sort = ui
         .data(|data| data.get_temp::<ReflectedTableSort>(sort_id))
@@ -192,28 +202,78 @@ fn show_table(ui: &mut Ui, id: usize, heading: &[&str], rows: &mut [Vec<&str>]) 
             rows.reverse();
         }
     }
+    let header_height = ui.text_style_height(&TextStyle::Body).max(20.0) + 6.0;
+    let min_row_height = ui.text_style_height(&TextStyle::Body) + 6.0;
     ScrollArea::horizontal()
         .id_salt(("markdown-table-scroll", id))
+        .scroll_source(ScrollSource {
+            scroll_bar: true,
+            drag: DragScroll::Never,
+            mouse_wheel: true,
+        })
         .show(ui, |ui| {
-            Grid::new(("markdown-table", id))
-                .num_columns(columns)
-                .max_col_width(column_width)
-                .spacing([14.0, 5.0])
+            let mut builder = TableBuilder::new(ui)
+                .id_salt(("markdown-table", id))
                 .striped(true)
-                .show(ui, |ui| {
+                .resizable(true)
+                .vscroll(false)
+                .drag_to_scroll(DragScroll::Never)
+                .cell_layout(Layout::left_to_right(Align::TOP));
+            for _ in 0..columns {
+                builder = builder.column(
+                    Column::initial(column_width)
+                        .at_least(48.0)
+                        .clip(true)
+                        .resizable(true),
+                );
+            }
+            builder
+                .header(header_height, |mut header| {
                     for (column, &label) in heading.iter().enumerate() {
-                        let label = inline_job(ui, label, false, None).text;
-                        sort.show_header(ui, &label, column, sort_id);
+                        header.col(|ui| {
+                            let label = inline_job(ui, label, false, None).text;
+                            sort.show_header(ui, &label, column, sort_id);
+                        });
                     }
-                    ui.end_row();
-                    for row in rows {
-                        for column in 0..columns {
-                            let text = row.get(column).copied().unwrap_or_default();
-                            let job = inline_job(ui, text, false, None);
-                            ui.add(Label::new(job).selectable(true).wrap());
+                })
+                .body(|mut body| {
+                    let widths: Vec<f32> = body.widths().to_vec();
+                    let row_jobs: Vec<Vec<LayoutJob>> = rows
+                        .iter()
+                        .map(|row| {
+                            (0..columns)
+                                .map(|column| {
+                                    let text = row.get(column).copied().unwrap_or_default();
+                                    inline_job(body.ui_mut(), text, false, None)
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    let heights: Vec<f32> = row_jobs
+                        .iter()
+                        .map(|jobs| {
+                            jobs.iter()
+                                .enumerate()
+                                .map(|(column, job)| {
+                                    let mut measured = job.clone();
+                                    measured.wrap.max_width = widths
+                                        .get(column)
+                                        .copied()
+                                        .unwrap_or(column_width)
+                                        .max(16.0);
+                                    body.ui_mut().painter().layout_job(measured).size().y + 6.0
+                                })
+                                .fold(min_row_height, f32::max)
+                        })
+                        .collect();
+                    body.heterogeneous_rows(heights.into_iter(), |mut row| {
+                        let jobs = &row_jobs[row.index()];
+                        for job in jobs {
+                            row.col(|ui| {
+                                ui.add(Label::new(job.clone()).selectable(true).wrap());
+                            });
                         }
-                        ui.end_row();
-                    }
+                    });
                 });
         });
 }
@@ -302,6 +362,86 @@ mod tests {
         assert_eq!(
             plain_message_text("**Failure**\n\x1b[38;5;246m(see details)\x1b[0m"),
             "**Failure**\n(see details)",
+        );
+    }
+
+    #[test]
+    fn markdown_table_columns_are_resizable_by_dragging_divider() {
+        use eframe::egui::Context;
+        use eframe::egui::CursorIcon;
+        use eframe::egui::Event;
+        use eframe::egui::Modifiers;
+        use eframe::egui::PointerButton;
+        use eframe::egui::Pos2;
+        use eframe::egui::RawInput;
+        use eframe::egui::Rect;
+        use eframe::egui::Shape;
+        use eframe::egui::Vec2;
+
+        let markdown = "| Name | Description |\n| --- | --- |\n| Alpha | A longer description value that wraps nicely |\n| Beta | Second row |";
+        let ctx = Context::default();
+        let draw = |events: Vec<Event>| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 320.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show_markdown(ui, markdown),
+            );
+            output.textures_delta.clear();
+            output
+        };
+
+        let first = draw(Vec::new());
+        fn find_x_in_shape(shape: &Shape, needle: &str) -> Option<f32> {
+            match shape {
+                Shape::Text(text) if text.galley.text().starts_with(needle) => {
+                    Some(text.visual_bounding_rect().min.x)
+                }
+                Shape::Vec(shapes) => shapes.iter().find_map(|child| find_x_in_shape(child, needle)),
+                _ => None,
+            }
+        }
+        let find_x = |output: &eframe::egui::FullOutput, needle: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| find_x_in_shape(&clipped.shape, needle))
+                .unwrap_or_else(|| panic!("expected rendered text {needle:?}"))
+        };
+        let initial_first_col_x = find_x(&first, "Name");
+        let initial_second_col_x = find_x(&first, "Description");
+
+        // Probe horizontally between column 0 and column 1 until we hit the column resize handle.
+        let mut handle_pos = None;
+        let probe_y = 40.0;
+        let start_x = initial_first_col_x as i32;
+        let end_x = (initial_second_col_x + 12.0) as i32;
+        for x in (start_x..=end_x).step_by(2) {
+            let candidate = Pos2::new(x as f32, probe_y);
+            let probe = draw(vec![Event::PointerMoved(candidate)]);
+            if probe.platform_output.cursor_icon == CursorIcon::ResizeColumn {
+                handle_pos = Some(candidate);
+                break;
+            }
+        }
+        let handle = handle_pos.expect("expected a column resize handle between table columns");
+        let target = Pos2::new(handle.x + 80.0, handle.y);
+        let pointer_button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        draw(vec![pointer_button(handle, true)]);
+        draw(vec![Event::PointerMoved(target)]);
+        draw(vec![pointer_button(target, false)]);
+        let after = draw(Vec::new());
+        let resized_second_col_x = find_x(&after, "Description");
+        assert!(
+            resized_second_col_x > initial_second_col_x + 40.0,
+            "expected column divider drag to widen column 0 (before={initial_second_col_x}, after={resized_second_col_x})"
         );
     }
 }

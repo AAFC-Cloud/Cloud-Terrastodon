@@ -3,13 +3,13 @@ use super::agent_chat_approval_mode::AgentChatApprovalMode;
 use super::agent_chat_attachment::AgentChatAttachment;
 use super::agent_chat_context_usage::AgentChatContextUsage;
 use super::agent_chat_entry::AgentChatEntry;
+use super::agent_chat_pipeline_permission::AgentChatPipelinePermission;
 use super::agent_chat_pipeline_review::AgentChatPipelineReview;
 use super::agent_chat_reply_stopped::AgentChatReplyStopped;
-use super::agent_chat_review_decision::AgentChatReviewDecision;
+use super::agent_chat_review_reply::AgentChatReviewReply;
 use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
 use super::agent_chat_system_prompt;
 use super::agent_chat_tool_handler::AgentChatToolHandler;
-use super::agent_chat_tool_result::AgentChatToolResult;
 use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
 use super::agent_chat_turn::AgentChatTurn;
 use super::agent_chat_turn_event::AgentChatTurnEvent;
@@ -17,10 +17,12 @@ use super::agent_tool_result_budget::AgentToolResultBudget;
 use super::estimate_text_tokens::estimate_text_tokens;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::gui_work_cache::GuiWorkCache;
+use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_ollama::OllamaConversation;
 use cloud_terrastodon_ollama::OllamaRunningModelListRequest;
@@ -238,14 +240,6 @@ impl AgentChatThread {
             .push(AgentChatEntry::new("Error", error.styled().to_string()));
     }
 
-    pub(super) fn tool_result(&self, index: usize) -> Option<&AgentChatToolResult> {
-        self.entries
-            .iter()
-            .rev()
-            .filter_map(|entry| entry.tool_result.as_ref())
-            .find(|result| result.index == index)
-    }
-
     pub(super) fn start_from_ui(
         &mut self,
         executor: &CloudTerrastodonExecutor,
@@ -414,12 +408,37 @@ impl AgentChatThread {
         Ok(())
     }
 
-    pub(super) fn decide(&mut self, decision: AgentChatReviewDecision) {
+    pub(super) fn decide(&mut self, reply: AgentChatReviewReply) {
         if let Some(turn) = &mut self.turn
             && let Some(review) = turn.review.take()
             && !turn.cancellation.is_cancelled()
         {
-            let _ = review.answer.send(decision);
+            let _ = review.answer.send(reply);
+        }
+    }
+
+    /// Record a post-run permit or shell rule promoted from a completed transcript card.
+    /// Returns `true` when persistent shell rules changed and should be reloaded.
+    pub(super) fn apply_post_run_promotion(
+        &self,
+        demo_account: Option<CloudTerrastodonAccountId>,
+        permission: &AgentChatPipelinePermission,
+    ) -> Result<bool> {
+        match permission {
+            AgentChatPipelinePermission::SaveRule(rule) => {
+                AgentApprovalStore::for_demo_scope(demo_account)
+                    .enable_shell_rules(vec![rule.clone()])
+                    .wrap_err("saving agent shell rule")?;
+                Ok(true)
+            }
+            AgentChatPipelinePermission::RecordPermit(permit) => {
+                self.decision_log
+                    .record_decision(OperationAuthorizationDecisionResponse::permit(
+                        (**permit).clone(),
+                    ))
+                    .wrap_err("recording operation authorization permit")?;
+                Ok(false)
+            }
         }
     }
 
@@ -544,6 +563,32 @@ impl AgentChatThread {
                         .find_map(|entry| entry.pipeline_review.as_mut())
                     {
                         review.mark_permits_recorded();
+                    }
+                }
+                Ok(AgentChatTurnEvent::PipelineStagePromoted {
+                    invocation,
+                    permission,
+                }) => {
+                    if matches!(permission, AgentChatPipelinePermission::SaveRule(_)) {
+                        rules_changed = true;
+                    }
+                    if let Some(review) = self
+                        .entries
+                        .iter_mut()
+                        .rev()
+                        .find_map(|entry| entry.pipeline_review.as_mut())
+                    {
+                        review.apply_stage_promotion_by_invocation(&invocation, permission);
+                    }
+                }
+                Ok(AgentChatTurnEvent::PipelineDeferredReviewCompleted) => {
+                    if let Some(review) = self
+                        .entries
+                        .iter_mut()
+                        .rev()
+                        .find_map(|entry| entry.pipeline_review.as_mut())
+                    {
+                        review.mark_deferred_review_completed();
                     }
                 }
                 Ok(AgentChatTurnEvent::PipelineReviewRefreshed(stages)) => {
