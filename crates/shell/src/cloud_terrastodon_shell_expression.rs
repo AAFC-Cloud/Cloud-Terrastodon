@@ -716,7 +716,7 @@ impl CloudTerrastodonShellExpression {
         Ok(true)
     }
 
-    /// Review a notebook pipeline, including assignments to its own workspace.
+    /// Review a notebook pipeline, enforcing notebook shell-context requirements.
     pub fn review_notebook(mut self) -> Result<Vec<AgentShellStage>> {
         if self.standalone_azure_login().is_some() {
             return self.review_stages(None);
@@ -725,7 +725,7 @@ impl CloudTerrastodonShellExpression {
             !self.contains_azure_login(),
             "account login azure must run as a standalone notebook command"
         );
-        self.review(Self::require_notebook_access)
+        self.review(Self::require_notebook_context)
     }
 
     /// Review a notebook cell. Schema inspection followed only by presentation needs no review.
@@ -749,8 +749,8 @@ impl CloudTerrastodonShellExpression {
             !self.contains_azure_login(),
             "account login azure must run as a standalone notebook command"
         );
-        for stage in &stages {
-            Self::require_notebook_access(stage)?;
+        for stage in stages.iter().filter(|stage| stage.will_execute) {
+            Self::require_notebook_context(stage)?;
         }
         Ok(Some(stages))
     }
@@ -830,7 +830,7 @@ impl CloudTerrastodonShellExpression {
         .await
     }
 
-    /// Prepare a user's notebook expression for service reads, local assignments, and logging.
+    /// Prepare a user's notebook expression for manual execution in a human shell workspace.
     pub async fn prepare_notebook(
         self,
         executor: &CloudTerrastodonExecutor,
@@ -893,12 +893,9 @@ impl CloudTerrastodonShellExpression {
                 "account login azure must run as a standalone notebook command"
             );
         }
-        let admit = if read_only {
-            AgentShellStage::require_read_only
-        } else {
-            Self::require_notebook_access
-        };
-        self.prepare_in(executor, None, variables, Some(admit), shell_context)
+        let admit = read_only
+            .then_some(AgentShellStage::require_read_only as fn(&AgentShellStage) -> Result<()>);
+        self.prepare_in(executor, None, variables, admit, shell_context)
             .await
     }
 
@@ -997,14 +994,12 @@ impl CloudTerrastodonShellExpression {
         }
     }
 
-    fn require_notebook_access(stage: &AgentShellStage) -> Result<()> {
-        let command = AgentShellCommand::resolve(&stage.command)?;
-        ensure!(
-            stage.is_read_only()? || command.is_notebook_local_write(),
-            "{} is unavailable in the notebook",
-            stage.command,
-        );
-        Ok(())
+    fn require_notebook_context(stage: &AgentShellStage) -> Result<()> {
+        if !stage.will_execute {
+            return Ok(());
+        }
+        AgentShellCommand::resolve(&stage.command)?
+            .require_context(&CloudTerrastodonShellContext::notebook())
     }
 
     fn prepare_in<'a>(
@@ -1372,12 +1367,11 @@ mod tests {
                 .review_read_only()
                 .is_err()
         );
-        assert!(
-            command
-                .parse::<CloudTerrastodonShellExpression>()?
-                .review_notebook()
-                .is_err()
-        );
+        let notebook_stages = command
+            .parse::<CloudTerrastodonShellExpression>()?
+            .review_notebook()?;
+        assert_eq!(notebook_stages.len(), 1);
+        assert_eq!(notebook_stages[0].command, "agent thread rename");
         let expression: CloudTerrastodonShellExpression = command.parse()?;
         let [stage]: [_; 1] = expression
             .commands
@@ -2409,6 +2403,13 @@ mod tests {
             "az resource-group list | shape".parse()?;
         let stages = expression.review_read_only()?;
         assert_eq!(stages.iter().filter(|stage| stage.will_execute).count(), 1);
+
+        // Manual notebook review admits write commands available in the notebook context.
+        let notebook_stages = "agent rule add --command echo --action allow"
+            .parse::<CloudTerrastodonShellExpression>()?
+            .review_notebook()?;
+        assert_eq!(notebook_stages.len(), 1);
+        assert_eq!(notebook_stages[0].command, "agent rule add");
         Ok(())
     }
 
@@ -2598,6 +2599,15 @@ mod tests {
                     assert!(
                         format!("{user_err:#}").contains("rule-evaluation"),
                         "{command}: {user_err:#}"
+                    );
+
+                    let review_err = command
+                        .parse::<CloudTerrastodonShellExpression>()?
+                        .review_notebook()
+                        .expect_err("notebook review should reject rule-evaluation-only command");
+                    assert!(
+                        format!("{review_err:#}").contains("rule-evaluation"),
+                        "{command}: {review_err:#}"
                     );
 
                     let notebook_err = command

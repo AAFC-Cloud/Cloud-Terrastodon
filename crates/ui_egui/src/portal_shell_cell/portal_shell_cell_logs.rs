@@ -22,11 +22,11 @@ pub(super) struct PortalShellCellLogs {
 impl PortalShellCellLogs {
     const SPAN_NAME: &str = "shell_cell";
 
-    pub fn new() -> Self {
+    pub fn new(cursor: usize) -> Self {
         static NEXT_RUN_ID: AtomicU64 = AtomicU64::new(0);
         Self {
             run_id: NEXT_RUN_ID.fetch_add(1, Ordering::Relaxed),
-            cursor: 0,
+            cursor,
             records: LogBuffer::bounded(NonZeroUsize::MIN.saturating_add(2_047)),
             has_records: false,
             complete: false,
@@ -86,8 +86,8 @@ mod tests {
     #[test]
     fn cell_runs_keep_only_their_own_logs_after_global_history_is_cleared() {
         let capture = LogBuffer::new();
-        let mut first = PortalShellCellLogs::new();
-        let mut second = PortalShellCellLogs::new();
+        let mut first = PortalShellCellLogs::new(0);
+        let mut second = PortalShellCellLogs::new(0);
         for (run_id, message) in [
             (None, "unrelated"),
             (Some(first.run_id), "first"),
@@ -121,5 +121,42 @@ mod tests {
             assert_eq!(retained.len(), 1);
             assert_eq!(retained[0].message.as_ref(), message);
         }
+    }
+
+    #[test]
+    fn cell_logs_starting_at_tail_cursor_skip_older_records_and_capture_new_ones() {
+        let capture = LogBuffer::new();
+        for index in 0..5 {
+            capture.push(LogRecord {
+                timestamp: SystemTime::now(),
+                level: LogLevel::Info,
+                target: Arc::from("test"),
+                message: Arc::from(format!("historical-{index}")),
+                fields: Vec::new(),
+                spans: Vec::new(),
+                file: None,
+                line: None,
+            });
+        }
+        let mut tail = 0;
+        let _ = capture.records_since(&mut tail);
+        let mut logs = PortalShellCellLogs::new(tail);
+        capture.push(LogRecord {
+            timestamp: SystemTime::now(),
+            level: LogLevel::Info,
+            target: Arc::from("test"),
+            message: Arc::from("new-run-record"),
+            fields: Vec::new(),
+            spans: vec![LogSpan {
+                name: Arc::from(PortalShellCellLogs::SPAN_NAME),
+                fields: vec![("run_id".to_owned(), LogValue::Text(logs.run_id.to_string()))],
+            }],
+            file: None,
+            line: None,
+        });
+        logs.poll(&capture, true);
+        let retained = logs.records.records_since(&mut 0);
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].message.as_ref(), "new-run-record");
     }
 }

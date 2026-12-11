@@ -46,6 +46,7 @@ mod portal_shell_cell_preview;
 mod portal_shell_cell_run;
 mod portal_shell_cell_trust;
 mod portal_shell_mapped_table;
+mod rendered_cell_text;
 
 pub(crate) use portal_shell_cell_action::PortalShellCellAction;
 use portal_shell_cell_error::show_cell_error;
@@ -72,6 +73,8 @@ pub(crate) struct PortalShellCell {
     result_expansion: Option<bool>,
     pub error: Option<DiagnosticReport>,
     logs: Option<PortalShellCellLogs>,
+    last_log_cursor: usize,
+    last_layout: Option<(f32, bool, f32)>,
     pending: Option<oneshot::Receiver<Result<PortalShellCellRun>>>,
     pub cancellation: Option<CancellationToken>,
 }
@@ -104,13 +107,33 @@ impl PortalShellCell {
     pub(crate) fn set_result_expanded(&mut self, expanded: bool) {
         if self.has_result() {
             self.result_expansion = Some(expanded);
+            self.last_layout = None;
         }
+    }
+
+    pub(crate) fn culled_height(
+        &self,
+        available_width: f32,
+        demo_mode: bool,
+        has_focus: bool,
+    ) -> Option<f32> {
+        if has_focus
+            || self.pending.is_some()
+            || self.auto_run_due.is_some()
+            || self.review.is_some()
+            || self.result_expansion.is_some()
+        {
+            return None;
+        }
+        let (width, cached_demo, height) = self.last_layout?;
+        ((width - available_width).abs() <= 1.0 && cached_demo == demo_mode).then_some(height)
     }
 
     pub(crate) fn trust(&mut self) {
         self.trust = PortalShellCellTrust::Trusted;
         self.review = None;
         self.advance_after_review = false;
+        self.last_layout = None;
     }
 
     pub fn poll_run(&mut self, variables: &mut ShellVariables) {
@@ -130,6 +153,7 @@ impl PortalShellCell {
         self.pending = None;
         self.cancellation = None;
         self.evaluating_automatically = false;
+        self.last_layout = None;
         match result {
             Ok(run) => {
                 for (name, value) in run.assignments {
@@ -147,7 +171,8 @@ impl PortalShellCell {
         }
     }
 
-    pub fn poll_logs(&mut self, capture: &LogBuffer) {
+    pub fn poll_logs(&mut self, capture: &LogBuffer, tail_cursor: usize) {
+        self.last_log_cursor = tail_cursor;
         if let Some(logs) = &mut self.logs {
             logs.poll(capture, self.pending.is_none());
         }
@@ -168,6 +193,7 @@ impl PortalShellCell {
         demo_mode: bool,
         show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
     ) -> Option<PortalShellCellAction> {
+        let available_width = ui.available_width();
         let editor_id = ui.make_persistent_id("shell-cell-editor");
         if focus {
             ui.memory_mut(|memory| memory.request_focus(editor_id));
@@ -301,6 +327,7 @@ impl PortalShellCell {
         if focus {
             cell.response.scroll_to_me(Some(Align::Center));
         }
+        self.last_layout = Some((available_width, demo_mode, cell.response.rect.height()));
         cell.inner
     }
 
@@ -473,6 +500,7 @@ impl PortalShellCell {
             self.advance_after_review = false;
             self.output = None;
             self.error = None;
+            self.last_layout = None;
             if self.source.trim().is_empty() {
                 self.trust = PortalShellCellTrust::Trusted;
             } else if clipboard_edit {
@@ -588,6 +616,7 @@ impl PortalShellCell {
                 .map(|stage| stage.invocation)
                 .collect(),
         );
+        self.last_layout = None;
         Ok(true)
     }
 
@@ -638,7 +667,7 @@ impl PortalShellCell {
         let cache = cache.clone();
         let mut variables = variables.clone();
         let ctx = ctx.clone();
-        let logs = PortalShellCellLogs::new();
+        let logs = PortalShellCellLogs::new(self.last_log_cursor);
         let span = logs.span(self.id);
         self.cancellation = Some(tracker.spawn_cancellable(
             executor.cancellation(),
@@ -696,6 +725,7 @@ impl PortalShellCell {
         self.error = None;
         self.output = None;
         self.output_revision += 1;
+        self.last_layout = None;
         Ok(())
     }
 }
@@ -1387,5 +1417,124 @@ mod tests {
                 Ok(())
             })
             .await
+    }
+
+    #[test]
+    fn viewport_culling_skips_offscreen_cells_and_preserves_notebook_scroll_height() -> Result<()> {
+        use crate::portal_shell_ui::GROUP_ACCESS_REVIEW_NOTEBOOK;
+        use cloud_terrastodon_app::OutputFormat;
+        use cloud_terrastodon_app::OutputPresentation;
+        use eframe::egui::Pos2;
+        use eframe::egui::Rect;
+        use eframe::egui::ScrollArea;
+
+        CancellationToken::new().with_scope(|scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope.clone(),
+            );
+            let tracker = AppWorkTracker::new();
+            let mut workspace = PortalShellWorkspace::default();
+            workspace.cells.clear();
+            let cells: Vec<ShellNotebookCell> = facet_json::from_str(GROUP_ACCESS_REVIEW_NOTEBOOK)?;
+            workspace.append_notebook(cells);
+            workspace.trust_all_cells();
+
+            let large_json = CliOutput::facet(
+                (0..250)
+                    .map(|index| format!("unresolved-user-{index}@example.invalid"))
+                    .collect::<Vec<_>>(),
+            )
+            .with_presentation(OutputPresentation::Terminal(OutputFormat::Json));
+            let tree_list: Vec<Vec<String>> = (0..220)
+                .map(|index| vec![format!("User {index}"), "Matched".to_owned()])
+                .collect();
+            let tree_output = CliOutput::facet(tree_list);
+
+            for (index, cell) in workspace.cells.iter_mut().enumerate() {
+                if !cell.markdown {
+                    let output = if index % 2 == 0 {
+                        large_json.clone_value()
+                    } else {
+                        tree_output.clone_value()
+                    };
+                    cell.output = Some(PortalShellCellOutput::new(output, &scope)?);
+                }
+            }
+
+            let context = Context::default();
+            context.global_style_mut(|style| style.animation_time = 0.0);
+            let mut render = || {
+                let mut culled_count = 0usize;
+                let mut content_height = 0.0f32;
+                let mut frame = context.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1024.0, 700.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let output = ScrollArea::vertical()
+                            .id_salt("shell-cells-cull-test")
+                            .auto_shrink([false, false])
+                            .show_viewport(ui, |ui, viewport| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                let content_origin_y = ui.min_rect().top();
+                                let available_width = ui.available_width();
+                                let visible_top = viewport.min.y - 240.0;
+                                let visible_bottom = viewport.max.y + 240.0;
+                                for cell in &mut workspace.cells {
+                                    ui.push_id(cell.id, |ui| {
+                                        let cell_top =
+                                            ui.next_widget_position().y - content_origin_y;
+                                        let editor_id = ui.make_persistent_id("shell-cell-editor");
+                                        let has_focus =
+                                            ui.memory(|memory| memory.has_focus(editor_id));
+                                        if let Some(height) =
+                                            cell.culled_height(available_width, false, has_focus)
+                                            && (cell_top + height < visible_top
+                                                || cell_top > visible_bottom)
+                                        {
+                                            culled_count += 1;
+                                            ui.allocate_space(vec2(available_width, height));
+                                        } else {
+                                            cell.show(
+                                                ui,
+                                                &mut workspace.variables,
+                                                &executor,
+                                                &GuiWorkCache::CallerOwned,
+                                                &tracker,
+                                                false,
+                                                false,
+                                                |_, _| {},
+                                            );
+                                        }
+                                    });
+                                }
+                            });
+                        content_height = output.content_size.y;
+                    },
+                );
+                frame.textures_delta.clear();
+                (frame.shapes.len(), culled_count, content_height)
+            };
+
+            let (first_shapes, first_culled, first_height) = render();
+            let (second_shapes, second_culled, second_height) = render();
+            assert_eq!(first_culled, 0);
+            assert!(
+                second_culled >= 15,
+                "expected majority of 28 populated cells to be culled off-screen, got {second_culled}"
+            );
+            assert!(
+                second_shapes * 2 < first_shapes,
+                "expected off-screen culling to cut shapes by >50%: first={first_shapes}, second={second_shapes}"
+            );
+            assert!(
+                (first_height - second_height).abs() < 1.0,
+                "scroll height must stay stable across culling: first={first_height}, second={second_height}"
+            );
+            Ok(())
+        })
     }
 }

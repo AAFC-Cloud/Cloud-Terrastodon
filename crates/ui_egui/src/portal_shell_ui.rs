@@ -8,6 +8,7 @@ use crate::reflected_value::ReflectedValue;
 use crate::scope_navigation::navigation_tile;
 use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
 use cloud_terrastodon_shell::AgentShellCommand;
+use cloud_terrastodon_shell::CloudTerrastodonShellContext;
 use cloud_terrastodon_shell::ShellVariables;
 use eframe::egui::Align;
 use eframe::egui::Button;
@@ -192,7 +193,12 @@ fn show_notebook(app: &mut MyApp, ui: &mut Ui) {
         .id_salt("shell-cells")
         .auto_shrink([false, false])
         .show_viewport(ui, |ui, viewport| {
+            const VIEWPORT_OVERSCAN: f32 = 240.0;
             ui.spacing_mut().item_spacing.y = 0.0;
+            let content_origin_y = ui.min_rect().top();
+            let available_width = ui.available_width();
+            let visible_top = viewport.min.y - VIEWPORT_OVERSCAN;
+            let visible_bottom = viewport.max.y + VIEWPORT_OVERSCAN;
             let total = app.shell.cells.len();
             for (index, cell) in app.shell.cells.iter_mut().enumerate() {
                 if let Some(markdown) = ui
@@ -205,8 +211,17 @@ fn show_notebook(app: &mut MyApp, ui: &mut Ui) {
                 }
                 ui.push_id(cell.id, |ui| {
                     cell.poll_run(&mut app.shell.variables);
-                    cell.poll_logs(&app.log_capture);
-                    if let Some(cell_action) = cell.show(
+                    cell.poll_logs(&app.log_capture, app.log_toast_cursor);
+                    let cell_top = ui.next_widget_position().y - content_origin_y;
+                    let editor_id = ui.make_persistent_id("shell-cell-editor");
+                    let has_focus =
+                        focus == Some(cell.id) || ui.memory(|memory| memory.has_focus(editor_id));
+                    if let Some(height) =
+                        cell.culled_height(available_width, app.egui_config.demo_mode, has_focus)
+                        && (cell_top + height < visible_top || cell_top > visible_bottom)
+                    {
+                        ui.allocate_space(vec2(available_width, height));
+                    } else if let Some(cell_action) = cell.show(
                         ui,
                         &mut app.shell.variables,
                         &app.executor,
@@ -395,12 +410,13 @@ fn show_commands(app: &mut MyApp, ui: &mut Ui) {
     if ui.link("Agent Chat approval rules").clicked() {
         PortalTabOpen::Current(PortalTabTarget::Page(PortalPage::AgentChatTools)).apply(app);
     }
-    match AgentShellCommand::catalogue() {
+    match AgentShellCommand::catalogue_for_context(&CloudTerrastodonShellContext::notebook()) {
         Ok(commands) => {
             ScrollArea::vertical().show(ui, |ui| {
-                for command in commands.iter().filter(|command| {
-                    command.is_read_only() && !command.name.starts_with("tool-result ")
-                }) {
+                for command in commands
+                    .into_iter()
+                    .filter(|command| !command.name.starts_with("tool-result "))
+                {
                     ui.monospace(command.display_name());
                     ui.label(&command.description);
                 }

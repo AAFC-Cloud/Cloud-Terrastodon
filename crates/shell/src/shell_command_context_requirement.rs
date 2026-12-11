@@ -21,7 +21,6 @@ pub struct ShellCommandContextRequirement {
     command_shape: &'static Shape,
     required_contexts: &'static [ShellContextKind],
     local_rule_evaluation: bool,
-    notebook_local_write: bool,
     rule_management: bool,
     writes_approval_rules: bool,
     requires_interactive_approval: bool,
@@ -34,7 +33,6 @@ impl fmt::Debug for ShellCommandContextRequirement {
             .field("command", &describe_shape(self.command_shape))
             .field("required_contexts", &self.required_contexts)
             .field("local_rule_evaluation", &self.local_rule_evaluation)
-            .field("notebook_local_write", &self.notebook_local_write)
             .field("rule_management", &self.rule_management)
             .field("writes_approval_rules", &self.writes_approval_rules)
             .field(
@@ -53,7 +51,6 @@ impl ShellCommandContextRequirement {
             command_shape: T::SHAPE,
             required_contexts: &[],
             local_rule_evaluation: false,
-            notebook_local_write: false,
             rule_management: false,
             writes_approval_rules: false,
             requires_interactive_approval: false,
@@ -70,12 +67,6 @@ impl ShellCommandContextRequirement {
     /// Allow this command inside the isolated rule-evaluation subshell despite local effects.
     pub const fn with_local_rule_evaluation(mut self, value: bool) -> Self {
         self.local_rule_evaluation = value;
-        self
-    }
-
-    /// Mark this command as a local notebook write permitted during manual read-only runs.
-    pub const fn with_notebook_local_write(mut self, value: bool) -> Self {
-        self.notebook_local_write = value;
         self
     }
 
@@ -116,11 +107,6 @@ impl ShellCommandContextRequirement {
     /// Whether this command is explicitly admitted inside the isolated rule-evaluation subshell.
     pub const fn is_local_rule_evaluation(&self) -> bool {
         self.local_rule_evaluation
-    }
-
-    /// Whether manual notebook runs allow this command as a local write.
-    pub const fn is_notebook_local_write(&self) -> bool {
-        self.notebook_local_write
     }
 
     /// Whether this command inspects, tests, or writes shared approval rules.

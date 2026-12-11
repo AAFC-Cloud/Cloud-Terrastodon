@@ -1,6 +1,7 @@
 use super::PortalShellCellAction;
 use super::portal_shell_cell_preview::show_cell_preview;
 use super::portal_shell_mapped_table::PortalShellMappedTable;
+use super::rendered_cell_text::RenderedCellText;
 use crate::azure_account_picker::ACCOUNT_CONTROL_HEIGHT;
 use crate::azure_account_picker::AzureAccountPicker;
 use crate::azure_account_registration_form::source_label;
@@ -26,11 +27,8 @@ use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::ComboBox;
 use eframe::egui::Id;
-use eframe::egui::Label;
 use eframe::egui::Layout;
-use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
-use eframe::egui::TextWrapMode;
 use eframe::egui::Ui;
 use eframe::egui::vec2;
 use eyre::Result;
@@ -44,7 +42,7 @@ use teamy_cancellation::CancellationScope;
 /// A cell's structured output and an explicitly requested text representation.
 pub(super) struct PortalShellCellOutput {
     pub value: CliOutput,
-    rendered: Option<(OutputFormat, String)>,
+    rendered: Option<(OutputFormat, Arc<RenderedCellText>)>,
 }
 
 impl PortalShellCellOutput {
@@ -55,7 +53,8 @@ impl PortalShellCellOutput {
         output.into_result()?;
         let rendered = match value.presentation() {
             Some(OutputPresentation::Terminal(format)) if format != OutputFormat::Auto => {
-                Self::render_text(&value, format, scope)?.map(|text| (format, text))
+                Self::render_text(&value, format, scope)?
+                    .map(|text| (format, Arc::new(RenderedCellText::new(text))))
             }
             _ => None,
         };
@@ -168,19 +167,21 @@ impl PortalShellCellOutput {
     }
 
     fn show_text(&self, ui: &mut Ui, height: f32, format: OutputFormat, scope: &CancellationScope) {
-        if let Some((_, text)) = self
+        if let Some((_, rendered)) = self
             .rendered
             .as_ref()
             .filter(|(rendered, _)| *rendered == format)
         {
-            Self::show_rendered_text(ui, height, format, text);
+            Self::show_rendered_text(ui, height, format, rendered);
             return;
         }
         let id = ui.make_persistent_id(("rendered-result", format));
-        let cached = ui.data(|data| data.get_temp::<Arc<Result<Option<String>, String>>>(id));
+        let cached = ui.data(|data| data.get_temp::<Arc<Result<Option<RenderedCellText>, String>>>(id));
         let preview = cached.unwrap_or_else(|| {
             let preview = Arc::new(
-                Self::render_text(&self.value, format, scope).map_err(|error| format!("{error:#}")),
+                Self::render_text(&self.value, format, scope)
+                    .map(|text| text.map(RenderedCellText::new))
+                    .map_err(|error| format!("{error:#}")),
             );
             if !scope.is_cancelled() {
                 ui.data_mut(|data| data.insert_temp(id, Arc::clone(&preview)));
@@ -188,7 +189,7 @@ impl PortalShellCellOutput {
             preview
         });
         match preview.as_ref() {
-            Ok(Some(text)) => Self::show_rendered_text(ui, height, format, text),
+            Ok(Some(rendered)) => Self::show_rendered_text(ui, height, format, rendered),
             Ok(None) => (),
             Err(error) => {
                 ui.weak(error);
@@ -196,21 +197,15 @@ impl PortalShellCellOutput {
         }
     }
 
-    fn show_rendered_text(ui: &mut Ui, height: f32, format: OutputFormat, text: &str) {
+    fn show_rendered_text(ui: &mut Ui, height: f32, format: OutputFormat, rendered: &RenderedCellText) {
         let label = format_label(format);
         if ui
             .add(Button::new(format!("Copy {label}")).frame_when_inactive(false))
             .clicked()
         {
-            ui.ctx().copy_text(text.to_owned());
+            ui.ctx().copy_text(rendered.as_str().to_owned());
         }
-        Self::preview_scroll_area(label, height).show(ui, |ui| {
-            ui.add(
-                Label::new(RichText::new(text).monospace())
-                    .selectable(true)
-                    .wrap_mode(TextWrapMode::Extend),
-            );
-        });
+        rendered.show(ui, Self::preview_scroll_area(label, height));
     }
 
     fn show_tree(ui: &mut Ui, height: f32, value: Peek<'_, 'static>, demo_mode: bool) {
@@ -476,6 +471,7 @@ mod tests {
     use eframe::egui::CursorIcon;
     use eframe::egui::Event;
     use eframe::egui::FullOutput;
+    use eframe::egui::Label;
     use eframe::egui::Modifiers;
     use eframe::egui::PointerButton;
     use eframe::egui::Pos2;
@@ -825,6 +821,7 @@ mod tests {
                     assert_eq!(cell.value.presentation(), Some(expected));
                     match (expected, &cell.rendered) {
                         (OutputPresentation::Terminal(expected), Some((format, rendered))) => {
+                            let rendered = rendered.as_str();
                             assert_eq!(*format, expected);
                             assert!(rendered.contains("known group"));
                             assert!(!rendered.contains('\x1b'));

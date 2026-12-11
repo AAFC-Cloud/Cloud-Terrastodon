@@ -82,6 +82,5 @@ crate::register_shell_command_context!(
             ShellContextKind::ShellWorkspace,
             ShellContextKind::RuleEvaluation,
         ])
-        .with_local_rule_evaluation(true)
-        .with_notebook_local_write(true),
+        .with_local_rule_evaluation(true),
 );

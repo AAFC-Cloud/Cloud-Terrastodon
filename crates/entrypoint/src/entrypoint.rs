@@ -698,6 +698,53 @@ mod tests {
             .await
     }
 
+    #[tokio::test]
+    async fn manual_notebook_runs_admit_write_commands_while_auto_eval_stays_read_only()
+    -> Result<()> {
+        use cloud_terrastodon_cache::WorkCache;
+        use cloud_terrastodon_command::CancellationToken;
+        use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+        use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+        use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
+
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                let command =
+                    "az devops org add synthetic-org --tenant 00000000-0000-4000-8000-000000000001";
+
+                let reviewed = command
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .review_notebook()?;
+                assert_eq!(reviewed.len(), 1);
+                assert_eq!(reviewed[0].command, "azure dev-ops organization add");
+
+                let prepared = command
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .prepare_notebook(&executor)
+                    .await?;
+                assert_eq!(prepared.stages().len(), 1);
+                assert_eq!(prepared.stages()[0].command, "azure dev-ops organization add");
+
+                let auto_err = command
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .prepare_notebook_with_variables(&executor, None, true)
+                    .await
+                    .err()
+                    .expect("automatic read-only notebook evaluation must reject write commands");
+                assert!(
+                    format!("{auto_err:#}").contains("unavailable in read-only mode"),
+                    "{auto_err:#}"
+                );
+                Ok(())
+            })
+            .await
+    }
+
     #[test]
     fn build_folder_prune_action_space_distinguishes_dry_run_and_prune_subspaces() -> Result<()> {
         use cloud_terrastodon_azure_devops_cli::build::definition::folder::prune::AzureDevOpsBuildDefinitionFolderPruneArgs;

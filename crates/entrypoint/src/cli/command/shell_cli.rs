@@ -5,7 +5,7 @@ use cloud_terrastodon_shell::ShellVariables;
 use eyre::Result;
 use facet::Facet;
 
-/// Read and transform data or assign variables in a temporary shell workspace.
+/// Run a Cloud Terrastodon shell expression in a temporary shell workspace.
 #[derive(Debug, Facet)]
 pub struct ShellArgs {
     /// Pass the expression as one quoted argument.

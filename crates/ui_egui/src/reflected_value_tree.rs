@@ -25,6 +25,8 @@ pub(crate) struct ReflectedValueTree<'a> {
 }
 
 impl ReflectedValueTree<'_> {
+    const PREVIEW_LIST_PAGE_SIZE: usize = 100;
+
     pub fn show(
         ui: &mut Ui,
         value: Peek<'_, 'static>,
@@ -49,6 +51,9 @@ impl ReflectedValueTree<'_> {
             ui.data_mut(|data| data.remove_temp(id)).unwrap_or_default();
         let levels = expansion.begin(ui);
         scroll.show(ui, |ui| {
+            if !ui.clip_rect().is_positive() {
+                return;
+            }
             let mut tree = ReflectedValueTree {
                 expansion: Some(&mut expansion),
                 show_item_names: !demo_mode,
@@ -295,8 +300,17 @@ impl ReflectedValueTree<'_> {
         }
         // Reserve the record inspection depth for the values at the end of the list chain.
         let child_depth = if expand_lists { 0 } else { depth + 1 };
+        let preview_paged = self.expansion.is_some() && count > Self::PREVIEW_LIST_PAGE_SIZE;
         self.show_header(ui, title, expand_lists, |tree, ui| {
-            for (index, child) in items.enumerate() {
+            let limit_id = ui.make_persistent_id(("reflected-list-limit", label));
+            let visible_limit = if preview_paged {
+                ui.data(|data| data.get_temp::<usize>(limit_id))
+                    .unwrap_or(Self::PREVIEW_LIST_PAGE_SIZE)
+                    .min(count)
+            } else {
+                count
+            };
+            for (index, child) in items.take(visible_limit).enumerate() {
                 ui.push_id(index, |ui| {
                     let mut label = (index + 1).to_string();
                     if tree.show_item_names
@@ -306,6 +320,23 @@ impl ReflectedValueTree<'_> {
                         label.push_str(&name);
                     }
                     tree.show_field(ui, child, &label, child_depth, expand_lists);
+                });
+            }
+            if visible_limit < count {
+                let remaining = count - visible_limit;
+                let step = remaining.min(Self::PREVIEW_LIST_PAGE_SIZE);
+                ui.horizontal_wrapped(|ui| {
+                    ui.weak(format!("Showing {visible_limit} of {count} items"));
+                    if ui.button(format!("Show {step} more")).clicked() {
+                        ui.data_mut(|data| {
+                            data.insert_temp(limit_id, (visible_limit + step).min(count));
+                        });
+                        ui.ctx().request_repaint();
+                    }
+                    if remaining > step && ui.button(format!("Show all ({count})")).clicked() {
+                        ui.data_mut(|data| data.insert_temp(limit_id, count));
+                        ui.ctx().request_repaint();
+                    }
                 });
             }
         });
@@ -429,5 +460,66 @@ mod tests {
             }
             Ok(())
         })
+    }
+
+    #[test]
+    fn preview_paginates_large_lists_and_expands_on_demand() {
+        let items: Vec<String> = (0..250).map(|index| format!("item-{index:03}")).collect();
+        let context = Context::default();
+        context.global_style_mut(|style| style.animation_time = 0.0);
+        let draw = |events| {
+            let mut frame = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 6000.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ReflectedValueTree::show_preview(
+                        ui,
+                        Peek::new(&items),
+                        ScrollArea::both(),
+                        false,
+                    )
+                },
+            );
+            frame.textures_delta.clear();
+            frame
+        };
+        let has_text = |frame: &FullOutput, needle: &str| {
+            frame.shapes.iter().any(|clipped| match &clipped.shape {
+                Shape::Text(text) => text.galley.text().contains(needle),
+                _ => false,
+            })
+        };
+        let position = |frame: &FullOutput, label: &str| {
+            frame.shapes.iter().find_map(|clipped| match &clipped.shape {
+                Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+        };
+
+        let initial = draw(vec![]);
+        assert!(has_text(&initial, "item-000"));
+        assert!(!has_text(&initial, "item-150"));
+        assert!(has_text(&initial, "Showing 100 of 250 items"));
+
+        let more = position(&initial, "Show 100 more").expect("Show 100 more button should render");
+        for pressed in [true, false] {
+            draw(vec![
+                Event::PointerMoved(more),
+                Event::PointerButton {
+                    pos: more,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+        let expanded = draw(vec![]);
+        assert!(has_text(&expanded, "item-150"));
+        assert!(has_text(&expanded, "Showing 200 of 250 items"));
     }
 }

@@ -139,14 +139,6 @@ impl AgentShellCommand {
             .unwrap_or(false)
     }
 
-    /// Manual notebook runs can assign local variables and emit application logs.
-    pub(crate) fn is_notebook_local_write(&self) -> bool {
-        self.context_requirement()
-            .ok()
-            .flatten()
-            .is_some_and(ShellCommandContextRequirement::is_notebook_local_write)
-    }
-
     /// Discover the registered commands and their spellings from the actual Figue schema.
     pub fn catalogue() -> Result<&'static [Self], &'static eyre::Report> {
         static CATALOGUE: LazyLock<Result<Vec<AgentShellCommand>>> =
@@ -879,10 +871,6 @@ mod tests {
                 .collect()
         };
 
-        assert_eq!(
-            matching(AgentShellCommand::is_notebook_local_write),
-            ["debug", "error", "info", "trace", "variable set", "warn"]
-        );
         assert_eq!(
             matching(AgentShellCommand::is_rule_command),
             ["agent rule add", "agent rule list", "agent rule test"]
