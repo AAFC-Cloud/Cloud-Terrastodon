@@ -1,0 +1,469 @@
+use crate::CommandProfileId;
+use crate::NotebookEvent;
+use crate::NotebookEventKind;
+use crate::NotebookId;
+use crate::NotebookRevision;
+use crate::NotebookSnapshot;
+use crate::NotebookSummary;
+use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
+use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_pathing::AppDir;
+use eyre::Result;
+use eyre::WrapErr;
+use eyre::ensure;
+use eyre::eyre;
+use jiff::Timestamp;
+use std::fs;
+use std::fs::File;
+use std::fs::OpenOptions;
+use std::io::BufRead;
+use std::io::BufReader;
+use std::io::ErrorKind;
+use std::io::Write;
+use std::path::PathBuf;
+use tracing::warn;
+
+/// Append-only NDJSON event-sourced store for Cloud Terrastodon Notebooks.
+///
+/// Each Notebook persists as `<dir>/<notebook-id>.ndjson` containing commands,
+/// edits, metadata, and lightweight execution summaries. Full typed Facet outputs
+/// and `ShellVariables` remain strictly in memory per session.
+#[derive(Debug, Clone)]
+pub struct NotebookStore {
+    directory: PathBuf,
+}
+
+impl NotebookStore {
+    pub fn app_home() -> Self {
+        Self::new(AppDir::Config.join("agent-chat").join("notebooks"))
+    }
+
+    /// Isolate persisted Notebooks under demo-mode account scopes alongside approval stores.
+    pub fn for_demo_scope(account: Option<CloudTerrastodonAccountId>) -> Self {
+        match account {
+            Some(account) => Self::new(
+                AppDir::Config
+                    .join("agent-chat")
+                    .join("demo")
+                    .join(account.to_string())
+                    .join("notebooks"),
+            ),
+            None => Self::app_home(),
+        }
+    }
+
+    pub fn new(directory: PathBuf) -> Self {
+        Self { directory }
+    }
+
+    pub fn directory(&self) -> &PathBuf {
+        &self.directory
+    }
+
+    pub fn notebook_path(&self, id: NotebookId) -> PathBuf {
+        self.directory.join(format!("{id}.ndjson"))
+    }
+
+    /// Create a new persisted Notebook with an initial `Created` event at revision 0.
+    pub fn create(
+        &self,
+        title: impl Into<String>,
+        actor: ExecutionOrigin,
+    ) -> Result<NotebookSnapshot> {
+        self.create_with_id(NotebookId::new(), title, actor)
+    }
+
+    /// Create a new persisted Notebook with a caller-selected [`NotebookId`].
+    pub fn create_with_id(
+        &self,
+        id: NotebookId,
+        title: impl Into<String>,
+        actor: ExecutionOrigin,
+    ) -> Result<NotebookSnapshot> {
+        let title = title.into();
+        let trimmed = title.trim();
+        ensure!(!trimmed.is_empty(), "notebook title cannot be blank");
+        let path = self.notebook_path(id);
+        ensure!(
+            !path.exists(),
+            "notebook {id} already exists at `{}`",
+            path.display()
+        );
+        let event = NotebookEvent {
+            revision: NotebookRevision::INITIAL,
+            timestamp: Timestamp::now(),
+            actor,
+            kind: NotebookEventKind::Created {
+                title: trimmed.to_owned(),
+                human_profile_id: CommandProfileId::built_in_strict_ask(),
+                agent_profile_id: CommandProfileId::built_in_read_only_core(),
+            },
+        };
+        self.write_event(id, &event)?;
+        NotebookSnapshot::replay(id, &[event], None)
+    }
+
+    /// Append a new event to an existing Notebook, advancing its [`NotebookRevision`] by 1.
+    ///
+    /// If a prior crash left a torn trailing NDJSON fragment at EOF, truncates
+    /// back to the last valid newline boundary before appending the new event.
+    pub fn append_event(
+        &self,
+        id: NotebookId,
+        actor: ExecutionOrigin,
+        kind: NotebookEventKind,
+    ) -> Result<NotebookEvent> {
+        let (events, truncate_offset) = self.load_events_with_tail_offset(id)?;
+        if let Some(offset) = truncate_offset {
+            let path = self.notebook_path(id);
+            let file = OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .wrap_err_with(|| {
+                    format!(
+                        "opening notebook log `{}` to repair torn trailing line",
+                        path.display()
+                    )
+                })?;
+            file.set_len(offset).wrap_err_with(|| {
+                format!(
+                    "truncating torn trailing line in notebook log `{}` to {offset} bytes",
+                    path.display()
+                )
+            })?;
+        }
+        let last_revision = events
+            .last()
+            .ok_or_else(|| eyre!("notebook {id} does not exist"))?
+            .revision;
+        let event = NotebookEvent {
+            revision: last_revision.next(),
+            timestamp: Timestamp::now(),
+            actor,
+            kind,
+        };
+        self.write_event(id, &event)?;
+        Ok(event)
+    }
+
+    /// Load all valid append-only events for `id`.
+    ///
+    /// Tolerates a torn/truncated trailing line caused by an abrupt process crash
+    /// by recovering all preceding complete events and logging a warning. Corruption
+    /// in any non-final line fails fast with line-number context.
+    pub fn load_events(&self, id: NotebookId) -> Result<Vec<NotebookEvent>> {
+        let (events, _) = self.load_events_with_tail_offset(id)?;
+        Ok(events)
+    }
+
+    fn load_events_with_tail_offset(&self, id: NotebookId) -> Result<(Vec<NotebookEvent>, Option<u64>)> {
+        let path = self.notebook_path(id);
+        let file = match File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return Err(eyre!("notebook {id} was not found"));
+            }
+            Err(error) => {
+                return Err(error)
+                    .wrap_err_with(|| format!("opening notebook log `{}`", path.display()));
+            }
+        };
+        let mut reader = BufReader::new(file);
+        let mut raw_lines: Vec<(usize, u64, String)> = Vec::new();
+        let mut offset = 0_u64;
+        let mut line_number = 0_usize;
+        loop {
+            let mut buf = String::new();
+            let bytes = reader
+                .read_line(&mut buf)
+                .wrap_err_with(|| format!("reading notebook log `{}`", path.display()))?;
+            if bytes == 0 {
+                break;
+            }
+            line_number += 1;
+            let end_offset = offset + bytes as u64;
+            if !buf.trim().is_empty() {
+                raw_lines.push((line_number, end_offset, buf));
+            }
+            offset = end_offset;
+        }
+        let total = raw_lines.len();
+        let mut events = Vec::with_capacity(total);
+        let mut last_valid_offset = 0_u64;
+        let mut torn_tail = false;
+        for (position, (line_number, end_offset, line)) in raw_lines.into_iter().enumerate() {
+            match facet_json::from_str::<NotebookEvent>(line.trim()) {
+                Ok(event) => {
+                    events.push(event);
+                    last_valid_offset = end_offset;
+                }
+                Err(error) if position + 1 == total && !events.is_empty() => {
+                    torn_tail = true;
+                    warn!(
+                        notebook_id = %id,
+                        line_number,
+                        error = %error,
+                        "Ignoring torn trailing line in notebook NDJSON event log"
+                    );
+                }
+                Err(error) => {
+                    return Err(error).wrap_err_with(|| {
+                        format!(
+                            "parsing line {line_number} of notebook event log `{}`",
+                            path.display()
+                        )
+                    });
+                }
+            }
+        }
+        ensure!(
+            !events.is_empty(),
+            "notebook event log `{}` contained no valid events",
+            path.display()
+        );
+        Ok((events, torn_tail.then_some(last_valid_offset)))
+    }
+
+    /// Materialize a Notebook snapshot at `revision` (or latest when `None`).
+    pub fn snapshot(
+        &self,
+        id: NotebookId,
+        revision: Option<NotebookRevision>,
+    ) -> Result<NotebookSnapshot> {
+        let events = self.load_events(id)?;
+        NotebookSnapshot::replay(id, &events, revision)
+    }
+
+    /// Non-destructively restore `target_revision` as a brand-new revision on `id`.
+    pub fn restore_revision(
+        &self,
+        id: NotebookId,
+        target_revision: NotebookRevision,
+        actor: ExecutionOrigin,
+    ) -> Result<NotebookSnapshot> {
+        let historical = self.snapshot(id, Some(target_revision))?;
+        self.append_event(
+            id,
+            actor,
+            NotebookEventKind::RevisionRestored {
+                from_revision: target_revision,
+                cells: historical.cells,
+            },
+        )?;
+        self.snapshot(id, None)
+    }
+
+    /// Fork `source_id` at `revision` (or latest) into a new independent Notebook.
+    pub fn fork(
+        &self,
+        source_id: NotebookId,
+        revision: Option<NotebookRevision>,
+        new_title: impl Into<String>,
+        actor: ExecutionOrigin,
+    ) -> Result<NotebookSnapshot> {
+        let source = self.snapshot(source_id, revision)?;
+        let created = self.create(new_title, actor)?;
+        if !source.cells.is_empty() {
+            self.append_event(
+                created.id,
+                actor,
+                NotebookEventKind::RevisionRestored {
+                    from_revision: source.revision,
+                    cells: source.cells,
+                },
+            )?;
+        }
+        self.snapshot(created.id, None)
+    }
+
+    /// List all persisted Notebooks in this store, newest updated first.
+    pub fn list(&self) -> Result<Vec<NotebookSummary>> {
+        let entries = match fs::read_dir(&self.directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(error).wrap_err_with(|| {
+                    format!("listing notebooks directory `{}`", self.directory.display())
+                });
+            }
+        };
+        let mut summaries = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("ndjson") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            let Ok(id) = stem.parse::<NotebookId>() else {
+                continue;
+            };
+            match self.snapshot(id, None) {
+                Ok(snapshot) => summaries.push(NotebookSummary::from(&snapshot)),
+                Err(error) => {
+                    warn!(notebook_id = %id, error = %error, "Skipping unreadable notebook log");
+                }
+            }
+        }
+        summaries.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+        Ok(summaries)
+    }
+
+    fn write_event(&self, id: NotebookId, event: &NotebookEvent) -> Result<()> {
+        fs::create_dir_all(&self.directory).wrap_err_with(|| {
+            format!(
+                "creating notebooks directory `{}`",
+                self.directory.display()
+            )
+        })?;
+        let path = self.notebook_path(id);
+        let mut line =
+            facet_json::to_string(event).wrap_err("encoding notebook event to NDJSON")?;
+        line.push('\n');
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .wrap_err_with(|| format!("opening notebook log `{}` for append", path.display()))?;
+        file.write_all(line.as_bytes())
+            .wrap_err_with(|| format!("appending event to notebook log `{}`", path.display()))?;
+        file.flush()
+            .wrap_err_with(|| format!("flushing notebook log `{}`", path.display()))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NotebookStore;
+    use crate::NotebookCellDisclosure;
+    use crate::NotebookCellExecutionSummary;
+    use crate::NotebookCellId;
+    use crate::NotebookCellKind;
+    use crate::NotebookEventKind;
+    use crate::NotebookRevision;
+    use crate::NotebookSessionOutputs;
+    use cloud_terrastodon_app::CliOutput;
+    use cloud_terrastodon_execution::ExecutionOrigin;
+    use eyre::Result;
+    use jiff::Timestamp;
+    use std::fs::OpenOptions;
+    use std::io::Write;
+    use tempfile::tempdir;
+
+    #[test]
+    fn append_only_ndjson_replays_revisions_tolerates_torn_tail_and_keeps_heavy_outputs_in_memory()
+    -> Result<()> {
+        let dir = tempdir()?;
+        let store = NotebookStore::new(dir.path().join("notebooks"));
+
+        let created = store.create("Access Review", ExecutionOrigin::User)?;
+        assert_eq!(created.revision, NotebookRevision::new(0));
+        assert!(created.cells.is_empty());
+
+        let cell_a = NotebookCellId::new();
+        let ev1 = store.append_event(
+            created.id,
+            ExecutionOrigin::User,
+            NotebookEventKind::CellInserted {
+                cell_id: cell_a,
+                index: 0,
+                kind: NotebookCellKind::Code,
+                name: Some("fetch-groups".parse()?),
+                source: "$groups = echo sample".to_owned(),
+                disclosure: NotebookCellDisclosure::Private,
+            },
+        )?;
+        assert_eq!(ev1.revision, NotebookRevision::new(1));
+
+        let ev2 = store.append_event(
+            created.id,
+            ExecutionOrigin::User,
+            NotebookEventKind::CellUpdated {
+                cell_id: cell_a,
+                source: "$groups = echo refined".to_owned(),
+                name: None,
+            },
+        )?;
+        assert_eq!(ev2.revision, NotebookRevision::new(2));
+
+        let ev3 = store.append_event(
+            created.id,
+            ExecutionOrigin::User,
+            NotebookEventKind::CellExecuted {
+                cell_id: cell_a,
+                summary: NotebookCellExecutionSummary {
+                    executed_at: Timestamp::now(),
+                    actor: ExecutionOrigin::User,
+                    command: "$groups = echo refined".to_owned(),
+                    succeeded: true,
+                    output_shape: Some("String".to_owned()),
+                    row_count: Some(1),
+                    preview: Some("refined".to_owned()),
+                    error_summary: None,
+                    assigned_variables: vec!["groups".to_owned()],
+                    referenced_variables: Vec::new(),
+                },
+            },
+        )?;
+        assert_eq!(ev3.revision, NotebookRevision::new(3));
+
+        // Full heavy Facet outputs stay strictly in memory in NotebookSessionOutputs.
+        let session_outputs = NotebookSessionOutputs::default();
+        let heavy_payload = "x".repeat(64_000);
+        session_outputs.record(cell_a, ev3.revision, CliOutput::facet(heavy_payload.clone()));
+        let disk_contents = std::fs::read_to_string(store.notebook_path(created.id))?;
+        assert!(
+            !disk_contents.contains(&heavy_payload),
+            "heavy Facet outputs must never be persisted to the NDJSON event log"
+        );
+        assert!(session_outputs.get(cell_a, Some(ev3.revision)).is_some());
+
+        // Simulate a crash leaving a torn trailing NDJSON line.
+        let mut raw_file = OpenOptions::new()
+            .append(true)
+            .open(store.notebook_path(created.id))?;
+        raw_file.write_all(b"{\"revision\":4,\"timestamp\":\"2026-12-11T00:00:00Z\",\"actor\":\"user\",\"kind\":{")?;
+        drop(raw_file);
+
+        // Reload tolerates torn tail and replays every historical revision accurately.
+        let r0 = store.snapshot(created.id, Some(NotebookRevision::new(0)))?;
+        assert!(r0.cells.is_empty());
+
+        let r1 = store.snapshot(created.id, Some(NotebookRevision::new(1)))?;
+        assert_eq!(r1.cells.len(), 1);
+        assert_eq!(r1.cells[0].source, "$groups = echo sample");
+        assert_eq!(r1.cells[0].produces_variables, ["groups"]);
+
+        let r2 = store.snapshot(created.id, Some(NotebookRevision::new(2)))?;
+        assert_eq!(r2.cells[0].source, "$groups = echo refined");
+        assert!(r2.cells[0].last_execution.is_none());
+
+        let latest = store.snapshot(created.id, None)?;
+        assert_eq!(latest.revision, NotebookRevision::new(3));
+        assert!(latest.cells[0].last_execution.is_some());
+
+        // Restore revision 1 appends revision 4 without losing history.
+        let restored = store.restore_revision(
+            created.id,
+            NotebookRevision::new(1),
+            ExecutionOrigin::User,
+        )?;
+        assert_eq!(restored.revision, NotebookRevision::new(4));
+        assert_eq!(restored.cells[0].source, "$groups = echo sample");
+
+        // Fork creates a separate notebook with its own ID.
+        let forked = store.fork(
+            created.id,
+            Some(NotebookRevision::new(2)),
+            "Access Review Fork",
+            ExecutionOrigin::User,
+        )?;
+        assert_ne!(forked.id, created.id);
+        assert_eq!(forked.cells[0].source, "$groups = echo refined");
+        assert_eq!(store.list()?.len(), 2);
+        Ok(())
+    }
+}

@@ -5,6 +5,7 @@ use crate::AgentChatSettings;
 use crate::AgentPromptStore;
 use crate::AgentRuleId;
 use crate::AgentRuleRecord;
+use crate::NotebookStore;
 use crate::ShellRuleExpression;
 use crate::agent_rule_catalog::AgentRuleCatalog;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
@@ -56,6 +57,11 @@ impl AgentApprovalStore {
     /// Derive the prompt store from the same local or demo configuration scope.
     pub fn prompt_store(&self) -> AgentPromptStore {
         AgentPromptStore::new(self.directory.clone())
+    }
+
+    /// Derive the event-sourced Notebook store from the same local or demo configuration scope.
+    pub fn notebook_store(&self) -> NotebookStore {
+        NotebookStore::new(self.directory.join("notebooks"))
     }
 
     /// Backing path for the event-sourced authorization decision log in this configuration scope.

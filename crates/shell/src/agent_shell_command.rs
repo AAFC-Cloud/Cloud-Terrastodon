@@ -747,7 +747,17 @@ mod tests {
                 .difference(&agent_no_thread)
                 .copied()
                 .collect::<Vec<_>>(),
-            ["agent thread rename"]
+            [
+                "agent thread rename",
+                "notebook cell add",
+                "notebook cell list",
+                "notebook cell remove",
+                "notebook cell run",
+                "notebook cell show",
+                "notebook cell update",
+                "notebook list",
+                "notebook show",
+            ]
         );
 
         assert_eq!(

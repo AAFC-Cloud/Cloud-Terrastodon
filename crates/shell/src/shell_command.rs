@@ -7,6 +7,7 @@ use crate::DenyCommand;
 use crate::EchoCommand;
 use crate::HelpCommand;
 use crate::IfCommand;
+use crate::NotebookArgs;
 use crate::PermitCommand;
 use crate::RequestCommand;
 use crate::RuleEvaluationContext;
@@ -119,6 +120,9 @@ pub enum ShellCommand {
     Lines(LinesCommand),
     /// Associate each input item with the result of a braced expression, or select fields by name.
     Map(MapCommand),
+    /// Inspect, curate, and run event-sourced Notebooks and their cells.
+    #[facet(figue::alias = "nb")]
+    Notebook(NotebookArgs),
     /// Emit an authorization permit inside rule evaluation.
     Permit(PermitCommand),
     /// Return the active authorization decision request inside rule evaluation.
@@ -183,6 +187,7 @@ impl ShellCommandArgs {
             )),
             ShellCommand::Echo(args) => Some(args.static_source_shape()),
             ShellCommand::Help(args) => args.static_output_shape(),
+            ShellCommand::Notebook(args) => args.static_source_shape(),
             ShellCommand::Permit(_) => Some(ShellPipelineShape::reflected(
                 OperationAuthorizationPermitDetails::SHAPE,
             )),
@@ -235,6 +240,10 @@ impl ShellCommandArgs {
             ShellCommand::Limit(args) => args.prepare(),
             ShellCommand::Lines(args) => args.prepare(),
             ShellCommand::Map(args) => args.prepare(executor),
+            ShellCommand::Notebook(args) => {
+                let command = args.prepare()?;
+                Ok((command, command.name.clone(), false))
+            }
             ShellCommand::Permit(args) => args.prepare(),
             ShellCommand::Request(args) => args.prepare(),
             ShellCommand::Reverse(args) => args.prepare(),
@@ -343,6 +352,10 @@ impl ShellCommandArgs {
             ShellCommand::Limit(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Lines(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Map(args) => args.invoke(input, executor, variables).await,
+            ShellCommand::Notebook(args) => {
+                args.invoke_with_store(executor, tool_results, rule_store, workspace.reborrow())
+                    .await
+            }
             ShellCommand::Permit(_) => {
                 bail!("permit requires the rule-evaluation context");
             }
@@ -476,6 +489,7 @@ impl ShellCommandArgs {
                 | ShellCommand::Error(_)
                 | ShellCommand::ForEach(_)
                 | ShellCommand::Info(_)
+                | ShellCommand::Notebook(_)
                 | ShellCommand::SetDiff(_)
                 | ShellCommand::Time(_)
                 | ShellCommand::ToolResult(_)

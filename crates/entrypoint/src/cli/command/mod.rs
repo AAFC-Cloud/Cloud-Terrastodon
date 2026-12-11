@@ -63,6 +63,7 @@ use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_bmc_helix_cli::BmcHelixArgs;
 use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_shell::NotebookArgs;
 use cloud_terrastodon_ollama_cli::OllamaArgs;
 use eyre::Result;
 
@@ -116,7 +117,10 @@ pub enum CloudTerrastodonCommand {
     Ollama(OllamaArgs),
     /// Manage and test Agent Chat command approval rules.
     Agent(AgentArgs),
-    /// Run a read-only typed shell expression.
+    /// Inspect, curate, and run event-sourced Notebooks.
+    #[facet(figue::alias = "nb")]
+    Notebook(NotebookArgs),
+    /// Run a typed shell expression.
     Shell(ShellArgs),
     /// Decode or inspect JWTs.
     Jwt(JwtArgs),
@@ -193,6 +197,9 @@ impl CloudTerrastodonCommand {
             }
             CloudTerrastodonCommand::Agent(args) => {
                 return args.invoke(cancellation);
+            }
+            CloudTerrastodonCommand::Notebook(args) => {
+                return Box::pin(args.invoke(executor)).await;
             }
             CloudTerrastodonCommand::Shell(args) => {
                 return Box::pin(args.invoke(executor)).await;

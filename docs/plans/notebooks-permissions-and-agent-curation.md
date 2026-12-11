@@ -333,7 +333,12 @@ cargo test -p cloud_terrastodon_ui_egui --lib --offline
 
 ### Phase 3: Event-Sourced Multi-Notebook Store, Revisions, and Disclosure
 
-#### [ ] 3.1 Implement event-sourced Notebook domain model and NDJSON persistence
+#### [x] 3.1 Implement event-sourced Notebook domain model and NDJSON persistence
+
+**Completion notes (2026-12-11):**
+- Implemented one-type-per-file domain types in `crates/shell/src/`: `NotebookId`, `NotebookRevision`, `NotebookCellId`, `NotebookCellName`, `NotebookCellKind`, `NotebookCellDisclosure` (default `Private`), `NotebookCellExecutionSummary` (bounded lightweight summary only), `NotebookCellState` (with static `$var` / `var set` / `var show` dependency extraction), `NotebookEventKind`, `NotebookEvent`, `NotebookSnapshot` (with deterministic `replay` to any `NotebookRevision` and `resolve_cell`), `NotebookSummary`, `NotebookSessionOutputs` (strictly in-memory typed Facet outputs), and `NotebookStore`.
+- Wired `NotebookStore` alongside `AgentApprovalStore` (`rule_store.notebook_store()` and `NotebookStore::for_demo_scope`) with append-only per-notebook NDJSON logs, torn trailing-line crash recovery (truncating incomplete trailing fragments before subsequent appends), non-destructive `restore_revision`, and `fork`.
+- Verified offline: `cargo test -p cloud_terrastodon_shell --lib --offline` (111 passed, 0 failed).
 
 **Work:**
 - Create one-type-per-file domain types (in `crates/shell` or a dedicated `crates/notebook` if justified by crate boundaries):
@@ -350,7 +355,15 @@ cargo test -p cloud_terrastodon_shell --lib --offline
 
 ---
 
-#### [ ] 3.2 Register `ct notebook ...` curation & inspection shell commands
+#### [x] 3.2 Register `ct notebook ...` curation & inspection shell commands
+
+**Completion notes (2026-12-11):**
+- Implemented and registered one-type-per-file CLI operations in `crates/shell/src/`: `notebook list` (`NotebookListArgs`), `notebook show` (`NotebookShowArgs`), `notebook cell list` (`NotebookCellListArgs`), `notebook cell show` (`NotebookCellShowArgs` + `NotebookCellShowView`), `notebook cell add` (`NotebookCellAddArgs`), `notebook cell update` (`NotebookCellUpdateArgs`), `notebook cell remove` (`NotebookCellRemoveArgs`), and `notebook cell run` (`NotebookCellRunArgs`), grouped via `NotebookArgs`/`NotebookCommand` (`notebook_cli.rs`, alias `nb`) and `NotebookCellArgs`/`NotebookCellCommand` (`notebook_cell_cli.rs`).
+- Mounted `NotebookArgs` in both `ShellCommand::Notebook` (`crates/shell/src/shell_command.rs`) and top-level `CloudTerrastodonCommand::Notebook` (`crates/entrypoint/src/cli/command/mod.rs`) with `ShellContextKind::ShellWorkspace` + `ShellContextKind::AgentChatThread` requirements and active notebook binding via `executor.scope_context().effective_notebook_id()`.
+- Enforced `Private` cell disclosure boundaries against `ExecutionOrigin::Agent` in `notebook cell show --output` (and redacted `last_execution` summaries on Private cells in `notebook show` / `notebook cell list` for agents).
+- Verified offline:
+  - `cargo test -p cloud_terrastodon_shell --lib --offline`: 111 passed, 0 failed.
+  - `cargo test -p cloud_terrastodon_entrypoint --lib --offline -- --skip async_request_outputs_have_fake_response_generators`: 96 passed, 0 failed (all workspace `ActionSpace` and registry contract checks pass).
 
 **Work:**
 - Implement and register `Operation`s with explicit `ActionSubspace`s and `ShellContextKind::ShellWorkspace` (plus active-notebook context binding):

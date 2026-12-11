@@ -1,0 +1,291 @@
+use crate::AgentApprovalStore;
+use crate::AgentShellCommand;
+use crate::NotebookCellArgs;
+use crate::NotebookListArgs;
+use crate::NotebookShowArgs;
+use crate::ShellToolResults;
+use crate::ShellVariables;
+use crate::shell_pipeline_shape::ShellPipelineShape;
+use crate::shell_variable_access::ShellVariableAccess;
+use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutionFuture;
+use eyre::Result;
+use facet::Facet;
+
+/// Inspect and curate event-sourced Cloud Terrastodon Notebooks.
+#[derive(Debug, Clone, Facet)]
+pub struct NotebookArgs {
+    #[facet(figue::subcommand)]
+    pub command: NotebookCommand,
+}
+
+#[derive(Debug, Clone, Facet)]
+#[repr(u8)]
+pub enum NotebookCommand {
+    /// List persisted Notebooks in the current configuration scope.
+    List(NotebookListArgs),
+    /// Show a Notebook snapshot at the latest or a historical revision.
+    Show(NotebookShowArgs),
+    /// Inspect, add, update, remove, or run Notebook cells.
+    Cell(NotebookCellArgs),
+}
+
+impl NotebookArgs {
+    /// Entry point for direct terminal CLI invocations (`ct notebook ...`).
+    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+        let rule_store = AgentApprovalStore::for_demo_scope(
+            executor.account_scope().map(|scope| scope.account_id()),
+        );
+        let mut variables = ShellVariables::default();
+        self.invoke_with_store(
+            executor,
+            None,
+            &rule_store,
+            ShellVariableAccess::Writable(&mut variables),
+        )
+        .await
+    }
+
+    pub(crate) fn prepare(&self) -> Result<&'static AgentShellCommand> {
+        match &self.command {
+            NotebookCommand::List(args) => AgentShellCommand::for_args(args),
+            NotebookCommand::Show(args) => AgentShellCommand::for_args(args),
+            NotebookCommand::Cell(args) => args.prepare(),
+        }
+    }
+
+    pub(crate) fn static_source_shape(&self) -> Option<ShellPipelineShape> {
+        match &self.command {
+            NotebookCommand::List(args) => {
+                Some(ShellPipelineShape::reflected(args.static_source_shape()))
+            }
+            NotebookCommand::Show(args) => {
+                Some(ShellPipelineShape::reflected(args.static_source_shape()))
+            }
+            NotebookCommand::Cell(args) => args.static_source_shape(),
+        }
+    }
+
+    pub(crate) fn invoke_with_store<'a>(
+        self,
+        executor: &'a CloudTerrastodonExecutor,
+        tool_results: Option<&'a ShellToolResults>,
+        rule_store: &'a AgentApprovalStore,
+        workspace: ShellVariableAccess<'a>,
+    ) -> ExecutionFuture<'a, CliOutput> {
+        Box::pin(async move {
+            let store = rule_store.notebook_store();
+            match self.command {
+                NotebookCommand::List(args) => args.invoke(&store, executor.cancellation()),
+                NotebookCommand::Show(args) => args.invoke(&store, executor),
+                NotebookCommand::Cell(args) => {
+                    args.invoke(&store, executor, tool_results, rule_store, workspace)
+                        .await
+                }
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::AgentApprovalStore;
+    use crate::CloudTerrastodonShellExpression;
+    use crate::NotebookCellDisclosure;
+    use crate::NotebookCellShowView;
+    use crate::NotebookEventKind;
+    use crate::NotebookRevision;
+    use crate::NotebookSnapshot;
+    use crate::ShellToolResults;
+    use crate::ShellVariables;
+    use cloud_terrastodon_cache::WorkCache;
+    use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+    use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+    use cloud_terrastodon_execution::ExecutionOrigin;
+    use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
+    use eyre::Result;
+    use std::sync::Arc;
+    use teamy_cancellation::CancellationToken;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn notebook_shell_commands_curate_address_revisions_and_enforce_private_disclosure()
+    -> Result<()> {
+        let dir = tempdir()?;
+        let rule_store = AgentApprovalStore::new(dir.path().to_path_buf());
+        let notebook_store = rule_store.notebook_store();
+        let created = notebook_store.create("Ops Investigation", ExecutionOrigin::User)?;
+
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let user_executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope.clone(),
+                )
+                .with_origin(ExecutionOrigin::User)
+                .with_scope_context(
+                    OperationAuthorizationScopeContext::default()
+                        .with_notebook_id(created.id.to_string()),
+                );
+                let agent_executor = user_executor.with_origin(ExecutionOrigin::Agent);
+
+                // Human adds a code cell (defaults to Private) and executes it via `notebook cell run`.
+                let mut vars = ShellVariables::default();
+                let added = "notebook cell add --name greet \"echo hello-human\""
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .prepare_notebook(&user_executor)
+                    .await?
+                    .invoke_in(
+                        &user_executor,
+                        &rule_store,
+                        crate::shell_variable_access::ShellVariableAccess::Writable(&mut vars),
+                        None,
+                        None,
+                    )
+                    .await?;
+                let snapshot = added
+                    .peek_facet()
+                    .expect("add returns snapshot")
+                    .get::<NotebookSnapshot>()?;
+                assert_eq!(snapshot.revision, NotebookRevision::new(1));
+                assert_eq!(snapshot.cells.len(), 1);
+                assert_eq!(snapshot.cells[0].disclosure, NotebookCellDisclosure::Private);
+                let cell_id = snapshot.cells[0].id;
+
+                // Human updates cell (advances to revision 2) and runs it (advances to revision 3).
+                "notebook cell update greet \"echo secret-output\""
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .prepare_notebook(&user_executor)
+                    .await?
+                    .invoke_in(
+                        &user_executor,
+                        &rule_store,
+                        crate::shell_variable_access::ShellVariableAccess::Writable(&mut vars),
+                        None,
+                        None,
+                    )
+                    .await?;
+                "notebook cell run 0"
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .prepare_notebook(&user_executor)
+                    .await?
+                    .invoke_in(
+                        &user_executor,
+                        &rule_store,
+                        crate::shell_variable_access::ShellVariableAccess::Writable(&mut vars),
+                        None,
+                        None,
+                    )
+                    .await?;
+
+                // Human can read historical revision 1 and latest revision 3 outputs.
+                let r1_view = "notebook cell show 0 --revision 1"
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .prepare_notebook(&user_executor)
+                    .await?
+                    .invoke_in(
+                        &user_executor,
+                        &rule_store,
+                        crate::shell_variable_access::ShellVariableAccess::ReadOnly(&vars),
+                        None,
+                        None,
+                    )
+                    .await?;
+                let r1 = r1_view
+                    .peek_facet()
+                    .expect("cell show returns view")
+                    .get::<NotebookCellShowView>()?;
+                assert_eq!(r1.input.as_deref(), Some("echo hello-human"));
+                assert!(r1.output_summary.is_none());
+
+                let r3_view = "notebook cell show greet --output"
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .prepare_notebook(&user_executor)
+                    .await?
+                    .invoke_in(
+                        &user_executor,
+                        &rule_store,
+                        crate::shell_variable_access::ShellVariableAccess::ReadOnly(&vars),
+                        None,
+                        None,
+                    )
+                    .await?;
+                let r3 = r3_view
+                    .peek_facet()
+                    .expect("cell show returns view")
+                    .get::<NotebookCellShowView>()?;
+                assert!(r3.output_summary.as_ref().is_some_and(|s| s.succeeded));
+
+                // Agent CANNOT read a Private human cell's output (`--output` or full show).
+                let tool_results = ShellToolResults::default();
+                let blocked = "notebook cell show 0 --output"
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .prepare_with_tool_results(&agent_executor, &tool_results)
+                    .await?
+                    .invoke_with_rule_store(&agent_executor, &rule_store)
+                    .await
+                    .err()
+                    .expect("agent must be blocked from reading Private cell output");
+                assert!(
+                    format!("{blocked:#}").contains("Private (human-only)"),
+                    "{blocked:#}"
+                );
+
+                // `notebook show` redacts Private cell execution summaries for Agent.
+                let agent_show = "notebook show"
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .prepare_with_tool_results(&agent_executor, &tool_results)
+                    .await?
+                    .invoke_with_rule_store(&agent_executor, &rule_store)
+                    .await?;
+                let agent_snap = agent_show
+                    .peek_facet()
+                    .expect("show returns snapshot")
+                    .get::<NotebookSnapshot>()?;
+                assert!(agent_snap.cells[0].last_execution.is_none());
+
+                // Once Human toggles disclosure to SharedWithAgent, Agent can read output.
+                notebook_store.append_event(
+                    created.id,
+                    ExecutionOrigin::User,
+                    NotebookEventKind::CellDisclosureChanged {
+                        cell_id,
+                        disclosure: NotebookCellDisclosure::SharedWithAgent,
+                    },
+                )?;
+                let shared_view = "notebook cell show 0 --output"
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .prepare_with_tool_results(&agent_executor, &tool_results)
+                    .await?
+                    .invoke_with_rule_store(&agent_executor, &rule_store)
+                    .await?;
+                let shared = shared_view
+                    .peek_facet()
+                    .expect("shared cell show returns view")
+                    .get::<NotebookCellShowView>()?;
+                assert!(shared.output_summary.as_ref().is_some_and(|s| s.succeeded));
+
+                // Agent can curate and remove cells (appending events without destroying history).
+                let removed = "notebook cell remove 0"
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .prepare_with_tool_results(&agent_executor, &tool_results)
+                    .await?
+                    .invoke_with_rule_store(&agent_executor, &rule_store)
+                    .await?;
+                let after_remove = removed
+                    .peek_facet()
+                    .expect("remove returns snapshot")
+                    .get::<NotebookSnapshot>()?;
+                assert!(after_remove.cells.is_empty());
+                assert_eq!(after_remove.revision, NotebookRevision::new(5));
+
+                // Historical revision 3 still has the removed cell intact.
+                let historical = notebook_store.snapshot(created.id, Some(NotebookRevision::new(3)))?;
+                assert_eq!(historical.cells.len(), 1);
+                eyre::Ok(())
+            })
+            .await
+    }
+}
