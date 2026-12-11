@@ -580,13 +580,13 @@ fn show_groups(app: &mut MyApp, ui: &mut Ui) {
                 }
             }
         });
-    let open_shell = ui
+    let open_notebook = ui
         .horizontal(|ui| {
-            app.shell.show_store_variable(
+            app.notebooks.show_store_variable(
                 ui,
                 variable_id,
                 Button::new("Store selection as variable"),
-                "Store the selected groups and their tenant in the shell workspace.",
+                "Store the selected groups and their tenant in the active notebook.",
                 capture,
             )
         })
@@ -599,8 +599,8 @@ fn show_groups(app: &mut MyApp, ui: &mut Ui) {
         |group, search| !app.egui_config.demo_mode && inventory.lookup_matched(search, group.id),
     );
     app.search_entra_directory(PortalPage::EntraGroups, &table.search_text(ui), ui.ctx());
-    if let Some((open, name)) = open_shell {
-        app.open_shell_variable(open, name, ui.ctx());
+    if let Some((open, notebook_id, name)) = open_notebook {
+        app.open_notebook_variable(open, notebook_id, name, ui.ctx());
         return;
     }
     if let Some(target) = target {

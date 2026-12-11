@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::notebook_view::NotebookView;
 use crate::portal_azure_content::PortalAzureContent;
 use crate::portal_azure_devops_organization_view::PortalAzureDevOpsOrganizationView;
 use crate::portal_azure_devops_pipeline_view::PortalAzureDevOpsPipelineView;
@@ -241,14 +242,23 @@ fn hierarchy_from_ancestors(
         hierarchy.push(target.clone());
         return hierarchy;
     }
+    if page.is_notebooks_section() {
+        let mut hierarchy = vec![PortalTabTarget::Page(PortalPage::Home)];
+        if page != PortalPage::Notebooks {
+            hierarchy.push(PortalTabTarget::Page(PortalPage::Notebooks));
+        } else if let PortalTabTarget::Notebook { id, view } = target {
+            hierarchy.push(PortalTabTarget::Page(PortalPage::Notebooks));
+            if *view != NotebookView::Editor {
+                hierarchy.push(NotebookView::Editor.target(*id));
+            }
+        }
+        hierarchy.push(target.clone());
+        return hierarchy;
+    }
     let section = if page.is_audit_section() {
         Some(PortalPage::Auditing)
     } else if page.is_pim_section() {
         Some(PortalPage::Pim)
-    } else if page.is_agent_chat_section() {
-        Some(PortalPage::AgentChat)
-    } else if page.is_shell_section() {
-        Some(PortalPage::Shell)
     } else {
         None
     };
@@ -648,6 +658,40 @@ mod tests {
                     view: PortalScopeView::StorageExplorer,
                 },
                 container,
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn notebook_blade_breadcrumbs_and_legacy_portal_page_aliases_resolve_cleanly() -> eyre::Result<()>
+    {
+        use crate::notebook_view::NotebookView;
+        use cloud_terrastodon_shell::NotebookId;
+
+        for legacy in ["\"Shell\"", "\"AgentChat\"", "\"ShellVariables\""] {
+            let page: PortalPage = facet_json::from_str(legacy)?;
+            assert_eq!(page, PortalPage::Notebooks);
+        }
+
+        let id = NotebookId::new();
+        let editor = NotebookView::Editor.target(id);
+        let permissions = NotebookView::Permissions.target(id);
+        assert_eq!(
+            hierarchy_from_ancestors(&editor, &[]),
+            [
+                PortalTabTarget::Page(PortalPage::Home),
+                PortalTabTarget::Page(PortalPage::Notebooks),
+                editor.clone(),
+            ]
+        );
+        assert_eq!(
+            hierarchy_from_ancestors(&permissions, &[]),
+            [
+                PortalTabTarget::Page(PortalPage::Home),
+                PortalTabTarget::Page(PortalPage::Notebooks),
+                editor,
+                permissions,
             ]
         );
         Ok(())

@@ -1,0 +1,370 @@
+use crate::agent_chat::show_markdown;
+use crate::app::MyApp;
+use crate::capture_gui_failure::capture_gui_failure;
+use crate::notebook_view::NotebookView;
+use crate::portal_tab_open::PortalTabOpen;
+use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_shell::NotebookCellId;
+use cloud_terrastodon_shell::NotebookCellKind;
+use cloud_terrastodon_shell::NotebookEvent;
+use cloud_terrastodon_shell::NotebookEventKind;
+use cloud_terrastodon_shell::NotebookId;
+use cloud_terrastodon_shell::NotebookRevision;
+use cloud_terrastodon_shell::NotebookSnapshot;
+use eframe::egui::Button;
+use eframe::egui::Color32;
+use eframe::egui::Frame;
+use eframe::egui::Label;
+use eframe::egui::Margin;
+use eframe::egui::Panel;
+use eframe::egui::RichText;
+use eframe::egui::ScrollArea;
+use eframe::egui::Slider;
+use eframe::egui::SliderClamping;
+use eframe::egui::Stroke;
+use eframe::egui::Ui;
+use eframe::egui::Vec2;
+use teamy_tracing::gui::DiagnosticReportView;
+
+/// Render the Sync.in / PiratePad-style History timeline scrubber blade for one Notebook.
+pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: NotebookId) {
+    let store = app.notebooks.store().clone();
+    let events = match store.load_events(notebook_id) {
+        Ok(events) => events,
+        Err(error) => {
+            let report = capture_gui_failure(error, "Could not load notebook history");
+            ui.label("Could not load this notebook's append-only revision log.");
+            DiagnosticReportView::new(&report).show(ui);
+            return;
+        }
+    };
+    let latest_rev = events
+        .last()
+        .map(|event| event.revision)
+        .unwrap_or(NotebookRevision::INITIAL);
+    let current_selected = app
+        .notebooks
+        .open
+        .get(&notebook_id)
+        .and_then(|workspace| workspace.history_selected_revision)
+        .unwrap_or(latest_rev)
+        .min(latest_rev);
+
+    let mut selected_raw = current_selected.as_u64();
+    let latest_raw = latest_rev.as_u64();
+    let mut restore_requested = false;
+    let mut fork_requested = false;
+
+    // Top scrubber toolbar
+    Frame::NONE
+        .fill(ui.visuals().faint_bg_color)
+        .corner_radius(6)
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Timeline scrubber");
+                if ui
+                    .add_enabled(selected_raw > 0, Button::new("◀ Prev"))
+                    .clicked()
+                {
+                    selected_raw = selected_raw.saturating_sub(1);
+                }
+                ui.add(
+                    Slider::new(&mut selected_raw, 0..=latest_raw)
+                        .prefix("r")
+                        .clamping(SliderClamping::Always),
+                );
+                if ui
+                    .add_enabled(selected_raw < latest_raw, Button::new("Next ▶"))
+                    .clicked()
+                {
+                    selected_raw = (selected_raw + 1).min(latest_raw);
+                }
+                if ui
+                    .add_enabled(selected_raw < latest_raw, Button::new("Latest"))
+                    .clicked()
+                {
+                    selected_raw = latest_raw;
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(
+                        selected_raw < latest_raw,
+                        Button::new(format!("Restore r{selected_raw} as new revision")),
+                    )
+                    .on_hover_text(
+                        "Non-destructive: appends a new RevisionRestored event copying cells from this revision.",
+                    )
+                    .clicked()
+                {
+                    restore_requested = true;
+                }
+                if ui
+                    .button(format!("Fork r{selected_raw} as new notebook"))
+                    .on_hover_text(
+                        "Create a brand-new independent Notebook initialized from this revision.",
+                    )
+                    .clicked()
+                {
+                    fork_requested = true;
+                }
+            });
+        });
+
+    let selected = NotebookRevision::new(selected_raw);
+
+    if restore_requested
+        && let Some(workspace) = app.notebooks.open_or_load(notebook_id)
+    {
+        if let Err(error) = workspace.restore_revision(&store, selected) {
+            workspace.last_error = Some(capture_gui_failure(
+                error,
+                "Could not restore historical revision",
+            ));
+        } else {
+            app.notebooks.refresh_summaries();
+            return;
+        }
+    }
+
+    if fork_requested {
+        let base_title = app
+            .notebooks
+            .title_for(notebook_id)
+            .unwrap_or("Notebook")
+            .to_owned();
+        let fork_title = format!("{base_title} (fork r{selected})");
+        match app
+            .notebooks
+            .fork_notebook(notebook_id, Some(selected), fork_title)
+        {
+            Ok(forked_id) => {
+                PortalTabOpen::Current(NotebookView::Editor.target(forked_id)).apply(app);
+                return;
+            }
+            Err(error) => {
+                if let Some(workspace) = app.notebooks.open.get_mut(&notebook_id) {
+                    workspace.last_error =
+                        Some(capture_gui_failure(error, "Could not fork notebook"));
+                }
+            }
+        }
+    }
+
+    ui.add_space(8.0);
+
+    let snapshot = match NotebookSnapshot::replay(notebook_id, &events, Some(selected)) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            let report = capture_gui_failure(error, "Could not materialize historical revision");
+            DiagnosticReportView::new(&report).show(ui);
+            return;
+        }
+    };
+
+    let selected_event = events.iter().find(|event| event.revision == selected);
+    let touched_cell = selected_event.and_then(event_touched_cell);
+
+    let mut clicked_revision = None;
+    let event_list_width = (ui.available_width() * 0.34).clamp(220.0, 340.0);
+    Panel::left(ui.make_persistent_id(("notebook-history-events", notebook_id)))
+        .exact_size(event_list_width)
+        .resizable(true)
+        .frame(Frame::NONE.inner_margin(Margin {
+            right: 10,
+            ..Margin::ZERO
+        }))
+        .show(ui, |ui| {
+            ui.strong(format!("Revisions ({})", events.len()));
+            ui.add_space(4.0);
+            ScrollArea::vertical()
+                .id_salt(("notebook-history-event-scroll", notebook_id))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for event in &events {
+                        let is_selected = event.revision == selected;
+                        let actor_color = match event.actor {
+                            ExecutionOrigin::User => Color32::from_rgb(0, 95, 184),
+                            ExecutionOrigin::Agent => Color32::from_rgb(107, 63, 160),
+                        };
+                        let label = format!(
+                            "r{} · {} · {}",
+                            event.revision,
+                            event.actor.label(),
+                            event.kind.summary()
+                        );
+                        let response = ui.add(
+                            Button::selectable(
+                                is_selected,
+                                RichText::new(label).color(if is_selected {
+                                    ui.visuals().strong_text_color()
+                                } else {
+                                    actor_color
+                                }),
+                            )
+                            .truncate()
+                            .min_size(Vec2::new(ui.available_width(), 26.0)),
+                        );
+                        if response
+                            .on_hover_text(format!(
+                                "r{} at {} by {}\n{}",
+                                event.revision,
+                                event.timestamp,
+                                event.actor.label(),
+                                event.kind.summary()
+                            ))
+                            .clicked()
+                        {
+                            clicked_revision = Some(event.revision);
+                        }
+                    }
+                });
+        });
+
+    let final_selected = clicked_revision.unwrap_or(selected);
+    if let Some(workspace) = app.notebooks.open.get_mut(&notebook_id) {
+        workspace.history_selected_revision = Some(final_selected);
+    }
+
+    // Read-only materialized snapshot preview
+    ScrollArea::vertical()
+        .id_salt(("notebook-history-preview", notebook_id))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(format!("Snapshot r{} — {}", snapshot.revision, snapshot.title));
+                ui.separator();
+                ui.weak(format!("Human: {}", snapshot.human_profile_id));
+                ui.weak(format!("Agent: {}", snapshot.agent_profile_id));
+                ui.weak(format!("{} cell(s)", snapshot.cells.len()));
+            });
+            if let Some(event) = selected_event {
+                ui.label(
+                    RichText::new(format!(
+                        "{} by {} at {}",
+                        event.kind.summary(),
+                        event.actor.label(),
+                        event.timestamp
+                    ))
+                    .small()
+                    .weak(),
+                );
+            }
+            ui.separator();
+
+            if snapshot.cells.is_empty() {
+                ui.weak("No cells at this revision.");
+                return;
+            }
+
+            for (index, cell) in snapshot.cells.iter().enumerate() {
+                let change_badge = touched_cell.and_then(|(cell_id, label)| {
+                    (cell_id == cell.id).then_some(label)
+                });
+                let stroke = if change_badge.is_some() {
+                    Stroke::new(1.5, ui.visuals().selection.bg_fill)
+                } else {
+                    ui.visuals().widgets.noninteractive.bg_stroke
+                };
+                Frame::NONE
+                    .stroke(stroke)
+                    .fill(ui.visuals().faint_bg_color)
+                    .corner_radius(6)
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(format!("#{index}"));
+                            ui.weak(cell.kind.to_string());
+                            if let Some(name) = &cell.name {
+                                ui.monospace(name.as_str());
+                            }
+                            if cell.kind == NotebookCellKind::Code {
+                                ui.weak(format!("· {}", cell.disclosure.label()));
+                            }
+                            if let Some(badge) = change_badge {
+                                ui.colored_label(
+                                    Color32::from_rgb(0, 95, 184),
+                                    format!("● {badge} at r{}", snapshot.revision),
+                                );
+                            }
+                        });
+
+                        if cell.kind == NotebookCellKind::Markdown {
+                            show_markdown(ui, &cell.source);
+                        } else {
+                            ui.add(
+                                Label::new(RichText::new(&cell.source).monospace())
+                                    .selectable(true)
+                                    .wrap(),
+                            );
+                        }
+
+                        if !cell.produces_variables.is_empty() || !cell.consumes_variables.is_empty()
+                        {
+                            ui.horizontal_wrapped(|ui| {
+                                if !cell.produces_variables.is_empty() {
+                                    ui.weak(format!(
+                                        "Produces: {}",
+                                        cell.produces_variables.join(", ")
+                                    ));
+                                }
+                                if !cell.consumes_variables.is_empty() {
+                                    ui.weak(format!(
+                                        "Consumes: {}",
+                                        cell.consumes_variables.join(", ")
+                                    ));
+                                }
+                            });
+                        }
+
+                        if let Some(summary) = &cell.last_execution {
+                            let status = if summary.succeeded {
+                                "Succeeded"
+                            } else {
+                                "Failed"
+                            };
+                            let mut meta = format!(
+                                "Last run: {status} by {} at {}",
+                                summary.actor.label(),
+                                summary.executed_at
+                            );
+                            if let Some(shape) = &summary.output_shape {
+                                meta.push_str(&format!(" · {shape}"));
+                            }
+                            if let Some(rows) = summary.row_count {
+                                meta.push_str(&format!(" ({rows} rows)"));
+                            }
+                            ui.label(RichText::new(meta).small().weak());
+                            if let Some(preview) = &summary.preview {
+                                ui.add(
+                                    Label::new(RichText::new(preview).small().monospace())
+                                        .wrap(),
+                                );
+                            }
+                            if let Some(error) = &summary.error_summary {
+                                ui.colored_label(ui.visuals().error_fg_color, error);
+                            }
+                        }
+                    });
+                ui.add_space(6.0);
+            }
+        });
+}
+
+fn event_touched_cell(event: &NotebookEvent) -> Option<(NotebookCellId, &'static str)> {
+    match &event.kind {
+        NotebookEventKind::CellInserted { cell_id, .. } => Some((*cell_id, "Inserted")),
+        NotebookEventKind::CellUpdated { cell_id, .. } => Some((*cell_id, "Updated")),
+        NotebookEventKind::CellMoved { cell_id, .. } => Some((*cell_id, "Moved")),
+        NotebookEventKind::CellDisclosureChanged { cell_id, .. } => {
+            Some((*cell_id, "Disclosure changed"))
+        }
+        NotebookEventKind::CellExecuted { cell_id, .. } => Some((*cell_id, "Executed")),
+        NotebookEventKind::Created { .. }
+        | NotebookEventKind::Renamed { .. }
+        | NotebookEventKind::ProfileChanged { .. }
+        | NotebookEventKind::CellRemoved { .. }
+        | NotebookEventKind::RevisionRestored { .. } => None,
+    }
+}

@@ -40,12 +40,11 @@ pub enum PortalPage {
     PimAzureResources,
     HelixServers,
     EntraMyUser,
-    AgentChat,
+    #[facet(alias = "Shell", alias = "AgentChat", alias = "ShellVariables")]
+    Notebooks,
     AgentChatModels,
     AgentChatTools,
     DemoMode,
-    Shell,
-    ShellVariables,
     ShellCommands,
     AgentChatPrompt,
 }
@@ -85,13 +84,11 @@ impl PortalPage {
             Self::PimEntraRoles => "Microsoft Entra roles",
             Self::PimAzureResources => "Azure resources",
             Self::HelixServers => "Helix servers",
-            Self::AgentChat => "Agent Chat",
+            Self::Notebooks => "Notebooks",
             Self::AgentChatModels => "Models",
-            Self::AgentChatTools => "Tools",
+            Self::AgentChatTools => "Rules & Profiles",
             Self::AgentChatPrompt => "System prompt",
             Self::DemoMode => "Demo mode",
-            Self::Shell => "Shell",
-            Self::ShellVariables => "Variables",
             Self::ShellCommands => "Commands",
         }
     }
@@ -133,17 +130,14 @@ impl PortalPage {
         )
     }
 
-    pub(crate) fn is_agent_chat_section(self) -> bool {
+    pub(crate) fn is_notebooks_section(self) -> bool {
         matches!(
             self,
-            Self::AgentChat | Self::AgentChatModels | Self::AgentChatTools | Self::AgentChatPrompt
-        )
-    }
-
-    pub(crate) fn is_shell_section(self) -> bool {
-        matches!(
-            self,
-            Self::Shell | Self::ShellVariables | Self::ShellCommands
+            Self::Notebooks
+                | Self::AgentChatModels
+                | Self::AgentChatTools
+                | Self::AgentChatPrompt
+                | Self::ShellCommands
         )
     }
 

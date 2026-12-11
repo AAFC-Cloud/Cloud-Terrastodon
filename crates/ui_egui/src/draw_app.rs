@@ -3,6 +3,8 @@ use crate::app::MyApp;
 use crate::azure_tags_inventory_ui::azure_tags_inventory_ui;
 use crate::entra_directory_ui::show_entra_directory;
 use crate::file_drag_and_drop::ui_file_drag_and_drop;
+use crate::notebook_ui::show_notebook;
+use crate::notebook_ui::show_notebooks_section;
 use crate::portal_about::show_portal_about;
 use crate::portal_auditing::show_portal_auditing;
 use crate::portal_azure_devops_organization::show_azure_devops_organization;
@@ -79,8 +81,7 @@ impl MyApp {
             && !target.page().is_about_section()
             && !target.page().is_audit_section()
             && !target.page().is_pim_section()
-            && !target.page().is_agent_chat_section()
-            && !target.page().is_shell_section()
+            && !target.page().is_notebooks_section()
             && !matches!(
                 target,
                 PortalTabTarget::Page(PortalPage::Home)
@@ -171,14 +172,14 @@ impl MyApp {
             PortalTabTarget::Page(PortalPage::Home) => portal_home(self, ui),
             PortalTabTarget::Page(PortalPage::History) => self.show_portal_history(ui),
             PortalTabTarget::Page(
-                page @ (PortalPage::AgentChat
-                | PortalPage::AgentChatModels
+                page @ (PortalPage::AgentChatModels
                 | PortalPage::AgentChatTools
                 | PortalPage::AgentChatPrompt),
             ) => show_agent_chat(self, ui, page),
-            PortalTabTarget::Page(
-                page @ (PortalPage::Shell | PortalPage::ShellVariables | PortalPage::ShellCommands),
-            ) => crate::portal_shell_ui::show_portal_shell(self, ui, page),
+            PortalTabTarget::Page(page @ (PortalPage::Notebooks | PortalPage::ShellCommands)) => {
+                show_notebooks_section(self, ui, page)
+            }
+            PortalTabTarget::Notebook { id, view } => show_notebook(self, ui, id, view),
             PortalTabTarget::Page(
                 page
                 @ (PortalPage::Pim | PortalPage::PimEntraRoles | PortalPage::PimAzureResources),

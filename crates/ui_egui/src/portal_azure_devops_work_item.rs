@@ -161,10 +161,10 @@ pub(crate) fn show_azure_devops_work_item(
                     } else if editor.save.as_loaded().is_some() {
                         ui.weak("Saved");
                     }
-                    let open_shell = if demo_mode {
+                    let open_notebook = if demo_mode {
                         None
                     } else {
-                        app.shell.show_store_variable(
+                        app.notebooks.show_store_variable(
                             ui,
                             view_id.with(("stored-work-item", authentication)),
                             Button::new("Store as variable"),
@@ -172,7 +172,7 @@ pub(crate) fn show_azure_devops_work_item(
                             Some(|| CliOutput::facet(Arc::clone(item))),
                         )
                     };
-                    (clicked, open_shell)
+                    (clicked, open_notebook)
                 })
                 .inner;
             ui.separator();
@@ -297,8 +297,8 @@ pub(crate) fn show_azure_devops_work_item(
                     };
                 }
             }
-            if let Some((open, name)) = open_shell {
-                app.open_shell_variable(open, name, ui.ctx());
+            if let Some((open, notebook_id, name)) = open_shell {
+                app.open_notebook_variable(open, notebook_id, name, ui.ctx());
             }
         });
 }

@@ -2,6 +2,7 @@ use crate::entra_application_registration_section::EntraApplicationRegistrationS
 use crate::entra_group_section::EntraGroupSection;
 use crate::entra_user_section::EntraUserSection;
 use crate::entra_user_subject::EntraUserSubject;
+use crate::notebook_view::NotebookView;
 use crate::portal_azure_devops_organization_view::PortalAzureDevOpsOrganizationView;
 use crate::portal_azure_devops_pipeline_run_target::PortalAzureDevOpsPipelineRunTarget;
 use crate::portal_azure_devops_pipeline_view::PortalAzureDevOpsPipelineView;
@@ -31,6 +32,7 @@ use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_azure_devops::AzureDevOpsProjectId;
 use cloud_terrastodon_azure_devops::AzureDevOpsWorkItemId;
 use cloud_terrastodon_bmc_helix_types::BmcHelixServerName;
+use cloud_terrastodon_shell::NotebookId;
 use facet::Facet;
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -98,6 +100,10 @@ pub enum PortalTabTarget {
         id: AzureDevOpsWorkItemId,
     },
     AzureDevOpsPipelineRun(Box<PortalAzureDevOpsPipelineRunTarget>),
+    Notebook {
+        id: NotebookId,
+        view: NotebookView,
+    },
 }
 
 impl PortalTabTarget {
@@ -210,6 +216,13 @@ impl PortalTabTarget {
             Self::LocalPath(path) => path
                 .file_name()
                 .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy()),
+            Self::Notebook { id, view } => {
+                if *view == NotebookView::Editor {
+                    Cow::Owned(format!("Notebook {id}"))
+                } else {
+                    Cow::Owned(format!("Notebook {id} · {}", view.label()))
+                }
+            }
         }
     }
 
@@ -239,6 +252,7 @@ impl PortalTabTarget {
             Self::HelixServer { .. } => PortalPage::HelixServers,
             Self::ResourceOutput { resource, .. } => resource.inventory(),
             Self::LocalPath(_) => PortalPage::WorkDirs,
+            Self::Notebook { .. } => PortalPage::Notebooks,
         }
     }
 }

@@ -383,7 +383,15 @@ cargo test -p cloud_terrastodon_shell -p cloud_terrastodon_entrypoint --lib --of
 
 ### Phase 4: Notebook-Centric UI Overhaul (Blades, Timeline Scrubber, Paired Agent Chat)
 
-#### [ ] 4.1 Multi-Notebook registry, `PortalPage::Notebooks` table, and Notebook blades
+#### [x] 4.1 Multi-Notebook registry, `PortalPage::Notebooks` table, and Notebook blades
+
+**Completion notes (2026-12-11):**
+- Replaced single `app.shell: PortalShellWorkspace` on `MyApp` and `PortalDemoWorkspace` with `app.notebooks: NotebookRegistry` (`crates/ui_egui/src/notebook_registry.rs`) backed by `NotebookStore` (and demo-account isolated via `NotebookStore::for_demo_scope`), managing multi-notebook creation, `Group access review` template seeding, lazy loading, external/Agent revision reconciliation (`NotebookWorkspace::sync_from_store`), and per-notebook variable capture (`open_notebook_variable`).
+- Unified `PortalPage::Shell`, `PortalPage::ShellVariables`, and `PortalPage::AgentChat` into `PortalPage::Notebooks` (`#[facet(alias = "Shell", alias = "AgentChat", alias = "ShellVariables")]`) showing a searchable, sortable `ReflectedTable` of `NotebookRow`s (`Title`, `Revision`, `Cells`, `Human profile`, `Agent profile`, `Write grants`, `Updated`) with inline creation and Quick-start templates.
+- Added `PortalTabTarget::Notebook { id: NotebookId, view: NotebookView }` with resource-style left-nav blades (**Editor**, **Permissions**, **History**, **Variables**), tab/breadcrumb title resolution, and per-cell **"Private (human-only)" / "Shared with agent"** disclosure toggle badges persisting `NotebookEventKind::CellDisclosureChanged`.
+- Added the sortable **Permissions** blade (`notebook_permissions_row.rs`, `notebook_permissions_sort.rs`, `notebook_permissions_sort_column.rs`, `notebook_permissions_ui.rs`) with Human & Agent Command Profile selectors, search/effect/grant filters, default sorting surfacing **Granted Write** permissions first, and separate per-principal Grant/Revoke controls.
+- Retired `PortalShellCell*` / `PortalShellWorkspace` / `portal_shell_ui.rs` cleanly in favor of `NotebookCell*` / `NotebookWorkspace` / `notebook_ui.rs` (one type per file).
+- Verified offline: `cargo test -p cloud_terrastodon_ui_egui --lib --offline` (261 passed, 0 failed).
 
 **Work:**
 - Replace single `app.shell: PortalShellWorkspace` on `MyApp` with a multi-notebook manager backed by `NotebookStore`.
@@ -404,7 +412,13 @@ cargo test -p cloud_terrastodon_ui_egui --lib --offline
 
 ---
 
-#### [ ] 4.2 Implement the History blade timeline scrubber
+#### [x] 4.2 Implement the History blade timeline scrubber
+
+**Completion notes (2026-12-11):**
+- Implemented Sync.in/PiratePad-style interactive timeline scrubber in `crates/ui_egui/src/notebook_history_ui.rs` with revision slider (`r0..=rLatest`), Prev/Next/Latest controls, clickable chronological event list showing `rN`, actor attribution (`Human` / `Agent`), timestamp, and event summary.
+- Materializes `NotebookSnapshot::replay(id, &events, Some(selected))` in read-only preview mode highlighting cells inserted, updated, moved, disclosed, or executed at the selected revision alongside lightweight execution summaries and static variable dependency metadata.
+- Wired non-destructive **"Restore rN as new revision"** (appending `RevisionRestored`) and **"Fork rN as new notebook"** (opening the forked Notebook tab) without mutating historical NDJSON events.
+- Verified via offline test `notebook_registry::tests::multi_notebook_registry_creates_templates_syncs_agent_edits_and_scrubs_history`.
 
 **Work:**
 - Render an interactive revision slider / scrubber (0..=latest) and event list in the Notebook's **History** blade.
@@ -420,7 +434,14 @@ cargo test -p cloud_terrastodon_ui_egui --lib --offline
 
 ---
 
-#### [ ] 4.3 Integrate Paired Agent Chat pane into Notebooks and retire separate Agent Chat page
+#### [x] 4.3 Integrate Paired Agent Chat pane into Notebooks and retire separate Agent Chat page
+
+**Completion notes (2026-12-11):**
+- Embedded collapsible, resizable **Agent Chat** right-hand pane (`show_paired_agent_chat_pane` in `crates/ui_egui/src/agent_chat/agent_chat_ui.rs`) inside `PortalTabTarget::Notebook`, bound to the Notebook's `NotebookId`, `agent_profile_id`, and shared `OperationAuthorizationDecisionLog`, immediately syncing `NotebookStore` changes into the live Editor cells.
+- Updated `agent_chat_system_prompt_template.rs` with explicit **Paired Notebook curation** guidance (imperative exploration in Chat, clean curation via `notebook cell add/update/remove/show`, Private cell respect, and `--stop-after-duration` / `--stop-after` budgets).
+- Added one-type-per-file `AgentChatTurnMeter` (`crates/ui_egui/src/agent_chat/agent_chat_turn_meter.rs`) wired through `AgentToolResultBudget` and `AgentChatToolHandler` appending a configurable, Freehand-style `[turn N | context X/Y tok | elapsed Z]` line to tool outputs.
+- Retired the standalone `PortalPage::AgentChat` threads page while keeping global **Models**, **Rules & Profiles**, **System prompt**, and **Commands** reachable from Notebooks navigation and paired pane headers, preserving streaming output, inline approval cards, model switching, options, copy/JSON export, message selection, and rule-refinement threads.
+- Verified offline: `cargo test -p cloud_terrastodon_ui_egui --lib --offline` (261 passed, 0 failed).
 
 **Work:**
 - Embed a collapsible **Agent Chat** pane inside each Notebook view (`PortalTabTarget::Notebook`) backed by the Notebook's `NotebookId`, `OperationAuthorizationDecisionLog`, and `ShellVariables`.

@@ -1,12 +1,15 @@
 use crate::portal_tab_open::PortalTabOpen;
 use cloud_terrastodon_auth_cli::AgentAccountSignIn;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
+use cloud_terrastodon_shell::NotebookCellDisclosure;
 use eframe::egui::Id;
 
 /// A structural notebook action requested by the cell widget.
-pub(crate) enum PortalShellCellAction {
+pub(crate) enum NotebookCellAction {
     Advance,
     Remove,
+    DisclosureChanged(NotebookCellDisclosure),
+    SourceCommitted,
     OpenDirectory(PortalTabOpen),
     OpenAccount {
         authentication: AzureBearerAuthenticationSelection,

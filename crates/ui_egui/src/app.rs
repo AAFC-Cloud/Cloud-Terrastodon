@@ -12,6 +12,7 @@ use crate::capture_gui_failure::capture_gui_failure;
 use crate::file_drag_and_drop::track_file_drop_position;
 use crate::gui_work_cache::GuiWorkCache;
 use crate::local_path_preview::LocalPathPreview;
+use crate::notebook_registry::NotebookRegistry;
 use crate::portal_address::PortalAddress;
 use crate::portal_azure_content::PortalAzureContent;
 use crate::portal_background_work::PortalBackgroundWorkLogs;
@@ -20,7 +21,6 @@ use crate::portal_helix_content::PortalHelixContent;
 use crate::portal_history::PortalHistory;
 use crate::portal_log_toast::PortalLogToast;
 use crate::portal_page::PortalPage;
-use crate::portal_shell_workspace::PortalShellWorkspace;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_tabs::PortalTabs;
@@ -73,7 +73,7 @@ pub struct MyApp {
     pub(crate) azure: PortalAzureContent,
     pub(crate) helix: PortalHelixContent,
     pub(crate) agent_chat: AgentChat,
-    pub(crate) shell: PortalShellWorkspace,
+    pub(crate) notebooks: NotebookRegistry,
     // The displayed content is attached while invoking its existing page widgets.
     azure_tab: PortalTabId,
     azure_tabs: HashMap<PortalTabId, PortalAzureContent>,
@@ -183,7 +183,7 @@ impl MyApp {
             },
             helix: PortalHelixContent::default(),
             agent_chat: AgentChat::default(),
-            shell: PortalShellWorkspace::default(),
+            notebooks: NotebookRegistry::default(),
             azure_tab: tabs.active_id(),
             azure_tabs: HashMap::new(),
             next_account_generation: 1,
@@ -281,7 +281,10 @@ impl MyApp {
                 tabs: std::mem::replace(&mut self.tabs, tabs),
                 history: std::mem::take(&mut self.portal_history),
                 chat: std::mem::replace(&mut self.agent_chat, AgentChat::for_demo_account(account)),
-                shell: std::mem::take(&mut self.shell),
+                notebooks: std::mem::replace(
+                    &mut self.notebooks,
+                    NotebookRegistry::for_demo_account(account),
+                ),
                 azure: std::mem::replace(
                     &mut self.azure,
                     PortalAzureContent::new(authentication, self.next_account_generation),
@@ -314,7 +317,7 @@ impl MyApp {
             self.tabs = workspace.tabs;
             self.portal_history = workspace.history;
             self.agent_chat = workspace.chat;
-            self.shell = workspace.shell;
+            self.notebooks = workspace.notebooks;
             self.azure = workspace.azure;
             self.azure_tabs = workspace.azure_tabs;
             self.azure_devops_organization_picker = workspace.organizations;

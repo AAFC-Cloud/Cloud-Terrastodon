@@ -1,4 +1,4 @@
-use super::portal_shell_cell_preview::show_cell_preview;
+use super::notebook_cell_preview::show_cell_preview;
 use eframe::egui::Color32;
 use eframe::egui::Frame;
 use eframe::egui::Id;
@@ -54,7 +54,7 @@ pub(super) fn show_cell_error(ui: &mut Ui, resize_id: Id, source: &str, error: &
 
 #[cfg(test)]
 mod tests {
-    use super::super::portal_shell_cell_output::PortalShellCellOutput;
+    use super::super::notebook_cell_output::NotebookCellOutput;
     use super::*;
     use cloud_terrastodon_app::CliOutput;
     use eframe::egui::Context;
@@ -131,7 +131,7 @@ mod tests {
             let context = Context::default();
             let resize_id = Id::new("result-height");
             let error = DiagnosticReport::new(eyre::eyre!("{}", "Diagnostic line\n".repeat(80)));
-            let result = PortalShellCellOutput::new(CliOutput::facet("Recovered"), &scope)?;
+            let result = NotebookCellOutput::new(CliOutput::facet("Recovered"), &scope)?;
             let draw = |events, failed| {
                 let mut top = 0.0;
                 let mut frame = context.run_ui(

@@ -1,0 +1,816 @@
+use crate::agent_chat::show_paired_agent_chat_pane;
+use crate::app::MyApp;
+use crate::capture_gui_failure::capture_gui_failure;
+use crate::icons::page_icon;
+use crate::notebook_cell::NotebookCellAction;
+use crate::notebook_history_ui::show_notebook_history;
+use crate::notebook_permissions_row::NotebookPermissionsRow;
+use crate::notebook_permissions_ui::show_notebook_permissions;
+use crate::notebook_row::NotebookRow;
+use crate::notebook_view::NotebookView;
+use crate::portal_page::PortalPage;
+use crate::portal_tab_open::PortalTabOpen;
+use crate::portal_tab_target::PortalTabTarget;
+use crate::reflected_table::ReflectedTable;
+use crate::reflected_table_column::ReflectedTableColumn;
+use crate::reflected_value::ReflectedValue;
+use crate::scope_navigation::navigation_tile;
+use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
+use cloud_terrastodon_shell::AgentShellCommand;
+use cloud_terrastodon_shell::CloudTerrastodonShellContext;
+use cloud_terrastodon_shell::NotebookId;
+use cloud_terrastodon_shell::ShellNotebookCell;
+use cloud_terrastodon_shell::ShellVariables;
+use eframe::egui::Align;
+use eframe::egui::Button;
+use eframe::egui::CentralPanel;
+use eframe::egui::FontId;
+use eframe::egui::Frame;
+use eframe::egui::Id;
+use eframe::egui::Key;
+use eframe::egui::Layout;
+use eframe::egui::Margin;
+use eframe::egui::Panel;
+use eframe::egui::Rect;
+use eframe::egui::RichText;
+use eframe::egui::ScrollArea;
+use eframe::egui::Sense;
+use eframe::egui::Stroke;
+use eframe::egui::TextEdit;
+use eframe::egui::Ui;
+use eframe::egui::UiBuilder;
+use eframe::egui::vec2;
+use jiff::Timestamp;
+use std::collections::HashMap;
+use teamy_tracing::gui::DiagnosticReportView;
+
+pub(crate) const GROUP_ACCESS_REVIEW_NOTEBOOK: &str =
+    include_str!("../assets/group-access-review.notebook.json");
+
+/// Render the top-level Notebooks inventory (`PortalPage::Notebooks`) or global Commands reference.
+pub(crate) fn show_notebooks_section(app: &mut MyApp, ui: &mut Ui, page: PortalPage) {
+    let awaiting_review = app.agent_chat.awaiting_rule_review_count();
+    let rules_label = if awaiting_review == 0 {
+        "Rules & Profiles".to_owned()
+    } else {
+        format!("Rules ({awaiting_review})")
+    };
+    let expanded = &mut app.resource_navigation_expanded;
+    let navigation = Panel::left(ui.make_persistent_id("notebooks-section-navigation"))
+        .exact_size(if *expanded { 174.0 } else { 44.0 })
+        .resizable(false)
+        .frame(Frame::NONE)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            sidebar_expansion_toggle(ui, expanded, "notebooks navigation");
+            let mut navigation = None;
+            for (section, title) in [
+                (PortalPage::Notebooks, "Notebooks"),
+                (PortalPage::AgentChatModels, "Models"),
+                (PortalPage::AgentChatTools, rules_label.as_str()),
+                (PortalPage::AgentChatPrompt, "System prompt"),
+                (PortalPage::ShellCommands, "Commands"),
+            ] {
+                if let Some(open) = navigation_tile(
+                    ui,
+                    title,
+                    page_icon(section),
+                    section == page,
+                    *expanded,
+                    || PortalTabTarget::Page(section),
+                ) {
+                    navigation = Some(open);
+                }
+            }
+            navigation
+        })
+        .inner;
+    if let Some(navigation) = navigation
+        && navigation.apply(app)
+    {
+        return;
+    }
+    CentralPanel::default()
+        .frame(Frame::NONE.inner_margin(Margin::symmetric(16, 12)))
+        .show(ui, |ui| match page {
+            PortalPage::ShellCommands => show_commands(app, ui),
+            _ => show_notebooks_list(app, ui),
+        });
+}
+
+fn show_notebooks_list(app: &mut MyApp, ui: &mut Ui) {
+    app.notebooks.ensure_summaries_loaded();
+    ui.heading("Notebooks");
+    ui.weak(
+        "Each Notebook keeps an append-only event history, separate Human & Agent permissions, and an optional paired Agent Chat pane.",
+    );
+    ui.add_space(8.0);
+
+    let mut open_created = None;
+    ui.horizontal_wrapped(|ui| {
+        let title_edit = ui.add(
+            TextEdit::singleline(&mut app.notebooks.new_title_draft)
+                .hint_text("New notebook title")
+                .desired_width(220.0),
+        );
+        let create_clicked = ui.button("+ Create notebook").clicked()
+            || (title_edit.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)));
+        if create_clicked {
+            let title = std::mem::take(&mut app.notebooks.new_title_draft);
+            match app.notebooks.create_notebook(title) {
+                Ok(id) => open_created = Some(id),
+                Err(error) => {
+                    app.notebooks.error =
+                        Some(capture_gui_failure(error, "Could not create notebook"));
+                }
+            }
+        }
+        ui.separator();
+        if ui
+            .button("Quick-start: Group access review")
+            .on_hover_text(
+                "Create a persisted Notebook seeded with the Group access review template",
+            )
+            .clicked()
+        {
+            match facet_json::from_str::<Vec<ShellNotebookCell>>(GROUP_ACCESS_REVIEW_NOTEBOOK) {
+                Ok(cells) => match app
+                    .notebooks
+                    .create_from_template("Group access review", cells)
+                {
+                    Ok(id) => open_created = Some(id),
+                    Err(error) => {
+                        app.notebooks.error = Some(capture_gui_failure(
+                            error,
+                            "Could not create Group access review notebook",
+                        ));
+                    }
+                },
+                Err(error) => {
+                    app.notebooks.error = Some(capture_gui_failure(
+                        error.into(),
+                        "Could not parse Group access review template",
+                    ));
+                }
+            }
+        }
+        ui.separator();
+        if ui
+            .add(Button::new("Refresh").frame_when_inactive(false))
+            .clicked()
+        {
+            app.notebooks.refresh_summaries();
+        }
+    });
+
+    if let Some(id) = open_created {
+        PortalTabOpen::Current(NotebookView::Editor.target(id)).apply(app);
+        return;
+    }
+
+    if let Some(error) = &app.notebooks.error {
+        ui.collapsing("Notebook store error", |ui| {
+            DiagnosticReportView::new(error).show(ui)
+        });
+    }
+
+    ui.add_space(8.0);
+    let decision_log = app.agent_chat.decision_log();
+    let now = Timestamp::now();
+    let rows: Vec<NotebookRow> = app
+        .notebooks
+        .summaries
+        .iter()
+        .map(|summary| {
+            let write_grants =
+                NotebookPermissionsRow::count_active_write_grants(summary.id, &decision_log, now);
+            NotebookRow::from_summary(summary, write_grants)
+        })
+        .collect();
+
+    if rows.is_empty() {
+        ui.weak("No notebooks yet. Create a notebook above or start from the Group access review template.");
+        return;
+    }
+
+    let columns = [
+        ReflectedTableColumn::new("Title", "title")
+            .with_width(240.0)
+            .with_icon(|_, _| Some(page_icon(PortalPage::Notebooks)))
+            .with_link("target"),
+        ReflectedTableColumn::new("Revision", "revision").with_width(78.0),
+        ReflectedTableColumn::new("Cells", "cells").with_width(64.0),
+        ReflectedTableColumn::new("Human profile", "human_profile").with_width(170.0),
+        ReflectedTableColumn::new("Agent profile", "agent_profile").with_width(185.0),
+        ReflectedTableColumn::new("Write grants", "write_grants").with_width(96.0),
+        ReflectedTableColumn::new("Updated", "updated_at").with_width(190.0),
+    ];
+    if let Some(open) = ReflectedTable::new("notebooks-inventory", &columns)
+        .without_selection()
+        .with_search_hint("Search notebooks")
+        .with_result_count()
+        .show_explorable(
+            ui,
+            &rows,
+            |row| Id::new(("notebook-row", &row.title, &row.revision)),
+            &mut HashMap::new(),
+        )
+    {
+        open.apply(app);
+    }
+}
+
+/// Render a single persisted Notebook with resource-style blades and collapsible paired Agent Chat.
+pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: NotebookView) {
+    if app.notebooks.open_or_load(id).is_none() {
+        ui.heading("Notebook unavailable");
+        if let Some(error) = &app.notebooks.error {
+            DiagnosticReportView::new(error).show(ui);
+        }
+        if ui.link("Back to Notebooks").clicked() {
+            PortalTabOpen::Current(PortalTabTarget::Page(PortalPage::Notebooks)).apply(app);
+        }
+        return;
+    }
+
+    let expanded = &mut app.resource_navigation_expanded;
+    let blade_nav = Panel::left(ui.make_persistent_id("notebook-blade-navigation"))
+        .exact_size(if *expanded { 174.0 } else { 44.0 })
+        .resizable(false)
+        .frame(Frame::NONE)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            sidebar_expansion_toggle(ui, expanded, "notebook blades");
+            let mut navigation = None;
+            for candidate in NotebookView::ALL {
+                if let Some(open) = navigation_tile(
+                    ui,
+                    candidate.label(),
+                    candidate.icon(),
+                    candidate == view,
+                    *expanded,
+                    || candidate.target(id),
+                ) {
+                    navigation = Some(open);
+                }
+            }
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(6.0);
+            for (section, label) in [
+                (PortalPage::Notebooks, "All notebooks"),
+                (PortalPage::AgentChatModels, "Models"),
+                (PortalPage::AgentChatTools, "Rules & Profiles"),
+                (PortalPage::AgentChatPrompt, "System prompt"),
+                (PortalPage::ShellCommands, "Commands"),
+            ] {
+                if let Some(open) = navigation_tile(
+                    ui,
+                    label,
+                    page_icon(section),
+                    false,
+                    *expanded,
+                    || PortalTabTarget::Page(section),
+                ) {
+                    navigation = Some(open);
+                }
+            }
+            navigation
+        })
+        .inner;
+    if let Some(navigation) = blade_nav
+        && navigation.apply(app)
+    {
+        return;
+    }
+
+    let (title, revision, agent_profile_id, agent_pane_open) = {
+        let Some(workspace) = app.notebooks.open.get(&id) else {
+            return;
+        };
+        (
+            workspace.title.clone(),
+            workspace.revision,
+            workspace.agent_profile_id.clone(),
+            workspace.agent_pane_open,
+        )
+    };
+
+    if agent_pane_open {
+        let default_width = (ui.available_width() * 0.42).clamp(320.0, 560.0);
+        Panel::right(ui.make_persistent_id(("notebook-agent-chat-pane", id)))
+            .default_size(default_width)
+            .min_size(280.0)
+            .resizable(true)
+            .frame(
+                Frame::NONE
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .stroke(ui.visuals().widgets.noninteractive.bg_stroke),
+            )
+            .show(ui, |ui| {
+                show_paired_agent_chat_pane(app, ui, id, &title, &agent_profile_id);
+            });
+        // Pick up any cells added, updated, or removed by the paired Agent immediately.
+        let store = app.notebooks.store().clone();
+        if let Some(workspace) = app.notebooks.open.get_mut(&id) {
+            workspace.sync_from_store(&store);
+        }
+    }
+
+    CentralPanel::default()
+        .frame(Frame::NONE.inner_margin(Margin::symmetric(16, 12)))
+        .show(ui, |ui| {
+            let store = app.notebooks.store().clone();
+            let mut renamed = false;
+            if let Some(workspace) = app.notebooks.open.get_mut(&id) {
+                ui.horizontal_wrapped(|ui| {
+                    let title_edit = ui.add(
+                        TextEdit::singleline(&mut workspace.title_draft)
+                            .font(FontId::proportional(19.0))
+                            .desired_width(280.0),
+                    );
+                    if title_edit.lost_focus()
+                        || (title_edit.has_focus()
+                            && ui.input(|input| input.key_pressed(Key::Enter)))
+                    {
+                        let draft = workspace.title_draft.clone();
+                        renamed = workspace.rename(&store, draft);
+                    }
+                    ui.label(RichText::new(format!("r{revision}")).monospace().weak());
+                    ui.separator();
+                    let chat_label = if workspace.agent_pane_open {
+                        "Hide Agent Chat"
+                    } else {
+                        "Agent Chat"
+                    };
+                    if ui
+                        .add(
+                            Button::new(chat_label)
+                                .selected(workspace.agent_pane_open)
+                                .frame_when_inactive(true),
+                        )
+                        .on_hover_text(
+                            "Toggle the paired Agent Chat pane for exploring and curating cells in this Notebook",
+                        )
+                        .clicked()
+                    {
+                        workspace.agent_pane_open = !workspace.agent_pane_open;
+                    }
+                });
+                if let Some(error) = &workspace.last_error {
+                    ui.collapsing("Notebook persistence error", |ui| {
+                        DiagnosticReportView::new(error).show(ui)
+                    });
+                }
+            }
+            if renamed {
+                app.notebooks.refresh_summaries();
+            }
+            ui.separator();
+
+            match view {
+                NotebookView::Editor => show_notebook_editor(app, ui, id),
+                NotebookView::Permissions => show_notebook_permissions(app, ui, id),
+                NotebookView::History => show_notebook_history(app, ui, id),
+                NotebookView::Variables => {
+                    if let Some(workspace) = app.notebooks.open.get_mut(&id) {
+                        show_variables(ui, &mut workspace.variables);
+                    }
+                }
+            }
+        });
+}
+
+fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
+    let store = app.notebooks.store().clone();
+    let document_status = ui.make_persistent_id(("notebook-document-status", id));
+    let mut status = ui.data(|data| data.get_temp::<String>(document_status));
+    let focus_id = ui.make_persistent_id(("notebook-focus-cell", id));
+    let mut focus = app
+        .notebooks
+        .open
+        .get_mut(&id)
+        .and_then(|workspace| workspace.take_cell_focus(app.tabs.active_id()))
+        .or_else(|| ui.data_mut(|data| data.remove_temp::<u64>(focus_id)));
+
+    let mut mutated_store = false;
+    if let Some(workspace) = app.notebooks.open.get_mut(&id) {
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add(Button::new("+ Code").frame_when_inactive(false))
+                .on_hover_text("Append a shell cell")
+                .clicked()
+            {
+                focus = Some(workspace.add_cell_persisted(&store, false));
+                mutated_store = true;
+            }
+            if ui
+                .add(Button::new("+ Markdown").frame_when_inactive(false))
+                .on_hover_text("Append a Markdown cell")
+                .clicked()
+            {
+                focus = Some(workspace.add_cell_persisted(&store, true));
+                mutated_store = true;
+            }
+            ui.separator();
+            if ui
+                .add(Button::new("Copy notebook").frame_when_inactive(false))
+                .clicked()
+            {
+                match facet_json::to_string(&workspace.notebook()) {
+                    Ok(document) => {
+                        ui.ctx().copy_text(document);
+                        status = Some("Copied notebook source".to_owned());
+                    }
+                    Err(error) => status = Some(error.to_string()),
+                }
+            }
+            if ui
+                .add(Button::new("Import notebook").frame_when_inactive(false))
+                .clicked()
+            {
+                workspace.import = Some(String::new());
+                status = None;
+            }
+            if ui
+                .add(Button::new("Group access review").frame_when_inactive(false))
+                .on_hover_text(
+                    "Append a notebook for comparing a work item's expected users with direct group access",
+                )
+                .clicked()
+            {
+                match facet_json::from_str(GROUP_ACCESS_REVIEW_NOTEBOOK) {
+                    Ok(cells) => {
+                        workspace.append_notebook_persisted(&store, cells);
+                        mutated_store = true;
+                        status = None;
+                    }
+                    Err(error) => status = Some(error.to_string()),
+                }
+            }
+            ui.separator();
+            let has_results = workspace.cells.iter().any(|cell| cell.has_result());
+            let expand = ui
+                .add_enabled(
+                    has_results,
+                    Button::new("+ Expand all results").frame_when_inactive(false),
+                )
+                .clicked();
+            let collapse = ui
+                .add_enabled(
+                    has_results,
+                    Button::new("- Collapse all results").frame_when_inactive(false),
+                )
+                .clicked();
+            if expand || collapse {
+                workspace.set_results_expanded(expand);
+            }
+            ui.separator();
+            if ui
+                .add_enabled(
+                    workspace.cells.iter().any(|cell| cell.needs_review()),
+                    Button::new("Trust all cells").frame_when_inactive(false),
+                )
+                .on_hover_text(
+                    "Trust the current code in this window. Run cells when you're ready.",
+                )
+                .clicked()
+            {
+                workspace.trust_all_cells();
+            }
+        });
+        if let Some(document) = &mut workspace.import {
+            ui.add(
+                TextEdit::multiline(document)
+                    .hint_text("Paste notebook JSON")
+                    .desired_width(f32::INFINITY),
+            );
+            ui.horizontal(|ui| {
+                if ui.button("Append cells").clicked() {
+                    let result = workspace.import.as_deref().map(facet_json::from_str);
+                    match result {
+                        Some(Ok(cells)) => {
+                            workspace.append_notebook_persisted(&store, cells);
+                            workspace.import = None;
+                            mutated_store = true;
+                            status = None;
+                        }
+                        Some(Err(error)) => status = Some(error.to_string()),
+                        None => {}
+                    }
+                }
+                if ui.button("Cancel import").clicked() {
+                    workspace.import = None;
+                    status = None;
+                }
+            });
+        }
+    }
+
+    if let Some(message) = &status {
+        ui.label(message);
+    }
+    ui.data_mut(|data| match status {
+        Some(status) => {
+            data.insert_temp(document_status, status);
+        }
+        None => data.remove::<String>(document_status),
+    });
+    ui.separator();
+
+    let decision_log = app.agent_chat.decision_log();
+    let notebook_id_str = id.to_string();
+    let mut action = None;
+    let mut insertion = None;
+    let mut completions = Vec::new();
+    let human_profile = app
+        .notebooks
+        .open
+        .get(&id)
+        .map(|workspace| workspace.resolved_human_profile());
+    let Some(human_profile) = human_profile else {
+        return;
+    };
+
+    ScrollArea::vertical()
+        .id_salt(("notebook-cells", id))
+        .auto_shrink([false, false])
+        .show_viewport(ui, |ui, viewport| {
+            const VIEWPORT_OVERSCAN: f32 = 240.0;
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let content_origin_y = ui.min_rect().top();
+            let available_width = ui.available_width();
+            let visible_top = viewport.min.y - VIEWPORT_OVERSCAN;
+            let visible_bottom = viewport.max.y + VIEWPORT_OVERSCAN;
+            let Some(workspace) = app.notebooks.open.get_mut(&id) else {
+                return;
+            };
+            let total = workspace.cells.len();
+            for (index, cell) in workspace.cells.iter_mut().enumerate() {
+                if let Some(markdown) = ui
+                    .push_id(("insert-above", cell.id), |ui| {
+                        show_cell_insertion(ui, false)
+                    })
+                    .inner
+                {
+                    insertion = Some((index, markdown));
+                }
+                ui.push_id(cell.id, |ui| {
+                    if let Some(completion) = cell.poll_run(&mut workspace.variables) {
+                        completions.push((index, completion));
+                    }
+                    cell.poll_logs(&app.log_capture, app.log_toast_cursor);
+                    let cell_top = ui.next_widget_position().y - content_origin_y;
+                    let editor_id = ui.make_persistent_id("shell-cell-editor");
+                    let has_focus =
+                        focus == Some(cell.id) || ui.memory(|memory| memory.has_focus(editor_id));
+                    if let Some(height) =
+                        cell.culled_height(available_width, app.egui_config.demo_mode, has_focus)
+                        && (cell_top + height < visible_top || cell_top > visible_bottom)
+                    {
+                        ui.allocate_space(vec2(available_width, height));
+                    } else if let Some(cell_action) = cell.show(
+                        ui,
+                        &mut workspace.variables,
+                        &app.executor,
+                        &app.work_cache,
+                        &app.work_tracker,
+                        &notebook_id_str,
+                        &human_profile,
+                        &decision_log,
+                        focus == Some(cell.id),
+                        app.egui_config.demo_mode,
+                        |ui, selection| {
+                            app.account_picker.show_account_summary(
+                                ui,
+                                selection,
+                                &app.account_profiles,
+                                app.egui_config.demo_mode,
+                            )
+                        },
+                    ) {
+                        action = Some((index, cell_action));
+                    }
+                });
+            }
+            if let Some(markdown) = ui
+                .push_id("insert-at-end", |ui| show_cell_insertion(ui, total == 0))
+                .inner
+            {
+                insertion = Some((total, markdown));
+            }
+            // Leave enough room to scroll the last editor up even while its output is cleared.
+            ui.add_space((viewport.height() - 64.0).max(0.0));
+        });
+
+    if !completions.is_empty()
+        && let Some(workspace) = app.notebooks.open.get_mut(&id)
+    {
+        for (index, completion) in completions {
+            workspace.record_cell_execution(&store, index, completion);
+        }
+        mutated_store = true;
+    }
+
+    let next_focus = if let Some((index, markdown)) = insertion {
+        mutated_store = true;
+        app.notebooks
+            .open
+            .get_mut(&id)
+            .map(|workspace| workspace.insert_cell_persisted(&store, index, markdown))
+    } else {
+        match action {
+            Some((index, NotebookCellAction::Advance)) => {
+                mutated_store = true;
+                app.notebooks.open.get_mut(&id).map(|workspace| {
+                    workspace.commit_cell_source(&store, index);
+                    workspace.next_cell_or_append_persisted(&store, index)
+                })
+            }
+            Some((index, NotebookCellAction::Remove)) => {
+                mutated_store = true;
+                app.notebooks
+                    .open
+                    .get_mut(&id)
+                    .and_then(|workspace| workspace.remove_cell_persisted(&store, index))
+            }
+            Some((index, NotebookCellAction::DisclosureChanged(disclosure))) => {
+                mutated_store = true;
+                if let Some(workspace) = app.notebooks.open.get_mut(&id) {
+                    workspace.record_cell_disclosure(&store, index, disclosure);
+                }
+                None
+            }
+            Some((index, NotebookCellAction::SourceCommitted)) => {
+                mutated_store = true;
+                if let Some(workspace) = app.notebooks.open.get_mut(&id) {
+                    workspace.commit_cell_source(&store, index);
+                }
+                None
+            }
+            Some((_, NotebookCellAction::OpenDirectory(open))) => {
+                open.apply(app);
+                None
+            }
+            Some((
+                _,
+                NotebookCellAction::OpenAccount {
+                    authentication,
+                    reauthenticate,
+                    background,
+                },
+            )) => {
+                app.open_account_sign_in_page(authentication, reauthenticate, background);
+                None
+            }
+            Some((_, NotebookCellAction::StartAccountSignIn { status_id, sign_in })) => {
+                match app.start_notebook_account_sign_in(sign_in, ui.ctx()) {
+                    Ok(()) => ui.data_mut(|data| data.remove::<String>(status_id)),
+                    Err(message) => {
+                        ui.data_mut(|data| data.insert_temp(status_id, message.to_owned()));
+                    }
+                }
+                None
+            }
+            None => None,
+        }
+    };
+
+    if mutated_store {
+        app.notebooks.refresh_summaries();
+    }
+
+    if let Some(cell_id) = next_focus {
+        ui.data_mut(|data| data.insert_temp(focus_id, cell_id));
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Keep each gap the same size when its insertion controls appear.
+fn show_cell_insertion(ui: &mut Ui, empty: bool) -> Option<bool> {
+    const GAP_HEIGHT: f32 = 30.0;
+    const BUTTON_SPACING: f32 = 6.0;
+    let (gap, _) = ui.allocate_exact_size(vec2(ui.available_width(), GAP_HEIGHT), Sense::hover());
+    if !empty && !ui.rect_contains_pointer(gap) {
+        return None;
+    }
+    let button_width = ((gap.width() - 2.0 * BUTTON_SPACING) / 2.0).clamp(0.0, 104.0);
+    let controls = Rect::from_center_size(
+        gap.center(),
+        vec2(2.0 * button_width + BUTTON_SPACING, 23.0),
+    );
+    if controls.left() > gap.left() + BUTTON_SPACING {
+        let stroke = Stroke::new(1.0, ui.visuals().selection.bg_fill);
+        ui.painter().hline(
+            gap.left()..=controls.left() - BUTTON_SPACING,
+            gap.center().y,
+            stroke,
+        );
+        ui.painter().hline(
+            controls.right() + BUTTON_SPACING..=gap.right(),
+            gap.center().y,
+            stroke,
+        );
+    }
+    let mut toolbar = ui.new_child(
+        UiBuilder::new()
+            .max_rect(controls)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    toolbar.spacing_mut().item_spacing.x = BUTTON_SPACING;
+    let button_size = vec2(button_width, controls.height());
+    if toolbar
+        .add_sized(button_size, Button::new("+ Code").truncate())
+        .on_hover_text("Insert a shell cell here")
+        .clicked()
+    {
+        return Some(false);
+    }
+    if toolbar
+        .add_sized(button_size, Button::new("+ Markdown").truncate())
+        .on_hover_text("Insert a Markdown cell here")
+        .clicked()
+    {
+        return Some(true);
+    }
+    None
+}
+
+fn show_variables(ui: &mut Ui, variables: &mut ShellVariables) {
+    ui.heading("Variables");
+    let mut rename = None;
+    let mut remove = None;
+    let mut error = ui.data(|data| data.get_temp::<String>(ui.id().with("variable-error")));
+    ScrollArea::vertical().show(ui, |ui| {
+        for (name, value) in variables.iter() {
+            ui.push_id(name, |ui| {
+                let id = ui.id().with("variable-rename");
+                let mut draft = ui
+                    .data(|data| data.get_temp::<String>(id))
+                    .unwrap_or_else(|| name.to_owned());
+                ui.horizontal(|ui| {
+                    if ui.text_edit_singleline(&mut draft).changed() {
+                        ui.data_mut(|data| data.insert_temp(id, draft.clone()));
+                    }
+                    if ui
+                        .add_enabled(name != draft, Button::new("Rename"))
+                        .clicked()
+                    {
+                        rename = Some((name.to_owned(), draft));
+                    }
+                    if ui.button("Remove").clicked() {
+                        remove = Some(name.to_owned());
+                    }
+                });
+                if let Some(peek) = value.peek_facet() {
+                    ui.collapsing(peek.shape().to_string(), |ui| {
+                        ReflectedValue::from_peek(peek).show(ui)
+                    });
+                }
+            });
+        }
+    });
+    if let Some((old, name)) = rename {
+        error = variables
+            .rename(&old, &name)
+            .err()
+            .map(|error| error.to_string());
+    }
+    if let Some(name) = remove {
+        variables.remove(&name);
+        error = None;
+    }
+    if let Some(message) = &error {
+        ui.label(message);
+    }
+    let id = ui.id().with("variable-error");
+    ui.data_mut(|data| match error {
+        Some(error) => {
+            data.insert_temp(id, error);
+        }
+        None => data.remove::<String>(id),
+    });
+}
+
+fn show_commands(app: &mut MyApp, ui: &mut Ui) {
+    ui.heading("Shell commands");
+    if ui.link("Rules & Profiles").clicked() {
+        PortalTabOpen::Current(PortalTabTarget::Page(PortalPage::AgentChatTools)).apply(app);
+    }
+    match AgentShellCommand::catalogue_for_context(&CloudTerrastodonShellContext::notebook()) {
+        Ok(commands) => {
+            ScrollArea::vertical().show(ui, |ui| {
+                for command in commands
+                    .into_iter()
+                    .filter(|command| !command.name.starts_with("tool-result "))
+                {
+                    ui.monospace(command.display_name());
+                    ui.label(&command.description);
+                }
+            });
+        }
+        Err(error) => {
+            ui.label(error.to_string());
+        }
+    }
+}

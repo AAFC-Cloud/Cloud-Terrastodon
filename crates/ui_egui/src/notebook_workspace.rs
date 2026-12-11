@@ -1,0 +1,539 @@
+use crate::capture_gui_failure::capture_gui_failure;
+use crate::gui_work_cache::GuiWorkCache;
+use crate::notebook_cell::NotebookCell;
+use crate::notebook_cell::NotebookCellRunCompletion;
+use crate::notebook_cell::NotebookCellTrust;
+use crate::notebook_permissions_sort::NotebookPermissionsSort;
+use crate::portal_tab_id::PortalTabId;
+use cloud_terrastodon_command::app_work::AppWorkTracker;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_shell::CommandProfile;
+use cloud_terrastodon_shell::CommandProfileId;
+use cloud_terrastodon_shell::NotebookCellDisclosure;
+use cloud_terrastodon_shell::NotebookCellId;
+use cloud_terrastodon_shell::NotebookCellKind;
+use cloud_terrastodon_shell::NotebookEventKind;
+use cloud_terrastodon_shell::NotebookId;
+use cloud_terrastodon_shell::NotebookRevision;
+use cloud_terrastodon_shell::NotebookSessionOutputs;
+use cloud_terrastodon_shell::NotebookSnapshot;
+use cloud_terrastodon_shell::NotebookStore;
+use cloud_terrastodon_shell::ShellNotebookCell;
+use cloud_terrastodon_shell::ShellVariables;
+use eframe::egui::Context;
+use eyre::Result;
+use std::collections::HashMap;
+use teamy_tracing::DiagnosticReport;
+
+/// Live editing, variable, and execution state for one persisted Notebook.
+pub(crate) struct NotebookWorkspace {
+    pub id: NotebookId,
+    pub title: String,
+    pub title_draft: String,
+    pub revision: NotebookRevision,
+    pub human_profile_id: CommandProfileId,
+    pub agent_profile_id: CommandProfileId,
+    pub variables: ShellVariables,
+    pub cells: Vec<NotebookCell>,
+    pub session_outputs: NotebookSessionOutputs,
+    pub history_selected_revision: Option<NotebookRevision>,
+    pub agent_pane_open: bool,
+    pub permissions_sort: NotebookPermissionsSort,
+    pub permissions_search: String,
+    pub permissions_write_only: bool,
+    pub permissions_granted_only: bool,
+    pub import: Option<String>,
+    pub last_error: Option<DiagnosticReport>,
+    next_cell: u64,
+    pending_focus: Option<(PortalTabId, u64)>,
+}
+
+impl Default for NotebookWorkspace {
+    fn default() -> Self {
+        let mut workspace = Self {
+            id: NotebookId::new(),
+            title: "Untitled notebook".to_owned(),
+            title_draft: "Untitled notebook".to_owned(),
+            revision: NotebookRevision::INITIAL,
+            human_profile_id: CommandProfileId::built_in_strict_ask(),
+            agent_profile_id: CommandProfileId::built_in_read_only_core(),
+            variables: ShellVariables::default(),
+            cells: Vec::new(),
+            session_outputs: NotebookSessionOutputs::default(),
+            history_selected_revision: None,
+            agent_pane_open: false,
+            permissions_sort: NotebookPermissionsSort::default(),
+            permissions_search: String::new(),
+            permissions_write_only: false,
+            permissions_granted_only: false,
+            import: None,
+            last_error: None,
+            next_cell: 0,
+            pending_focus: None,
+        };
+        workspace.add_cell(false);
+        workspace
+    }
+}
+
+impl NotebookWorkspace {
+    /// Materialize an interactive GUI workspace from a persisted [`NotebookSnapshot`].
+    pub fn from_snapshot(snapshot: NotebookSnapshot) -> Self {
+        let mut workspace = Self {
+            id: snapshot.id,
+            title_draft: snapshot.title.clone(),
+            title: snapshot.title,
+            revision: snapshot.revision,
+            human_profile_id: snapshot.human_profile_id,
+            agent_profile_id: snapshot.agent_profile_id,
+            variables: ShellVariables::default(),
+            cells: Vec::with_capacity(snapshot.cells.len()),
+            session_outputs: NotebookSessionOutputs::default(),
+            history_selected_revision: None,
+            agent_pane_open: false,
+            permissions_sort: NotebookPermissionsSort::default(),
+            permissions_search: String::new(),
+            permissions_write_only: false,
+            permissions_granted_only: false,
+            import: None,
+            last_error: None,
+            next_cell: 0,
+            pending_focus: None,
+        };
+        for state in &snapshot.cells {
+            workspace.next_cell += 1;
+            workspace
+                .cells
+                .push(NotebookCell::from_state(workspace.next_cell, state));
+        }
+        workspace
+    }
+
+    /// Reconcile live cells with external/Agent edits persisted to `store` without
+    /// discarding live outputs or running tasks on unchanged cells.
+    pub fn sync_from_store(&mut self, store: &NotebookStore) {
+        let snapshot = match store.snapshot(self.id, None) {
+            Ok(snapshot) => snapshot,
+            Err(_) => return,
+        };
+        if snapshot.revision == self.revision {
+            return;
+        }
+        self.apply_snapshot(snapshot);
+    }
+
+    /// Apply a freshly materialized [`NotebookSnapshot`] while preserving live cell UI state
+    /// for cells whose `(cell_uuid, source)` stayed intact.
+    pub fn apply_snapshot(&mut self, snapshot: NotebookSnapshot) {
+        if self.title_draft == self.title {
+            self.title_draft = snapshot.title.clone();
+        }
+        self.title = snapshot.title;
+        self.revision = snapshot.revision;
+        self.human_profile_id = snapshot.human_profile_id;
+        self.agent_profile_id = snapshot.agent_profile_id;
+
+        let mut existing_by_uuid: HashMap<NotebookCellId, NotebookCell> = self
+            .cells
+            .drain(..)
+            .map(|cell| (cell.cell_uuid, cell))
+            .collect();
+        for state in &snapshot.cells {
+            if let Some(mut cell) = existing_by_uuid.remove(&state.id) {
+                cell.name = state.name.clone();
+                cell.disclosure = state.disclosure;
+                cell.last_execution_summary = state.last_execution.clone();
+                if state.source != cell.synced_source {
+                    cell.source = state.source.clone();
+                    cell.synced_source = state.source.clone();
+                }
+                self.cells.push(cell);
+            } else {
+                self.next_cell += 1;
+                self.cells
+                    .push(NotebookCell::from_state(self.next_cell, state));
+            }
+        }
+    }
+
+    pub fn resolved_human_profile(&self) -> CommandProfile {
+        CommandProfile::resolve_built_in(&self.human_profile_id)
+            .ok()
+            .flatten()
+            .unwrap_or_else(CommandProfile::always_ask)
+    }
+
+    pub fn resolved_agent_profile(&self) -> CommandProfile {
+        CommandProfile::resolve_built_in(&self.agent_profile_id)
+            .ok()
+            .flatten()
+            .unwrap_or_else(CommandProfile::always_ask)
+    }
+
+    pub fn rename(&mut self, store: &NotebookStore, title: String) -> bool {
+        let trimmed = title.trim();
+        if trimmed.is_empty() || trimmed == self.title {
+            return false;
+        }
+        let next = trimmed.to_owned();
+        if self.persist_event(store, NotebookEventKind::Renamed { title: next.clone() }) {
+            self.title = next.clone();
+            self.title_draft = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn set_profile(
+        &mut self,
+        store: &NotebookStore,
+        principal: ExecutionOrigin,
+        profile_id: CommandProfileId,
+    ) -> bool {
+        let unchanged = match principal {
+            ExecutionOrigin::User => self.human_profile_id == profile_id,
+            ExecutionOrigin::Agent => self.agent_profile_id == profile_id,
+        };
+        if unchanged {
+            return false;
+        }
+        if self.persist_event(
+            store,
+            NotebookEventKind::ProfileChanged {
+                principal,
+                profile_id: profile_id.clone(),
+            },
+        ) {
+            match principal {
+                ExecutionOrigin::User => self.human_profile_id = profile_id,
+                ExecutionOrigin::Agent => self.agent_profile_id = profile_id,
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn add_cell(&mut self, markdown: bool) -> u64 {
+        self.insert_cell(self.cells.len(), markdown)
+    }
+
+    pub fn add_cell_persisted(&mut self, store: &NotebookStore, markdown: bool) -> u64 {
+        self.insert_cell_persisted(store, self.cells.len(), markdown)
+    }
+
+    pub fn insert_cell(&mut self, index: usize, markdown: bool) -> u64 {
+        let cell = self.new_cell(markdown, String::new(), NotebookCellTrust::Trusted);
+        let id = cell.id;
+        let insert_at = index.min(self.cells.len());
+        self.cells.insert(insert_at, cell);
+        id
+    }
+
+    pub fn insert_cell_persisted(
+        &mut self,
+        store: &NotebookStore,
+        index: usize,
+        markdown: bool,
+    ) -> u64 {
+        let insert_at = index.min(self.cells.len());
+        let cell = self.new_cell(markdown, String::new(), NotebookCellTrust::Trusted);
+        let ui_id = cell.id;
+        let cell_uuid = cell.cell_uuid;
+        let kind = cell.kind();
+        let disclosure = cell.disclosure;
+        self.cells.insert(insert_at, cell);
+        self.persist_event(
+            store,
+            NotebookEventKind::CellInserted {
+                cell_id: cell_uuid,
+                index: insert_at,
+                kind,
+                name: None,
+                source: String::new(),
+                disclosure,
+            },
+        );
+        ui_id
+    }
+
+    pub fn remove_cell_persisted(
+        &mut self,
+        store: &NotebookStore,
+        index: usize,
+    ) -> Option<u64> {
+        if index >= self.cells.len() {
+            return None;
+        }
+        let removed = self.cells.remove(index);
+        self.persist_event(
+            store,
+            NotebookEventKind::CellRemoved {
+                cell_id: removed.cell_uuid,
+            },
+        );
+        self.cells
+            .get(index)
+            .or_else(|| self.cells.last())
+            .map(|cell| cell.id)
+    }
+
+    pub fn commit_cell_source(&mut self, store: &NotebookStore, index: usize) {
+        let Some(cell) = self.cells.get_mut(index) else {
+            return;
+        };
+        if cell.source == cell.synced_source {
+            return;
+        }
+        let cell_id = cell.cell_uuid;
+        let source = cell.source.clone();
+        let name = cell.name.clone();
+        cell.synced_source = source.clone();
+        self.persist_event(
+            store,
+            NotebookEventKind::CellUpdated {
+                cell_id,
+                source,
+                name,
+            },
+        );
+    }
+
+    pub fn record_cell_disclosure(
+        &mut self,
+        store: &NotebookStore,
+        index: usize,
+        disclosure: NotebookCellDisclosure,
+    ) {
+        let Some(cell) = self.cells.get_mut(index) else {
+            return;
+        };
+        cell.disclosure = disclosure;
+        let cell_id = cell.cell_uuid;
+        self.persist_event(
+            store,
+            NotebookEventKind::CellDisclosureChanged {
+                cell_id,
+                disclosure,
+            },
+        );
+    }
+
+    pub fn record_cell_execution(
+        &mut self,
+        store: &NotebookStore,
+        index: usize,
+        completion: NotebookCellRunCompletion,
+    ) {
+        let Some(cell) = self.cells.get(index) else {
+            return;
+        };
+        let cell_id = cell.cell_uuid;
+        let live_output = completion.output;
+        if self.persist_event(
+            store,
+            NotebookEventKind::CellExecuted {
+                cell_id,
+                summary: completion.summary,
+            },
+        ) && let Some(output) = live_output
+        {
+            self.session_outputs.record(cell_id, self.revision, output);
+        }
+    }
+
+    pub fn next_cell_or_append_persisted(&mut self, store: &NotebookStore, index: usize) -> u64 {
+        match self.cells.get(index + 1) {
+            Some(cell) => cell.id,
+            None => self.add_cell_persisted(store, false),
+        }
+    }
+
+    /// Run a cell for a temporary name generated by the variable store.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Variable cell execution uses the optional store alongside explicit UI and executor handles"
+    )]
+    pub fn run_variable_cell(
+        &mut self,
+        store: Option<&NotebookStore>,
+        name: &str,
+        tab: PortalTabId,
+        ctx: &Context,
+        executor: &CloudTerrastodonExecutor,
+        cache: &GuiWorkCache,
+        tracker: &AppWorkTracker,
+    ) {
+        let source = format!("var show {name}");
+        let (index, inserted) = if let [cell] = self.cells.as_mut_slice()
+            && !cell.markdown
+            && !cell.needs_review()
+            && cell.source.is_empty()
+        {
+            cell.source = source.clone();
+            cell.synced_source = source.clone();
+            (0, false)
+        } else {
+            let index = self.cells.len();
+            let cell = self.new_cell(false, source.clone(), NotebookCellTrust::Trusted);
+            self.cells.push(cell);
+            (index, true)
+        };
+        if let Some(store) = store {
+            let cell_uuid = self.cells[index].cell_uuid;
+            let disclosure = self.cells[index].disclosure;
+            if inserted {
+                self.persist_event(
+                    store,
+                    NotebookEventKind::CellInserted {
+                        cell_id: cell_uuid,
+                        index,
+                        kind: NotebookCellKind::Code,
+                        name: None,
+                        source,
+                        disclosure,
+                    },
+                );
+            } else {
+                self.persist_event(
+                    store,
+                    NotebookEventKind::CellUpdated {
+                        cell_id: cell_uuid,
+                        source,
+                        name: None,
+                    },
+                );
+            }
+        }
+        let cell = &mut self.cells[index];
+        if let Err(error) = cell.start(ctx, &self.variables, executor, cache, tracker) {
+            cell.error = Some(capture_gui_failure(error, "Shell cell could not start"));
+        }
+        self.pending_focus = Some((tab, cell.id));
+        ctx.request_repaint();
+    }
+
+    pub fn take_cell_focus(&mut self, tab: PortalTabId) -> Option<u64> {
+        self.pending_focus
+            .take_if(|(target, _)| *target == tab)
+            .map(|(_, cell)| cell)
+    }
+
+    #[cfg(test)]
+    pub fn append_notebook(&mut self, cells: Vec<ShellNotebookCell>) {
+        for cell in cells {
+            let cell = match cell {
+                ShellNotebookCell::Code(source) => {
+                    self.new_cell(false, source, NotebookCellTrust::UntrustedImported)
+                }
+                ShellNotebookCell::Markdown(source) => {
+                    self.new_cell(true, source, NotebookCellTrust::Trusted)
+                }
+            };
+            self.cells.push(cell);
+        }
+    }
+
+    pub fn append_notebook_persisted(
+        &mut self,
+        store: &NotebookStore,
+        cells: Vec<ShellNotebookCell>,
+    ) {
+        for cell in cells {
+            let index = self.cells.len();
+            let (kind, cell) = match cell {
+                ShellNotebookCell::Code(source) => (
+                    NotebookCellKind::Code,
+                    self.new_cell(false, source, NotebookCellTrust::UntrustedImported),
+                ),
+                ShellNotebookCell::Markdown(source) => (
+                    NotebookCellKind::Markdown,
+                    self.new_cell(true, source, NotebookCellTrust::Trusted),
+                ),
+            };
+            let cell_uuid = cell.cell_uuid;
+            let source = cell.source.clone();
+            let disclosure = cell.disclosure;
+            self.cells.push(cell);
+            self.persist_event(
+                store,
+                NotebookEventKind::CellInserted {
+                    cell_id: cell_uuid,
+                    index,
+                    kind,
+                    name: None,
+                    source,
+                    disclosure,
+                },
+            );
+        }
+    }
+
+    /// Non-destructively restore `target_revision` as a new revision in `store` and sync cells.
+    pub fn restore_revision(
+        &mut self,
+        store: &NotebookStore,
+        target_revision: NotebookRevision,
+    ) -> Result<()> {
+        let restored = store.restore_revision(self.id, target_revision, ExecutionOrigin::User)?;
+        self.apply_snapshot(restored);
+        self.history_selected_revision = Some(self.revision);
+        self.last_error = None;
+        Ok(())
+    }
+
+    /// Trust the current code without scheduling any cells to run.
+    pub fn trust_all_cells(&mut self) {
+        for cell in self.cells.iter_mut().filter(|cell| cell.needs_review()) {
+            cell.trust();
+        }
+    }
+
+    pub fn set_results_expanded(&mut self, expanded: bool) {
+        for cell in &mut self.cells {
+            cell.set_result_expanded(expanded);
+        }
+    }
+
+    pub fn notebook(&self) -> Vec<ShellNotebookCell> {
+        self.cells
+            .iter()
+            .map(|cell| {
+                if cell.markdown {
+                    ShellNotebookCell::Markdown(cell.source.clone())
+                } else {
+                    ShellNotebookCell::Code(cell.source.clone())
+                }
+            })
+            .collect()
+    }
+
+    fn persist_event(&mut self, store: &NotebookStore, kind: NotebookEventKind) -> bool {
+        match store.append_event(self.id, ExecutionOrigin::User, kind) {
+            Ok(event) => {
+                self.revision = event.revision;
+                self.last_error = None;
+                true
+            }
+            Err(error) => {
+                self.last_error = Some(capture_gui_failure(
+                    error,
+                    "Could not persist notebook event",
+                ));
+                false
+            }
+        }
+    }
+
+    fn new_cell(
+        &mut self,
+        markdown: bool,
+        source: String,
+        trust: NotebookCellTrust,
+    ) -> NotebookCell {
+        self.next_cell += 1;
+        NotebookCell::new(self.next_cell, markdown, source, trust)
+    }
+}

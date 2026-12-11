@@ -1,9 +1,9 @@
 use crate::agent_chat::AgentChat;
 use crate::azure_devops_organization_picker::AzureDevOpsOrganizationPicker;
+use crate::notebook_registry::NotebookRegistry;
 use crate::portal_azure_content::PortalAzureContent;
 use crate::portal_helix_content::PortalHelixContent;
 use crate::portal_history::PortalHistory;
-use crate::portal_shell_workspace::PortalShellWorkspace;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tabs::PortalTabs;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
@@ -15,7 +15,7 @@ pub(crate) struct PortalDemoWorkspace {
     pub tabs: PortalTabs,
     pub history: PortalHistory,
     pub chat: AgentChat,
-    pub shell: PortalShellWorkspace,
+    pub notebooks: NotebookRegistry,
     pub azure: PortalAzureContent,
     pub azure_tabs: HashMap<PortalTabId, PortalAzureContent>,
     pub organizations: AzureDevOpsOrganizationPicker,

@@ -213,7 +213,13 @@ impl PortalAddress {
         account_alias: Option<&CloudTerrastodonAccountAlias>,
     ) -> Result<Option<String>> {
         match target {
-            PortalTabTarget::Page(PortalPage::Shell | PortalPage::ShellCommands) => {
+            PortalTabTarget::Page(PortalPage::Notebooks) => {
+                return Ok(Some("ct notebook list".into()));
+            }
+            PortalTabTarget::Notebook { id, .. } => {
+                return Ok(Some(format!("ct notebook show {id}")));
+            }
+            PortalTabTarget::Page(PortalPage::ShellCommands) => {
                 return Ok(Some("ct shell \"help list --short\"".into()));
             }
             PortalTabTarget::Page(PortalPage::AgentChatModels) => {
@@ -575,6 +581,7 @@ impl PortalAddress {
                 | PortalHelixServerView::FilteredTicket { id, .. } => id.to_string(),
                 _ => server.to_string(),
             },
+            PortalTabTarget::Notebook { id, .. } => id.to_string(),
             PortalTabTarget::Page(_) => return None,
         })
     }

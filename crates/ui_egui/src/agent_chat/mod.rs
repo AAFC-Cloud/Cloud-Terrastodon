@@ -47,6 +47,7 @@ mod agent_chat_transcript_action;
 mod agent_chat_transcript_mode;
 mod agent_chat_turn;
 mod agent_chat_turn_event;
+mod agent_chat_turn_meter;
 mod agent_chat_ui;
 #[cfg(test)]
 mod agent_chat_ui_tests;
@@ -57,3 +58,4 @@ pub(crate) use agent_chat::AgentChat;
 pub(crate) use agent_chat_attachment::AgentChatAttachment;
 pub(crate) use agent_chat_message_body::show_markdown;
 pub(crate) use agent_chat_ui::show_agent_chat;
+pub(crate) use agent_chat_ui::show_paired_agent_chat_pane;

@@ -1,0 +1,338 @@
+use crate::app::MyApp;
+use crate::capture_gui_failure::capture_gui_failure;
+use crate::inventory_table::show_inventory_result_count;
+use crate::inventory_table::show_inventory_table;
+use crate::notebook_permissions_row::NotebookPermissionsRow;
+use crate::notebook_permissions_sort::NotebookPermissionsSort;
+use crate::notebook_permissions_sort_column::NotebookPermissionsSortColumn;
+use crate::portal_page::PortalPage;
+use crate::portal_search::portal_search;
+use crate::portal_tab_open::PortalTabOpen;
+use crate::portal_tab_target::PortalTabTarget;
+use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_shell::CommandProfileId;
+use cloud_terrastodon_shell::NotebookId;
+use eframe::egui::Button;
+use eframe::egui::Color32;
+use eframe::egui::ComboBox;
+use eframe::egui::Label;
+use eframe::egui::RichText;
+use eframe::egui::Ui;
+use egui_extras::Column;
+use jiff::Timestamp;
+
+/// Render the Permissions blade for one persisted Notebook.
+pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_id: NotebookId) {
+    let store = app.notebooks.store().clone();
+    let decision_log = app.agent_chat.decision_log();
+    let scope = app.executor.cancellation().clone();
+
+    let (
+        mut human_profile_id,
+        mut agent_profile_id,
+        human_profile,
+        agent_profile,
+        mut sort,
+        mut search,
+        mut write_only,
+        mut granted_only,
+    ) = {
+        let Some(workspace) = app.notebooks.open_or_load(notebook_id) else {
+            ui.label("Notebook could not be loaded.");
+            return;
+        };
+        (
+            workspace.human_profile_id.clone(),
+            workspace.agent_profile_id.clone(),
+            workspace.resolved_human_profile(),
+            workspace.resolved_agent_profile(),
+            workspace.permissions_sort,
+            workspace.permissions_search.clone(),
+            workspace.permissions_write_only,
+            workspace.permissions_granted_only,
+        )
+    };
+
+    let built_in_profiles = [
+        (
+            CommandProfileId::built_in_strict_ask(),
+            "Strict ask on writes",
+        ),
+        (
+            CommandProfileId::built_in_read_only_core(),
+            "Read-only + Workspace Core",
+        ),
+        (CommandProfileId::built_in_always_ask(), "Always ask"),
+        (CommandProfileId::built_in_read_only(), "Read-only"),
+    ];
+
+    let mut open_global_rules = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.strong("Human profile:");
+        let human_label = built_in_profiles
+            .iter()
+            .find(|(id, _)| *id == human_profile_id)
+            .map_or(human_profile_id.as_str(), |(_, label)| *label);
+        ComboBox::from_id_salt(("notebook-human-profile", notebook_id))
+            .selected_text(human_label)
+            .show_ui(ui, |ui| {
+                for (id, label) in &built_in_profiles {
+                    ui.selectable_value(&mut human_profile_id, id.clone(), *label);
+                }
+            });
+
+        ui.separator();
+        ui.strong("Agent profile:");
+        let agent_label = built_in_profiles
+            .iter()
+            .find(|(id, _)| *id == agent_profile_id)
+            .map_or(agent_profile_id.as_str(), |(_, label)| *label);
+        ComboBox::from_id_salt(("notebook-agent-profile", notebook_id))
+            .selected_text(agent_label)
+            .show_ui(ui, |ui| {
+                for (id, label) in &built_in_profiles {
+                    ui.selectable_value(&mut agent_profile_id, id.clone(), *label);
+                }
+            });
+
+        ui.separator();
+        if ui
+            .add(Button::new("Global Rules & Profiles").frame_when_inactive(false))
+            .clicked()
+        {
+            open_global_rules = true;
+        }
+    });
+
+    if open_global_rules {
+        PortalTabOpen::Current(PortalTabTarget::Page(PortalPage::AgentChatTools)).apply(app);
+        return;
+    }
+
+    let mut profiles_changed = false;
+    if let Some(workspace) = app.notebooks.open.get_mut(&notebook_id) {
+        if workspace.set_profile(&store, ExecutionOrigin::User, human_profile_id) {
+            profiles_changed = true;
+        }
+        if workspace.set_profile(&store, ExecutionOrigin::Agent, agent_profile_id) {
+            profiles_changed = true;
+        }
+    }
+    if profiles_changed {
+        app.notebooks.refresh_summaries();
+    }
+
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        portal_search(ui, &mut search, "Filter commands, source, or principal", 260.0);
+        ui.checkbox(&mut write_only, "Writes only");
+        ui.checkbox(&mut granted_only, "Granted only");
+        ui.weak(
+            "Default sort surfaces Granted Write permissions first. Human and Agent grants never bleed across principals.",
+        );
+    });
+    ui.add_space(6.0);
+
+    let now = Timestamp::now();
+    let mut rows = NotebookPermissionsRow::build_rows(
+        notebook_id,
+        &human_profile,
+        &agent_profile,
+        &decision_log,
+        now,
+        &scope,
+    );
+    let total = rows.len();
+
+    let query = search.trim().to_ascii_lowercase();
+    rows.retain(|row| {
+        if write_only && !row.is_write {
+            return false;
+        }
+        if granted_only && !row.granted {
+            return false;
+        }
+        if query.is_empty() {
+            return true;
+        }
+        row.display_name.to_ascii_lowercase().contains(&query)
+            || row.command_name.to_ascii_lowercase().contains(&query)
+            || row.description.to_ascii_lowercase().contains(&query)
+            || row.source_label.to_ascii_lowercase().contains(&query)
+            || row.principal.label().to_ascii_lowercase().contains(&query)
+            || row.effect_label.to_ascii_lowercase().contains(&query)
+            || row.status_label.to_ascii_lowercase().contains(&query)
+    });
+    NotebookPermissionsRow::sort_rows(&mut rows, sort);
+
+    show_inventory_result_count(ui, ("notebook-permissions", notebook_id), rows.len(), total);
+
+    let mut grant_index = None;
+    let mut revoke_id = None;
+    show_inventory_table(ui, |table| {
+        table
+            .id_salt(("notebook-permissions-table", notebook_id))
+            .column(Column::initial(78.0).at_least(64.0))
+            .column(Column::initial(84.0).at_least(68.0))
+            .column(Column::initial(78.0).at_least(64.0))
+            .column(Column::initial(220.0).at_least(120.0))
+            .column(Column::remainder().at_least(180.0))
+            .column(Column::initial(132.0).at_least(110.0))
+            .header(28.0, |mut header| {
+                header.col(|ui| {
+                    sort_header(ui, &mut sort, NotebookPermissionsSortColumn::Effect, "Effect");
+                });
+                header.col(|ui| {
+                    sort_header(
+                        ui,
+                        &mut sort,
+                        NotebookPermissionsSortColumn::Granted,
+                        "Status",
+                    );
+                });
+                header.col(|ui| {
+                    sort_header(
+                        ui,
+                        &mut sort,
+                        NotebookPermissionsSortColumn::Principal,
+                        "Principal",
+                    );
+                });
+                header.col(|ui| {
+                    sort_header(ui, &mut sort, NotebookPermissionsSortColumn::Source, "Source");
+                });
+                header.col(|ui| {
+                    sort_header(
+                        ui,
+                        &mut sort,
+                        NotebookPermissionsSortColumn::Command,
+                        "Command",
+                    );
+                });
+                header.col(|ui| {
+                    ui.strong("Action");
+                });
+            })
+            .body(|body| {
+                body.rows(28.0, rows.len(), |mut row_ui| {
+                    let index = row_ui.index();
+                    let row = &rows[index];
+                    row_ui.col(|ui| {
+                        let color = if row.is_write {
+                            Color32::from_rgb(164, 38, 44)
+                        } else {
+                            Color32::from_rgb(16, 124, 16)
+                        };
+                        ui.label(RichText::new(row.effect_label).strong().color(color));
+                    });
+                    row_ui.col(|ui| {
+                        let color = if row.granted && row.is_write {
+                            Color32::from_rgb(164, 38, 44)
+                        } else if row.granted {
+                            Color32::from_rgb(16, 124, 16)
+                        } else if row.denied {
+                            Color32::from_rgb(121, 77, 0)
+                        } else {
+                            ui.visuals().weak_text_color()
+                        };
+                        ui.label(RichText::new(row.status_label).color(color));
+                    });
+                    row_ui.col(|ui| {
+                        let color = match row.principal {
+                            ExecutionOrigin::User => Color32::from_rgb(0, 95, 184),
+                            ExecutionOrigin::Agent => Color32::from_rgb(107, 63, 160),
+                        };
+                        ui.label(RichText::new(row.principal.label()).strong().color(color));
+                    });
+                    row_ui.col(|ui| {
+                        let text = if row.uses > 0 {
+                            format!("{} ({} uses)", row.source_label, row.uses)
+                        } else {
+                            row.source_label.clone()
+                        };
+                        ui.add(Label::new(text).truncate())
+                            .on_hover_text(&row.source_label);
+                    });
+                    row_ui.col(|ui| {
+                        ui.add(Label::new(RichText::new(&row.display_name).monospace()).truncate())
+                            .on_hover_text(&row.description);
+                    });
+                    row_ui.col(|ui| {
+                        if let Some(permit_id) = row.permit_id {
+                            if ui
+                                .add(Button::new("Revoke").frame_when_inactive(false))
+                                .clicked()
+                            {
+                                revoke_id = Some(permit_id);
+                            }
+                        } else if !row.granted {
+                            if ui
+                                .add(
+                                    Button::new(format!("Grant ({})", row.principal.label()))
+                                        .frame_when_inactive(false),
+                                )
+                                .on_hover_text(format!(
+                                    "Grant `{}` for {} in this Notebook only.",
+                                    row.command_name,
+                                    row.principal.label()
+                                ))
+                                .clicked()
+                            {
+                                grant_index = Some(index);
+                            }
+                        } else {
+                            ui.weak("—");
+                        }
+                    });
+                });
+            });
+    });
+
+    let mut action_error = None;
+    if let Some(index) = grant_index
+        && let Some(row) = rows.get(index)
+        && let Err(error) = row.grant_in_notebook(&decision_log, notebook_id)
+    {
+        action_error = Some(capture_gui_failure(
+            error,
+            "Could not grant Notebook permission",
+        ));
+    }
+    if let Some(permit_id) = revoke_id
+        && let Err(error) = decision_log.revoke_permit(
+            permit_id,
+            Timestamp::now(),
+            Some("Revoked from Notebook Permissions blade".to_owned()),
+        )
+    {
+        action_error = Some(capture_gui_failure(
+            error,
+            "Could not revoke Notebook permission",
+        ));
+    }
+
+    if let Some(workspace) = app.notebooks.open.get_mut(&notebook_id) {
+        workspace.permissions_sort = sort;
+        workspace.permissions_search = search;
+        workspace.permissions_write_only = write_only;
+        workspace.permissions_granted_only = granted_only;
+        if action_error.is_some() {
+            workspace.last_error = action_error;
+        }
+    }
+}
+
+fn sort_header(
+    ui: &mut Ui,
+    sort: &mut NotebookPermissionsSort,
+    column: NotebookPermissionsSortColumn,
+    label: &str,
+) {
+    let indicator = NotebookPermissionsRow::sort_indicator(*sort, column);
+    if ui
+        .add(Button::new(RichText::new(format!("{label}{indicator}")).strong()).frame(false))
+        .clicked()
+    {
+        sort.toggle(column);
+    }
+}

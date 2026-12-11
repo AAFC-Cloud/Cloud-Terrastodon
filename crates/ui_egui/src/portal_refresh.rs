@@ -50,7 +50,8 @@ impl MyApp {
             PortalTabTarget::Page(PortalPage::AgentChatModels) => {
                 self.agent_chat.can_refresh_models()
             }
-            PortalTabTarget::Page(PortalPage::AgentChatTools) => true,
+            PortalTabTarget::Page(PortalPage::AgentChatTools | PortalPage::Notebooks)
+            | PortalTabTarget::Notebook { .. } => true,
             PortalTabTarget::Page(PortalPage::HelixServers)
             | PortalTabTarget::HelixServer {
                 view: PortalHelixServerView::Overview,
@@ -347,11 +348,8 @@ impl MyApp {
                 | PortalPage::Auditing
                 | PortalPage::AzureDevOpsAudit
                 | PortalPage::StorageAccountAudit
-                | PortalPage::AgentChat
                 | PortalPage::AgentChatPrompt
                 | PortalPage::History
-                | PortalPage::Shell
-                | PortalPage::ShellVariables
                 | PortalPage::ShellCommands,
             ) => false,
         }
@@ -366,6 +364,8 @@ impl MyApp {
                 self.refresh_agent_chat_models(ui.ctx())
             }
             PortalTabTarget::Page(PortalPage::AgentChatTools) => self.agent_chat.reload_approvals(),
+            PortalTabTarget::Page(PortalPage::Notebooks) => self.notebooks.refresh_summaries(),
+            PortalTabTarget::Notebook { id, .. } => self.notebooks.sync_notebook(*id),
             PortalTabTarget::Page(PortalPage::HelixServers)
             | PortalTabTarget::HelixServer {
                 view: PortalHelixServerView::Overview,
@@ -609,11 +609,8 @@ impl MyApp {
                 | PortalPage::Auditing
                 | PortalPage::AzureDevOpsAudit
                 | PortalPage::StorageAccountAudit
-                | PortalPage::AgentChat
                 | PortalPage::AgentChatPrompt
                 | PortalPage::History
-                | PortalPage::Shell
-                | PortalPage::ShellVariables
                 | PortalPage::ShellCommands,
             ) => {}
         }

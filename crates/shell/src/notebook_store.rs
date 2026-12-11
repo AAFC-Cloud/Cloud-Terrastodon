@@ -13,6 +13,7 @@ use eyre::WrapErr;
 use eyre::ensure;
 use eyre::eyre;
 use jiff::Timestamp;
+use std::cmp::Reverse;
 use std::fs;
 use std::fs::File;
 use std::fs::OpenOptions;
@@ -307,7 +308,7 @@ impl NotebookStore {
                 }
             }
         }
-        summaries.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+        summaries.sort_by_key(|summary| Reverse(summary.updated_at));
         Ok(summaries)
     }
 

@@ -9,8 +9,12 @@ use crate::capture_gui_failure::capture_gui_failure;
 use crate::portal_tab_id::PortalTabId;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
+use cloud_terrastodon_ollama_types::OllamaModelCapability;
 use cloud_terrastodon_shell::AgentApprovalPolicy;
 use cloud_terrastodon_shell::AgentApprovalStore;
+use cloud_terrastodon_shell::AgentRuleState;
+use cloud_terrastodon_shell::CommandProfileId;
+use cloud_terrastodon_shell::NotebookId;
 use eframe::egui::Context;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -71,6 +75,87 @@ impl AgentChat {
         self.max_result_bytes_edit = None;
         self.unknown_context_bytes_edit = None;
         self.refresh_approval_snapshot();
+    }
+
+    pub(crate) fn awaiting_rule_review_count(&self) -> usize {
+        self.rules.as_ref().map_or(0, |policy| {
+            policy
+                .rule_records()
+                .iter()
+                .filter(|record| {
+                    record.current.state == AgentRuleState::DisabledAwaitingReview
+                        || (record.current.state == AgentRuleState::Enabled
+                            && record.current.diagnostic.is_some())
+                })
+                .count()
+        })
+    }
+
+    /// Find or lazily create the paired Agent Chat thread attached to `notebook_id`.
+    pub(super) fn ensure_paired_thread(
+        &mut self,
+        notebook_id: NotebookId,
+        title: &str,
+        agent_profile_id: &CommandProfileId,
+    ) -> Option<usize> {
+        if let Some(index) = self
+            .threads
+            .iter()
+            .position(|thread| thread.notebook_id == Some(notebook_id))
+        {
+            self.threads[index].profile_id = agent_profile_id.clone();
+            return Some(index);
+        }
+        let server = self.models.server.clone()?;
+        let model = self
+            .models
+            .models
+            .iter()
+            .find(|model| {
+                model.remote_model.is_none()
+                    && model.remote_host.is_none()
+                    && (model.capabilities.is_empty()
+                        || model
+                            .capabilities
+                            .contains(&OllamaModelCapability::Completion))
+                    && model.capabilities.contains(&OllamaModelCapability::Tools)
+            })
+            .or_else(|| {
+                self.models.models.iter().find(|model| {
+                    model.remote_model.is_none()
+                        && model.remote_host.is_none()
+                        && (model.capabilities.is_empty()
+                            || model
+                                .capabilities
+                                .contains(&OllamaModelCapability::Completion))
+                })
+            })?
+            .clone();
+        let loaded_context = self.models.loaded_context_length(&model.name);
+        let prompt_store = self.approval_store().prompt_store();
+        let decision_log = self.decision_log();
+        match AgentChatThread::new_paired_for_notebook(
+            notebook_id,
+            title.to_owned(),
+            agent_profile_id.clone(),
+            server,
+            model,
+            loaded_context,
+            &prompt_store,
+            decision_log,
+        ) {
+            Ok(thread) => {
+                self.threads.push(thread);
+                Some(self.threads.len() - 1)
+            }
+            Err(error) => {
+                self.rules_error = Some(capture_gui_failure(
+                    error,
+                    "Could not open paired Agent Chat thread",
+                ));
+                None
+            }
+        }
     }
 
     fn refresh_approval_snapshot(&mut self) {
@@ -149,6 +234,7 @@ impl MyApp {
         let Some(source) = self.agent_chat.threads.get_mut(source_index) else {
             return;
         };
+        let source_notebook_id = source.notebook_id;
         let mut thread =
             match source.refinement_thread(refinement, self.executor.cancellation(), &prompt_store)
             {
@@ -161,6 +247,7 @@ impl MyApp {
                     return;
                 }
             };
+        thread.notebook_id = source_notebook_id;
         thread.start_from_ui(
             &self.executor,
             self.account_authentication_updates.subscribe(),

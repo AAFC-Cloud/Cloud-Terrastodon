@@ -226,8 +226,7 @@ mod tests {
                     .await?
                     .invoke_with_rule_store(&agent_executor, &rule_store)
                     .await
-                    .err()
-                    .expect("agent must be blocked from reading Private cell output");
+                    .expect_err("agent must be blocked from reading Private cell output");
                 assert!(
                     format!("{blocked:#}").contains("Private (human-only)"),
                     "{blocked:#}"

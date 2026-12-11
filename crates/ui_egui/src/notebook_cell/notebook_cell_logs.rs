@@ -10,7 +10,7 @@ use tracing::Span;
 use tracing::info_span;
 
 /// Keeps the logs emitted inside one notebook run's execution span.
-pub(super) struct PortalShellCellLogs {
+pub(super) struct NotebookCellLogs {
     run_id: u64,
     cursor: usize,
     records: LogBuffer,
@@ -19,7 +19,7 @@ pub(super) struct PortalShellCellLogs {
     view: LogView,
 }
 
-impl PortalShellCellLogs {
+impl NotebookCellLogs {
     const SPAN_NAME: &str = "shell_cell";
 
     pub fn new(cursor: usize) -> Self {
@@ -36,7 +36,7 @@ impl PortalShellCellLogs {
 
     pub fn span(&self, cell_id: u64) -> Span {
         info_span!(
-            PortalShellCellLogs::SPAN_NAME,
+            NotebookCellLogs::SPAN_NAME,
             cell_id,
             run_id = self.run_id
         )
@@ -86,8 +86,8 @@ mod tests {
     #[test]
     fn cell_runs_keep_only_their_own_logs_after_global_history_is_cleared() {
         let capture = LogBuffer::new();
-        let mut first = PortalShellCellLogs::new(0);
-        let mut second = PortalShellCellLogs::new(0);
+        let mut first = NotebookCellLogs::new(0);
+        let mut second = NotebookCellLogs::new(0);
         for (run_id, message) in [
             (None, "unrelated"),
             (Some(first.run_id), "first"),
@@ -102,7 +102,7 @@ mod tests {
                 spans: run_id
                     .into_iter()
                     .map(|run_id| LogSpan {
-                        name: Arc::from(PortalShellCellLogs::SPAN_NAME),
+                        name: Arc::from(NotebookCellLogs::SPAN_NAME),
                         fields: vec![("run_id".to_owned(), LogValue::Text(run_id.to_string()))],
                     })
                     .collect(),
@@ -140,7 +140,7 @@ mod tests {
         }
         let mut tail = 0;
         let _ = capture.records_since(&mut tail);
-        let mut logs = PortalShellCellLogs::new(tail);
+        let mut logs = NotebookCellLogs::new(tail);
         capture.push(LogRecord {
             timestamp: SystemTime::now(),
             level: LogLevel::Info,
@@ -148,7 +148,7 @@ mod tests {
             message: Arc::from("new-run-record"),
             fields: Vec::new(),
             spans: vec![LogSpan {
-                name: Arc::from(PortalShellCellLogs::SPAN_NAME),
+                name: Arc::from(NotebookCellLogs::SPAN_NAME),
                 fields: vec![("run_id".to_owned(), LogValue::Text(logs.run_id.to_string()))],
             }],
             file: None,

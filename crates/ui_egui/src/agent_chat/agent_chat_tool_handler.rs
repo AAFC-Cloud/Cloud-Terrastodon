@@ -887,6 +887,7 @@ impl OllamaToolHandler for AgentChatToolHandler {
                 &executor,
             )
             .await
+            .map(|reply| self.result_budget.append_turn_meter(reply))
         })
     }
 }

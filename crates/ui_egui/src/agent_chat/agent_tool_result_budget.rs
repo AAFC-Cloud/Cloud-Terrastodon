@@ -1,13 +1,16 @@
+use super::agent_chat_turn_meter::AgentChatTurnMeter;
 use cloud_terrastodon_shell::AgentChatSettings;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
-/// A conservative allowance for tool JSON added between model responses.
+/// A conservative allowance for tool JSON added between model responses, plus
+/// optional Freehand-style per-turn meter formatting.
 pub(super) struct AgentToolResultBudget {
     context_window: Option<u64>,
     max_result_bytes: usize,
     unknown_context_bytes: usize,
     used_tokens: AtomicU64,
+    turn_meter: Option<AgentChatTurnMeter>,
 }
 
 impl AgentToolResultBudget {
@@ -17,7 +20,21 @@ impl AgentToolResultBudget {
             max_result_bytes: settings.max_result_bytes,
             unknown_context_bytes: settings.unknown_context_bytes,
             used_tokens: AtomicU64::new(0),
+            turn_meter: None,
         }
+    }
+
+    pub fn with_turn_meter(mut self, meter: AgentChatTurnMeter) -> Self {
+        self.turn_meter = Some(meter);
+        self
+    }
+
+    pub fn append_turn_meter(&self, reply: String) -> String {
+        let Some(meter) = &self.turn_meter else {
+            return reply;
+        };
+        let used = self.used_tokens.load(Ordering::Relaxed);
+        meter.append_to_reply(reply, used, self.context_window)
     }
 
     pub fn observe_response(&self, used_tokens: Option<u64>) {

@@ -13,6 +13,7 @@ use super::agent_chat_tool_handler::AgentChatToolHandler;
 use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
 use super::agent_chat_turn::AgentChatTurn;
 use super::agent_chat_turn_event::AgentChatTurnEvent;
+use super::agent_chat_turn_meter::AgentChatTurnMeter;
 use super::agent_tool_result_budget::AgentToolResultBudget;
 use super::estimate_text_tokens::estimate_text_tokens;
 use crate::capture_gui_failure::capture_gui_failure;
@@ -44,6 +45,7 @@ use cloud_terrastodon_shell::AgentChatThreadTitleStore;
 use cloud_terrastodon_shell::AgentPromptStore;
 use cloud_terrastodon_shell::CommandProfile;
 use cloud_terrastodon_shell::CommandProfileId;
+use cloud_terrastodon_shell::NotebookId;
 use cloud_terrastodon_shell::ShellToolResults;
 use eframe::egui::Context;
 use eyre::Result;
@@ -80,7 +82,10 @@ pub(super) struct AgentChatThread {
     pub preview_started_at: Option<Instant>,
     last_generation_rate: Option<AgentChatTokenRate>,
     pub turn: Option<AgentChatTurn>,
+    pub notebook_id: Option<NotebookId>,
     pub profile_id: CommandProfileId,
+    pub show_turn_meter: bool,
+    pub turn_count: u32,
     pub decision_log: OperationAuthorizationDecisionLog,
     pub selection_mode: bool,
     pub selected_entries: BTreeSet<usize>,
@@ -97,23 +102,6 @@ pub(super) struct AgentChatThread {
 
 impl AgentChatThread {
     pub(super) const MAX_ATTACHMENTS: usize = 4;
-
-    pub(super) fn new(
-        server: OllamaServerUrl,
-        model: OllamaModel,
-        loaded_context_tokens: Option<u64>,
-        prompt_store: &AgentPromptStore,
-        decision_log: OperationAuthorizationDecisionLog,
-    ) -> Result<Self> {
-        Self::new_in_store_with_log(
-            server,
-            model,
-            loaded_context_tokens,
-            &AgentChatThreadTitleStore::app_home(),
-            prompt_store,
-            decision_log,
-        )
-    }
 
     #[cfg(test)]
     pub(super) fn new_in_store(
@@ -160,7 +148,10 @@ impl AgentChatThread {
             preview_started_at: None,
             last_generation_rate: None,
             turn: None,
+            notebook_id: None,
             profile_id: CommandProfileId::built_in_read_only_core(),
+            show_turn_meter: true,
+            turn_count: 0,
             decision_log,
             selection_mode: false,
             selected_entries: BTreeSet::new(),
@@ -174,6 +165,35 @@ impl AgentChatThread {
             loaded_context_tokens,
             pending_context: None,
         })
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Paired notebook thread construction passes explicit notebook identity, profile, model, prompt store, and decision log"
+    )]
+    pub(super) fn new_paired_for_notebook(
+        notebook_id: NotebookId,
+        title: String,
+        profile_id: CommandProfileId,
+        server: OllamaServerUrl,
+        model: OllamaModel,
+        loaded_context_tokens: Option<u64>,
+        prompt_store: &AgentPromptStore,
+        decision_log: OperationAuthorizationDecisionLog,
+    ) -> Result<Self> {
+        let mut thread = Self::new_in_store_with_log(
+            server,
+            model,
+            loaded_context_tokens,
+            &AgentChatThreadTitleStore::app_home(),
+            prompt_store,
+            decision_log,
+        )?;
+        thread.notebook_id = Some(notebook_id);
+        thread.profile_id = profile_id;
+        thread.title = title;
+        thread.has_chosen_title = true;
+        Ok(thread)
     }
 
     pub(super) fn id(&self) -> AgentChatThreadId {
@@ -392,11 +412,24 @@ impl AgentChatThread {
         let worker_executor = executor.clone();
         let (tx, events) = mpsc::unbounded_channel();
         let (send_context, receive_context) = oneshot::channel();
-        let scope_context = OperationAuthorizationScopeContext::default()
-            .with_thread_id(self.id().to_string())
+        self.turn_count = self.turn_count.saturating_add(1);
+        let turn_index = self.turn_count;
+        let mut scope_context = OperationAuthorizationScopeContext::default()
+            .with_thread_id(
+                self.notebook_id
+                    .map_or_else(|| self.id().to_string(), |id| id.to_string()),
+            )
             .with_fresh_turn_id();
+        if let Some(notebook_id) = self.notebook_id {
+            scope_context = scope_context.with_notebook_id(notebook_id.to_string());
+        }
+        let budget = AgentToolResultBudget::new(self.loaded_context_tokens, rules.settings)
+            .with_turn_meter(AgentChatTurnMeter::new(turn_index, self.show_turn_meter));
+        if let Some(used) = self.last_used_tokens {
+            budget.observe_response(Some(used));
+        }
         let handler = AgentChatToolHandler {
-            result_budget: AgentToolResultBudget::new(self.loaded_context_tokens, rules.settings),
+            result_budget: budget,
             rules,
             rule_store,
             decision_log: self.decision_log.clone(),

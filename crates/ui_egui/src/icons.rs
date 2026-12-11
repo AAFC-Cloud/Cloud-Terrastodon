@@ -118,6 +118,7 @@ pub(crate) fn portal_target_icon_in(
         PortalTabTarget::EntraUserSection { section, .. } => section.icon(),
         PortalTabTarget::EntraAppRegistrationSection { section, .. } => section.icon(),
         PortalTabTarget::EntraServicePrincipal(_) => i!("../assets/iam-service-principal.svg"),
+        PortalTabTarget::Notebook { view, .. } => view.icon(),
         target => page_icon(target.page()),
     }
 }
@@ -155,12 +156,10 @@ pub fn page_icon(page: PortalPage) -> ImageSource<'static> {
         PortalPage::History => i!("../assets/history.svg"),
         PortalPage::Tags => TAGS_ICON,
         PortalPage::Auditing => i!("../assets/auditing.svg"),
-        PortalPage::AgentChat => i!("../assets/agent-chat.svg"),
+        PortalPage::Notebooks => i!("../assets/shell.svg"),
         PortalPage::AgentChatModels => i!("../assets/starting-points.svg"),
         PortalPage::AgentChatTools => ACCESS_CONTROL_ICON,
         PortalPage::AgentChatPrompt => i!("../assets/logs.svg"),
-        PortalPage::Shell => i!("../assets/shell.svg"),
-        PortalPage::ShellVariables => i!("../assets/selected-items.svg"),
         PortalPage::ShellCommands => i!("../assets/shell.svg"),
         PortalPage::AzureDevOpsAudit => DEVOPS_ICON,
         PortalPage::StorageAccountAudit => svg_source(&AzureStorageAccountIcon),

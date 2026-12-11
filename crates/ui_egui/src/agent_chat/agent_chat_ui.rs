@@ -36,12 +36,12 @@ use cloud_terrastodon_shell::AgentApprovalPolicy;
 use cloud_terrastodon_shell::AgentApprovalRule;
 use cloud_terrastodon_shell::AgentApprovalTarget;
 use cloud_terrastodon_shell::AgentChatSettings;
-use cloud_terrastodon_shell::AgentRuleState;
 use cloud_terrastodon_shell::AgentShellCommand;
+use cloud_terrastodon_shell::CommandProfileId;
+use cloud_terrastodon_shell::NotebookId;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::CentralPanel;
-use eframe::egui::Color32;
 use eframe::egui::ComboBox;
 use eframe::egui::DragValue;
 use eframe::egui::FontId;
@@ -65,40 +65,186 @@ use std::path::PathBuf;
 use teamy_cancellation::CancellationScope;
 use teamy_tracing::gui::DiagnosticReportView;
 
+pub(crate) fn show_paired_agent_chat_pane(
+    app: &mut MyApp,
+    ui: &mut Ui,
+    notebook_id: NotebookId,
+    notebook_title: &str,
+    agent_profile_id: &CommandProfileId,
+) {
+    if app.agent_chat.rules.is_none() && app.agent_chat.rules_error.is_none() {
+        app.agent_chat.reload_approvals();
+    }
+    if !app.agent_chat.models.was_requested() {
+        app.load_agent_chat_models(ui.ctx(), AgentChatModelLoad::Initial);
+    }
+    let dropped_images = AgentChatAttachment::take_dropped_images(ui.ctx(), ui.max_rect());
+    let tab = app.tabs.active_id();
+    let picker_id = ui.make_persistent_id(("paired-agent-model-picker", notebook_id));
+    let mut picking_model = ui.data(|data| data.get_temp::<bool>(picker_id).unwrap_or(false));
+
+    let paired_indices: Vec<usize> = app
+        .agent_chat
+        .threads
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, thread)| (thread.notebook_id == Some(notebook_id)).then_some(idx))
+        .collect();
+    let selected_index = app
+        .agent_chat
+        .selected
+        .get(&tab)
+        .copied()
+        .filter(|idx| paired_indices.contains(idx))
+        .or_else(|| paired_indices.first().copied())
+        .or_else(|| {
+            if picking_model {
+                None
+            } else {
+                app.agent_chat
+                    .ensure_paired_thread(notebook_id, notebook_title, agent_profile_id)
+            }
+        });
+    if let Some(index) = selected_index {
+        app.agent_chat.selected.insert(tab, index);
+        if let Some(thread) = app.agent_chat.threads.get_mut(index) {
+            thread.profile_id = agent_profile_id.clone();
+        }
+    }
+
+    let mut open_settings = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.strong("Agent Chat");
+        if paired_indices.len() > 1
+            && let Some(active) = selected_index
+        {
+            let active_title = app
+                .agent_chat
+                .threads
+                .get(active)
+                .map_or("Thread", |thread| thread.title.as_str());
+            ComboBox::from_id_salt(("paired-agent-thread-select", notebook_id))
+                .selected_text(active_title)
+                .show_ui(ui, |ui| {
+                    for &idx in &paired_indices {
+                        if let Some(thread) = app.agent_chat.threads.get(idx) {
+                            let label = if thread.needs_review() {
+                                format!("{} (approval)", thread.title)
+                            } else {
+                                thread.title.clone()
+                            };
+                            if ui.selectable_label(idx == active, label).clicked() {
+                                app.agent_chat.selected.insert(tab, idx);
+                                picking_model = false;
+                            }
+                        }
+                    }
+                });
+        }
+        if let Some(index) = selected_index {
+            let rules = app.agent_chat.rules.as_ref();
+            if let Some(thread) = app.agent_chat.threads.get_mut(index) {
+                ui.checkbox(&mut thread.show_turn_meter, "Turn meter")
+                    .on_hover_text(
+                        "Append a concise [turn | context | elapsed] line to tool outputs",
+                    );
+                show_thread_options(ui, thread);
+                show_thread_copy_menu(ui, thread, rules, app.executor.cancellation());
+            }
+        }
+        if ui
+            .add(Button::new("Switch model").frame_when_inactive(false))
+            .clicked()
+        {
+            picking_model = !picking_model;
+        }
+        if ui
+            .add(Button::new("Models").frame_when_inactive(false))
+            .clicked()
+        {
+            open_settings = Some(PortalPage::AgentChatModels);
+        }
+        if ui
+            .add(Button::new("Rules").frame_when_inactive(false))
+            .clicked()
+        {
+            open_settings = Some(PortalPage::AgentChatTools);
+        }
+        if ui
+            .add(Button::new("Prompt").frame_when_inactive(false))
+            .clicked()
+        {
+            open_settings = Some(PortalPage::AgentChatPrompt);
+        }
+    });
+    if let Some(page) = open_settings {
+        app.navigate_current_tab(PortalTabTarget::Page(page));
+        return;
+    }
+    ui.separator();
+
+    if picking_model || selected_index.is_none() {
+        let mut pending_images = dropped_images;
+        if let Some(mut thread) = show_paired_model_picker(
+            ui,
+            app,
+            notebook_id,
+            notebook_title,
+            agent_profile_id,
+            &mut pending_images,
+        ) {
+            attach_dropped_images(ui, &mut thread, pending_images);
+            let index = app.agent_chat.threads.len();
+            app.agent_chat.threads.push(thread);
+            app.agent_chat.selected.insert(tab, index);
+            picking_model = false;
+            ui.ctx().request_repaint();
+        }
+        ui.data_mut(|data| data.insert_temp(picker_id, picking_model));
+        return;
+    }
+    ui.data_mut(|data| data.insert_temp(picker_id, picking_model));
+
+    let Some(index) = selected_index else {
+        return;
+    };
+
+    if !dropped_images.is_empty()
+        && let Some(thread) = app.agent_chat.threads.get_mut(index)
+    {
+        attach_dropped_images(ui, thread, dropped_images);
+    }
+
+    if let Some(thread) = app.agent_chat.threads.get(index) {
+        show_thread_status(ui, thread);
+        ui.add_space(4.0);
+    }
+
+    let mut navigation = None;
+    let refinement = ui
+        .push_id(("paired-agent-chat-thread", notebook_id, index), |ui| {
+            show_thread(app, ui, index, &mut navigation)
+        })
+        .inner;
+    if let Some(refinement) = refinement {
+        app.open_agent_chat_rule_refinement(index, refinement, ui.ctx());
+    }
+    if let Some(open) = navigation {
+        open.apply(app);
+    }
+}
+
 pub(crate) fn show_agent_chat(app: &mut MyApp, ui: &mut Ui, page: PortalPage) {
     if app.agent_chat.rules.is_none() && app.agent_chat.rules_error.is_none() {
         app.agent_chat.reload_approvals();
     }
-    let awaiting_review = app.agent_chat.rules.as_ref().map_or(0, |policy| {
-        policy
-            .rule_records()
-            .iter()
-            .filter(|record| {
-                record.current.state == AgentRuleState::DisabledAwaitingReview
-                    || (record.current.state == AgentRuleState::Enabled
-                        && record.current.diagnostic.is_some())
-            })
-            .count()
-    });
-    let dropped_images = if page == PortalPage::AgentChat {
-        AgentChatAttachment::take_dropped_images(ui.ctx(), ui.max_rect())
-    } else {
-        Vec::new()
-    };
-    let active_thread = (page == PortalPage::AgentChat)
-        .then(|| {
-            app.agent_chat
-                .selected
-                .get(&app.tabs.active_id())
-                .copied()
-                .filter(|&index| index < app.agent_chat.threads.len())
-        })
-        .flatten();
-    {
-        let rules = app.agent_chat.rules.as_ref();
-        let thread = active_thread.and_then(|index| app.agent_chat.threads.get_mut(index));
-        show_agent_chat_header_bar(ui, thread, rules, app.executor.cancellation());
-    }
+    let awaiting_review = app.agent_chat.awaiting_rule_review_count();
+    show_agent_chat_header_bar(
+        ui,
+        None,
+        app.agent_chat.rules.as_ref(),
+        app.executor.cancellation(),
+    );
     match show_agent_chat_navigation(
         ui,
         page,
@@ -127,14 +273,11 @@ pub(crate) fn show_agent_chat(app: &mut MyApp, ui: &mut Ui, page: PortalPage) {
         None => {}
     }
 
-    if matches!(page, PortalPage::AgentChat | PortalPage::AgentChatModels)
-        && !app.agent_chat.models.was_requested()
-    {
+    if page == PortalPage::AgentChatModels && !app.agent_chat.models.was_requested() {
         app.load_agent_chat_models(ui.ctx(), AgentChatModelLoad::Initial);
     }
 
     match page {
-        PortalPage::AgentChat => show_threads(app, ui, dropped_images),
         PortalPage::AgentChatModels => {
             CentralPanel::default()
                 .frame(Frame::NONE.inner_margin(Margin::symmetric(16, 12)))
@@ -167,22 +310,23 @@ fn show_agent_chat_navigation(
 ) -> Option<PortalTabOpen> {
     let show_labels = *expanded;
     let tools = if awaiting_review == 0 {
-        "Tools".to_owned()
+        "Rules & Profiles".to_owned()
     } else {
-        format!("Tools ({awaiting_review})")
+        format!("Rules ({awaiting_review})")
     };
     Panel::left(ui.make_persistent_id("agent-chat-navigation"))
-        .exact_size(if show_labels { 164.0 } else { 44.0 })
+        .exact_size(if show_labels { 174.0 } else { 44.0 })
         .resizable(false)
         .frame(Frame::NONE)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            sidebar_expansion_toggle(ui, expanded, "Agent Chat navigation");
+            sidebar_expansion_toggle(ui, expanded, "Notebooks and Agent navigation");
             [
-                (PortalPage::AgentChat, "Threads"),
+                (PortalPage::Notebooks, "Notebooks"),
                 (PortalPage::AgentChatModels, "Models"),
                 (PortalPage::AgentChatTools, tools.as_str()),
                 (PortalPage::AgentChatPrompt, "System prompt"),
+                (PortalPage::ShellCommands, "Commands"),
             ]
             .into_iter()
             .filter_map(|(section, label)| {
@@ -200,128 +344,16 @@ fn show_agent_chat_navigation(
         .inner
 }
 
-fn show_threads(app: &mut MyApp, ui: &mut Ui, dropped_images: Vec<PathBuf>) {
-    let tab = app.tabs.active_id();
-    let pending_id = ui.make_persistent_id(("agent-chat-pending-images", tab));
-    let mut pending_images = ui
-        .data_mut(|data| data.remove_temp::<Vec<PathBuf>>(pending_id))
-        .unwrap_or_default();
-    pending_images.extend(dropped_images);
-    let previous_selected = app.agent_chat.selected.get(&tab).copied();
-    let mut selected = previous_selected;
-    let list_expansion_id = ui.make_persistent_id(("agent-chat-thread-list-expanded", tab));
-    let expanded = ui
-        .data(|data| data.get_temp::<bool>(list_expansion_id))
-        .unwrap_or(true);
-    let mut next_expansion = expanded;
-    let width = (ui.available_width() * 0.35).min(if expanded { 188.0 } else { 44.0 });
-    Panel::left(ui.make_persistent_id("agent-chat-thread-list"))
-        .exact_size(width)
-        .resizable(false)
-        .frame(Frame::NONE.inner_margin(Margin {
-            left: 8,
-            right: 8,
-            top: 0,
-            bottom: 10,
-        }))
-        .show(ui, |ui| {
-            sidebar_expansion_toggle(ui, &mut next_expansion, "thread list");
-            if !expanded {
-                return;
-            }
-            if ui
-                .add_sized(
-                    [ui.available_width(), 32.0],
-                    Button::new(("+", "New thread")).frame_when_inactive(false),
-                )
-                .clicked()
-            {
-                selected = None;
-            }
-            ui.add_space(8.0);
-            ScrollArea::vertical()
-                .id_salt("thread-list")
-                .show(ui, |ui| {
-                    for (index, thread) in app.agent_chat.threads.iter().enumerate().rev() {
-                        let needs_review = thread.needs_review();
-                        let label = if needs_review {
-                            RichText::new(&thread.title).color(Color32::from_rgb(121, 77, 0))
-                        } else {
-                            RichText::new(&thread.title)
-                        };
-                        if ui
-                            .add(
-                                Button::selectable(selected == Some(index), label)
-                                    .truncate()
-                                    .min_size(Vec2::new(ui.available_width(), 30.0)),
-                            )
-                            .on_hover_text(if needs_review {
-                                "Approval required"
-                            } else {
-                                thread.title.as_str()
-                            })
-                            .clicked()
-                        {
-                            selected = Some(index);
-                        }
-                    }
-                });
-        });
-    if next_expansion != expanded {
-        ui.data_mut(|data| data.insert_temp(list_expansion_id, next_expansion));
-    }
-
-    if selected != previous_selected {
-        ui.ctx().request_repaint();
-    }
-
-    CentralPanel::default()
-        .frame(Frame::NONE.inner_margin(Margin {
-            left: 16,
-            right: 16,
-            top: if selected.is_some() { 4 } else { 12 },
-            bottom: 12,
-        }))
-        .show(ui, |ui| {
-            if let Some(index) = selected
-                && app.agent_chat.threads.get(index).is_some()
-            {
-                app.agent_chat.selected.insert(tab, index);
-                attach_dropped_images(ui, &mut app.agent_chat.threads[index], pending_images);
-                let mut navigation = None;
-                let refinement = ui
-                    .push_id(("agent-chat-thread", index), |ui| {
-                        show_thread(app, ui, index, &mut navigation)
-                    })
-                    .inner;
-                if let Some(refinement) = refinement {
-                    app.open_agent_chat_rule_refinement(index, refinement, ui.ctx());
-                }
-                if let Some(navigation) = navigation {
-                    navigation.apply(app);
-                }
-            } else {
-                app.agent_chat.selected.remove(&tab);
-                if let Some(mut thread) = show_new_thread(ui, app, &mut pending_images) {
-                    attach_dropped_images(ui, &mut thread, pending_images);
-                    let index = app.agent_chat.threads.len();
-                    app.agent_chat.threads.push(thread);
-                    app.agent_chat.selected.insert(tab, index);
-                    ui.ctx().request_repaint();
-                } else if !pending_images.is_empty() {
-                    ui.data_mut(|data| data.insert_temp(pending_id, pending_images));
-                }
-            }
-        });
-}
-
-fn show_new_thread(
+fn show_paired_model_picker(
     ui: &mut Ui,
     app: &mut MyApp,
+    notebook_id: NotebookId,
+    notebook_title: &str,
+    agent_profile_id: &CommandProfileId,
     pending_images: &mut Vec<PathBuf>,
 ) -> Option<AgentChatThread> {
-    ui.heading("New thread");
-    let error_id = ui.make_persistent_id("create-thread-error");
+    ui.strong("Choose a model for this Notebook's Agent Chat");
+    let error_id = ui.make_persistent_id(("create-paired-thread-error", notebook_id));
     if let Some(error) = ui.data(|data| data.get_temp::<String>(error_id)) {
         ui.colored_label(ui.visuals().error_fg_color, error);
     }
@@ -346,22 +378,25 @@ fn show_new_thread(
     if catalogue.models.is_empty() {
         return None;
     }
-    ui.add_space(10.0);
+    ui.add_space(6.0);
     ScrollArea::vertical()
-        .id_salt("new-thread-models")
+        .id_salt(("paired-model-cards", notebook_id))
         .show(ui, |ui| {
-            let gap = 10.0;
+            let gap = 8.0;
             let width = ui.available_width();
-            let columns = ((width + gap) / (195.0 + gap)).floor().clamp(1.0, 4.0) as usize;
-            let card_width = ((width + gap) / columns as f32 - gap).min(300.0);
-            Grid::new("model-cards")
+            let columns = ((width + gap) / (180.0 + gap)).floor().clamp(1.0, 3.0) as usize;
+            let card_width = ((width + gap) / columns as f32 - gap).min(280.0);
+            Grid::new(("paired-model-grid", notebook_id))
                 .num_columns(columns)
                 .spacing([gap, gap])
                 .show(ui, |ui| {
                     let mut selected = None;
                     for (index, model) in catalogue.models.iter().enumerate() {
                         if show_model_card(ui, model, card_width, !pending_images.is_empty()) {
-                            match AgentChatThread::new(
+                            match AgentChatThread::new_paired_for_notebook(
+                                notebook_id,
+                                notebook_title.to_owned(),
+                                agent_profile_id.clone(),
                                 server.clone(),
                                 model.clone(),
                                 catalogue.loaded_context_length(&model.name),
@@ -375,7 +410,7 @@ fn show_new_thread(
                                 Err(error) => {
                                     let error = capture_gui_failure(
                                         error,
-                                        "Could not create Agent Chat thread",
+                                        "Could not create paired Agent Chat thread",
                                     );
                                     ui.data_mut(|data| {
                                         data.insert_temp(error_id, format!("{:#}", error.report));
@@ -744,7 +779,7 @@ pub(super) fn show_agent_chat_header_bar(
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.add(
-                        Image::new(page_icon(PortalPage::AgentChat))
+                        Image::new(page_icon(PortalPage::Notebooks))
                             .fit_to_exact_size(Vec2::splat(30.0)),
                     );
                     ui.label(RichText::new("Agent Chat").strong().size(22.0));

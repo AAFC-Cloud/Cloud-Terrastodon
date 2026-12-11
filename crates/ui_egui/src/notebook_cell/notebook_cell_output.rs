@@ -1,6 +1,6 @@
-use super::PortalShellCellAction;
-use super::portal_shell_cell_preview::show_cell_preview;
-use super::portal_shell_mapped_table::PortalShellMappedTable;
+use super::NotebookCellAction;
+use super::notebook_cell_preview::show_cell_preview;
+use super::notebook_mapped_table::NotebookMappedTable;
 use super::rendered_cell_text::RenderedCellText;
 use crate::azure_account_picker::ACCOUNT_CONTROL_HEIGHT;
 use crate::azure_account_picker::AzureAccountPicker;
@@ -40,12 +40,12 @@ use std::sync::Arc;
 use teamy_cancellation::CancellationScope;
 
 /// A cell's structured output and an explicitly requested text representation.
-pub(super) struct PortalShellCellOutput {
+pub(super) struct NotebookCellOutput {
     pub value: CliOutput,
     rendered: Option<(OutputFormat, Arc<RenderedCellText>)>,
 }
 
-impl PortalShellCellOutput {
+impl NotebookCellOutput {
     const DEFAULT_PREVIEW_HEIGHT: f32 = 400.0;
 
     pub fn new(output: CliOutput, scope: &CancellationScope) -> Result<Self> {
@@ -72,7 +72,7 @@ impl PortalShellCellOutput {
         demo_mode: bool,
         scope: &CancellationScope,
         show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
-    ) -> Option<PortalShellCellAction> {
+    ) -> Option<NotebookCellAction> {
         let presentation = self.choose_presentation(ui, resize_id.with("presentation"));
         show_cell_preview(
             ui,
@@ -222,7 +222,7 @@ impl PortalShellCellOutput {
         height: f32,
         demo_mode: bool,
         show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
-    ) -> Option<PortalShellCellAction> {
+    ) -> Option<NotebookCellAction> {
         if let Some(value) = self.value.peek_facet() {
             let inner = value.innermost_peek();
             if let Ok(sign_in) = inner.get::<NotebookAccountSignIn>() {
@@ -255,7 +255,7 @@ impl PortalShellCellOutput {
                         navigation
                     })
                     .inner;
-                return navigation.map(PortalShellCellAction::OpenDirectory);
+                return navigation.map(NotebookCellAction::OpenDirectory);
             }
             if let Ok(group) = inner.get::<ShellEntraGroupSummary>() {
                 let navigation = Self::preview_scroll_area("group-result", height)
@@ -273,13 +273,13 @@ impl PortalShellCellOutput {
                         navigation
                     })
                     .inner;
-                return navigation.map(PortalShellCellAction::OpenDirectory);
+                return navigation.map(NotebookCellAction::OpenDirectory);
             }
             if let Ok(rows) = inner.into_list_like() {
                 if rows.def().t().is_type::<ShellMappedEntry>() {
-                    return PortalShellMappedTable { demo_mode }
+                    return NotebookMappedTable { demo_mode }
                         .show(ui, height, rows)
-                        .map(PortalShellCellAction::OpenDirectory);
+                        .map(NotebookCellAction::OpenDirectory);
                 }
                 let mut row = rows.def().t();
                 while let Def::Pointer(pointer) = row.def
@@ -299,7 +299,7 @@ impl PortalShellCellOutput {
                 if let Some(columns) = rows
                     .get(0)
                     .map(ReflectedValue::from_peek)
-                    .and_then(|row| PortalShellMappedTable::directory_columns(row, demo_mode))
+                    .and_then(|row| NotebookMappedTable::directory_columns(row, demo_mode))
                 {
                     return ReflectedTable::new("shell-directory-objects", &columns)
                         .with_search_hint("Search directory objects")
@@ -315,14 +315,14 @@ impl PortalShellCellOutput {
                             },
                             None,
                         )
-                        .map(PortalShellCellAction::OpenDirectory);
+                        .map(NotebookCellAction::OpenDirectory);
                 }
             }
             if let Some(table) = ReflectedOutputTable::new(value) {
                 let id = ui.make_persistent_id("result-table");
                 return table
                     .show(ui, id, height)
-                    .map(PortalShellCellAction::OpenDirectory);
+                    .map(NotebookCellAction::OpenDirectory);
             }
             Self::show_tree(ui, height, value, demo_mode);
         }
@@ -341,7 +341,7 @@ impl PortalShellCellOutput {
         ui: &mut Ui,
         sign_in: &NotebookAccountSignIn,
         show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
-    ) -> Option<PortalShellCellAction> {
+    ) -> Option<NotebookCellAction> {
         let authentication = sign_in.authentication();
         let title = if sign_in.reauthenticate {
             "Reauthenticate Azure account"
@@ -386,14 +386,14 @@ impl PortalShellCellOutput {
                 );
                 if PortalTabOpen::opens_in_background(&open_button) {
                     ui.data_mut(|data| data.remove::<String>(status_id));
-                    action = Some(PortalShellCellAction::OpenAccount {
+                    action = Some(NotebookCellAction::OpenAccount {
                         authentication,
                         reauthenticate: sign_in.reauthenticate,
                         background: true,
                     });
                 } else if open_button.clicked() {
                     ui.data_mut(|data| data.remove::<String>(status_id));
-                    action = Some(PortalShellCellAction::OpenAccount {
+                    action = Some(NotebookCellAction::OpenAccount {
                         authentication,
                         reauthenticate: sign_in.reauthenticate,
                         background: false,
@@ -407,7 +407,7 @@ impl PortalShellCellOutput {
                         (false, false) => "Sign in",
                     };
                     if ui.button(label).clicked() {
-                        action = Some(PortalShellCellAction::StartAccountSignIn {
+                        action = Some(NotebookCellAction::StartAccountSignIn {
                             status_id,
                             sign_in: interactive,
                         });
@@ -428,7 +428,7 @@ impl PortalShellCellOutput {
         selection: &ShellEntraGroupSelection<T>,
         demo_mode: bool,
         show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
-    ) -> Option<PortalShellCellAction> {
+    ) -> Option<NotebookCellAction> {
         let account = selection.account();
         let rows = Peek::new(selection.groups()).into_list_like().ok()?;
         ui.allocate_ui_with_layout(
@@ -445,13 +445,13 @@ impl PortalShellCellOutput {
         rows: PeekListLike<'_, 'static>,
         demo_mode: bool,
         account: Option<AzureBearerAuthenticationSelection>,
-    ) -> Option<PortalShellCellAction> {
+    ) -> Option<NotebookCellAction> {
         let columns = entra_group_columns(demo_mode);
         let target = ReflectedTable::new("shell-entra-groups", &columns)
             .with_search_hint("Search groups by name or ID")
             .without_selection()
             .show_inline(ui, height, rows)?;
-        Some(PortalShellCellAction::OpenDirectory(
+        Some(NotebookCellAction::OpenDirectory(
             target.with_directory_account(account),
         ))
     }
@@ -495,7 +495,7 @@ mod tests {
                                        [{"displayName":"Second user","mail":"second@example.test"}]]}"#,
             )?;
             for output in [CliOutput::facet(typed), CliOutput::facet(dynamic.value)] {
-                let cell = PortalShellCellOutput::new(output, &scope)?;
+                let cell = NotebookCellOutput::new(output, &scope)?;
                 let context = Context::default();
                 context.global_style_mut(|style| style.animation_time = 0.0);
                 let draw = |events| {
@@ -593,7 +593,7 @@ mod tests {
                     key_account: Some(account),
                 },
             ];
-            let cell = PortalShellCellOutput::new(CliOutput::facet(result), &scope)?;
+            let cell = NotebookCellOutput::new(CliOutput::facet(result), &scope)?;
             let context = Context::default();
             let draw = |events| {
                 let mut action = None;
@@ -651,7 +651,7 @@ mod tests {
             for label in [alpha, group_id_label] {
                 assert!(matches!(
                     click(label, PointerButton::Primary),
-                    Some(PortalShellCellAction::OpenDirectory(PortalTabOpen::DirectoryLink {
+                    Some(NotebookCellAction::OpenDirectory(PortalTabOpen::DirectoryLink {
                         target,
                         background: false,
                         account: selected,
@@ -669,7 +669,7 @@ mod tests {
             for label in [member, member_id_label] {
                 assert!(matches!(
                     click(label, PointerButton::Middle),
-                    Some(PortalShellCellAction::OpenDirectory(PortalTabOpen::DirectoryLink {
+                    Some(NotebookCellAction::OpenDirectory(PortalTabOpen::DirectoryLink {
                         target,
                         background: true,
                         account: selected,
@@ -719,15 +719,15 @@ mod tests {
     #[test]
     fn notebook_result_height_survives_a_new_output_revision() -> Result<()> {
         CancellationToken::new().with_scope(|scope| {
-            let long = PortalShellCellOutput::new(
+            let long = NotebookCellOutput::new(
                 CliOutput::facet((0..150).collect::<Vec<_>>())
                     .with_default_format(OutputFormat::Json),
                 &scope,
             )?;
-            let short = PortalShellCellOutput::new(CliOutput::facet("Short result"), &scope)?;
+            let short = NotebookCellOutput::new(CliOutput::facet("Short result"), &scope)?;
             let context = Context::default();
             let resize_id = Id::new("result-height");
-            let frame = |events, revision, result: &PortalShellCellOutput| {
+            let frame = |events, revision, result: &NotebookCellOutput| {
                 let mut frame = context.run_ui(
                     RawInput {
                         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 640.0))),
@@ -770,7 +770,7 @@ mod tests {
             frame(vec![Event::PointerMoved(dragged)], 0, &long);
             assert_eq!(
                 context.data(|data| data.get_temp::<f32>(resize_id)),
-                Some(PortalShellCellOutput::DEFAULT_PREVIEW_HEIGHT + 50.0)
+                Some(NotebookCellOutput::DEFAULT_PREVIEW_HEIGHT + 50.0)
             );
             frame(vec![button(dragged, false)], 0, &long);
             let (resized, _) = frame(vec![], 0, &long);
@@ -779,7 +779,7 @@ mod tests {
                 "grip moved from {grip:?} to {resized:?} after a 50-point drag"
             );
             let (replaced, _) = frame(vec![], 1, &short);
-            assert!(replaced.y >= PortalShellCellOutput::DEFAULT_PREVIEW_HEIGHT + 50.0);
+            assert!(replaced.y >= NotebookCellOutput::DEFAULT_PREVIEW_HEIGHT + 50.0);
             Ok(())
         })
     }
@@ -817,7 +817,7 @@ mod tests {
                         .await?
                         .invoke_with_variables_mut(&executor, &mut variables)
                         .await?;
-                    let cell = PortalShellCellOutput::new(output, executor.cancellation())?;
+                    let cell = NotebookCellOutput::new(output, executor.cancellation())?;
                     assert_eq!(cell.value.presentation(), Some(expected));
                     match (expected, &cell.rendered) {
                         (OutputPresentation::Terminal(expected), Some((format, rendered))) => {
@@ -849,7 +849,7 @@ mod tests {
     fn group_selection_fits_the_account_and_first_row_in_the_notebook_viewport() -> Result<()> {
         CancellationToken::new().with_scope(|scope| {
             let (account, group) = selected_entra_group_fixture()?;
-            let cell = PortalShellCellOutput::new(
+            let cell = NotebookCellOutput::new(
                 CliOutput::facet(ShellEntraGroupSelection::new(account, vec![group])),
                 &scope,
             )?;
@@ -928,7 +928,7 @@ mod tests {
                     .await?
                     .invoke_with_variables_mut(&executor, &mut variables)
                     .await?;
-                let cell = PortalShellCellOutput::new(value, executor.cancellation())?;
+                let cell = NotebookCellOutput::new(value, executor.cancellation())?;
                 let mut frame = Context::default().run_ui(
                     RawInput {
                         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 360.0))),
@@ -966,7 +966,7 @@ mod tests {
             };
             let handoff =
                 NotebookAccountSignIn::new("admin".parse()?, cli_selection, false, false)?;
-            let cell = PortalShellCellOutput::new(CliOutput::facet(handoff.clone()), &scope)?;
+            let cell = NotebookCellOutput::new(CliOutput::facet(handoff.clone()), &scope)?;
             let context = Context::default();
             let draw = |events| {
                 let mut action = None;
@@ -1035,7 +1035,7 @@ mod tests {
 
             assert!(matches!(
                 click(open_pos, PointerButton::Primary),
-                Some(PortalShellCellAction::OpenAccount {
+                Some(NotebookCellAction::OpenAccount {
                     authentication,
                     reauthenticate: false,
                     background: false,
@@ -1043,14 +1043,14 @@ mod tests {
             ));
             assert!(matches!(
                 click(open_pos, PointerButton::Middle),
-                Some(PortalShellCellAction::OpenAccount {
+                Some(NotebookCellAction::OpenAccount {
                     authentication,
                     reauthenticate: false,
                     background: true,
                 }) if authentication == cli_selection
             ));
             let sign_in_action = click(sign_in_pos, PointerButton::Primary);
-            let Some(PortalShellCellAction::StartAccountSignIn { status_id, sign_in }) =
+            let Some(NotebookCellAction::StartAccountSignIn { status_id, sign_in }) =
                 sign_in_action
             else {
                 panic!("expected StartAccountSignIn action");
@@ -1075,7 +1075,7 @@ mod tests {
             };
             let workload =
                 NotebookAccountSignIn::new("ci".parse()?, workload_selection, false, false)?;
-            let workload_cell = PortalShellCellOutput::new(CliOutput::facet(workload), &scope)?;
+            let workload_cell = NotebookCellOutput::new(CliOutput::facet(workload), &scope)?;
             let mut frame = Context::default().run_ui(
                 RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 360.0))),

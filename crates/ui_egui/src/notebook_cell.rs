@@ -11,6 +11,12 @@ use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
 use cloud_terrastodon_shell::CommandProfile;
 use cloud_terrastodon_shell::CommandProfilePolicy;
+use cloud_terrastodon_shell::NotebookCellDisclosure;
+use cloud_terrastodon_shell::NotebookCellExecutionSummary;
+use cloud_terrastodon_shell::NotebookCellId;
+use cloud_terrastodon_shell::NotebookCellKind;
+use cloud_terrastodon_shell::NotebookCellName;
+use cloud_terrastodon_shell::NotebookCellState;
 use cloud_terrastodon_shell::ShellVariables;
 use eframe::egui::Align;
 use eframe::egui::Button;
@@ -48,75 +54,113 @@ use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
 use tracing::Instrument;
 
+mod notebook_cell_action;
 mod notebook_cell_approval;
 mod notebook_cell_approval_scope;
-mod portal_shell_cell_action;
-mod portal_shell_cell_error;
-mod portal_shell_cell_logs;
-mod portal_shell_cell_output;
-mod portal_shell_cell_preview;
-mod portal_shell_cell_run;
-mod portal_shell_cell_trust;
-mod portal_shell_mapped_table;
+mod notebook_cell_error;
+mod notebook_cell_logs;
+mod notebook_cell_output;
+mod notebook_cell_preview;
+mod notebook_cell_run;
+mod notebook_cell_run_completion;
+mod notebook_cell_trust;
+mod notebook_mapped_table;
 mod rendered_cell_text;
 
+pub(crate) use notebook_cell_action::NotebookCellAction;
 use notebook_cell_approval::NotebookCellApproval;
 use notebook_cell_approval_scope::NotebookCellApprovalScope;
-pub(crate) use portal_shell_cell_action::PortalShellCellAction;
-use portal_shell_cell_error::show_cell_error;
-use portal_shell_cell_logs::PortalShellCellLogs;
-use portal_shell_cell_output::PortalShellCellOutput;
-use portal_shell_cell_run::PortalShellCellRun;
-pub(crate) use portal_shell_cell_trust::PortalShellCellTrust;
+use notebook_cell_error::show_cell_error;
+use notebook_cell_logs::NotebookCellLogs;
+use notebook_cell_output::NotebookCellOutput;
+use notebook_cell_run::NotebookCellRun;
+pub(crate) use notebook_cell_run_completion::NotebookCellRunCompletion;
+pub(crate) use notebook_cell_trust::NotebookCellTrust;
 
 /// One notebook cell and the run associated with its current contents.
 #[derive(Default)]
-pub(crate) struct PortalShellCell {
+pub(crate) struct NotebookCell {
     pub id: u64,
+    pub cell_uuid: NotebookCellId,
+    pub name: Option<NotebookCellName>,
     pub markdown: bool,
     pub editing: bool,
     pub source: String,
-    trust: PortalShellCellTrust,
+    pub synced_source: String,
+    pub disclosure: NotebookCellDisclosure,
+    pub last_execution_summary: Option<NotebookCellExecutionSummary>,
+    trust: NotebookCellTrust,
     auto_evaluate: bool,
     auto_run_due: Option<Instant>,
     evaluating_automatically: bool,
     pub review: Option<Vec<String>>,
     advance_after_review: bool,
     pub(crate) pending_approval: Option<NotebookCellApproval>,
-    output: Option<PortalShellCellOutput>,
+    output: Option<NotebookCellOutput>,
     output_revision: u64,
     result_expansion: Option<bool>,
     pub error: Option<DiagnosticReport>,
-    logs: Option<PortalShellCellLogs>,
+    logs: Option<NotebookCellLogs>,
     last_log_cursor: usize,
     last_layout: Option<(f32, bool, f32)>,
-    pending: Option<oneshot::Receiver<Result<PortalShellCellRun>>>,
+    pending: Option<oneshot::Receiver<Result<NotebookCellRun>>>,
     pub cancellation: Option<CancellationToken>,
 }
 
-impl PortalShellCell {
+impl NotebookCell {
     const AUTO_EVALUATE_DELAY: Duration = Duration::from_millis(350);
 
-    pub fn new(id: u64, markdown: bool, source: String, trust: PortalShellCellTrust) -> Self {
+    pub fn new(id: u64, markdown: bool, source: String, trust: NotebookCellTrust) -> Self {
         Self {
             id,
+            cell_uuid: NotebookCellId::new(),
+            name: None,
             markdown,
             editing: true,
+            synced_source: source.clone(),
             source,
+            disclosure: NotebookCellDisclosure::Private,
+            last_execution_summary: None,
             trust,
             auto_evaluate: true,
             ..Self::default()
         }
     }
 
+    pub fn from_state(id: u64, state: &NotebookCellState) -> Self {
+        let markdown = state.kind == NotebookCellKind::Markdown;
+        Self {
+            id,
+            cell_uuid: state.id,
+            name: state.name.clone(),
+            markdown,
+            editing: !markdown || state.source.trim().is_empty(),
+            synced_source: state.source.clone(),
+            source: state.source.clone(),
+            disclosure: state.disclosure,
+            last_execution_summary: state.last_execution.clone(),
+            trust: NotebookCellTrust::Trusted,
+            auto_evaluate: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn kind(&self) -> NotebookCellKind {
+        if self.markdown {
+            NotebookCellKind::Markdown
+        } else {
+            NotebookCellKind::Code
+        }
+    }
+
     pub fn needs_review(&self) -> bool {
-        self.trust != PortalShellCellTrust::Trusted
+        self.trust != NotebookCellTrust::Trusted
     }
 
     pub(crate) fn has_result(&self) -> bool {
         self.output
             .as_ref()
-            .is_some_and(PortalShellCellOutput::is_visible)
+            .is_some_and(NotebookCellOutput::is_visible)
     }
 
     pub(crate) fn set_result_expanded(&mut self, expanded: bool) {
@@ -146,44 +190,115 @@ impl PortalShellCell {
     }
 
     pub(crate) fn trust(&mut self) {
-        self.trust = PortalShellCellTrust::Trusted;
+        self.trust = NotebookCellTrust::Trusted;
         self.review = None;
         self.advance_after_review = false;
         self.last_layout = None;
     }
 
-    pub fn poll_run(&mut self, variables: &mut ShellVariables) {
-        let Some(pending) = &mut self.pending else {
-            return;
-        };
+    pub fn poll_run(
+        &mut self,
+        variables: &mut ShellVariables,
+    ) -> Option<NotebookCellRunCompletion> {
+        let pending = self.pending.as_mut()?;
         let result = match pending.try_recv() {
             Ok(result) => result,
-            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Closed) => {
                 self.pending = None;
                 self.cancellation = None;
                 self.evaluating_automatically = false;
-                return;
+                return None;
             }
         };
+        let was_automatic = self.evaluating_automatically;
         self.pending = None;
         self.cancellation = None;
         self.evaluating_automatically = false;
         self.last_layout = None;
         match result {
             Ok(run) => {
+                let mut assigned_variables = Vec::with_capacity(run.assignments.len());
                 for (name, value) in run.assignments {
+                    assigned_variables.push(name.clone());
                     if let Err(error) = variables.set(&name, value) {
                         self.error = Some(capture_gui_failure(
                             error,
                             "Could not assign shell variable",
                         ));
-                        return;
+                        return None;
                     }
                 }
+                let output_shape = run
+                    .output
+                    .value
+                    .peek_facet()
+                    .map(|peek| peek.shape().to_string());
+                let row_count = run
+                    .output
+                    .value
+                    .peek_facet()
+                    .and_then(|peek| peek.into_list_like().ok())
+                    .map(|list| list.len());
+                let preview = run
+                    .output
+                    .value
+                    .peek_facet()
+                    .and_then(|peek| peek.as_str())
+                    .map(NotebookCellExecutionSummary::bounded_preview);
+                let live_output = run.output.value.clone_value();
                 self.output = Some(run.output);
+                if was_automatic {
+                    return None;
+                }
+                let (_, referenced_variables) =
+                    NotebookCellState::extract_variable_dependencies(self.kind(), &run.command);
+                let summary = NotebookCellExecutionSummary {
+                    executed_at: Timestamp::now(),
+                    actor: ExecutionOrigin::User,
+                    command: run.command,
+                    succeeded: true,
+                    output_shape,
+                    row_count,
+                    preview,
+                    error_summary: None,
+                    assigned_variables,
+                    referenced_variables,
+                };
+                self.last_execution_summary = Some(summary.clone());
+                Some(NotebookCellRunCompletion {
+                    summary,
+                    output: Some(live_output),
+                })
             }
-            Err(error) => self.error = Some(capture_gui_failure(error, "Shell cell failed")),
+            Err(error) => {
+                let error_summary = NotebookCellExecutionSummary::bounded_preview(&format!(
+                    "{error:#}"
+                ));
+                self.error = Some(capture_gui_failure(error, "Shell cell failed"));
+                if was_automatic {
+                    return None;
+                }
+                let (assigned_variables, referenced_variables) =
+                    NotebookCellState::extract_variable_dependencies(self.kind(), &self.source);
+                let summary = NotebookCellExecutionSummary {
+                    executed_at: Timestamp::now(),
+                    actor: ExecutionOrigin::User,
+                    command: self.source.clone(),
+                    succeeded: false,
+                    output_shape: None,
+                    row_count: None,
+                    preview: None,
+                    error_summary: Some(error_summary),
+                    assigned_variables,
+                    referenced_variables,
+                };
+                self.last_execution_summary = Some(summary.clone());
+                Some(NotebookCellRunCompletion {
+                    summary,
+                    output: None,
+                })
+            }
         }
     }
 
@@ -211,7 +326,7 @@ impl PortalShellCell {
         focus: bool,
         demo_mode: bool,
         show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
-    ) -> Option<PortalShellCellAction> {
+    ) -> Option<NotebookCellAction> {
         let available_width = ui.available_width();
         let editor_id = ui.make_persistent_id("shell-cell-editor");
         if focus {
@@ -226,20 +341,28 @@ impl PortalShellCell {
         let cell = frame.show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 6.0;
-            let remove = ui.allocate_ui_with_layout(
-                vec2(ui.available_width(), ui.spacing().interact_size.y),
-                Layout::right_to_left(Align::TOP),
-                |ui| {
-                    if !self.markdown {
-                        self.show_trust(ui);
-                    }
-                    ui.with_layout(Layout::left_to_right(Align::Center).with_main_wrap(true), |ui| {
-                        self.show_controls(ui, variables, editor_id, &mut run)
-                    }).inner
-                },
-            ).inner;
+            let mut disclosure_changed = None;
+            let remove = ui
+                .allocate_ui_with_layout(
+                    vec2(ui.available_width(), ui.spacing().interact_size.y),
+                    Layout::right_to_left(Align::TOP),
+                    |ui| {
+                        if !self.markdown {
+                            self.show_trust(ui);
+                            if let Some(next) = self.show_disclosure(ui) {
+                                disclosure_changed = Some(next);
+                            }
+                        }
+                        ui.with_layout(
+                            Layout::left_to_right(Align::Center).with_main_wrap(true),
+                            |ui| self.show_controls(ui, variables, editor_id, &mut run),
+                        )
+                        .inner
+                    },
+                )
+                .inner;
 
-            self.show_source(ui, editor_id);
+            let source_committed = self.show_source(ui, editor_id);
             if run {
                 self.auto_run_due = None;
                 self.stop_automatic_run("shell cell started manually");
@@ -370,7 +493,7 @@ impl PortalShellCell {
                     let approved = self.pending_approval.take();
                     self.last_layout = None;
                     if let Some(approved) = approved {
-                        let cell_id_str = self.id.to_string();
+                        let cell_id_str = self.cell_uuid.to_string();
                         let result = approved
                             .record_grants(decision_log, notebook_id, &cell_id_str)
                             .and_then(|()| {
@@ -424,11 +547,17 @@ impl PortalShellCell {
                 }
             }
             if remove && self.pending.is_none() {
-                Some(PortalShellCellAction::Remove)
+                Some(NotebookCellAction::Remove)
+            } else if let Some(disclosure) = disclosure_changed {
+                Some(NotebookCellAction::DisclosureChanged(disclosure))
             } else if advance_cell {
-                Some(PortalShellCellAction::Advance)
+                Some(NotebookCellAction::Advance)
+            } else if let Some(output_action) = output_action {
+                Some(output_action)
+            } else if (source_committed || run) && self.source != self.synced_source {
+                Some(NotebookCellAction::SourceCommitted)
             } else {
-                output_action
+                None
             }
         });
         if ui.memory(|memory| memory.has_focus(editor_id)) {
@@ -453,7 +582,7 @@ impl PortalShellCell {
         demo_mode: bool,
         scope: &CancellationScope,
         show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
-    ) -> Option<PortalShellCellAction> {
+    ) -> Option<NotebookCellAction> {
         let expanded = self.result_expansion.take();
         let output = self.output.as_ref().filter(|output| output.is_visible())?;
         ui.separator();
@@ -468,6 +597,31 @@ impl PortalShellCell {
             })
             .body_returned
             .flatten()
+    }
+
+    fn show_disclosure(&mut self, ui: &mut Ui) -> Option<NotebookCellDisclosure> {
+        let shared = self.disclosure.allows_agent_read();
+        let label = if shared {
+            RichText::new(self.disclosure.label()).small()
+        } else {
+            RichText::new(self.disclosure.label()).small().weak()
+        };
+        let tooltip = if shared {
+            "This cell's output can be read by the paired Agent. Click to make it Private (human-only)."
+        } else {
+            "Private by default: the paired Agent cannot read this cell's output without explicit disclosure. Click to share with the Agent."
+        };
+        if ui
+            .add(Button::new(label).selected(shared).frame_when_inactive(shared))
+            .on_hover_text(tooltip)
+            .clicked()
+        {
+            let next = self.disclosure.toggled();
+            self.disclosure = next;
+            self.last_layout = None;
+            return Some(next);
+        }
+        None
     }
 
     fn show_trust(&mut self, ui: &mut Ui) {
@@ -498,6 +652,9 @@ impl PortalShellCell {
                 .small()
                 .weak(),
         );
+        if let Some(name) = &self.name {
+            ui.monospace(RichText::new(name.as_str()).small());
+        }
         ui.separator();
         if !self.markdown
             && ui
@@ -566,7 +723,7 @@ impl PortalShellCell {
         .clicked()
     }
 
-    fn show_source(&mut self, ui: &mut Ui, editor_id: Id) {
+    fn show_source(&mut self, ui: &mut Ui, editor_id: Id) -> bool {
         if self.markdown && !self.editing {
             let preview = ui.scope(|ui| {
                 ui.set_min_size(vec2(ui.available_width(), 18.0));
@@ -582,7 +739,7 @@ impl PortalShellCell {
             {
                 response.request_focus();
             }
-            return;
+            return false;
         }
         let clipboard_edit = !self.markdown
             && ui.memory(|memory| memory.has_focus(editor_id))
@@ -618,12 +775,13 @@ impl PortalShellCell {
             self.error = None;
             self.last_layout = None;
             if self.source.trim().is_empty() {
-                self.trust = PortalShellCellTrust::Trusted;
+                self.trust = NotebookCellTrust::Trusted;
             } else if clipboard_edit {
-                self.trust = PortalShellCellTrust::UntrustedClipboard;
+                self.trust = NotebookCellTrust::UntrustedClipboard;
             }
             self.schedule_automatic_run(ui.ctx(), Instant::now());
         }
+        response.lost_focus()
     }
 
     fn schedule_automatic_run(&mut self, ctx: &Context, now: Instant) {
@@ -758,7 +916,7 @@ impl PortalShellCell {
             .unwrap_or_default();
         let scope_context = OperationAuthorizationScopeContext::default()
             .with_notebook_id(notebook_id)
-            .with_cell_id(self.id.to_string());
+            .with_cell_id(self.cell_uuid.to_string());
         let now = Timestamp::now();
         let mut asking_stages = Vec::new();
         let mut ask_reason = None;
@@ -906,7 +1064,8 @@ impl PortalShellCell {
         let cache = cache.clone();
         let mut variables = variables.clone();
         let ctx = ctx.clone();
-        let logs = PortalShellCellLogs::new(self.last_log_cursor);
+        let command = self.source.clone();
+        let logs = NotebookCellLogs::new(self.last_log_cursor);
         let span = logs.span(self.id);
         self.cancellation = Some(tracker.spawn_cancellable(
             executor.cancellation(),
@@ -932,7 +1091,7 @@ impl PortalShellCell {
                             .invoke_with_variables_mut(&job_executor, &mut variables)
                             .await?
                     };
-                    let output = PortalShellCellOutput::new(output, job_executor.cancellation())?;
+                    let output = NotebookCellOutput::new(output, job_executor.cancellation())?;
                     job_executor.cancellation().bail_if_cancelled()?;
                     let assignments = names
                         .into_iter()
@@ -943,7 +1102,8 @@ impl PortalShellCell {
                             Ok((name, value.clone_value()))
                         })
                         .collect::<Result<_>>()?;
-                    Ok(PortalShellCellRun {
+                    Ok(NotebookCellRun {
+                        command,
                         output,
                         assignments,
                     })
@@ -973,7 +1133,7 @@ impl PortalShellCell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::portal_shell_workspace::PortalShellWorkspace;
+    use crate::notebook_workspace::NotebookWorkspace;
     use crate::portal_tab_id::PortalTabId;
     use cloud_terrastodon_app::CliOutput;
     use cloud_terrastodon_cache::WorkCache;
@@ -995,16 +1155,16 @@ mod tests {
                 );
                 let tracker = AppWorkTracker::new();
                 let ctx = Context::default();
-                let mut workspace = PortalShellWorkspace::default();
+                let mut workspace = NotebookWorkspace::default();
                 workspace.append_notebook(vec![ShellNotebookCell::Code("echo imported".into())]);
                 assert_eq!(
                     workspace.cells[1].trust,
-                    PortalShellCellTrust::UntrustedImported
+                    NotebookCellTrust::UntrustedImported
                 );
 
                 let mut cell =
-                    PortalShellCell::new(1, false, String::new(), PortalShellCellTrust::Trusted);
-                let edit = |cell: &mut PortalShellCell, events| {
+                    NotebookCell::new(1, false, String::new(), NotebookCellTrust::Trusted);
+                let edit = |cell: &mut NotebookCell, events| {
                     let mut output = ctx.run_ui(
                         RawInput {
                             events,
@@ -1028,7 +1188,7 @@ mod tests {
                 edit(&mut cell, vec![Event::Text("echo typed".into())]);
                 assert!(!cell.needs_review());
                 edit(&mut cell, vec![Event::Paste(" and pasted".into())]);
-                assert_eq!(cell.trust, PortalShellCellTrust::UntrustedClipboard);
+                assert_eq!(cell.trust, NotebookCellTrust::UntrustedClipboard);
 
                 for trust in [false, true] {
                     assert!(cell.review(&workspace.variables)?);
@@ -1060,7 +1220,7 @@ mod tests {
                 }
 
                 edit(&mut cell, vec![Event::Paste(" new paste".into())]);
-                assert_eq!(cell.trust, PortalShellCellTrust::UntrustedClipboard);
+                assert_eq!(cell.trust, NotebookCellTrust::UntrustedClipboard);
                 assert!(cell.auto_run_due.is_none());
                 tracker.finish(executor.cancellation()).await?;
                 Ok(())
@@ -1070,11 +1230,11 @@ mod tests {
 
     #[test]
     fn notebook_trust_all_clears_review_without_running_or_trusting_future_imports() -> Result<()> {
-        let mut workspace = PortalShellWorkspace::default();
+        let mut workspace = NotebookWorkspace::default();
         workspace.append_notebook(vec![ShellNotebookCell::Code("echo imported".into())]);
         let pasted = &mut workspace.cells[0];
         pasted.source = "echo pasted".to_owned();
-        pasted.trust = PortalShellCellTrust::UntrustedClipboard;
+        pasted.trust = NotebookCellTrust::UntrustedClipboard;
         assert!(pasted.review(&workspace.variables)?);
 
         workspace.trust_all_cells();
@@ -1089,7 +1249,7 @@ mod tests {
         workspace.append_notebook(vec![ShellNotebookCell::Code("echo imported later".into())]);
         assert_eq!(
             workspace.cells[2].trust,
-            PortalShellCellTrust::UntrustedImported
+            NotebookCellTrust::UntrustedImported
         );
         Ok(())
     }
@@ -1097,15 +1257,15 @@ mod tests {
     #[test]
     fn notebook_can_collapse_and_reopen_all_result_panels() -> Result<()> {
         CancellationToken::new().with_scope(|scope| {
-            let mut workspace = PortalShellWorkspace::default();
+            let mut workspace = NotebookWorkspace::default();
             workspace.add_cell(false);
             let labels = ["First result body", "Second result body"];
             for (cell, label) in workspace.cells.iter_mut().zip(labels) {
-                cell.output = Some(PortalShellCellOutput::new(CliOutput::facet(label), &scope)?);
+                cell.output = Some(NotebookCellOutput::new(CliOutput::facet(label), &scope)?);
             }
             let context = Context::default();
             context.global_style_mut(|style| style.animation_time = 0.0);
-            let count_drawn_results = |workspace: &mut PortalShellWorkspace| {
+            let count_drawn_results = |workspace: &mut NotebookWorkspace| {
                 let mut frame = context.run_ui(RawInput::default(), |ui| {
                     for cell in &mut workspace.cells {
                         ui.push_id(cell.id, |ui| {
@@ -1143,11 +1303,11 @@ mod tests {
         let members = format!(
             "var show {name} | % {{ $0.groups | % {{ az ad group member list --group-id $_.id --tenant $0.tenant_id }} }}"
         );
-        let mut cell = PortalShellCell::new(
+        let mut cell = NotebookCell::new(
             1,
             false,
             format!("{members} | shape --depth 2"),
-            PortalShellCellTrust::UntrustedClipboard,
+            NotebookCellTrust::UntrustedClipboard,
         );
         assert!(!cell.review(&variables)?);
         assert!(cell.needs_review());
@@ -1247,7 +1407,7 @@ mod tests {
 
     #[tokio::test]
     async fn group_access_notebook_compares_saved_work_item_and_group_snapshots() -> Result<()> {
-        use crate::portal_shell_ui::GROUP_ACCESS_REVIEW_NOTEBOOK;
+        use crate::notebook_ui::GROUP_ACCESS_REVIEW_NOTEBOOK;
         use crate::reflected_value::tests::selected_entra_group_fixture;
         use cloud_terrastodon_azure::EntraDirectoryObjectUser;
         use cloud_terrastodon_azure::EntraUserAddressResolution;
@@ -1449,7 +1609,7 @@ mod tests {
                 let tracker = AppWorkTracker::new();
                 let ctx = Context::default();
                 let tab = PortalTabId(1);
-                let mut workspace = PortalShellWorkspace::default();
+                let mut workspace = NotebookWorkspace::default();
                 assert_eq!(workspace.cells.len(), 1);
                 assert!(!workspace.cells[0].markdown);
                 assert!(workspace.cells[0].source.is_empty());
@@ -1457,6 +1617,7 @@ mod tests {
                 for value in [1_u32, 2] {
                     let name = workspace.variables.store(CliOutput::facet(value));
                     workspace.run_variable_cell(
+                        None,
                         &name,
                         tab,
                         &ctx,
@@ -1465,11 +1626,11 @@ mod tests {
                         &tracker,
                     );
                 }
-                let mut assignment = PortalShellCell::new(
+                let mut assignment = NotebookCell::new(
                     3,
                     false,
                     "$x = [[1],[2],[3]]".to_owned(),
-                    PortalShellCellTrust::Trusted,
+                    NotebookCellTrust::Trusted,
                 );
                 assert!(assignment.review(&workspace.variables)?);
                 assignment.start(
@@ -1519,11 +1680,11 @@ mod tests {
     #[test]
     fn run_shortcuts_are_consumed_once_by_the_focused_notebook_pane() {
         let context = Context::default();
-        let mut cell = PortalShellCell::new(
+        let mut cell = NotebookCell::new(
             1,
             false,
             "echo hello".to_string(),
-            PortalShellCellTrust::Trusted,
+            NotebookCellTrust::Trusted,
         );
         let mut frame = |events, request_focus| {
             let mut shortcuts = [(false, false); 2];
@@ -1539,7 +1700,7 @@ mod tests {
                             if request_focus == Some(pane) {
                                 ui.memory_mut(|memory| memory.request_focus(editor));
                             }
-                            *shortcut = PortalShellCell::take_shortcuts(ui, editor);
+                            *shortcut = NotebookCell::take_shortcuts(ui, editor);
                             cell.show_source(ui, editor);
                         });
                     }
@@ -1600,13 +1761,13 @@ mod tests {
                 let tracker = AppWorkTracker::new();
                 let ctx = Context::default();
                 let mut variables = ShellVariables::default();
-                let mut cell = PortalShellCell::new(
+                let mut cell = NotebookCell::new(
                     1,
                     false,
                     "echo original".to_owned(),
-                    PortalShellCellTrust::Trusted,
+                    NotebookCellTrust::Trusted,
                 );
-                let check = |cell: &mut PortalShellCell, when, vars: &ShellVariables| {
+                let check = |cell: &mut NotebookCell, when, vars: &ShellVariables| {
                     cell.run_automatic_if_due(
                         when,
                         &ctx,
@@ -1617,7 +1778,7 @@ mod tests {
                     );
                 };
                 let start = Instant::now();
-                let delay = PortalShellCell::AUTO_EVALUATE_DELAY;
+                let delay = NotebookCell::AUTO_EVALUATE_DELAY;
                 cell.schedule_automatic_run(&ctx, start);
                 check(&mut cell, start, &variables);
                 assert!(cell.pending.is_none());
@@ -1650,7 +1811,7 @@ mod tests {
                 assert!(cell.pending.is_none() && cell.error.is_none());
                 assert!(variables.get("x").is_none());
                 cell.source = "echo pasted".to_owned();
-                cell.trust = PortalShellCellTrust::UntrustedClipboard;
+                cell.trust = NotebookCellTrust::UntrustedClipboard;
                 cell.schedule_automatic_run(&ctx, start);
                 assert!(cell.auto_run_due.is_none());
                 tracker.finish(executor.cancellation()).await?;
@@ -1661,7 +1822,7 @@ mod tests {
 
     #[test]
     fn viewport_culling_skips_offscreen_cells_and_preserves_notebook_scroll_height() -> Result<()> {
-        use crate::portal_shell_ui::GROUP_ACCESS_REVIEW_NOTEBOOK;
+        use crate::notebook_ui::GROUP_ACCESS_REVIEW_NOTEBOOK;
         use cloud_terrastodon_app::OutputFormat;
         use cloud_terrastodon_app::OutputPresentation;
         use eframe::egui::Pos2;
@@ -1675,7 +1836,7 @@ mod tests {
                 scope.clone(),
             );
             let tracker = AppWorkTracker::new();
-            let mut workspace = PortalShellWorkspace::default();
+            let mut workspace = NotebookWorkspace::default();
             workspace.cells.clear();
             let cells: Vec<ShellNotebookCell> = facet_json::from_str(GROUP_ACCESS_REVIEW_NOTEBOOK)?;
             workspace.append_notebook(cells);
@@ -1699,14 +1860,14 @@ mod tests {
                     } else {
                         tree_output.clone_value()
                     };
-                    cell.output = Some(PortalShellCellOutput::new(output, &scope)?);
+                    cell.output = Some(NotebookCellOutput::new(output, &scope)?);
                 }
             }
 
             let context = Context::default();
             context.global_style_mut(|style| style.animation_time = 0.0);
             let human_profile = workspace.resolved_human_profile();
-            let notebook_id = workspace.notebook_id.clone();
+            let notebook_id = workspace.id.to_string();
             let decision_log = OperationAuthorizationDecisionLog::in_memory();
             let mut render = || {
                 let mut culled_count = 0usize;
@@ -1800,11 +1961,11 @@ mod tests {
                 let human_profile = CommandProfile::strict_ask()?;
                 let notebook_id = "nb-auth-test";
 
-                let mut cell = PortalShellCell::new(
+                let mut cell = NotebookCell::new(
                     1,
                     false,
                     "agent prompt set \"hello from notebook\"".to_owned(),
-                    PortalShellCellTrust::Trusted,
+                    NotebookCellTrust::Trusted,
                 );
 
                 // Auto-evaluation never executes writes and never opens an approval prompt.

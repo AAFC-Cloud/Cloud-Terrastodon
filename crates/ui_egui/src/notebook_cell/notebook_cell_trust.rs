@@ -1,13 +1,13 @@
 /// Whether a shell cell needs review before running and why.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) enum PortalShellCellTrust {
+pub(crate) enum NotebookCellTrust {
     #[default]
     Trusted,
     UntrustedClipboard,
     UntrustedImported,
 }
 
-impl PortalShellCellTrust {
+impl NotebookCellTrust {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Trusted => "Trusted",

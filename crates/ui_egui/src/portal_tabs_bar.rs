@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::notebook_view::NotebookView;
 use crate::entra_user_subject::EntraUserSubject;
 use crate::icons::portal_target_icon_in;
 use crate::portal_azure_content::PortalAzureContent;
@@ -411,6 +412,15 @@ impl MyApp {
         azure: &'a PortalAzureContent,
         target: &'a PortalTabTarget,
     ) -> Cow<'a, str> {
+        if let PortalTabTarget::Notebook { id, view } = target
+            && let Some(title) = self.notebooks.title_for(*id)
+        {
+            return if *view == NotebookView::Editor {
+                Cow::Borrowed(title)
+            } else {
+                Cow::Owned(format!("{title} · {}", view.label()))
+            };
+        }
         if let PortalTabTarget::AzureDevOpsProject {
             organization,
             project,

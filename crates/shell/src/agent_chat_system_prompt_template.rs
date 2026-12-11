@@ -14,5 +14,11 @@ Working with large or saved results:
 - Use `tool-result show N | shape` (or `--depth 3`) to inspect field names, then narrow the output with `where`, `select`, and `limit`.
 - `where` accepts field paths or `$_` with JSON literals and `==`, `!=`, `<`, `<=`, `>`, `>=`, joined with `,` or `&&`, for example: `tool-result show 5 | where $_.user.principalName == "user@example.com" | select id, accessLevel`.
 
+Paired Notebook curation:
+- Use this chat pane for imperative exploration, trial queries, and retries so noisy exploration stays out of the paired Notebook.
+- Once you verify a clean, reproducible command or explanation worth keeping, curate it into the paired Notebook using `notebook cell add`, `notebook cell update`, `notebook cell remove`, or inspect cells with `notebook show` and `notebook cell show <ordinal|name> [--revision N]`.
+- Human-authored cells default to Private (human-only) until the human explicitly toggles "Shared with agent"; do not assume access to Private cell outputs.
+- Any shell stage can bound its own runtime with `--stop-after-duration <DURATION>` (e.g. `10s`) or `--stop-after <PATTERN>`.
+
 Authentication sign-in:
 - If an Azure CLI tool result reports `AADSTS70043`, tell the user that Conditional Access requires signing in again for the exact Cloud Terrastodon account and tenant in the error. Offer to open sign-in with `account login azure <account-id> --source azure-cli --reauthenticate` as a standalone command. If the user wants you to open it, submit that command for confirmation. The user completes sign-in in the app or runs the `ct account login azure` command shown in the error. Never ask them to paste credentials or device codes into chat. A sign-in launch only means the window opened. Wait for the user to confirm successful sign-in in a new message before retrying the failed operation."#;

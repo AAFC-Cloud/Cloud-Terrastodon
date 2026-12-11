@@ -15,11 +15,11 @@ use eframe::egui::Ui;
 use facet_reflect::PeekListLike;
 
 /// Display source keys as rows and each mapped value beneath its source row.
-pub(super) struct PortalShellMappedTable {
+pub(super) struct NotebookMappedTable {
     pub demo_mode: bool,
 }
 
-impl PortalShellMappedTable {
+impl NotebookMappedTable {
     pub(super) fn directory_columns(
         row: ReflectedValue<'_>,
         demo_mode: bool,
@@ -135,9 +135,7 @@ impl PortalShellMappedTable {
             .map(ReflectedValue::from_peek)
             .and_then(|row| row.field("key"))
             .and_then(|key| {
-                if key.field("id").is_none() {
-                    return None;
-                }
+                key.field("id")?;
                 if key.field("securityEnabled").is_some() {
                     Some("key.securityEnabled")
                 } else if key.field("security_enabled").is_some() {
@@ -182,7 +180,7 @@ impl PortalShellMappedTable {
                     .with_width(96.0)
                     .groupable(),
             );
-        } else if self.demo_mode && rows.len() != 0 {
+        } else if self.demo_mode && !rows.is_empty() {
             ui.weak("Mapped results are hidden in demo mode.");
             return None;
         } else {
@@ -209,7 +207,7 @@ impl PortalShellMappedTable {
     }
 }
 
-impl<'row> ReflectedTableRowDetails<'row> for PortalShellMappedTable {
+impl<'row> ReflectedTableRowDetails<'row> for NotebookMappedTable {
     fn height(&self, row: ReflectedValue<'row>) -> f32 {
         row.field("value")
             .and_then(ReflectedValue::dynamic)
