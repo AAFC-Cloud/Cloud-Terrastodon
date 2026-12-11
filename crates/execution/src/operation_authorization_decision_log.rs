@@ -1,4 +1,5 @@
 use crate::ExecutionFuture;
+use crate::ExecutionOrigin;
 use crate::OperationAuthorizationAskDetails;
 use crate::OperationAuthorizationDecision;
 use crate::OperationAuthorizationDecisionLogEntry;
@@ -75,7 +76,7 @@ impl OperationAuthorizationDecisionLog {
                                 path.display()
                             )
                         })?;
-                    state.apply_entry(entry);
+                    state.apply_entry(Self::normalize_loaded_entry(entry));
                 }
             }
             Err(error) if error.kind() == ErrorKind::NotFound => {}
@@ -207,6 +208,75 @@ impl OperationAuthorizationDecisionLog {
         scope_context: &OperationAuthorizationScopeContext,
         now: Timestamp,
     ) -> Result<Vec<(OperationAuthorizationPermitDetails, u64)>> {
+        self.active_permits_filtered(None, scope_context, now)
+    }
+
+    /// Return all active permits whose scope and principal match `origin` and
+    /// `scope_context` at instant `now`, newest first.
+    pub fn active_permits_for_origin_and_scope(
+        &self,
+        origin: ExecutionOrigin,
+        scope_context: &OperationAuthorizationScopeContext,
+        now: Timestamp,
+    ) -> Result<Vec<(OperationAuthorizationPermitDetails, u64)>> {
+        self.active_permits_filtered(Some(origin), scope_context, now)
+    }
+
+    /// Return all active permits and denials relevant to `notebook_id` across
+    /// both principals (Global, AllNotebooks, and This Notebook) at instant `now`,
+    /// newest first, paired with usage counts (0 for denials).
+    pub fn active_decisions_for_notebook(
+        &self,
+        notebook_id: &str,
+        now: Timestamp,
+    ) -> Result<Vec<(OperationAuthorizationDecisionResponse, u64)>> {
+        let scope_context = OperationAuthorizationScopeContext::default()
+            .with_notebook_id(notebook_id)
+            .with_thread_id(notebook_id);
+        let state = self.lock_state()?;
+        let mut active = Vec::new();
+        for entry in state.entries.iter().rev() {
+            let OperationAuthorizationDecisionLogEntry::DecisionRecorded(response) = entry else {
+                continue;
+            };
+            match response {
+                OperationAuthorizationDecisionResponse::Permit(permit) => {
+                    if !permit.scope.matches(&scope_context) {
+                        continue;
+                    }
+                    if state.revoked_permits.contains(&permit.permit_id) {
+                        continue;
+                    }
+                    if permit.is_expired_at(now)? {
+                        continue;
+                    }
+                    let uses = state
+                        .permit_uses
+                        .get(&permit.permit_id)
+                        .copied()
+                        .unwrap_or(0);
+                    if permit.max_uses.is_some_and(|limit| uses >= limit) {
+                        continue;
+                    }
+                    active.push((response.clone(), uses));
+                }
+                OperationAuthorizationDecisionResponse::Deny(deny) => {
+                    if !deny.scope.matches(&scope_context) {
+                        continue;
+                    }
+                    active.push((response.clone(), 0));
+                }
+            }
+        }
+        Ok(active)
+    }
+
+    fn active_permits_filtered(
+        &self,
+        origin: Option<ExecutionOrigin>,
+        scope_context: &OperationAuthorizationScopeContext,
+        now: Timestamp,
+    ) -> Result<Vec<(OperationAuthorizationPermitDetails, u64)>> {
         let state = self.lock_state()?;
         let mut active = Vec::new();
         for entry in state.entries.iter().rev() {
@@ -216,7 +286,11 @@ impl OperationAuthorizationDecisionLog {
             else {
                 continue;
             };
-            if !permit.scope.matches(scope_context) {
+            let scope_matches = match origin {
+                Some(origin) => permit.scope.matches_for_origin(origin, scope_context),
+                None => permit.scope.matches(scope_context),
+            };
+            if !scope_matches {
                 continue;
             }
             if state.revoked_permits.contains(&permit.permit_id) {
@@ -236,6 +310,30 @@ impl OperationAuthorizationDecisionLog {
             active.push(((**permit).clone(), uses));
         }
         Ok(active)
+    }
+
+    fn normalize_loaded_entry(
+        entry: OperationAuthorizationDecisionLogEntry,
+    ) -> OperationAuthorizationDecisionLogEntry {
+        match entry {
+            OperationAuthorizationDecisionLogEntry::DecisionRecorded(
+                OperationAuthorizationDecisionResponse::Permit(mut permit),
+            ) => {
+                permit.scope = permit.scope.normalize_legacy();
+                OperationAuthorizationDecisionLogEntry::DecisionRecorded(
+                    OperationAuthorizationDecisionResponse::Permit(permit),
+                )
+            }
+            OperationAuthorizationDecisionLogEntry::DecisionRecorded(
+                OperationAuthorizationDecisionResponse::Deny(mut deny),
+            ) => {
+                deny.scope = deny.scope.normalize_legacy();
+                OperationAuthorizationDecisionLogEntry::DecisionRecorded(
+                    OperationAuthorizationDecisionResponse::Deny(deny),
+                )
+            }
+            other => other,
+        }
     }
 
     /// Evaluate `request` against recorded decisions at instant `now`.
@@ -275,7 +373,9 @@ impl OperationAuthorizationDecisionLog {
         if let Some(decisions) = state.decisions_by_operation.get(&request.operation) {
             for decision in decisions.iter().rev() {
                 if let OperationAuthorizationDecisionResponse::Deny(deny) = decision
-                    && deny.scope.matches(&request.scope_context)
+                    && deny
+                        .scope
+                        .matches_for_origin(request.origin, &request.scope_context)
                 {
                     return Ok(OperationAuthorizationDecision::Deny(deny.clone()));
                 }
@@ -1128,6 +1228,156 @@ mod tests {
         // Revoking the global permit empties the active list.
         log.revoke_permit(global_active.permit_id, now, None)?;
         assert!(log.active_permits_for_scope(&thread_a, now)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn enforces_three_tier_notebook_hierarchy_principal_separation_and_legacy_thread_reload()
+    -> Result<()> {
+        let dir = tempdir()?;
+        let path = dir.path().join("hierarchy.ndjson");
+        let now = base_time()?;
+        let log = OperationAuthorizationDecisionLog::open(path.clone())?;
+
+        // Human grant on Notebook A must NOT authorize Agent execution on Notebook A.
+        let human_nb_a = sample_permit(
+            "example::WriteOrg",
+            now,
+            OperationAuthorizationScope::Notebook {
+                notebook_id: "nb-a".to_owned(),
+                origin: ExecutionOrigin::User,
+            },
+            read_snapshot("example::WriteOrg"),
+        );
+        // Agent grant on AllNotebooks authorizes Agent on any notebook, never Human.
+        let agent_all_nb = sample_permit(
+            "example::ReadLogs",
+            now,
+            OperationAuthorizationScope::AllNotebooks(ExecutionOrigin::Agent),
+            read_snapshot("example::ReadLogs"),
+        );
+        // Legacy Thread scope reloads as Notebook { notebook_id, origin: Agent }.
+        let legacy_thread = sample_permit(
+            "example::LegacyAgentOp",
+            now,
+            OperationAuthorizationScope::Thread("nb-a".to_owned()),
+            read_snapshot("example::LegacyAgentOp"),
+        );
+        // Ephemeral Cell permit stays memory-only and principal-bound.
+        let human_cell = sample_permit(
+            "example::OneShotWrite",
+            now,
+            OperationAuthorizationScope::Cell {
+                cell_id: "cell-9".to_owned(),
+                origin: ExecutionOrigin::User,
+            },
+            read_snapshot("example::OneShotWrite"),
+        );
+
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(human_nb_a))?;
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(agent_all_nb))?;
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(legacy_thread))?;
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(human_cell))?;
+
+        let nb_a_ctx = OperationAuthorizationScopeContext::default()
+            .with_notebook_id("nb-a")
+            .with_cell_id("cell-9");
+        let nb_b_ctx = OperationAuthorizationScopeContext::default().with_notebook_id("nb-b");
+
+        let mut user_write = sample_request(
+            "example::WriteOrg",
+            Some(read_snapshot("example::WriteOrg")),
+            nb_a_ctx.clone(),
+        );
+        user_write.origin = ExecutionOrigin::User;
+        assert!(matches!(
+            log.inspect_at(&user_write, now)?,
+            OperationAuthorizationDecision::Permit(_)
+        ));
+
+        let mut agent_write = user_write.clone();
+        agent_write.origin = ExecutionOrigin::Agent;
+        assert!(matches!(
+            log.inspect_at(&agent_write, now)?,
+            OperationAuthorizationDecision::Ask(_)
+        ));
+
+        let mut user_cell_req = sample_request(
+            "example::OneShotWrite",
+            Some(read_snapshot("example::OneShotWrite")),
+            nb_a_ctx.clone(),
+        );
+        user_cell_req.origin = ExecutionOrigin::User;
+        assert!(matches!(
+            log.inspect_at(&user_cell_req, now)?,
+            OperationAuthorizationDecision::Permit(_)
+        ));
+        let mut agent_cell_req = user_cell_req.clone();
+        agent_cell_req.origin = ExecutionOrigin::Agent;
+        assert!(matches!(
+            log.inspect_at(&agent_cell_req, now)?,
+            OperationAuthorizationDecision::Ask(_)
+        ));
+
+        // Reload from disk: persistent tiers survive, legacy Thread normalizes to Notebook(Agent), Cell is gone.
+        let reloaded = OperationAuthorizationDecisionLog::open(path)?;
+        let legacy_history = reloaded.history_for_operation("example::LegacyAgentOp")?;
+        assert_eq!(legacy_history.len(), 1);
+        let OperationAuthorizationDecisionResponse::Permit(reloaded_legacy) = &legacy_history[0]
+        else {
+            eyre::bail!("expected reloaded legacy permit");
+        };
+        assert_eq!(
+            reloaded_legacy.scope,
+            OperationAuthorizationScope::Notebook {
+                notebook_id: "nb-a".to_owned(),
+                origin: ExecutionOrigin::Agent,
+            }
+        );
+        assert!(reloaded.history_for_operation("example::OneShotWrite")?.is_empty());
+
+        // AllNotebooks(Agent) matches Notebook B for Agent, but asks for Human.
+        let agent_nb_b = sample_request(
+            "example::ReadLogs",
+            Some(read_snapshot("example::ReadLogs")),
+            nb_b_ctx.clone(),
+        );
+        assert!(matches!(
+            reloaded.inspect_at(&agent_nb_b, now)?,
+            OperationAuthorizationDecision::Permit(_)
+        ));
+        let mut user_nb_b = agent_nb_b.clone();
+        user_nb_b.origin = ExecutionOrigin::User;
+        assert!(matches!(
+            reloaded.inspect_at(&user_nb_b, now)?,
+            OperationAuthorizationDecision::Ask(_)
+        ));
+
+        // Agent-scoped denial blocks Agent on Notebook B while leaving Human unaffected by it.
+        reloaded.record_decision(OperationAuthorizationDecisionResponse::Deny(
+            OperationAuthorizationDenyDetails {
+                decided_at: now,
+                operation: "example::ReadLogs".to_owned(),
+                reason: "Blocked for agent on notebook B".to_owned(),
+                scope: OperationAuthorizationScope::Notebook {
+                    notebook_id: "nb-b".to_owned(),
+                    origin: ExecutionOrigin::Agent,
+                },
+                rule_id: None,
+            },
+        ))?;
+        assert!(matches!(
+            reloaded.inspect_at(&agent_nb_b, now)?,
+            OperationAuthorizationDecision::Deny(_)
+        ));
+        assert!(matches!(
+            reloaded.inspect_at(&user_nb_b, now)?,
+            OperationAuthorizationDecision::Ask(_)
+        ));
+
+        // active_decisions_for_notebook surfaces both principals cleanly.
+        let decisions = reloaded.active_decisions_for_notebook("nb-a", now)?;
+        assert_eq!(decisions.len(), 3);
         Ok(())
     }
 }

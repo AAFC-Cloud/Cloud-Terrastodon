@@ -1,11 +1,10 @@
-use super::agent_chat_approval_mode::AgentChatApprovalMode;
 use super::agent_chat_attachment::AgentChatAttachment;
 use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
 use super::agent_chat_thread::AgentChatThread;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::portal_tab_open::PortalTabOpen;
-use cloud_terrastodon_execution::OperationAuthorizationScope;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
+use cloud_terrastodon_shell::CommandProfile;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::Color32;
@@ -205,16 +204,23 @@ pub(super) fn show_composer(
                     )
                     .on_hover_text("Enter to send · Shift+Enter for a new line")
                     .clicked();
-                ComboBox::from_id_salt("agent-chat-approval-mode")
-                    .selected_text(format!("Approvals · {}", thread.approval_mode.label()))
+                let current_profile = thread.resolved_profile();
+                let available_profiles = CommandProfile::built_in_agent_profiles()
+                    .unwrap_or_else(|_| vec![CommandProfile::always_ask(), CommandProfile::read_only()]);
+                ComboBox::from_id_salt("agent-chat-command-profile")
+                    .selected_text(format!("Profile · {}", current_profile.name))
                     .show_ui(ui, |ui| {
-                        for mode in AgentChatApprovalMode::ALL {
-                            ui.selectable_value(&mut thread.approval_mode, mode, mode.label())
-                                .on_hover_text(mode.description());
+                        for profile in &available_profiles {
+                            ui.selectable_value(
+                                &mut thread.profile_id,
+                                profile.id.clone(),
+                                &profile.name,
+                            )
+                            .on_hover_text(&profile.description);
                         }
                     })
                     .response
-                    .on_hover_text(thread.approval_mode.description());
+                    .on_hover_text(&current_profile.description);
                 show_active_permits(ui, thread);
                 can_send && (send || keyboard_send)
             });
@@ -264,12 +270,7 @@ fn show_active_permits(ui: &mut Ui, thread: &mut AgentChatThread) {
                             .rsplit("::")
                             .next()
                             .unwrap_or(permit.operation.as_str());
-                        let scope_label = match &permit.scope {
-                            OperationAuthorizationScope::Global => "Global",
-                            OperationAuthorizationScope::Thread(_) => "This thread",
-                            OperationAuthorizationScope::Turn(_) => "This turn",
-                            OperationAuthorizationScope::ToolCall(_) => "Tool call",
-                        };
+                        let scope_label = permit.scope.tier_label();
                         let mut summary = format!("{short_op} · {scope_label}");
                         if let Some(limit) = permit.max_uses {
                             summary.push_str(&format!(" · {uses}/{limit} used"));

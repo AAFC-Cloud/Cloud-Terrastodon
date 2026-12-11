@@ -4,11 +4,18 @@ use crate::gui_work_cache::GuiWorkCache;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_execution::OperationAuthorizationDecision;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
+use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
+use cloud_terrastodon_shell::CommandProfile;
+use cloud_terrastodon_shell::CommandProfilePolicy;
 use cloud_terrastodon_shell::ShellVariables;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::CollapsingHeader;
+use eframe::egui::ComboBox;
 use eframe::egui::Context;
 use eframe::egui::Event;
 use eframe::egui::Frame;
@@ -25,8 +32,11 @@ use eframe::egui::TextStyle;
 use eframe::egui::Ui;
 use eframe::egui::vec2;
 use eyre::Result;
+use eyre::bail;
 use eyre::eyre;
+use jiff::Timestamp;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 use teamy_cancellation::CancellationToken;
@@ -38,6 +48,8 @@ use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
 use tracing::Instrument;
 
+mod notebook_cell_approval;
+mod notebook_cell_approval_scope;
 mod portal_shell_cell_action;
 mod portal_shell_cell_error;
 mod portal_shell_cell_logs;
@@ -48,6 +60,8 @@ mod portal_shell_cell_trust;
 mod portal_shell_mapped_table;
 mod rendered_cell_text;
 
+use notebook_cell_approval::NotebookCellApproval;
+use notebook_cell_approval_scope::NotebookCellApprovalScope;
 pub(crate) use portal_shell_cell_action::PortalShellCellAction;
 use portal_shell_cell_error::show_cell_error;
 use portal_shell_cell_logs::PortalShellCellLogs;
@@ -68,6 +82,7 @@ pub(crate) struct PortalShellCell {
     evaluating_automatically: bool,
     pub review: Option<Vec<String>>,
     advance_after_review: bool,
+    pub(crate) pending_approval: Option<NotebookCellApproval>,
     output: Option<PortalShellCellOutput>,
     output_revision: u64,
     result_expansion: Option<bool>,
@@ -121,6 +136,7 @@ impl PortalShellCell {
             || self.pending.is_some()
             || self.auto_run_due.is_some()
             || self.review.is_some()
+            || self.pending_approval.is_some()
             || self.result_expansion.is_some()
         {
             return None;
@@ -189,6 +205,9 @@ impl PortalShellCell {
         executor: &CloudTerrastodonExecutor,
         cache: &GuiWorkCache,
         tracker: &AppWorkTracker,
+        notebook_id: &str,
+        human_profile: &CommandProfile,
+        decision_log: &OperationAuthorizationDecisionLog,
         focus: bool,
         demo_mode: bool,
         show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
@@ -244,8 +263,17 @@ impl PortalShellCell {
                             self.advance_after_review = advance;
                             return Ok(false);
                         }
-                        self.start(ui.ctx(), variables, executor, cache, tracker)?;
-                        Ok(advance)
+                        self.authorize_and_start(
+                            ui.ctx(),
+                            variables,
+                            executor,
+                            cache,
+                            tracker,
+                            notebook_id,
+                            human_profile,
+                            decision_log,
+                            advance,
+                        )
                     })();
                     match result {
                         Ok(advance) => advance_cell = advance,
@@ -272,10 +300,21 @@ impl PortalShellCell {
                         .clicked();
                     if run_once || trust {
                         let advance = self.advance_after_review;
-                        match self.start_reviewed(ui.ctx(), variables, executor, cache, tracker, trust) {
-                            Ok(()) => {
-                                advance_cell = advance;
-                                if !advance {
+                        match self.start_reviewed_authorized(
+                            ui.ctx(),
+                            variables,
+                            executor,
+                            cache,
+                            tracker,
+                            notebook_id,
+                            human_profile,
+                            decision_log,
+                            trust,
+                            advance,
+                        ) {
+                            Ok(should_advance) => {
+                                advance_cell = should_advance;
+                                if !should_advance {
                                     ui.memory_mut(|memory| memory.request_focus(editor_id));
                                 }
                             }
@@ -291,6 +330,82 @@ impl PortalShellCell {
                         ui.memory_mut(|memory| memory.request_focus(editor_id));
                     }
                 });
+            }
+            if let Some(approval) = &mut self.pending_approval {
+                ui.separator();
+                ui.strong("Write permission required");
+                if let Some(reason) = &approval.reason {
+                    ui.weak(reason);
+                }
+                for stage in &approval.stages {
+                    ui.monospace(&stage.invocation);
+                }
+                let mut approve_and_run = false;
+                let mut cancel_approval = false;
+                ui.horizontal_wrapped(|ui| {
+                    ComboBox::from_id_salt(("notebook-cell-approval-scope", self.id))
+                        .selected_text(approval.scope.label())
+                        .show_ui(ui, |ui| {
+                            for scope in NotebookCellApprovalScope::ALL {
+                                ui.selectable_value(&mut approval.scope, scope, scope.label());
+                            }
+                        });
+                    ui.checkbox(
+                        &mut approval.also_grant_agent,
+                        "Also allow Agent in this scope",
+                    )
+                    .on_hover_text(
+                        "Human and Agent permissions stay separate by default. Check this only if you also want the paired Agent to run this operation.",
+                    );
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Approve & Run").clicked() {
+                        approve_and_run = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel_approval = true;
+                    }
+                });
+                if approve_and_run {
+                    let approved = self.pending_approval.take();
+                    self.last_layout = None;
+                    if let Some(approved) = approved {
+                        let cell_id_str = self.id.to_string();
+                        let result = approved
+                            .record_grants(decision_log, notebook_id, &cell_id_str)
+                            .and_then(|()| {
+                                self.authorize_and_start(
+                                    ui.ctx(),
+                                    variables,
+                                    executor,
+                                    cache,
+                                    tracker,
+                                    notebook_id,
+                                    human_profile,
+                                    decision_log,
+                                    approved.advance_after_approval,
+                                )
+                            });
+                        match result {
+                            Ok(should_advance) => {
+                                advance_cell = should_advance;
+                                if !should_advance {
+                                    ui.memory_mut(|memory| memory.request_focus(editor_id));
+                                }
+                            }
+                            Err(error) => {
+                                self.error = Some(capture_gui_failure(
+                                    error,
+                                    "Could not apply Notebook permission",
+                                ));
+                            }
+                        }
+                    }
+                } else if cancel_approval {
+                    self.pending_approval = None;
+                    self.last_layout = None;
+                    ui.memory_mut(|memory| memory.request_focus(editor_id));
+                }
             }
             let resize_id = ui.make_persistent_id("result-height");
             if let Some(error) = &self.error {
@@ -498,6 +613,7 @@ impl PortalShellCell {
             self.stop_automatic_run("shell cell source changed");
             self.review = None;
             self.advance_after_review = false;
+            self.pending_approval = None;
             self.output = None;
             self.error = None;
             self.last_layout = None;
@@ -620,6 +736,124 @@ impl PortalShellCell {
         Ok(true)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Authorization evaluation uses explicit notebook scope, profile, decision log, and execution handles"
+    )]
+    pub(crate) fn authorize_and_start(
+        &mut self,
+        ctx: &Context,
+        variables: &ShellVariables,
+        executor: &CloudTerrastodonExecutor,
+        cache: &GuiWorkCache,
+        tracker: &AppWorkTracker,
+        notebook_id: &str,
+        human_profile: &CommandProfile,
+        decision_log: &OperationAuthorizationDecisionLog,
+        advance: bool,
+    ) -> Result<bool> {
+        let expression = self.source.parse::<CloudTerrastodonShellExpression>()?;
+        let stages = expression
+            .review_notebook_with_variables(variables)?
+            .unwrap_or_default();
+        let scope_context = OperationAuthorizationScopeContext::default()
+            .with_notebook_id(notebook_id)
+            .with_cell_id(self.id.to_string());
+        let now = Timestamp::now();
+        let mut asking_stages = Vec::new();
+        let mut ask_reason = None;
+        for stage in stages.into_iter().filter(|stage| stage.will_execute) {
+            let request = stage.to_decision_request(ExecutionOrigin::User, scope_context.clone());
+            let decision = human_profile.evaluate_sync(
+                &request,
+                &[],
+                Some(decision_log),
+                now,
+                executor.cancellation(),
+            )?;
+            match decision {
+                OperationAuthorizationDecision::Permit(_)
+                | OperationAuthorizationDecision::Abstain => {}
+                OperationAuthorizationDecision::Deny(deny) => {
+                    bail!("{}", deny.format_diagnostic());
+                }
+                OperationAuthorizationDecision::Ask(ask) => {
+                    if ask_reason.is_none() {
+                        ask_reason = ask.reason;
+                    }
+                    asking_stages.push(stage);
+                }
+            }
+        }
+        if !asking_stages.is_empty() {
+            self.pending_approval = Some(NotebookCellApproval::new(
+                asking_stages,
+                advance,
+                ask_reason,
+            ));
+            self.error = None;
+            self.last_layout = None;
+            return Ok(false);
+        }
+        let policy = Arc::new(CommandProfilePolicy::new(
+            human_profile.clone(),
+            Vec::new(),
+            decision_log.clone(),
+        ));
+        let authorized_executor = executor
+            .with_origin(ExecutionOrigin::User)
+            .with_scope_context(scope_context)
+            .with_authorization_policy(policy);
+        let expression = self.source.parse::<CloudTerrastodonShellExpression>()?;
+        self.start_expression(
+            expression,
+            ctx,
+            variables,
+            &authorized_executor,
+            cache,
+            tracker,
+            false,
+        )?;
+        Ok(advance)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Reviewed execution forwards explicit notebook authorization and execution handles"
+    )]
+    fn start_reviewed_authorized(
+        &mut self,
+        ctx: &Context,
+        variables: &ShellVariables,
+        executor: &CloudTerrastodonExecutor,
+        cache: &GuiWorkCache,
+        tracker: &AppWorkTracker,
+        notebook_id: &str,
+        human_profile: &CommandProfile,
+        decision_log: &OperationAuthorizationDecisionLog,
+        trust: bool,
+        advance: bool,
+    ) -> Result<bool> {
+        if trust {
+            self.trust();
+        } else {
+            self.review = None;
+            self.advance_after_review = false;
+            self.last_layout = None;
+        }
+        self.authorize_and_start(
+            ctx,
+            variables,
+            executor,
+            cache,
+            tracker,
+            notebook_id,
+            human_profile,
+            decision_log,
+            advance,
+        )
+    }
+
     pub(crate) fn start(
         &mut self,
         ctx: &Context,
@@ -632,6 +866,7 @@ impl PortalShellCell {
         self.start_expression(expression, ctx, variables, executor, cache, tracker, false)
     }
 
+    #[cfg(test)]
     fn start_reviewed(
         &mut self,
         ctx: &Context,
@@ -663,7 +898,11 @@ impl PortalShellCell {
         automatic: bool,
     ) -> Result<()> {
         let (send, pending) = oneshot::channel();
-        let job_executor = executor.clone();
+        let job_executor = if automatic {
+            executor.with_read_only_policy()
+        } else {
+            executor.clone()
+        };
         let cache = cache.clone();
         let mut variables = variables.clone();
         let ctx = ctx.clone();
@@ -722,6 +961,7 @@ impl PortalShellCell {
         self.evaluating_automatically = automatic;
         self.review = None;
         self.advance_after_review = false;
+        self.pending_approval = None;
         self.error = None;
         self.output = None;
         self.output_revision += 1;
@@ -1465,6 +1705,9 @@ mod tests {
 
             let context = Context::default();
             context.global_style_mut(|style| style.animation_time = 0.0);
+            let human_profile = workspace.resolved_human_profile();
+            let notebook_id = workspace.notebook_id.clone();
+            let decision_log = OperationAuthorizationDecisionLog::in_memory();
             let mut render = || {
                 let mut culled_count = 0usize;
                 let mut content_height = 0.0f32;
@@ -1504,6 +1747,9 @@ mod tests {
                                                 &executor,
                                                 &GuiWorkCache::CallerOwned,
                                                 &tracker,
+                                                &notebook_id,
+                                                &human_profile,
+                                                &decision_log,
                                                 false,
                                                 false,
                                                 |_, _| {},
@@ -1536,5 +1782,92 @@ mod tests {
             );
             Ok(())
         })
+    }
+
+    #[tokio::test]
+    async fn human_typed_write_prompts_via_unified_permissions_and_keeps_agent_grants_separate()
+    -> Result<()> {
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope.clone(),
+                );
+                let tracker = AppWorkTracker::default();
+                let variables = ShellVariables::default();
+                let decision_log = OperationAuthorizationDecisionLog::in_memory();
+                let human_profile = CommandProfile::strict_ask()?;
+                let notebook_id = "nb-auth-test";
+
+                let mut cell = PortalShellCell::new(
+                    1,
+                    false,
+                    "agent prompt set \"hello from notebook\"".to_owned(),
+                    PortalShellCellTrust::Trusted,
+                );
+
+                // Auto-evaluation never executes writes and never opens an approval prompt.
+                let now = Instant::now();
+                cell.auto_run_due = Some(now);
+                cell.run_automatic_if_due(
+                    now,
+                    &Context::default(),
+                    &variables,
+                    &executor,
+                    &GuiWorkCache::CallerOwned,
+                    &tracker,
+                );
+                assert!(cell.pending.is_none());
+                assert!(cell.pending_approval.is_none());
+
+                // Manual run on a write command opens the unified inline Notebook approval prompt.
+                let advanced = cell.authorize_and_start(
+                    &Context::default(),
+                    &variables,
+                    &executor,
+                    &GuiWorkCache::CallerOwned,
+                    &tracker,
+                    notebook_id,
+                    &human_profile,
+                    &decision_log,
+                    true,
+                )?;
+                assert!(!advanced);
+                assert!(cell.pending.is_none());
+                let approval = cell
+                    .pending_approval
+                    .as_mut()
+                    .expect("human-typed write must require inline approval by default");
+                assert_eq!(approval.stages.len(), 1);
+                assert!(!approval.also_grant_agent);
+
+                // Grant at ThisNotebook [Human] without checking also_grant_agent.
+                approval.scope = NotebookCellApprovalScope::ThisNotebook;
+                approval.record_grants(&decision_log, notebook_id, "1")?;
+
+                // Human request in this notebook is now permitted; Agent request still asks!
+                let scope_ctx = OperationAuthorizationScopeContext::default()
+                    .with_notebook_id(notebook_id)
+                    .with_cell_id("1");
+                let stage = &approval.stages[0];
+                let human_req = stage.to_decision_request(ExecutionOrigin::User, scope_ctx.clone());
+                let agent_req = stage.to_decision_request(ExecutionOrigin::Agent, scope_ctx);
+                let now_ts = Timestamp::now();
+                assert!(matches!(
+                    human_profile
+                        .evaluate_at(&human_req, &[], Some(&decision_log), false, now_ts, &scope)
+                        .await?,
+                    OperationAuthorizationDecision::Permit(_)
+                ));
+                assert!(matches!(
+                    CommandProfile::read_only_core()?
+                        .evaluate_at(&agent_req, &[], Some(&decision_log), false, now_ts, &scope)
+                        .await?,
+                    OperationAuthorizationDecision::Ask(_)
+                ));
+                eyre::Ok(())
+            })
+            .await
     }
 }

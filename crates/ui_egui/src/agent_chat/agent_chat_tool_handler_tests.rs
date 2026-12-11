@@ -1,4 +1,4 @@
-use super::agent_chat_approval_mode::AgentChatApprovalMode;
+use cloud_terrastodon_shell::CommandProfile;
 use super::agent_chat_output_sharing_choice::AgentChatOutputSharingChoice;
 use super::agent_chat_pipeline_approval::AgentChatPipelineApproval;
 use super::agent_chat_pipeline_permission::AgentChatPipelinePermission;
@@ -168,7 +168,7 @@ async fn forced_approval_reviews_the_tool_command_and_result_separately() -> Res
             ] {
                 let (events, mut received) = mpsc::unbounded_channel();
                 let mut rules = AgentApprovalPolicy::default();
-                rules.settings = AgentChatApprovalMode::AlwaysAsk.apply(rules.settings);
+                rules.settings = CommandProfile::always_ask().apply_to_settings(rules.settings);
                 let handler = AgentChatToolHandler {
                     rule_refinement: None,
                     thread_id: None,
@@ -328,7 +328,7 @@ async fn read_only_thread_denies_prompt_changes_with_a_saved_allow_rule() -> Res
             let original = prompt_store.load()?;
             let mut rules =
                 rule_store.set(&"agent prompt set".parse()?, AgentApprovalRule::Allow)?;
-            rules.settings = AgentChatApprovalMode::ReadOnly.apply(rules.settings);
+            rules.settings = CommandProfile::read_only().apply_to_settings(rules.settings);
             let (events, mut received) = mpsc::unbounded_channel();
             let handler = AgentChatToolHandler {
                 rule_refinement: None,
@@ -1979,7 +1979,7 @@ async fn optional_deny_reasons_reach_model_and_stopped_notice() -> Result<()> {
             {
                 let (events, mut received) = mpsc::unbounded_channel();
                 let mut rules = AgentApprovalPolicy::default();
-                rules.settings = AgentChatApprovalMode::AlwaysAsk.apply(rules.settings);
+                rules.settings = CommandProfile::always_ask().apply_to_settings(rules.settings);
                 let handler = AgentChatToolHandler {
                     rule_refinement: None,
                     thread_id: None,
@@ -2084,7 +2084,7 @@ async fn optional_deny_reasons_reach_model_and_stopped_notice() -> Result<()> {
             {
                 let (events, mut received) = mpsc::unbounded_channel();
                 let mut rules = AgentApprovalPolicy::default();
-                rules.settings = AgentChatApprovalMode::AlwaysAsk.apply(rules.settings);
+                rules.settings = CommandProfile::always_ask().apply_to_settings(rules.settings);
                 let handler = AgentChatToolHandler {
                     rule_refinement: None,
                     thread_id: None,

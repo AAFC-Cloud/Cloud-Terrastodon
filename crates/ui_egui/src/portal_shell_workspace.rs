@@ -8,8 +8,11 @@ use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_azure::uuid::Uuid;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_shell::CommandProfile;
+use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::ShellNotebookCell;
 use cloud_terrastodon_shell::ShellVariables;
 use eframe::egui::Button;
@@ -19,6 +22,8 @@ use eframe::egui::Ui;
 
 /// Typed values and notebook cells owned by one GUI session.
 pub(crate) struct PortalShellWorkspace {
+    pub notebook_id: String,
+    pub human_profile_id: CommandProfileId,
     pub variables: ShellVariables,
     pub cells: Vec<PortalShellCell>,
     next_cell: u64,
@@ -29,6 +34,8 @@ pub(crate) struct PortalShellWorkspace {
 impl Default for PortalShellWorkspace {
     fn default() -> Self {
         let mut workspace = Self {
+            notebook_id: Uuid::new_v4().to_string(),
+            human_profile_id: CommandProfileId::built_in_strict_ask(),
             variables: ShellVariables::default(),
             cells: Vec::new(),
             next_cell: 0,
@@ -41,6 +48,12 @@ impl Default for PortalShellWorkspace {
 }
 
 impl PortalShellWorkspace {
+    pub fn resolved_human_profile(&self) -> CommandProfile {
+        CommandProfile::resolve_built_in(&self.human_profile_id)
+            .ok()
+            .flatten()
+            .unwrap_or_else(CommandProfile::always_ask)
+    }
     pub fn add_cell(&mut self, markdown: bool) -> u64 {
         self.insert_cell(self.cells.len(), markdown)
     }

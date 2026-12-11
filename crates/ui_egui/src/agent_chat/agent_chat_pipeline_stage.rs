@@ -809,12 +809,7 @@ fn format_permit_summary(
     permit: &cloud_terrastodon_execution::OperationAuthorizationPermitDetails,
     uses: Option<u64>,
 ) -> String {
-    let scope = match &permit.scope {
-        OperationAuthorizationScope::Global => "Global",
-        OperationAuthorizationScope::Thread(_) => "This thread",
-        OperationAuthorizationScope::Turn(_) => "This turn",
-        OperationAuthorizationScope::ToolCall(_) => "Single tool call",
-    };
+    let scope = permit.scope.tier_label();
     let mut parts = vec![scope.to_owned()];
     if let Some(limit) = permit.max_uses {
         if let Some(used) = uses {

@@ -1,10 +1,14 @@
 use facet::Facet;
 use uuid::Uuid;
 
-/// Ambient thread, turn, and tool-call identifiers evaluated against scoped
-/// authorization decisions.
+/// Ambient notebook, cell, thread, turn, and tool-call identifiers evaluated
+/// against scoped authorization decisions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Facet)]
 pub struct OperationAuthorizationScopeContext {
+    #[facet(default)]
+    pub notebook_id: Option<String>,
+    #[facet(default)]
+    pub cell_id: Option<String>,
     #[facet(default)]
     pub thread_id: Option<String>,
     #[facet(default)]
@@ -14,6 +18,23 @@ pub struct OperationAuthorizationScopeContext {
 }
 
 impl OperationAuthorizationScopeContext {
+    /// Attach the active notebook identifier to this scope context.
+    pub fn with_notebook_id(mut self, notebook_id: impl Into<String>) -> Self {
+        self.notebook_id = Some(notebook_id.into());
+        self
+    }
+
+    /// Attach the active notebook cell identifier to this scope context.
+    pub fn with_cell_id(mut self, cell_id: impl Into<String>) -> Self {
+        self.cell_id = Some(cell_id.into());
+        self
+    }
+
+    /// Attach a fresh unique cell execution identifier to this scope context.
+    pub fn with_fresh_cell_id(self) -> Self {
+        self.with_cell_id(Uuid::new_v4().to_string())
+    }
+
     /// Attach the active thread identifier to this scope context.
     pub fn with_thread_id(mut self, thread_id: impl Into<String>) -> Self {
         self.thread_id = Some(thread_id.into());
@@ -40,6 +61,12 @@ impl OperationAuthorizationScopeContext {
     /// Attach a fresh unique tool-call identifier to this scope context.
     pub fn with_fresh_tool_call_id(self) -> Self {
         self.with_tool_call_id(Uuid::new_v4().to_string())
+    }
+
+    /// Return the active notebook identifier, falling back to `thread_id` for
+    /// paired Agent Chat turns and legacy thread-scoped decision logs.
+    pub fn effective_notebook_id(&self) -> Option<&str> {
+        self.notebook_id.as_deref().or(self.thread_id.as_deref())
     }
 }
 

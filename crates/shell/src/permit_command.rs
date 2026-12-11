@@ -157,7 +157,9 @@ impl PermitCommand {
             OperationAuthorizationArgumentMatch::AnyArguments
         };
         let scope = match self.scope {
-            Some(scope) => scope.resolve(&context.request.scope_context)?,
+            Some(scope) => {
+                scope.resolve_for_origin(context.request.origin, &context.request.scope_context)?
+            }
             None => OperationAuthorizationScope::Global,
         };
 

@@ -570,7 +570,7 @@ mod tests {
         let (target, _) = tree
             .nodes
             .iter()
-            .find(|(_, node)| node.label() == Some("Grant permit (This thread, 8 hours)"))
+            .find(|(_, node)| node.label() == Some("Grant permit (This notebook, 8 hours)"))
             .expect("Grant permit button should be visible");
         let mut clicked = context.run_ui(
             RawInput {

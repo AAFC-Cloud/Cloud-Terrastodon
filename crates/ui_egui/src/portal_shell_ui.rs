@@ -187,6 +187,9 @@ fn show_notebook(app: &mut MyApp, ui: &mut Ui) {
         None => data.remove::<String>(document_status),
     });
     ui.separator();
+    let decision_log = app.agent_chat.decision_log();
+    let human_profile = app.shell.resolved_human_profile();
+    let notebook_id = app.shell.notebook_id.clone();
     let mut action = None;
     let mut insertion = None;
     ScrollArea::vertical()
@@ -227,6 +230,9 @@ fn show_notebook(app: &mut MyApp, ui: &mut Ui) {
                         &app.executor,
                         &app.work_cache,
                         &app.work_tracker,
+                        &notebook_id,
+                        &human_profile,
+                        &decision_log,
                         focus == Some(cell.id),
                         app.egui_config.demo_mode,
                         |ui, selection| {

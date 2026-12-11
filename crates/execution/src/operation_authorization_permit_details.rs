@@ -87,11 +87,13 @@ impl OperationAuthorizationPermitDetails {
         self.approved_subspace_snapshot.covers(actual)
     }
 
-    /// Return whether this permit matches the request's operation name, ambient
-    /// scope context, and canonicalized arguments.
+    /// Return whether this permit matches the request's operation name, principal,
+    /// ambient scope context, and canonicalized arguments.
     pub fn matches_identity(&self, request: &OperationAuthorizationDecisionRequest) -> bool {
         self.operation == request.operation
-            && self.scope.matches(&request.scope_context)
+            && self
+                .scope
+                .matches_for_origin(request.origin, &request.scope_context)
             && self
                 .argument_match
                 .matches(request.canonical_arguments.as_ref())

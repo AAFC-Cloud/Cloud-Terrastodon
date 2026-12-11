@@ -266,7 +266,7 @@ mod tests {
             let (target, _) = tree
                 .nodes
                 .iter()
-                .find(|(_, node)| node.label() == Some("Grant permit (This thread, 8 hours)"))
+                .find(|(_, node)| node.label() == Some("Grant permit (This notebook, 8 hours)"))
                 .expect("expected Grant permit button in deferred post-run review");
             let (_, clicked_reply) = draw(vec![Event::AccessKitActionRequest(ActionRequest {
                 action: Action::Click,

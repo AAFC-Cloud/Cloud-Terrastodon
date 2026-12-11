@@ -1,3 +1,4 @@
+use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::OperationAuthorizationScope;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use eyre::Result;
@@ -10,17 +11,25 @@ pub(super) enum AgentChatPermitScopeChoice {
     Turn,
     #[default]
     Thread,
+    AllNotebooks,
     Global,
 }
 
 impl AgentChatPermitScopeChoice {
-    pub(super) const ALL: [Self; 4] = [Self::ToolCall, Self::Turn, Self::Thread, Self::Global];
+    pub(super) const ALL: [Self; 5] = [
+        Self::ToolCall,
+        Self::Turn,
+        Self::Thread,
+        Self::AllNotebooks,
+        Self::Global,
+    ];
 
     pub(super) const fn label(self) -> &'static str {
         match self {
             Self::ToolCall => "Single tool call",
             Self::Turn => "This turn",
-            Self::Thread => "This thread",
+            Self::Thread => "This notebook",
+            Self::AllNotebooks => "All notebooks (Agent)",
             Self::Global => "Global",
         }
     }
@@ -31,10 +40,12 @@ impl AgentChatPermitScopeChoice {
     ) -> Result<OperationAuthorizationScope> {
         match self {
             Self::Global => Ok(OperationAuthorizationScope::Global),
+            Self::AllNotebooks => Ok(OperationAuthorizationScope::AllNotebooks(
+                ExecutionOrigin::Agent,
+            )),
             Self::Thread => context
-                .thread_id
-                .clone()
-                .map(OperationAuthorizationScope::Thread)
+                .effective_notebook_id()
+                .map(|id| OperationAuthorizationScope::Thread(id.to_owned()))
                 .ok_or_else(|| eyre!("thread scope requires an active Agent Chat thread")),
             Self::Turn => context
                 .turn_id

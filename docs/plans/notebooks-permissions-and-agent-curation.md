@@ -258,7 +258,14 @@ cargo clippy -p cloud_terrastodon_execution -p cloud_terrastodon_shell --all-tar
 
 ### Phase 2: Three-Tier Actor-Separated Hierarchical Permissions & Command Profiles
 
-#### [ ] 2.1 Generalize `OperationAuthorizationScope` with principal separation and Notebook tiers
+#### [x] 2.1 Generalize `OperationAuthorizationScope` with principal separation and Notebook tiers
+
+**Completion notes (2026-12-11):**
+- Extended `OperationAuthorizationScope` (`crates/execution/src/operation_authorization_scope.rs`) with principal-bound persistent tiers (`GlobalForOrigin`, `AllNotebooks`, `Notebook { notebook_id, origin }`) and ephemeral `Cell { cell_id, origin }`, plus `principal()`, `tier_label()`, `normalize_legacy()`, and `matches_for_origin()`.
+- Extended `OperationAuthorizationScopeContext` (`crates/execution/src/operation_authorization_scope_context.rs`) with `notebook_id`, `cell_id`, and `effective_notebook_id()`.
+- Updated `OperationAuthorizationPermitDetails::matches_identity` and `OperationAuthorizationDecisionLog` (`crates/execution/src/operation_authorization_decision_log.rs`) to enforce strict principal separation across permits and denials, normalize legacy `Thread(id)` NDJSON entries on reload onto `Notebook { notebook_id: id, origin: ExecutionOrigin::Agent }`, and expose `active_permits_for_origin_and_scope` / `active_decisions_for_notebook`.
+- Updated `RuleDecisionScopeArg` (`crates/shell/src/rule_decision_scope_arg.rs`), `permit_command.rs`, and `deny_command.rs` to parse and resolve `all-notebooks`, `notebook`, and `cell` against `(origin, scope_context)`.
+- Verified offline: `cargo test -p cloud_terrastodon_execution --lib --offline` (25 passed, 0 failed).
 
 **Work:**
 - Extend `OperationAuthorizationScope` and `OperationAuthorizationScopeContext` (one type per file in `crates/execution`) to represent:
@@ -276,7 +283,13 @@ cargo test -p cloud_terrastodon_execution --offline
 
 ---
 
-#### [ ] 2.2 Introduce composable Command Profiles on top of `ShellRuleEngine`
+#### [x] 2.2 Introduce composable Command Profiles on top of `ShellRuleEngine`
+
+**Completion notes (2026-12-11):**
+- Added one-type-per-file `CommandProfileId` (`crates/shell/src/command_profile_id.rs`), `CommandProfile` (`crates/shell/src/command_profile.rs`), and `CommandProfilePolicy` (`crates/shell/src/command_profile_policy.rs`) implementing `OperationAuthorizationPolicy`.
+- Shipped `built-in:read-only-core` (Agent default: read-only subspaces + core workspace `ct` shell rules built from registered `Operation` shapes), `built-in:strict-ask` (Human Notebook default: read-only subspaces + local variable/log core rules, strict Ask on all other writes), `built-in:always-ask`, and `built-in:read-only`.
+- Retired `AgentChatApprovalMode` (`crates/ui_egui/src/agent_chat/agent_chat_approval_mode.rs`) in favor of selecting `CommandProfileId` on `AgentChatThread` and `agent_chat_composer.rs`, and added `AllNotebooks` to `AgentChatPermitScopeChoice`.
+- Verified offline: `cargo test -p cloud_terrastodon_shell --lib --offline` (108 passed, 0 failed).
 
 **Work:**
 - Add typed `CommandProfile` / `CommandProfileId` domain types (one type per file in `crates/shell`) grouping `ct` shell rules and `ActionSubspace` effect predicates into named, inspectable presets.
@@ -294,7 +307,15 @@ cargo test -p cloud_terrastodon_shell --lib --offline
 
 ---
 
-#### [ ] 2.3 Wire unified strict-by-default permissions into Notebook execution
+#### [x] 2.3 Wire unified strict-by-default permissions into Notebook execution
+
+**Completion notes (2026-12-11):**
+- Added one-type-per-file `NotebookCellApprovalScope` (`crates/ui_egui/src/portal_shell_cell/notebook_cell_approval_scope.rs`) and `NotebookCellApproval` (`crates/ui_egui/src/portal_shell_cell/notebook_cell_approval.rs`).
+- Wired manual Notebook cell runs in `crates/ui_egui/src/portal_shell_cell.rs`, `portal_shell_workspace.rs`, and `portal_shell_ui.rs` through `CommandProfile` (`built-in:strict-ask`) + `CommandProfilePolicy` + the shared `OperationAuthorizationDecisionLog` with `ExecutionOrigin::User` and `(notebook_id, cell_id)` scope context.
+- Unapproved human-typed writes render an inline Notebook permission prompt (*Allow once / This notebook [Human] / All notebooks [Human] / Global [Human]*) with an explicit opt-in checkbox (default unchecked) for also granting the Agent principal.
+- Auto-evaluation keeps read-only preflight + `ReadOnlyAuthorizationPolicy` and never runs writes or triggers approval prompts; untrusted clipboard/import source review continues running prior to authorization.
+- Added offline regression test `human_typed_write_prompts_via_unified_permissions_and_keeps_agent_grants_separate` in `crates/ui_egui/src/portal_shell_cell.rs`.
+- Verified offline: `cargo test -p cloud_terrastodon_ui_egui --lib --offline` (257 passed, 0 failed).
 
 **Work:**
 - Route manual Notebook cell execution through the Notebook's `OperationAuthorizationPolicy` stack (`ShellRuleEngine` + `OperationAuthorizationDecisionLog` with `ExecutionOrigin::User` and the active `NotebookId` / `CellId`).

@@ -48,7 +48,7 @@ impl AgentChat {
         AgentApprovalStore::for_demo_scope(self.demo_account)
     }
 
-    pub(super) fn decision_log(&mut self) -> OperationAuthorizationDecisionLog {
+    pub(crate) fn decision_log(&mut self) -> OperationAuthorizationDecisionLog {
         if let Some(log) = &self.decision_log {
             return log.clone();
         }

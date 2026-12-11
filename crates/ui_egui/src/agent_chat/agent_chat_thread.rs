@@ -1,5 +1,4 @@
 use super::agent_chat_account_sign_in::AgentChatAccountSignIn;
-use super::agent_chat_approval_mode::AgentChatApprovalMode;
 use super::agent_chat_attachment::AgentChatAttachment;
 use super::agent_chat_context_usage::AgentChatContextUsage;
 use super::agent_chat_entry::AgentChatEntry;
@@ -43,6 +42,8 @@ use cloud_terrastodon_shell::AgentChatThreadTitle;
 use cloud_terrastodon_shell::AgentChatThreadTitleOwner;
 use cloud_terrastodon_shell::AgentChatThreadTitleStore;
 use cloud_terrastodon_shell::AgentPromptStore;
+use cloud_terrastodon_shell::CommandProfile;
+use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::ShellToolResults;
 use eframe::egui::Context;
 use eyre::Result;
@@ -79,7 +80,7 @@ pub(super) struct AgentChatThread {
     pub preview_started_at: Option<Instant>,
     last_generation_rate: Option<AgentChatTokenRate>,
     pub turn: Option<AgentChatTurn>,
-    pub approval_mode: AgentChatApprovalMode,
+    pub profile_id: CommandProfileId,
     pub decision_log: OperationAuthorizationDecisionLog,
     pub selection_mode: bool,
     pub selected_entries: BTreeSet<usize>,
@@ -159,7 +160,7 @@ impl AgentChatThread {
             preview_started_at: None,
             last_generation_rate: None,
             turn: None,
-            approval_mode: AgentChatApprovalMode::default(),
+            profile_id: CommandProfileId::built_in_read_only_core(),
             decision_log,
             selection_mode: false,
             selected_entries: BTreeSet::new(),
@@ -272,10 +273,20 @@ impl AgentChatThread {
         !self.entries.iter().any(|entry| entry.label == "You")
     }
 
+    pub(super) fn resolved_profile(&self) -> CommandProfile {
+        CommandProfile::resolve_built_in(&self.profile_id)
+            .ok()
+            .flatten()
+            .unwrap_or_else(CommandProfile::always_ask)
+    }
+
     fn can_choose_title(&self, rules: &AgentApprovalPolicy) -> bool {
         !self.has_chosen_title
             && self.supports(OllamaModelCapability::Tools)
-            && !self.approval_mode.apply(rules.settings).read_only
+            && !self
+                .resolved_profile()
+                .apply_to_settings(rules.settings)
+                .read_only
             && rules.rule(&AgentApprovalTarget::ShellTool) != AgentApprovalRule::Deny
             && rules.rule(&AgentApprovalTarget::Command(
                 "agent thread rename".to_owned(),
@@ -299,7 +310,7 @@ impl AgentChatThread {
         thread.rename(format!("Refine permissions · {}", refinement.command))?;
         thread.draft = refinement.initial_message(scope)?;
         thread.rule_refinement = Some(refinement.command);
-        thread.approval_mode = self.approval_mode;
+        thread.profile_id = self.profile_id.clone();
         Ok(thread)
     }
 
@@ -361,7 +372,7 @@ impl AgentChatThread {
         let mut rules = rule_store
             .load()
             .wrap_err("loading agent approval preferences")?;
-        rules.settings = self.approval_mode.apply(rules.settings);
+        rules.settings = self.resolved_profile().apply_to_settings(rules.settings);
         self.refresh_title()
             .wrap_err("reading the current chat title")?;
         let can_choose_title = self.can_choose_title(&rules);
