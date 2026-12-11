@@ -83,38 +83,94 @@ mod tests {
         for (alias, spellings, args) in [
             (
                 "azdo org list",
-                ["az dev-ops org list", "azure-dev-ops organization list"],
+                &["az dev-ops org list", "azure-dev-ops organization list"][..],
                 "",
             ),
             (
                 "azdo org show",
-                ["az dev-ops org show", "azure-dev-ops organization show"],
+                &["az dev-ops org show", "azure-dev-ops organization show"][..],
                 "example-org --require-tenant",
             ),
             (
                 "azdo work-item show",
-                ["az dev-ops work-item show", "azure-dev-ops work-item show"],
+                &["az dev-ops work-item show", "azure-dev-ops work-item show"][..],
                 "42 --org example-org --project Example",
             ),
             (
                 "azdo project list",
-                ["az dev-ops project list", "azure-dev-ops project list"],
+                &["az dev-ops project list", "azure-dev-ops project list"][..],
                 "--org example-org",
             ),
             (
                 "azdo project show",
-                ["az dev-ops project show", "azure-dev-ops project show"],
+                &["az dev-ops project show", "azure-dev-ops project show"][..],
                 "Example --org example-org",
             ),
             (
-                "azdo team list",
-                ["az dev-ops team list", "azure-dev-ops team list"],
+                "azdo org group list",
+                &[
+                    "az dev-ops org group list",
+                    "azure-dev-ops organization group list",
+                ][..],
+                "--org example-org",
+            ),
+            (
+                "azdo org group show",
+                &[
+                    "az dev-ops org group show",
+                    "azure-dev-ops organization group show",
+                ][..],
+                "vssgp.admin-1 --org example-org",
+            ),
+            (
+                "azdo org group member list",
+                &[
+                    "az dev-ops org group member list",
+                    "azure-dev-ops organization group member list",
+                ][..],
+                "vssgp.admin-1 --org example-org",
+            ),
+            (
+                "azdo project team list",
+                &[
+                    "az dev-ops project team list",
+                    "azure-dev-ops project team list",
+                    "azdo team list",
+                    "az dev-ops team list",
+                    "azure-dev-ops team list",
+                ][..],
                 "--org example-org --project Example",
             ),
             (
-                "azdo group list",
-                ["az dev-ops group list", "azure-dev-ops group list"],
+                "azdo project group list",
+                &[
+                    "az dev-ops project group list",
+                    "azure-dev-ops project group list",
+                    "azdo group list",
+                    "az dev-ops group list",
+                    "azure-dev-ops group list",
+                ][..],
                 "--org example-org --project Example",
+            ),
+            (
+                "azdo project group show",
+                &[
+                    "az dev-ops project group show",
+                    "azure-dev-ops project group show",
+                    "azdo group show",
+                    "az dev-ops group show",
+                ][..],
+                "Contributors --org example-org --project Example",
+            ),
+            (
+                "azdo project group member list",
+                &[
+                    "az dev-ops project group member list",
+                    "azure-dev-ops project group member list",
+                    "azdo group member list",
+                    "az dev-ops group member list",
+                ][..],
+                "Contributors --org example-org --project Example",
             ),
         ] {
             let terminal_args = alias

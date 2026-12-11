@@ -126,7 +126,7 @@ impl PortalAzureDevOpsProjectView {
                 },
             ),
             Self::Groups => format_shell_command(
-                "ct az devops group list".to_owned(),
+                "ct az devops project group list".to_owned(),
                 &AzureDevOpsGroupListArgs {
                     no_cache: false,
                     organization,
@@ -135,7 +135,7 @@ impl PortalAzureDevOpsProjectView {
                 },
             ),
             Self::Teams => format_shell_command(
-                "ct az devops team list".to_owned(),
+                "ct az devops project team list".to_owned(),
                 &AzureDevOpsTeamListArgs {
                     no_cache: false,
                     organization,

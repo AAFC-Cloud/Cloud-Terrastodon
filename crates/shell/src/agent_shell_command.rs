@@ -39,6 +39,7 @@ pub struct AgentShellCommand {
     pub description: String,
     pub(crate) cli_path: Vec<(String, String)>,
     pub(crate) native_routes: Vec<ShellCliRoute>,
+    compatibility_alias: bool,
     argument_paths: BTreeMap<String, Vec<String>>,
     splat_argument_shapes: BTreeMap<String, &'static Shape>,
 }
@@ -354,6 +355,15 @@ impl AgentShellCommand {
                     .shape
                     .is_shape(leaf.registration.shape)
             }) {
+                if existing.compatibility_alias && !leaf.compatibility_alias {
+                    let old_name = std::mem::replace(&mut existing.name, leaf.name.clone());
+                    existing.description = leaf.description.clone();
+                    existing.compatibility_alias = false;
+                    if old_name != existing.name && !existing.aliases.contains(&old_name) {
+                        existing.aliases.push(old_name);
+                    }
+                    existing.aliases.retain(|alias| alias != &existing.name);
+                }
                 for spelling in &route.spellings {
                     if *spelling != existing.name && !existing.aliases.contains(spelling) {
                         existing.aliases.push(spelling.clone());
@@ -370,9 +380,11 @@ impl AgentShellCommand {
     }
 
     pub(crate) fn from_schema(root: &'static Shape, schema: &Schema) -> Result<Vec<Self>> {
-        let mut pending = vec![(vec![String::new()], Vec::new(), root, schema.args())];
+        let mut pending = vec![(vec![String::new()], Vec::new(), root, schema.args(), false)];
         let mut commands = Vec::new();
-        while let Some((prefixes, parent_path, shape, level)) = pending.pop() {
+        while let Some((prefixes, parent_path, shape, level, is_compatibility_alias)) =
+            pending.pop()
+        {
             let Some(cli_field) = level.subcommand_field_name() else {
                 continue;
             };
@@ -384,6 +396,11 @@ impl AgentShellCommand {
                 else {
                     continue;
                 };
+                let compatibility_alias = is_compatibility_alias
+                    || subcommand
+                        .docs()
+                        .summary()
+                        .is_some_and(|summary| summary.starts_with("Compatibility alias"));
                 let names = prefixes
                     .iter()
                     .flat_map(|prefix| {
@@ -434,6 +451,7 @@ impl AgentShellCommand {
                         description,
                         cli_path,
                         native_routes: Vec::new(),
+                        compatibility_alias,
                         argument_paths: subcommand
                             .args()
                             .args()
@@ -458,11 +476,15 @@ impl AgentShellCommand {
                     });
                 } else if subcommand.args().has_subcommands() {
                     let names = names.into_iter().map(|name| format!("{name} ")).collect();
-                    pending.push((names, cli_path, shape, subcommand.args()));
+                    pending.push((names, cli_path, shape, subcommand.args(), compatibility_alias));
                 }
             }
         }
-        commands.sort_by(|left, right| left.name.cmp(&right.name));
+        commands.sort_by(|left, right| {
+            left.compatibility_alias
+                .cmp(&right.compatibility_alias)
+                .then_with(|| left.name.cmp(&right.name))
+        });
         Ok(commands)
     }
 
@@ -526,13 +548,19 @@ mod tests {
             "as tree",
             "azure dev-ops build definition folder prune",
             "azure dev-ops build list",
-            "azure dev-ops group list",
+            "azure dev-ops organization group list",
+            "azure dev-ops organization group member list",
+            "azure dev-ops organization group show",
             "azure dev-ops organization list",
             "azure dev-ops organization show",
+            "azure dev-ops project group list",
+            "azure dev-ops project group member list",
+            "azure dev-ops project group show",
             "azure dev-ops project list",
             "azure dev-ops project show",
+            "azure dev-ops project team list",
+            "azure dev-ops project team show",
             "azure dev-ops rest",
-            "azure dev-ops team list",
             "azure dev-ops work-item copy",
             "azure dev-ops work-item show",
             "azure entra group list",
@@ -610,6 +638,30 @@ mod tests {
         assert!(organization_show.is_available_to_agent());
         assert!(organization_show.is_read_only());
         assert!(organization_show.registration.ask_by_default);
+        assert_eq!(
+            AgentShellCommand::resolve("azure dev-ops group list")
+                .unwrap()
+                .name,
+            "azure dev-ops project group list"
+        );
+        assert_eq!(
+            AgentShellCommand::resolve("azure dev-ops group member list")
+                .unwrap()
+                .name,
+            "azure dev-ops project group member list"
+        );
+        assert_eq!(
+            AgentShellCommand::resolve("azure dev-ops team list")
+                .unwrap()
+                .name,
+            "azure dev-ops project team list"
+        );
+        assert_eq!(
+            AgentShellCommand::resolve("az do org group member list")
+                .unwrap()
+                .name,
+            "azure dev-ops organization group member list"
+        );
         let limit = commands
             .iter()
             .find(|command| command.name == "limit")

@@ -54,14 +54,14 @@ pub enum AzureDevOpsCommand {
     EntraPermissions(AzureDevOpsEntraPermissionsArgs),
     /// Issue raw Azure DevOps REST requests.
     Rest(AzureDevOpsRestArgs),
-    /// Manage Azure DevOps organizations tracked on this device.
+    /// Tracked organizations and organization-scoped commands (for example org groups).
     #[facet(figue::alias = "org")]
     Organization(AzureDevOpsOrganizationArgs),
-    /// Project-level operations (list, show, ...)
+    /// Project-level operations (list, show, groups, teams, members, ...).
     Project(AzureDevOpsProjectArgs),
-    /// Group-related operations.
+    /// Compatibility alias for `project group` commands.
     Group(AzureDevOpsGroupArgs),
-    /// Team-related operations.
+    /// Compatibility alias for `project team` commands.
     Team(AzureDevOpsTeamArgs),
     /// Repository-related operations.
     Repo(AzureDevOpsRepoArgs),

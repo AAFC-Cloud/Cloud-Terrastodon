@@ -3,6 +3,7 @@ mod azure_devops_organization_cli;
 mod azure_devops_organization_list_cli;
 mod azure_devops_organization_remove_cli;
 mod azure_devops_organization_show_cli;
+pub mod group;
 
 pub use azure_devops_organization_add_cli::AzureDevOpsOrganizationAddArgs;
 pub use azure_devops_organization_cli::AzureDevOpsOrganizationArgs;

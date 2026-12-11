@@ -1,6 +1,7 @@
-use cloud_terrastodon_app::CliOutput;
+use crate::group::group_members::find_matching_group;
 use cloud_terrastodon_auth_cli::AzureDevOpsAuthenticationArgs;
 use cloud_terrastodon_azure_devops::AzureDevOpsGroup;
+use cloud_terrastodon_azure_devops::AzureDevOpsGroupArgument;
 use cloud_terrastodon_azure_devops::AzureDevOpsGroupsListRequest;
 use cloud_terrastodon_azure_devops::AzureDevOpsGroupsListSubspace;
 use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
@@ -15,15 +16,21 @@ use cloud_terrastodon_execution::action_subspace_ref;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use eyre::Result;
 use eyre::WrapErr;
-use eyre::bail;
 use facet::Facet;
 use facet::Shape;
 use std::borrow::Cow;
 use std::sync::Arc;
 
-/// Show Azure DevOps group details.
+/// Show details for a single project-scoped Azure DevOps Graph group.
+///
+/// Backed by [Graph Groups List (7.1)](https://learn.microsoft.com/en-us/rest/api/azure/devops/graph/groups/list?view=azure-devops-rest-7.1)
+/// scoped to the selected project.
 #[derive(Facet, Debug, Clone)]
 pub struct AzureDevOpsGroupShowArgs {
+    /// Fetch fresh data from Azure DevOps.
+    #[facet(figue::named, default)]
+    pub no_cache: bool,
+
     #[facet(flatten)]
     pub authentication: AzureDevOpsAuthenticationArgs,
 
@@ -31,12 +38,12 @@ pub struct AzureDevOpsGroupShowArgs {
     #[facet(figue::named, figue::alias = "org")]
     pub organization: AzureDevOpsOrganizationUrl,
     /// Project id or project name.
-    #[facet(figue::named)]
+    #[facet(figue::named, proxy = String)]
     pub project: AzureDevOpsProjectArgument<'static>,
 
-    /// Group identifier (display name, principal name, origin id, or descriptor).
-    #[facet(figue::named)]
-    pub group: String,
+    /// Group descriptor (`vssgp.*` or `aadgp.*`), display name, principal name, or origin id.
+    #[facet(figue::positional, proxy = String)]
+    pub group: AzureDevOpsGroupArgument,
 }
 
 impl Operation for AzureDevOpsGroupShowArgs {
@@ -81,24 +88,14 @@ impl Operation for AzureDevOpsGroupShowArgs {
                 auth_selection,
             }
             .execute(&executor)
+            .with_invalidation(self.no_cache)
             .await?;
-            if let Some(group) = groups.into_iter().find(|g| {
-                g.display_name == self.group
-                    || g.principal_name == self.group
-                    || g.origin_id == self.group
-                    || g.descriptor.to_string() == self.group
-            }) {
-                Ok(group)
-            } else {
-                bail!("No group found matching '{}'.", self.group);
-            }
+            find_matching_group(
+                groups,
+                &self.group,
+                "Specify the group principal name or descriptor.",
+            )
         })
-    }
-}
-
-impl AzureDevOpsGroupShowArgs {
-    pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
-        Ok(CliOutput::facet(self.execute(executor).await?))
     }
 }
 

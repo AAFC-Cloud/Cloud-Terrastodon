@@ -2,13 +2,14 @@ use super::AzureDevOpsOrganizationAddArgs;
 use super::AzureDevOpsOrganizationListArgs;
 use super::AzureDevOpsOrganizationRemoveArgs;
 use super::AzureDevOpsOrganizationShowArgs;
+use super::group::AzureDevOpsOrganizationGroupArgs;
 use cloud_terrastodon_app::CliCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
 use facet::Facet;
 
-/// Manage Azure DevOps organizations tracked on this device.
+/// Manage tracked Azure DevOps organizations and inspect organization-scoped resources.
 #[derive(Facet, Debug, Clone)]
 pub struct AzureDevOpsOrganizationArgs {
     #[facet(figue::subcommand)]
@@ -26,6 +27,8 @@ pub enum AzureDevOpsOrganizationCommand {
     Show(AzureDevOpsOrganizationShowArgs),
     /// Remove an organization's local registration.
     Remove(AzureDevOpsOrganizationRemoveArgs),
+    /// Organization-scoped Graph group commands (including collection-level groups such as Project Collection Administrators).
+    Group(AzureDevOpsOrganizationGroupArgs),
 }
 
 impl AzureDevOpsOrganizationArgs {
@@ -39,6 +42,7 @@ impl AzureDevOpsOrganizationArgs {
             AzureDevOpsOrganizationCommand::Remove(args) => {
                 Box::pin(args.invoke(executor.cancellation())).await
             }
+            AzureDevOpsOrganizationCommand::Group(args) => Box::pin(args.invoke(executor)).await,
         }
     }
 }
