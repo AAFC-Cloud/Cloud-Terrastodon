@@ -13,6 +13,44 @@ registry dependencies. Both graphs must keep interacting Facet traits and shapes
 on one compatible core package identity. Run checks with `--offline --locked`
 after resolving the graph being tested.
 
+## Figue runtime mount release (2026-12-11)
+
+`teamy-figue` `6.0.0-rc.10` adds runtime top-level subcommand mounting
+(`Schema::mount_top_level` and `Driver::run_with`) on top of the unchanged
+Jiff 1 Facet, Facet Format, and Figue Attrs registry family. Cloud Terrastodon
+pins `figue` (`teamy-figue`) to `=6.0.0-rc.10` directly from crates.io, with
+all temporary sibling path dependencies and `[patch.crates-io]` overrides
+removed from the workspace manifest.
+
+| Package group | Release version |
+| --- | --- |
+| Core, Path, Reflect, Solver, Pretty, Dessert, DOM | `0.50.0-rc.9` |
+| Facet facade, Error, Default | `0.50.0-rc.11` |
+| Format, Value | `0.50.0-rc.12` |
+| JSON, CSV | `0.50.0-rc.13` |
+| XML, XML Node | `0.50.0-rc.10` |
+| Figue | `6.0.0-rc.10` |
+| Figue Attrs | `6.0.0-rc.7` |
+| Cancellation | `0.8.4` |
+| Tracing | `0.3.1` |
+
+`teamy-figue` `6.0.0-rc.10` was packaged cleanly from
+[Figue `a310c4ee6`](https://github.com/TeamDman/figue/commit/a310c4ee6bfc49e2760710e3db36cf83e4e69bb5)
+(tag `teamy-figue-v6.0.0-rc.10`) after passing `cargo clippy --all-targets`,
+`cargo test --all-features -- --test-threads=1` (including the `runtime_mounts`
+integration tests), and `cargo package --locked` against published crates.io
+dependencies. No changes were needed in Facet, Facet Format, `teamy-figue-attrs`,
+`teamy-cancellation`, or `teamy-tracing`.
+
+Cloud Terrastodon's `Cargo.lock` resolves one crates.io identity per Facet and
+Figue package, updating only the 17 Teamy Facet/Figue registry `source` and
+`checksum` entries. `cargo check --workspace --exclude cloud-terrastodon-group-management --all-targets --offline --locked`
+passed across all workspace crates, tools, and `examples/standalone-cli` (the
+excluded `examples/group-management` crate has unrelated compile errors for
+`EntraDirectoryObject::Application` and `bmc_helix_sessions`), and all 40
+offline library tests in `cloud_terrastodon_app` passed against the published
+crate.
+
 ## Jiff 1 release (2026-11-26)
 
 Cloud Terrastodon uses `facet/jiff` for Jiff 1 timestamps. The workspace
