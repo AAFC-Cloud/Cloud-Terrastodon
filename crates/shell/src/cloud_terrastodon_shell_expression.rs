@@ -16,6 +16,7 @@ use crate::ShapeCommand;
 use crate::ShellCommand;
 use crate::ShellCommandArgs;
 use crate::ShellCommandArgsSnapshot;
+use crate::ShellStageGlobalArgs;
 use crate::ShellToolResults;
 use crate::ShellVariables;
 use crate::pipeline_rewrite::PipelineRewrite;
@@ -332,16 +333,16 @@ impl CloudTerrastodonShellExpression {
         Self::parse_command(args, position)
     }
     pub(crate) fn parse_command(
-        mut args: Vec<String>,
+        args: Vec<String>,
         position: usize,
     ) -> Result<ShellPipelineStage> {
         let start = usize::from(args.first().is_some_and(|program| program == "ct"));
-        let words = &args[start..];
+        let mut stage_args = args[start..].to_vec();
         ensure!(
-            !words.is_empty(),
+            !stage_args.is_empty(),
             "Shell stage {position} needs a command after ct"
         );
-        if let [literal] = words
+        if let [literal] = stage_args.as_slice()
             && ValueCommand::is_number_literal(literal)
         {
             return Self::parse_command(
@@ -349,15 +350,21 @@ impl CloudTerrastodonShellExpression {
                 position,
             );
         }
-        let invocation = words
+        let invocation = stage_args
             .iter()
             .map(|arg| ShellTokenStream::quote_argument(arg))
             .collect::<Vec<_>>()
             .join(" ");
-        if ShapeCommand::defaults_to_show(&words[0], words.get(1).map(String::as_str)) {
-            args.insert(start + 1, "show".to_owned());
+        let global_args = ShellStageGlobalArgs::extract_from_args(&mut stage_args)
+            .wrap_err_with(|| format!("Parsing shell stage {position} global options"))?;
+        ensure!(
+            !stage_args.is_empty(),
+            "Shell stage {position} needs a command"
+        );
+        if ShapeCommand::defaults_to_show(&stage_args[0], stage_args.get(1).map(String::as_str)) {
+            stage_args.insert(1, "show".to_owned());
         }
-        let args = &mut args[start..];
+        let args = stage_args.as_mut_slice();
         let name = ShellCommand::normalize_symbol(&args[0]);
         if name != args[0] {
             args[0] = name.to_owned();
@@ -387,14 +394,20 @@ impl CloudTerrastodonShellExpression {
                     position,
                 );
             }
-            return ShellCliSource::get()?
+            let mut stage = ShellCliSource::get()?
                 .parse(command, route, args, path_len, position, invocation)
                 .wrap_err_with(|| {
                     format!(
                         "Parsing shell stage {position} (`{}`)",
                         args[..path_len].join(" ")
                     )
-                });
+                })?;
+            if let Some(approval) = &mut stage.approval {
+                approval.notes.extend(global_args.notes());
+                approval.global_args = global_args.clone();
+            }
+            stage.global_args = global_args;
+            return Ok(stage);
         }
         if RegisteredCliFamily::catalogue()?
             .iter()
@@ -498,13 +511,18 @@ impl CloudTerrastodonShellExpression {
             })
         });
         let approval = selected.map(|(command, arguments)| {
-            command.stage(invocation, arguments, leaf, invocation_plan, args_snapshot)
+            let mut stage =
+                command.stage(invocation, arguments, leaf, invocation_plan, args_snapshot);
+            stage.notes.extend(global_args.notes());
+            stage.global_args = global_args.clone();
+            stage
         });
         Ok(ShellPipelineStage {
             args,
             approval,
             position,
             command_path,
+            global_args,
         })
     }
 
@@ -2799,6 +2817,100 @@ mod tests {
                 assert!(text.contains("Accounts page"), "{text}");
                 assert!(text.contains("reauthenticate admin"), "{text}");
                 assert!(text.contains("device code"), "{text}");
+                Ok(())
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn stage_global_args_parse_expose_help_reject_host_globals_and_enforce_timeout()
+    -> Result<()> {
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope.clone(),
+                );
+
+                // Per-stage global flags parse on registered commands and shell builtins,
+                // preserve leaf flags, and surface in review notes.
+                let stages = "echo hello --stop-after-duration 2s --stop-after checkpoint | count --stop-after-duration=500ms"
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .review_notebook()?;
+                assert_eq!(stages.len(), 2);
+                assert_eq!(stages[0].global_args.stop_after_duration.as_deref(), Some("2s"));
+                assert_eq!(stages[0].global_args.stop_after.as_deref(), Some("checkpoint"));
+                assert!(stages[0].notes.iter().any(|note| note.contains("2s")));
+                assert_eq!(
+                    stages[1].global_args.stop_after_duration.as_deref(),
+                    Some("500ms")
+                );
+
+                // Positional arguments after `--` are never consumed as stage globals.
+                let mut variables = ShellVariables::default();
+                let literal = "echo -- --stop-after-duration 2s"
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .prepare_notebook(&executor)
+                    .await?
+                    .invoke_with_variables_mut(&executor, &mut variables)
+                    .await?;
+                let echoed = literal
+                    .peek_facet()
+                    .expect("echo should emit a Facet string")
+                    .get::<String>()?;
+                assert_eq!(echoed, "--stop-after-duration 2s");
+
+                // Invalid durations fail eagerly at parse time.
+                let bad_duration = "echo hello --stop-after-duration bogus"
+                    .parse::<CloudTerrastodonShellExpression>()
+                    .err()
+                    .expect("invalid duration must fail eagerly");
+                assert!(
+                    format!("{bad_duration:#}").contains("invalid --stop-after-duration"),
+                    "{bad_duration:#}"
+                );
+
+                // Entrypoint GlobalArgs (--debug, --log-file, etc.) do not leak into shell stages,
+                // while --stop-after-duration parses cleanly on registered Azure commands.
+                let az_stages = "az resource-group list --stop-after-duration 10s"
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .review_notebook()?;
+                assert_eq!(az_stages.len(), 1);
+                assert_eq!(
+                    az_stages[0].global_args.stop_after_duration.as_deref(),
+                    Some("10s")
+                );
+
+                let leaked_global = "az resource-group list --debug"
+                    .parse::<CloudTerrastodonShellExpression>()
+                    .err()
+                    .expect("host GlobalArgs must not be accepted in shell stages");
+                assert!(
+                    format!("{leaked_global:#}").contains("global application arguments")
+                        || format!("{leaked_global:#}").contains("debug"),
+                    "{leaked_global:#}"
+                );
+
+                // Shell root help surfaces both per-stage options.
+                let help_text = HelpCommand {
+                    command: Vec::new(),
+                    short: false,
+                    text: true,
+                }
+                .text(&scope)?;
+                assert!(help_text.contains("--stop-after-duration"), "{help_text}");
+                assert!(help_text.contains("--stop-after"), "{help_text}");
+
+                let help_root = crate::shell_help_command::ShellHelpCommand::find(&[])?;
+                let help_flags: Vec<&str> = help_root
+                    .arguments
+                    .iter()
+                    .flat_map(|arg| arg.flags.iter().map(String::as_str))
+                    .collect();
+                assert!(help_flags.contains(&"--stop-after-duration"));
+                assert!(help_flags.contains(&"--stop-after"));
+
                 Ok(())
             })
             .await

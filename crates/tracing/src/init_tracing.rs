@@ -1,6 +1,8 @@
 //! Install CT's subscriber, destinations, filtering, and terminal policy.
 //!
 //! Reusable capture, retained reports, and presentation live in `teamy-tracing`.
+use crate::ScopedStopAfterFilter;
+use crate::ScopedStopAfterLayer;
 use crate::egui_clipboard_filter::EguiClipboardFilter;
 use crate::figue_default_extraction_terminal_filter::FigueDefaultExtractionTerminalFilter;
 use crate::simple_css_terminal_filter::SimpleCssTerminalFilter;
@@ -147,6 +149,7 @@ fn build_subscriber(
     };
     let subscriber = tracing_subscriber::registry()
         .with(EguiClipboardFilter)
+        .with(ScopedStopAfterLayer.with_filter(ScopedStopAfterFilter))
         .with(capture_layer)
         .with(human_layer)
         .with(json_layer)

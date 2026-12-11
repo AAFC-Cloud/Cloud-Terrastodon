@@ -1,6 +1,7 @@
 use crate::AgentShellCommand;
 use crate::ShellCommandArgs;
 use crate::ShellCommandArgsSnapshot;
+use crate::ShellStageGlobalArgs;
 use crate::shell_cli_route::ShellCliRoute;
 use crate::shell_help_command::ShellHelpCommand;
 use crate::shell_pipeline_stage::ShellPipelineStage;
@@ -140,6 +141,7 @@ impl ShellCliSource {
             approval: Some(approval),
             position,
             command_path: args[..path_len].join(" "),
+            global_args: ShellStageGlobalArgs::default(),
         })
     }
 }

@@ -448,6 +448,52 @@ impl CloudTerrastodonExecutor {
         result
     }
 
+    /// Bound `factory` by a stage-requested `--stop-after-duration` wired into a child
+    /// `teamy-cancellation` scope, monotonically clamped by any tighter active host
+    /// permit `execution_timeout` so a stage can shorten its deadline but never extend
+    /// an authorized host cap.
+    pub async fn with_stop_after_duration<C, F, T, E>(
+        &self,
+        requested: Duration,
+        requested_label: &str,
+        stage_command: &str,
+        factory: C,
+    ) -> Result<T, E>
+    where
+        C: FnOnce(Self) -> F,
+        F: IntoFuture<Output = Result<T, E>>,
+        E: From<CancellationError>,
+    {
+        let host_cap = self
+            .active_permits
+            .iter()
+            .filter_map(|permit| permit.execution_timeout)
+            .min();
+        let (effective, reason) = match host_cap {
+            Some(cap) if cap < requested => (
+                cap,
+                format!(
+                    "stage `{stage_command}` exceeded authorized host permit execution timeout of {cap:?} (clamped from --stop-after-duration {requested_label})"
+                ),
+            ),
+            _ => (
+                requested,
+                format!(
+                    "stage `{stage_command}` cancelled after --stop-after-duration {requested_label}"
+                ),
+            ),
+        };
+        let (token, work) = self.cancellable_child_scope(factory);
+        let timer_token = token.clone();
+        let timer = tokio::spawn(async move {
+            tokio::time::sleep(effective).await;
+            timer_token.request_cancel(reason);
+        });
+        let result = work.await;
+        timer.abort();
+        result
+    }
+
     /// Evaluate all attached authorization policy layers for `decision_request`
     /// without mutating executor state. Useful at pre-approval preparation
     /// boundaries before identity selectors resolve configured defaults.
@@ -1731,6 +1777,92 @@ mod account_scope_tests {
                     })
                     .await?;
                 executor.admit(&hidden)?;
+                eyre::Ok(())
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn stop_after_duration_cancels_child_and_clamps_to_tighter_host_permit_cap() -> Result<()>
+    {
+        use crate::OperationAuthorizationScope;
+        use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
+        use uuid::Uuid;
+
+        let provider = Arc::new(TestAuthenticationProvider::offline("stop-after-timeout")?);
+        CancellationToken::new()
+            .with_async_scope(async |cancellation| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    provider.clone(),
+                    cancellation,
+                );
+
+                // Stage timeout cancels long-running work with a diagnostic naming the duration
+                // while leaving the parent executor uncancelled.
+                let err = executor
+                    .with_stop_after_duration(
+                        Duration::from_millis(25),
+                        "25ms",
+                        "azure resource-group list",
+                        async |child| {
+                            tokio::time::sleep(Duration::from_secs(5)).await;
+                            child.cancellation().bail_if_cancelled()?;
+                            eyre::Ok(())
+                        },
+                    )
+                    .await
+                    .expect_err("stage timeout must cancel long-running child work");
+                let text = format!("{err:#}");
+                assert!(
+                    text.contains("--stop-after-duration 25ms"),
+                    "expected diagnostic naming duration, got: {text}"
+                );
+                assert!(
+                    !executor.cancellation().is_cancelled(),
+                    "stage timeout must not cancel parent executor"
+                );
+
+                // A tighter host permit execution_timeout monotonically clamps a looser stage request.
+                let mut permitted_executor = executor.clone();
+                permitted_executor.active_permits.push(Arc::new(
+                    OperationAuthorizationPermitDetails {
+                        permit_id: Uuid::new_v4(),
+                        operation: "azure resource-group list".to_owned(),
+                        scope: OperationAuthorizationScope::Turn(Uuid::new_v4().to_string()),
+                        granted_at: Timestamp::now(),
+                        grant_timespan: None,
+                        max_uses: None,
+                        execution_timeout: Some(Duration::from_millis(25)),
+                        argument_match: crate::OperationAuthorizationArgumentMatch::AnyArguments,
+                        approved_subspace_snapshot: TransitiveActionSubspaceSnapshot {
+                            operation: "azure resource-group list".to_owned(),
+                            subspace: "read".to_owned(),
+                            direct_effects: Vec::new(),
+                            children: Vec::new(),
+                        },
+                        rule_id: None,
+                        note: None,
+                    },
+                ));
+                let clamped = permitted_executor
+                    .with_stop_after_duration(
+                        Duration::from_secs(30),
+                        "30s",
+                        "azure resource-group list",
+                        async |child| {
+                            tokio::time::sleep(Duration::from_secs(5)).await;
+                            child.cancellation().bail_if_cancelled()?;
+                            eyre::Ok(())
+                        },
+                    )
+                    .await
+                    .expect_err("tighter host permit cap must clamp looser stage timeout");
+                let clamped_text = format!("{clamped:#}");
+                assert!(
+                    clamped_text.contains("clamped from --stop-after-duration 30s"),
+                    "expected host-cap clamping diagnostic, got: {clamped_text}"
+                );
                 eyre::Ok(())
             })
             .await

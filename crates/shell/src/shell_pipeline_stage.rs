@@ -1,4 +1,5 @@
 use crate::AgentShellStage;
+use crate::ShellStageGlobalArgs;
 use crate::shell_stage_command::ShellStageCommand;
 use eyre::Result;
 use eyre::eyre;
@@ -9,6 +10,7 @@ pub(crate) struct ShellPipelineStage {
     pub approval: Option<AgentShellStage>,
     pub position: usize,
     pub command_path: String,
+    pub global_args: ShellStageGlobalArgs,
 }
 
 impl ShellPipelineStage {

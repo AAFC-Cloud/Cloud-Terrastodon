@@ -205,7 +205,13 @@ cargo clippy -p cloud_terrastodon_ui_egui --all-targets --offline
 
 ### Phase 1: Dedicated Shell Global Arguments (`--stop-after-duration` & `--stop-after`)
 
-#### [ ] 1.1 Introduce `ShellStageGlobalArgs` and parse per-stage cancellation flags
+#### [x] 1.1 Introduce `ShellStageGlobalArgs` and parse per-stage cancellation flags
+
+**Completion notes (2026-12-11):**
+- Added dedicated one-type-per-file `ShellStageGlobalArgs` in `crates/shell/src/shell_stage_global_args.rs` exposing `--stop-after-duration <DURATION>` (`humantime`) and `--stop-after <PATTERN>`, with Facet reflection, `register_thing!(ShellStageGlobalArgs)`, eager parse-time duration/pattern/duplicate validation, and `--` positional preservation.
+- Extracted `ShellStageGlobalArgs` per stage in `crates/shell/src/cloud_terrastodon_shell_expression.rs::parse_command`, attached it to `ShellPipelineStage` and `AgentShellStage` (with review notes), and kept entrypoint `GlobalArgs` (`--debug`, `--log-file`, etc.) rejected in shell stages.
+- Surfaced stage options derived from `ShellStageGlobalArgs`'s Figue schema in `crates/shell/src/shell_help_command.rs` and `crates/shell/src/help_command.rs`.
+- Verified offline: `cargo test -p cloud_terrastodon_shell --lib --offline` (106 passed, 0 failed).
 
 **Work:**
 - Add a dedicated one-type-per-file `ShellStageGlobalArgs` struct in `crates/shell` (separate from `cloud_terrastodon_app::GlobalArgs`) supporting `--stop-after-duration <DURATION>` (`humantime`) and `--stop-after <PATTERN>` (tracing span/event match from `teamy-cancellation`), with Facet reflection and `register_thing!`.
@@ -221,7 +227,17 @@ cargo test -p cloud_terrastodon_shell --lib --offline
 
 ---
 
-#### [ ] 1.2 Wire per-stage timeouts monotonically into executor child cancellation scopes
+#### [x] 1.2 Wire per-stage timeouts monotonically into executor child cancellation scopes
+
+**Completion notes (2026-12-11):**
+- Added `CloudTerrastodonExecutor::with_stop_after_duration` in `crates/execution/src/cloud_terrastodon_executor.rs`, running each timed stage in a linked child `CancellationScope` and clamping monotonically against any tighter active host permit `execution_timeout` (with clear diagnostics naming the duration and any clamping).
+- Added zero-overhead span-scoped `--stop-after` support in `crates/tracing/src/{scoped_stop_after_spec,scoped_stop_after_watcher,scoped_stop_after_span_id,scoped_stop_after_field_visitor,scoped_stop_after_layer,scoped_stop_after_filter,scoped_stop_after_guard}.rs` installed via per-layer `ScopedStopAfterFilter` in `crates/tracing/src/init_tracing.rs` and re-exported from `crates/app/src/lib.rs`, so matching spans/events cancel only the owning stage's child scope without affecting unrelated GUI tasks or sibling tracing layers.
+- Wired both `--stop-after-duration` and `--stop-after` into `CloudTerrastodonPreparedShellExpression::invoke_stage_with_global_args` (`crates/shell/src/cloud_terrastodon_prepared_shell_expression.rs`).
+- Verified offline:
+  - `cargo test -p cloud_terrastodon_tracing --lib --offline`: 6 passed, 0 failed.
+  - `cargo test -p cloud_terrastodon_execution --lib --offline`: 24 passed, 0 failed.
+  - `cargo test -p cloud_terrastodon_shell --lib --offline`: 106 passed, 0 failed.
+  - `cargo clippy -p cloud_terrastodon_tracing -p cloud_terrastodon_app -p cloud_terrastodon_execution -p cloud_terrastodon_shell --all-targets --offline`: 0 warnings in modified/new files.
 
 **Work:**
 - Attach per-stage `--stop-after-duration` to a child `CancellationScope` when invoking each stage, clamping strictly against any active host permit `execution_timeout` (a stage or agent may shorten its deadline, never lengthen a host cap).

@@ -1,5 +1,6 @@
 use crate::AgentShellCommand;
 use crate::CloudTerrastodonShellContext;
+use crate::ShellStageGlobalArgs;
 use crate::shell_cli_source::ShellCliSource;
 use crate::shell_help_command::ShellHelpCommand;
 use crate::shell_pipeline_shape::ShellPipelineShape;
@@ -181,8 +182,22 @@ impl HelpCommand {
                 .map(|command| format!("  {}  {}", command.display_name(), command.description))
                 .collect::<Vec<_>>()
                 .join("\n");
+            let stage_options = ShellStageGlobalArgs::help_arguments()?
+                .into_iter()
+                .map(|argument| {
+                    let flag = argument.flags.join(", ");
+                    let label = argument
+                        .label
+                        .as_deref()
+                        .map(|label| format!(" <{label}>"))
+                        .unwrap_or_default();
+                    let description = argument.description.as_deref().unwrap_or_default();
+                    format!("  {flag}{label}  {description}")
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
             return Ok(format!(
-                "Shell commands\n\n{entries}\n\nRun help <command> for arguments or help list --short for command paths."
+                "Shell commands\n\n{entries}\n\nStage options (accepted by any shell stage)\n\n{stage_options}\n\nRun help <command> for arguments or help list --short for command paths."
             ));
         }
         Ok(commands

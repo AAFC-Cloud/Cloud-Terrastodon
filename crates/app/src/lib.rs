@@ -49,6 +49,8 @@ pub use cli_family::CliFamilyFuture;
 pub use cli_pipeline_input::CliPipelineInput;
 #[doc(hidden)]
 pub use cloud_terrastodon_registry as __registry;
+pub use cloud_terrastodon_tracing::ScopedStopAfterGuard;
+pub use cloud_terrastodon_tracing::ScopedStopAfterLayer;
 pub use eyre::Result;
 pub use facet;
 pub use figue;

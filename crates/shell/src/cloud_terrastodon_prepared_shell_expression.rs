@@ -5,11 +5,15 @@ use crate::AgentShellStage;
 use crate::AgentShellStageEvaluation;
 use crate::ShellCommand;
 use crate::ShellInvocationApproval;
+use crate::ShellStageGlobalArgs;
+use crate::ShellToolResults;
 use crate::ShellVariables;
 use crate::shell_execution_plan::ShellExecutionPlan;
 use crate::shell_pipeline_source::ShellPipelineSource;
+use crate::shell_stage_command::ShellStageCommand;
 use crate::shell_variable_access::ShellVariableAccess;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_app::ScopedStopAfterGuard;
 use cloud_terrastodon_auth_cli::AgentAccountSignIn;
 use cloud_terrastodon_auth_cli::NotebookAccountSignIn;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
@@ -20,6 +24,8 @@ use eyre::WrapErr;
 use eyre::ensure;
 use eyre::eyre;
 use std::borrow::Cow;
+use std::sync::Arc;
+use tracing::Instrument;
 
 /// A shell expression whose execution plan is ready for review.
 pub struct CloudTerrastodonPreparedShellExpression {
@@ -296,18 +302,20 @@ impl CloudTerrastodonPreparedShellExpression {
                     ),
                     _ => invocation_executor,
                 };
-                let output = command
-                    .invoke(
-                        stage_executor.as_ref().unwrap_or(executor),
-                        input,
-                        tool_results.as_ref(),
-                        rule_store,
-                        &mut variables,
-                    )
-                    .await
-                    .wrap_err_with(|| {
-                        format!("Executing shell stage {} (`{}`)", index + 1, stage.command)
-                    })?;
+                let output = Self::invoke_stage_with_global_args(
+                    stage_executor.as_ref().unwrap_or(executor),
+                    &stage.command,
+                    &stage.global_args,
+                    command,
+                    input,
+                    tool_results.as_ref(),
+                    rule_store,
+                    &mut variables,
+                )
+                .await
+                .wrap_err_with(|| {
+                    format!("Executing shell stage {} (`{}`)", index + 1, stage.command)
+                })?;
                 if output.is_failure() {
                     // Keep the failing command's output and deferred error for emission.
                     return Ok(output);
@@ -333,6 +341,65 @@ impl CloudTerrastodonPreparedShellExpression {
             }
             Ok(last)
         })
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Stage execution passes the explicit executor, command, cancellation bounds, input, and workspace handles."
+    )]
+    async fn invoke_stage_with_global_args(
+        executor: &CloudTerrastodonExecutor,
+        stage_command: &str,
+        global_args: &ShellStageGlobalArgs,
+        command: ShellStageCommand,
+        input: Option<CliOutput>,
+        tool_results: Option<&ShellToolResults>,
+        rule_store: &AgentApprovalStore,
+        variables: &mut ShellVariableAccess<'_>,
+    ) -> Result<CliOutput> {
+        let stop_after_duration = global_args.parsed_duration()?;
+        let stop_after_pattern = global_args.stop_after.as_deref();
+        if stop_after_duration.is_none() && stop_after_pattern.is_none() {
+            return command
+                .invoke(executor, input, tool_results, rule_store, variables)
+                .await;
+        }
+        let run_with_span_stop = move |stage_executor: CloudTerrastodonExecutor| async move {
+            let Some(pattern) = stop_after_pattern else {
+                let output = command
+                    .invoke(&stage_executor, input, tool_results, rule_store, variables)
+                    .await?;
+                stage_executor.cancellation().bail_if_cancelled()?;
+                return eyre::Ok(output);
+            };
+            let (token, work) =
+                stage_executor.cancellable_child_scope(move |child| async move {
+                    let output = command
+                        .invoke(&child, input, tool_results, rule_store, variables)
+                        .await?;
+                    child.cancellation().bail_if_cancelled()?;
+                    eyre::Ok(output)
+                });
+            let guard = ScopedStopAfterGuard::new(
+                pattern,
+                Arc::new(move |reason| token.request_cancel(reason)),
+            );
+            let span = guard.span();
+            let result = work.instrument(span).await;
+            drop(guard);
+            result
+        };
+        if let Some(duration) = stop_after_duration {
+            let label = global_args
+                .stop_after_duration
+                .as_deref()
+                .unwrap_or_default();
+            executor
+                .with_stop_after_duration(duration, label, stage_command, run_with_span_stop)
+                .await
+        } else {
+            run_with_span_stop(executor.clone()).await
+        }
     }
 
     fn notebook_account_sign_in_output(sign_in: NotebookAccountSignIn) -> CliOutput {

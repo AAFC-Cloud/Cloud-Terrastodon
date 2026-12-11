@@ -4,6 +4,7 @@ use crate::AgentShellCommand;
 use crate::AgentShellStageEvaluation;
 use crate::ShellCommandArgsSnapshot;
 use crate::ShellRuleExpression;
+use crate::ShellStageGlobalArgs;
 use cloud_terrastodon_execution::CanonicalOperationArguments;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::InvocationPlan;
@@ -51,6 +52,9 @@ pub struct AgentShellStage {
     pub needs_pipeline_input: bool,
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub rule_change: Option<ShellRuleExpression>,
+    /// Per-stage cancellation bounds (`--stop-after-duration`, `--stop-after`).
+    #[facet(default, skip_serializing_if = ShellStageGlobalArgs::is_empty)]
+    pub global_args: ShellStageGlobalArgs,
 }
 
 impl AgentShellStage {

@@ -6,6 +6,7 @@ use crate::ShellCommand;
 use crate::ShellCommandArgs;
 use crate::ShellCommandArgsSnapshot;
 use crate::ShellCommandContextRequirement;
+use crate::ShellStageGlobalArgs;
 use crate::ShellContextKind;
 use crate::shell_cli_route::ShellCliRoute;
 use crate::shell_cli_source::ShellCliSource;
@@ -305,6 +306,7 @@ impl AgentShellCommand {
             resolved_scope: None,
             needs_pipeline_input: false,
             rule_change: None,
+            global_args: ShellStageGlobalArgs::default(),
         }
     }
 

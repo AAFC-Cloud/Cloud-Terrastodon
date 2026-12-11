@@ -1,6 +1,7 @@
 use crate::AgentShellCommand;
 use crate::ShellCommand;
 use crate::ShellCommandArgs;
+use crate::ShellStageGlobalArgs;
 use crate::shell_cli_source::ShellCliSource;
 use crate::shell_help_argument::ShellHelpArgument;
 use cloud_terrastodon_app::RegisteredCliFamily;
@@ -108,6 +109,7 @@ impl ShellHelpCommand {
                 root.subcommands.push(command);
             }
         }
+        root.arguments = ShellStageGlobalArgs::help_arguments()?;
         root.subcommands
             .sort_by(|left, right| left.name.cmp(&right.name));
         Ok(root)
