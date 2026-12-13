@@ -63,7 +63,9 @@ impl Operation for OllamaRunningModelListRequest {
                 RestService::Ollama,
             )?
             .artifact_retention(ArtifactRetention::Disabled)
-            .transport_timeout(Duration::from_secs(2))
+            // Allow for Windows loopback TCP refusal latency before the
+            // listener reports the connection as closed.
+            .transport_timeout(Duration::from_secs(5))
             .receive(&executor)
             .await
         })

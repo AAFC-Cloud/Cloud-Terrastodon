@@ -14,6 +14,7 @@ use cloud_terrastodon_rest::RestService;
 use eyre::Report;
 use eyre::Result;
 use eyre::WrapErr;
+use eyre::eyre;
 use facet::Facet;
 use facet::Shape;
 use http::Method;
@@ -42,15 +43,23 @@ impl OllamaServerStartRequest {
         server: &OllamaServerUrl,
         executor: &CloudTerrastodonExecutor,
     ) -> Result<OllamaServerVersionResponse> {
-        const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+        // Windows loopback TCP connect retransmits for about 2.1 seconds before
+        // reporting WSAECONNREFUSED, so a shorter deadline would mask a closed
+        // listener as a timeout.
+        const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
         // Avoid creating REST artifacts for each retry while the process has
         // yet to listen. An open socket still needs the typed version check.
-        let listener = timeout(
-            PROBE_TIMEOUT,
-            TcpStream::connect(server.as_url().authority()),
-        )
-        .await
-        .wrap_err("Waiting for the local Ollama listener")??;
+        let listener = tokio::select! {
+            biased;
+            () = executor.cancellation().cancelled() => {
+                executor.cancellation().bail_if_cancelled()?;
+                return Err(eyre!("Ollama probe cancelled"));
+            }
+            listener = timeout(
+                PROBE_TIMEOUT,
+                TcpStream::connect(server.as_url().authority()),
+            ) => listener.wrap_err("Waiting for the local Ollama listener")??,
+        };
         drop(listener);
         executor.cancellation().bail_if_cancelled()?;
         RestRequest::from_method_and_url_for_service(
@@ -167,7 +176,7 @@ impl Operation for OllamaServerStartRequest {
     {
         Box::pin(async move {
             static STARTING: Mutex<()> = Mutex::const_new(());
-            const START_TIMEOUT: Duration = Duration::from_secs(15);
+            const START_TIMEOUT: Duration = Duration::from_secs(20);
             const PROBE_DELAY: Duration = Duration::from_millis(350);
 
             let _starting = STARTING.lock().await;
@@ -184,7 +193,13 @@ impl Operation for OllamaServerStartRequest {
 
             let ready = timeout(START_TIMEOUT, async {
                 loop {
-                    sleep(PROBE_DELAY).await;
+                    tokio::select! {
+                        biased;
+                        () = executor.cancellation().cancelled() => {
+                            executor.cancellation().bail_if_cancelled()?;
+                        }
+                        () = sleep(PROBE_DELAY) => {}
+                    }
                     executor.cancellation().bail_if_cancelled()?;
                     match Self::probe(&server, &executor).await {
                         Ok(version) => return Ok(version),
@@ -217,3 +232,97 @@ impl Operation for OllamaServerStartRequest {
 cloud_terrastodon_registry::register_thing!(OllamaServerStartRequest);
 cloud_terrastodon_registry::register_arbitrary!(OllamaServerStartRequest);
 cloud_terrastodon_registry::register_operation!(OllamaServerStartRequest);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cloud_terrastodon_cache::WorkCache;
+    use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+    use std::sync::Arc;
+    use teamy_cancellation::CancellationToken;
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn probe_reports_an_unbound_loopback_port_as_connection_refused() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        drop(listener);
+        let server: OllamaServerUrl = format!("http://{address}").parse()?;
+        CancellationToken::new()
+            .with_async_scope(|scope| async move {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                let error = OllamaServerStartRequest::probe(&server, &executor)
+                    .await
+                    .expect_err("an unbound loopback port should refuse the probe");
+                assert!(ollama_connection_refused(&error), "{error:?}");
+                eyre::Ok(())
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn probe_reads_the_version_from_a_loopback_listener() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let server: OllamaServerUrl = format!("http://{address}").parse()?;
+        let mock = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await?;
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 512];
+                loop {
+                    let read = stream.read(&mut buffer).await?;
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buffer[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                // The listener probe opens and drops a connection before the
+                // typed version request, so wait for the HTTP request itself.
+                if request.is_empty() {
+                    continue;
+                }
+                let request = String::from_utf8_lossy(&request);
+                assert!(
+                    request.starts_with("GET /api/version HTTP/1.1\r\n"),
+                    "{request}"
+                );
+                let body = r#"{"version":"0.12.0"}"#;
+                stream
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await?;
+                stream.shutdown().await?;
+                break;
+            }
+            Ok::<(), std::io::Error>(())
+        });
+        let version = CancellationToken::new()
+            .with_async_scope(|scope| async move {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                OllamaServerStartRequest::probe(&server, &executor).await
+            })
+            .await?;
+        mock.await??;
+        assert_eq!(version.version, "0.12.0");
+        eyre::Ok(())
+    }
+}
