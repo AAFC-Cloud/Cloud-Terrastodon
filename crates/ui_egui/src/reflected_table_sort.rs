@@ -25,12 +25,22 @@ impl ReflectedTableSort {
     };
 
     pub fn show_header(&mut self, ui: &mut Ui, label: &str, column: usize, sort_id: Id) {
-        self.show_header_sized(ui, label, column, sort_id, Vec2::ZERO);
+        self.show_header_sized(ui, label, column, sort_id, Vec2::ZERO, None);
     }
 
     pub fn show_column_header(&mut self, ui: &mut Ui, label: &str, column: usize, sort_id: Id) {
-        let size = ui.available_size();
-        self.show_header_sized(ui, label, column, sort_id, size);
+        self.show_column_header_with_hint(ui, label, column, sort_id, None);
+    }
+
+    pub fn show_column_header_with_hint(
+        &mut self,
+        ui: &mut Ui,
+        label: &str,
+        column: usize,
+        sort_id: Id,
+        hint: Option<&str>,
+    ) {
+        self.show_header_sized(ui, label, column, sort_id, ui.available_size(), hint);
     }
 
     fn show_header_sized(
@@ -40,11 +50,18 @@ impl ReflectedTableSort {
         column: usize,
         sort_id: Id,
         size: Vec2,
+        hint: Option<&str>,
     ) {
         let title = format!("{label} {}", self.indicator(column));
         let response = ui
             .add(Button::new(title).frame(false).truncate().min_size(size))
-            .on_hover_text("Left-click to sort from the start. Right-click to sort from the end.");
+            .on_hover_ui(|ui| {
+                if let Some(hint) = hint {
+                    ui.label(hint);
+                    ui.separator();
+                }
+                ui.label("Left-click to sort from the start. Right-click to sort from the end.");
+            });
         let from_right = response.secondary_clicked();
         if response.clicked() || from_right {
             self.select(column, from_right);

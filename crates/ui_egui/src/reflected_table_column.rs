@@ -9,6 +9,8 @@ use std::borrow::Cow;
 /// The display and navigation fields for a visible Facet table column.
 pub(crate) struct ReflectedTableColumn {
     pub label: Cow<'static, str>,
+    pub render_cell: Option<fn(&mut Ui, ReflectedValue<'_>)>,
+    pub header_hint: Option<&'static str>,
     pub field: &'static str,
     pub link_field: Option<&'static str>,
     pub identifier_field: Option<&'static str>,
@@ -24,6 +26,8 @@ impl ReflectedTableColumn {
     pub const fn new(label: &'static str, field: &'static str) -> Self {
         Self {
             label: Cow::Borrowed(label),
+            render_cell: None,
+            header_hint: None,
             field,
             link_field: None,
             identifier_field: None,
@@ -50,6 +54,17 @@ impl ReflectedTableColumn {
             );
         }
         column
+    }
+
+    /// Customize the cell while keeping the underlying field for search and sort.
+    pub const fn with_cell_renderer(mut self, render: fn(&mut Ui, ReflectedValue<'_>)) -> Self {
+        self.render_cell = Some(render);
+        self
+    }
+
+    pub const fn with_header_hint(mut self, hint: &'static str) -> Self {
+        self.header_hint = Some(hint);
+        self
     }
 
     pub const fn with_width(mut self, width: f32) -> Self {

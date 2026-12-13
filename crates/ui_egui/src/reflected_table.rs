@@ -257,7 +257,7 @@ impl<'a> ReflectedTable<'a> {
         checked_rows: &mut HashMap<Id, bool>,
     ) -> Option<PortalTabOpen> {
         let rows = rows.into_iter().map(|row| (row_id(row), row)).collect();
-        self.show_rows(ui, rows, checked_rows, None, None)
+        self.show_rows(ui, rows, checked_rows, None, None, None)
     }
 
     /// Render an expandable heading and its matching rows for each group.
@@ -270,7 +270,7 @@ impl<'a> ReflectedTable<'a> {
         group: impl Fn(&T) -> ReflectedTableGroup,
     ) -> Option<PortalTabOpen> {
         let rows = rows.into_iter().map(|row| (row_id(row), row)).collect();
-        self.show_rows(ui, rows, checked_rows, Some(&group), None)
+        self.show_rows(ui, rows, checked_rows, Some(&group), None, None)
     }
 
     /// Reuse the row order while the source values and grouping remain stable.
@@ -332,7 +332,7 @@ impl<'a> ReflectedTable<'a> {
         row_id: impl Fn(&T) -> Id,
         checked_rows: &mut HashMap<Id, bool>,
     ) -> Option<PortalTabOpen> {
-        self.show_explorable_rows(ui, rows, row_id, checked_rows, |_, _| false, None)
+        self.show_explorable_rows(ui, rows, row_id, checked_rows, |_, _| false, None, None)
     }
 
     pub fn show_explorable_with_activation<'row, T: Facet<'static> + 'row>(
@@ -350,6 +350,29 @@ impl<'a> ReflectedTable<'a> {
             checked_rows,
             |_, _| false,
             Some(&mut activate),
+            None,
+        )
+    }
+
+    /// Keep expansion keyed by the same stable identities as selection across
+    /// filtering, sorting and grouping.
+    pub fn show_explorable_with_details<'row, T: Facet<'static> + 'row>(
+        &self,
+        ui: &mut Ui,
+        rows: impl IntoIterator<Item = &'row T>,
+        row_id: impl Fn(&T) -> Id,
+        checked_rows: &mut HashMap<Id, bool>,
+        mut activate: impl FnMut(&'row T),
+        details: &mut dyn ReflectedTableRowDetails<'row>,
+    ) -> Option<PortalTabOpen> {
+        self.show_explorable_rows(
+            ui,
+            rows,
+            row_id,
+            checked_rows,
+            |_, _| false,
+            Some(&mut activate),
+            Some(details),
         )
     }
 
@@ -361,9 +384,13 @@ impl<'a> ReflectedTable<'a> {
         checked_rows: &mut HashMap<Id, bool>,
         extra_match: impl Fn(&T, &str) -> bool,
     ) -> Option<PortalTabOpen> {
-        self.show_explorable_rows(ui, rows, row_id, checked_rows, extra_match, None)
+        self.show_explorable_rows(ui, rows, row_id, checked_rows, extra_match, None, None)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Independent matching, activation and detail callbacks"
+    )]
     fn show_explorable_rows<'row, T: Facet<'static> + 'row>(
         &self,
         ui: &mut Ui,
@@ -372,6 +399,7 @@ impl<'a> ReflectedTable<'a> {
         checked_rows: &mut HashMap<Id, bool>,
         extra_match: impl Fn(&T, &str) -> bool,
         activate: Option<&mut dyn FnMut(&'row T)>,
+        details: Option<&mut dyn ReflectedTableRowDetails<'row>>,
     ) -> Option<PortalTabOpen> {
         let (search, grouping) = self.show_exploration_controls(ui);
         let mut total = 0;
@@ -394,9 +422,10 @@ impl<'a> ReflectedTable<'a> {
                 checked_rows,
                 Some(&|row| group_by_column(column, row)),
                 activate,
+                details,
             )
         } else {
-            self.show_rows(ui, rows, checked_rows, None, activate)
+            self.show_rows(ui, rows, checked_rows, None, activate, details)
         };
         if no_match {
             ui.label("No rows match the search.");
@@ -505,6 +534,7 @@ impl<'a> ReflectedTable<'a> {
         checked_rows: &mut HashMap<Id, bool>,
         group: Option<&dyn Fn(R) -> ReflectedTableGroup>,
         activate: Option<&mut dyn FnMut(R)>,
+        details: Option<&mut dyn ReflectedTableRowDetails<'row>>,
     ) -> Option<PortalTabOpen> {
         if self.columns.is_empty() {
             return None;
@@ -520,7 +550,7 @@ impl<'a> ReflectedTable<'a> {
             &headings,
             checked_rows,
             activate,
-            None,
+            details,
         )
         .0
     }
@@ -681,7 +711,13 @@ impl<'a> ReflectedTable<'a> {
                         }
                         for (index, column) in self.columns.iter().enumerate() {
                             header.col(|ui| {
-                                sort.show_column_header(ui, &column.label, index, sort_id);
+                                sort.show_column_header_with_hint(
+                                    ui,
+                                    &column.label,
+                                    index,
+                                    sort_id,
+                                    column.header_hint,
+                                );
                             });
                         }
                     })
@@ -802,6 +838,10 @@ impl<'a> ReflectedTable<'a> {
                             for (column_index, column) in self.columns.iter().enumerate() {
                                 let mut show_cell = |ui: &mut Ui| {
                                     let cell = reflected.column(column.field);
+                                    if let (Some(render), Some(cell)) = (column.render_cell, cell) {
+                                        render(ui, cell);
+                                        return;
+                                    }
                                     if self.inline_height.is_some()
                                         && let Some(cell) = cell
                                         && let Some(renderer) =

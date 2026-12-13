@@ -1,3 +1,5 @@
+use crate::add_mod::AddMod;
+use crate::mod_details::ModDetails;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use cloud_terrastodon_mods::Change;
@@ -6,11 +8,10 @@ use cloud_terrastodon_mods::Store;
 use cloud_terrastodon_shell::mod_store;
 use eframe::egui::Button;
 use eframe::egui::Id;
-use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
+use eframe::egui::{Color32, Frame, RichText, Vec2};
 use eyre::Result;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 use std::time::Instant;
@@ -24,8 +25,8 @@ pub(crate) struct ModManager {
     snapshot: Option<Snapshot>,
     checked: HashMap<Id, bool>,
     focus: Option<String>,
-    path: String,
-    in_place: bool,
+    wizard: Option<AddMod>,
+    background: Option<mpsc::Receiver<Result<Snapshot>>>,
     error: Option<String>,
     pending: Option<mpsc::Receiver<Result<Snapshot>>>,
     refreshed: Option<Instant>,
@@ -40,36 +41,39 @@ impl ModManager {
     }
 
     pub fn focus(&mut self, owner: String) {
+        self.wizard = None;
         self.focus = Some(owner);
         self.checked.clear();
         self.refreshed = None;
+    }
+
+    fn start(
+        &self,
+        ui: &Ui,
+        task: impl FnOnce(&Store) -> Result<Snapshot> + Send + 'static,
+    ) -> mpsc::Receiver<Result<Snapshot>> {
+        #[cfg(test)]
+        let isolated = self.test_store.clone();
+        launch(ui, move || {
+            #[cfg(test)]
+            if let Some(store) = isolated {
+                return task(&store);
+            }
+            mod_store().and_then(task)
+        })
     }
 
     fn submit(&mut self, ui: &Ui, task: impl FnOnce(&Store) -> Result<Snapshot> + Send + 'static) {
         if self.pending.is_some() {
             return;
         }
-        let (tx, rx) = mpsc::channel();
-        self.pending = Some(rx);
-        let ctx = ui.ctx().clone();
-        #[cfg(test)]
-        let isolated = self.test_store.clone();
-        // Inspecting a CUDA bundle may read gigabytes. Keep it off the frame thread.
-        std::thread::spawn(move || {
-            #[cfg(test)]
-            let result = match isolated.as_deref() {
-                Some(store) => task(store),
-                None => mod_store().and_then(task),
-            };
-            #[cfg(not(test))]
-            let result = mod_store().and_then(task);
-            let _ = tx.send(result);
-            ctx.request_repaint();
-        });
+        // A read started before the edit must never overwrite its result.
+        self.background = None;
+        self.error = None;
+        self.pending = Some(self.start(ui, task));
     }
 
     fn accept(&mut self, result: Result<Snapshot>) {
-        self.pending = None;
         self.refreshed = Some(Instant::now());
         match result {
             Ok(snapshot) => {
@@ -82,15 +86,30 @@ impl ModManager {
     }
 
     fn poll(&mut self) {
-        if let Some(rx) = &self.pending {
-            match rx.try_recv() {
-                Ok(result) => self.accept(result),
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.accept(Err(eyre::eyre!("Mod inspection stopped")))
-                }
-                Err(mpsc::TryRecvError::Empty) => (),
-            }
+        if let Some(result) = receive(&mut self.pending) {
+            self.finish_action(result);
+        } else if let Some(result) = receive(&mut self.background) {
+            self.accept(result);
         }
+    }
+
+    fn finish_action(&mut self, result: Result<Snapshot>) {
+        if result.is_ok() && self.wizard.take().is_some() {
+            self.focus = None;
+            self.checked.clear();
+        }
+        self.accept(result);
+    }
+
+    fn refresh(&mut self, ui: &Ui) {
+        const INTERVAL: Duration = Duration::from_secs(3);
+        if self.pending.is_none()
+            && self.background.is_none()
+            && self.refreshed.is_none_or(|t| t.elapsed() >= INTERVAL)
+        {
+            self.background = Some(self.start(ui, Store::snapshot));
+        }
+        ui.ctx().request_repaint_after(INTERVAL);
     }
 
     pub fn inventory(&mut self, ui: &Ui) -> Option<&Snapshot> {
@@ -98,55 +117,69 @@ impl ModManager {
             return None;
         }
         self.poll();
-        if self
-            .refreshed
-            .is_none_or(|t| t.elapsed() >= Duration::from_secs(3))
-        {
-            self.submit(ui, Store::snapshot);
-        }
-        ui.ctx().request_repaint_after(Duration::from_secs(3));
+        self.refresh(ui);
         self.snapshot.as_ref()
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
         self.poll();
-        ui.heading("Mods");
-        ui.label("Adding a build records its commands. Permit the exact build and activate it to use those commands in the shell.");
+        self.refresh(ui);
         let busy = self.pending.is_some();
-        let mut refresh = false;
-        let mut discover = false;
-        let mut add = false;
-        ui.add_enabled_ui(!busy, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Provider executable");
-                ui.text_edit_singleline(&mut self.path);
-                ui.checkbox(&mut self.in_place, "Track in place").on_hover_text("By default CT copies the executable and declared dependencies to a versioned directory.");
-                add = ui.add_enabled(!self.path.trim().is_empty(),Button::new("Add")).clicked();
-                refresh = ui.button("Refresh").clicked();
-                discover = ui.button("Check for updates").on_hover_text("Inspect known sources and matching names on PATH").clicked();
-            });
-        });
-        if busy {
-            ui.spinner();
-        }
         if let Some(error) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
             if ui.button("Dismiss").clicked() {
                 self.error = None;
             }
         }
+        if let Some(wizard) = &mut self.wizard {
+            let request = ui.push_id("add-mod", |ui| wizard.show(ui, busy)).inner;
+            if wizard.cancelled {
+                self.wizard = None;
+                self.error = None;
+            } else if let Some((path, in_place, digest)) = request {
+                self.submit(ui, move |store| store.add(&path, in_place, Some(&digest)));
+            }
+            return;
+        }
+        let mut discover = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().button_padding = Vec2::new(12.0, 6.0);
+            if ui.add_enabled(!busy, primary("Add mod")).clicked() {
+                self.wizard = Some(AddMod::open(ui));
+                self.error = None;
+            }
+            if ui
+                .add_enabled(!busy, Button::new("Refresh").corner_radius(6))
+                .clicked()
+            {
+                self.refreshed = None;
+                self.error = None;
+                self.refresh(ui);
+            }
+            discover = ui
+                .add_enabled(!busy, Button::new("Check for updates").corner_radius(6))
+                .on_hover_text("Inspect known sources and matching names on PATH")
+                .clicked();
+            if let Some(snapshot) = &self.snapshot {
+                let active = snapshot.rows.iter().filter(|row| row.active).count();
+                ui.weak(format!(
+                    "{active} active   /   {} builds",
+                    snapshot.rows.len()
+                ));
+            }
+        });
+        ui.add_space(5.0);
+        legend(ui);
+        ui.add_space(4.0);
         let mut edits = Vec::new();
         if let Some(snapshot) = &self.snapshot {
-            if let Some(owner) = &self.focus {
+            if let Some(owner) = self.focus.clone() {
                 ui.horizontal(|ui| {
                     ui.label(format!("Showing versions of {owner}"));
                     if ui.button("Show all").clicked() {
-                        refresh = true;
+                        self.focus = None;
                     }
                 });
-                if refresh {
-                    self.focus = None;
-                }
             }
             let visible = snapshot
                 .rows
@@ -159,7 +192,10 @@ impl ModManager {
                 .filter(|row| self.checked.get(&Id::new(&row.key)) == Some(&true))
                 .collect::<Vec<_>>();
             ui.horizontal_wrapped(|ui| {
-                ui.label(format!("{} selected", selected.len()));
+                ui.add_sized(
+                    [92.0, 24.0],
+                    eframe::egui::Label::new(format!("{} checked", selected.len())),
+                );
                 ui.add_enabled_ui(!busy && !selected.is_empty(), |ui| {
                     for (label, change) in [
                         ("Permit", Change::Permit as fn(String) -> Change),
@@ -178,57 +214,69 @@ impl ModManager {
                             edits.push(Change::Activate(row.key.clone()));
                         }
                     }
-                    if let [row] = selected.as_slice() {
-                        if row.selected && ui.button("Mark for replacement").clicked() {
-                            self.replace = Some(row.key.clone());
-                        }
-                        if let Some(old) = &self.replace
-                            && old != &row.key
-                            && ui
-                                .button("Replace and activate")
-                                .on_hover_text(format!("Deactivate {old} and activate {}", row.key))
-                                .clicked()
-                        {
-                            edits.extend([
-                                Change::Deactivate(old.clone()),
-                                Change::Activate(row.key.clone()),
-                            ]);
-                            self.replace = None;
-                        }
-                    }
                 });
+                let single = match selected.as_slice() {
+                    [row] if !busy => Some(*row),
+                    _ => None,
+                };
+                if let Some(old) = &self.replace {
+                    if ui
+                        .add_enabled(
+                            single.is_some_and(|r| r.permitted && &r.key != old),
+                            Button::new("Replace and activate"),
+                        )
+                        .on_hover_text(format!(
+                            "Deactivate {old} and activate the checked build in one change"
+                        ))
+                        .clicked()
+                        && let Some(row) = single
+                    {
+                        edits.extend([
+                            Change::Deactivate(old.clone()),
+                            Change::Activate(row.key.clone()),
+                        ]);
+                        self.replace = None;
+                    }
+                    if ui.button("Cancel replacement").clicked() {
+                        self.replace = None;
+                    }
+                } else if ui
+                    .add_enabled(
+                        single.is_some_and(|row| row.selected),
+                        Button::new("Mark for replacement"),
+                    )
+                    .on_hover_text("Mark the selected build, then check its permitted replacement")
+                    .clicked()
+                    && let Some(row) = single
+                {
+                    self.replace = Some(row.key.clone());
+                }
                 if ui.button("Clear selection").clicked() {
                     self.checked.clear();
                 }
             });
-            if let Some(old) = &self.replace {
-                ui.label(format!("Replacing {old}. Select a permitted replacement."));
-                if ui.button("Cancel replacement").clicked() {
-                    self.replace = None;
-                }
-            }
-            if let [row] = selected.as_slice() {
-                ui.collapsing(format!("Inspect {}", row.key), |ui| {
-                    if let Ok((build, descriptor)) = snapshot.catalogue.resolve(&row.key) {
-                        ScrollArea::both().max_height(220.0).show(ui, |ui| {
-                            ui.monospace(format!(
-                                "{descriptor:#?}\nDependencies\n{:#?}",
-                                build.manifest.dependencies
-                            ));
-                        });
-                    }
-                });
-            }
             let columns = [
                 ReflectedTableColumn::new("Mod", "id")
                     .with_row_link()
                     .with_width(170.0)
                     .groupable(),
-                ReflectedTableColumn::new("Version", "version"),
-                ReflectedTableColumn::new("Present", "present"),
-                ReflectedTableColumn::new("Permitted", "permitted"),
-                ReflectedTableColumn::new("Selected", "selected"),
-                ReflectedTableColumn::new("Active", "active"),
+                ReflectedTableColumn::new("Version", "version").with_width(100.0),
+                ReflectedTableColumn::new("Present", "present")
+                    .with_header_hint(PRESENT_HINT)
+                    .with_cell_renderer(status_badge)
+                    .with_width(100.0),
+                ReflectedTableColumn::new("Permitted", "permitted")
+                    .with_header_hint(PERMITTED_HINT)
+                    .with_cell_renderer(status_badge)
+                    .with_width(100.0),
+                ReflectedTableColumn::new("Selected", "selected")
+                    .with_header_hint(SELECTED_HINT)
+                    .with_cell_renderer(status_badge)
+                    .with_width(100.0),
+                ReflectedTableColumn::new("Active", "active")
+                    .with_header_hint(ACTIVE_HINT)
+                    .with_cell_renderer(status_badge)
+                    .with_width(100.0),
                 ReflectedTableColumn::new("Issue", "issue").with_width(220.0),
                 ReflectedTableColumn::new("Provider", "provider").groupable(),
                 ReflectedTableColumn::new("Origin", "origin").with_width(240.0),
@@ -236,40 +284,129 @@ impl ModManager {
             ];
             let mut activated = None;
             ReflectedTable::new("mod-versions", &columns)
-                .with_result_count()
+                .with_status(busy.then_some("Updating catalogue…"))
                 .with_search_hint("Search builds")
-                .show_explorable_with_activation(
+                .show_explorable_with_details(
                     ui,
                     visible,
                     |r| Id::new(&r.key),
                     &mut self.checked,
                     |r| activated = Some(Id::new(&r.key)),
+                    &mut ModDetails(snapshot),
                 );
             if let Some(id) = activated {
                 self.checked.clear();
                 self.checked.insert(id, true);
             }
         }
-        if add || discover || refresh || !edits.is_empty() {
-            self.error = None;
-        }
-        if add {
-            let path = PathBuf::from(self.path.trim().trim_matches('"'));
-            let in_place = self.in_place;
-            self.submit(ui, move |store| store.add(&path, in_place, None));
-        } else if discover {
+        if discover {
             self.submit(ui, Store::discover);
         } else if !edits.is_empty() {
             self.submit(ui, move |store| store.change(&edits));
-        } else if refresh
-            || self
-                .refreshed
-                .is_none_or(|t| t.elapsed() >= Duration::from_secs(3))
-        {
-            self.submit(ui, Store::snapshot);
         }
-        ui.ctx().request_repaint_after(Duration::from_secs(3));
     }
+}
+
+pub(crate) fn primary(label: &'static str) -> Button<'static> {
+    Button::new(RichText::new(label).strong().color(Color32::WHITE))
+        .fill(Color32::from_rgb(13, 106, 110))
+        .corner_radius(7)
+        .min_size(Vec2::new(96.0, 28.0))
+}
+
+const PRESENT_HINT: &str = "The executable and declared runtime files match this build.";
+const PERMITTED_HINT: &str = "You have approved this exact build for use.";
+const SELECTED_HINT: &str = "The version chosen for this mod, even when its files are missing.";
+const ACTIVE_HINT: &str = "Present, permitted, selected and free of conflicts. Individual operations still require permission.";
+
+fn accent(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(104, 216, 202)
+    } else {
+        Color32::from_rgb(5, 97, 98)
+    }
+}
+
+fn status_badge(ui: &mut Ui, cell: crate::reflected_value::ReflectedValue<'_>) {
+    let Some(&enabled) = cell.get::<bool>() else {
+        ui.weak("—");
+        return;
+    };
+    let color = if enabled {
+        accent(ui)
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    Frame::new()
+        .fill(color.gamma_multiply(if enabled { 0.15 } else { 0.06 }))
+        .corner_radius(9)
+        .inner_margin(eframe::egui::Margin::symmetric(9, 2))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(if enabled { "Yes" } else { "No" })
+                    .color(color)
+                    .small()
+                    .strong(),
+            );
+        });
+}
+
+fn legend(ui: &mut Ui) {
+    let accent = accent(ui);
+    Frame::new()
+        .fill(accent.gamma_multiply(0.09))
+        .inner_margin(10)
+        .corner_radius(8)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                for (name, meaning, tip) in [
+                    ("Present", "Files match", PRESENT_HINT),
+                    ("Permitted", "Build approved", PERMITTED_HINT),
+                    ("Selected", "Remembered choice", SELECTED_HINT),
+                    ("Active", "Available in the shell", ACTIVE_HINT),
+                ] {
+                    let mut label = eframe::egui::text::LayoutJob::default();
+                    for part in [
+                        RichText::new(name).strong().color(accent),
+                        RichText::new(format!("  {meaning}    ")),
+                    ] {
+                        part.append_to(
+                            &mut label,
+                            ui.style(),
+                            Default::default(),
+                            eframe::egui::Align::Center,
+                        );
+                    }
+                    ui.label(label).on_hover_text(tip);
+                }
+            });
+        });
+}
+
+// Disk inspection can involve large runtime bundles. Wake the UI once the
+// result is ready and let dropping the receiver discard an obsolete read.
+pub(crate) fn launch<T: Send + 'static>(
+    ui: &Ui,
+    task: impl FnOnce() -> Result<T> + Send + 'static,
+) -> mpsc::Receiver<Result<T>> {
+    let (tx, rx) = mpsc::channel();
+    let ctx = ui.ctx().clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(task());
+        ctx.request_repaint();
+    });
+    rx
+}
+
+pub(crate) fn receive<T>(slot: &mut Option<mpsc::Receiver<Result<T>>>) -> Option<Result<T>> {
+    let result = match slot.as_ref()?.try_recv() {
+        Ok(result) => result,
+        Err(mpsc::TryRecvError::Disconnected) => Err(eyre::eyre!("Mod inspection stopped")),
+        Err(mpsc::TryRecvError::Empty) => return None,
+    };
+    *slot = None;
+    Some(result)
 }
 
 #[cfg(test)]
@@ -280,34 +417,45 @@ mod tests {
         Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, Vec2,
     };
 
+    fn draw_page(
+        page: &mut ModManager,
+        context: &Context,
+        mut events: Vec<Event>,
+        modifiers: Modifiers,
+    ) -> eframe::egui::FullOutput {
+        page.refreshed = Some(Instant::now());
+        events.insert(0, Event::ModifiersChanged(modifiers));
+        let mut frame = context.run_ui(
+            RawInput {
+                events,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1660., 800.))),
+                ..Default::default()
+            },
+            |ui| page.show(ui),
+        );
+        frame.textures_delta.clear();
+        frame
+    }
+
+    fn text_pos(frame: &eframe::egui::FullOutput, label: &str) -> Pos2 {
+        frame
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {label}"))
+    }
+
     fn click_row(page: &mut ModManager, context: &Context, label: &str, modifiers: Modifiers) {
-        let mut draw = |mut events: Vec<Event>, modifiers| {
-            page.refreshed = Some(Instant::now());
-            events.insert(0, Event::ModifiersChanged(modifiers));
-            let mut frame = context.run_ui(
-                RawInput {
-                    events,
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1660., 800.))),
-                    ..Default::default()
-                },
-                |ui| page.show(ui),
-            );
-            frame.textures_delta.clear();
-            frame
-        };
+        let mut draw = |events, modifiers| draw_page(page, context, events, modifiers);
         let mut click = |label: &str, modifiers: Modifiers| {
             draw(vec![], modifiers);
             let frame = draw(vec![], modifiers);
-            let pos = frame
-                .shapes
-                .iter()
-                .find_map(|clipped| match &clipped.shape {
-                    Shape::Text(text) if text.galley.text() == label => {
-                        Some(text.visual_bounding_rect().center())
-                    }
-                    _ => None,
-                })
-                .unwrap_or_else(|| panic!("missing {label}"));
+            let pos = text_pos(&frame, label);
             for pressed in [true, false] {
                 draw(
                     vec![
@@ -325,16 +473,60 @@ mod tests {
         };
         click(label, modifiers);
         if let Some(rx) = page.pending.take() {
-            page.accept(rx.recv_timeout(Duration::from_secs(10)).unwrap());
+            page.finish_action(rx.recv_timeout(Duration::from_secs(30)).unwrap());
         }
     }
 
     #[test]
-    fn mods_page_rejects_conflicts_and_replaces_atomically() -> Result<()> {
+    fn mods_page_background_refresh_keeps_add_input_focused() {
+        let context = Context::default();
+        let (tx, rx) = mpsc::channel();
+        let mut page = ModManager {
+            background: Some(rx),
+            ..Default::default()
+        };
+        click_row(&mut page, &context, "Add mod", Modifiers::NONE);
+        assert!(page.wizard.is_some());
+        // Avoid depending on the machine's PATH in the headless test.
+        page.wizard = Some(AddMod::default());
+        click_row(
+            &mut page,
+            &context,
+            "teamy-tts or a full path to an .exe",
+            Modifiers::NONE,
+        );
+        let focused = context.memory(|m| m.focused()).unwrap();
+        let draw = |page: &mut ModManager, input: &str| {
+            let frame = draw_page(
+                page,
+                &context,
+                vec![Event::Text(input.into())],
+                Modifiers::NONE,
+            );
+            assert!(context.memory(|m| m.has_focus(focused)));
+            frame
+        };
+        let before = draw(&mut page, "teamy");
+        tx.send(Ok(Snapshot {
+            catalogue: Default::default(),
+            rows: vec![],
+        }))
+        .unwrap();
+        let after = draw(&mut page, "-tts");
+        assert_eq!(
+            text_pos(&before, "Review build"),
+            text_pos(&after, "Review build")
+        );
+        text_pos(&after, "teamy-tts");
+        assert!(page.background.is_none());
+        click_row(&mut page, &context, "Cancel", Modifiers::NONE);
+        assert!(page.wizard.is_none());
+    }
+
+    fn fixture_host() -> cloud_terrastodon_mods::Build {
         use cloud_terrastodon_ctmp::{Command, Manifest, ModDescriptor, PROTOCOL, digest};
         use cloud_terrastodon_mods::{Build, Origin};
-        let root = tempfile::tempdir()?;
-        let host = Build {
+        Build {
             origin: Origin::BuiltIn,
             digest: digest(b"fixture"),
             manifest: Manifest {
@@ -350,7 +542,71 @@ mod tests {
                     .to_vec(),
                 dependencies: Default::default(),
             },
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn mods_page_reviews_and_adds_a_managed_build_without_permitting_it() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let candidate = root.path().join("test provider.exe");
+        std::fs::copy(std::env::current_exe()?, &candidate)?;
+        let mut manifest = fixture_host().manifest;
+        manifest.provider = "example".into();
+        manifest.mods.truncate(1);
+        manifest.mods[0].id = "example".into();
+        manifest.embed(&candidate)?;
+        let store = std::sync::Arc::new(Store::new(root.path().join("mods"), fixture_host())?);
+        let mut page = ModManager {
+            test_store: Some(store.clone()),
+            wizard: Some(AddMod::default()),
+            ..Default::default()
         };
+        let context = Context::default();
+        let click = |page: &mut ModManager, text| click_row(page, &context, text, Modifiers::NONE);
+        click(&mut page, "teamy-tts or a full path to an .exe");
+        draw_page(
+            &mut page,
+            &context,
+            vec![Event::Text(candidate.display().to_string())],
+            Modifiers::NONE,
+        );
+        click(&mut page, "Review build");
+        let start = Instant::now();
+        loop {
+            let output = draw_page(&mut page, &context, vec![], Modifiers::NONE);
+            if output.shapes.iter().any(
+                |shape| matches!(&shape.shape, Shape::Text(t) if t.galley.text() == "Add build"),
+            ) {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "review did not finish"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(store.snapshot()?.rows.len(), 2);
+        click(&mut page, "Add build");
+        assert!(page.wizard.is_none(), "{:?}", page.error);
+        let snapshot = store.snapshot()?;
+        let row = snapshot
+            .rows
+            .iter()
+            .find(|row| row.id == "example")
+            .unwrap();
+        assert!(row.present && !row.permitted && !row.selected && !row.active);
+        assert!(matches!(
+            snapshot.catalogue.resolve(&row.key)?.0.origin,
+            cloud_terrastodon_mods::Origin::Managed { .. }
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn mods_page_rejects_conflicts_and_replaces_atomically() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let host = fixture_host();
         let key = |name: &str| host.key(name);
         let store = std::sync::Arc::new(Store::new(root.path().into(), host.clone())?);
         let mut page = ModManager {
@@ -366,8 +622,29 @@ mod tests {
             click_row(page, &ctx, name, Modifiers::CTRL);
             assert_eq!(page.checked.get(&Id::new(key(name))), Some(&true));
         };
+        let position = |page: &mut ModManager| {
+            let frame = draw_page(page, &ctx, vec![], Modifiers::NONE);
+            (
+                text_pos(&frame, "alternate").y,
+                text_pos(&frame, "standard").y,
+            )
+        };
+        let before = position(&mut page);
         select(&mut page, "standard");
+        assert_eq!(position(&mut page), before);
+        let frame = draw_page(&mut page, &ctx, vec![], Modifiers::NONE);
+        text_pos(&frame, "Yes");
+        text_pos(&frame, "No");
+        click(&mut page, "▸");
+        let expanded = position(&mut page);
+        assert_eq!(expanded.0, before.0);
+        assert!(expanded.1 > before.1);
+        click(&mut page, "▾");
+        assert_eq!(position(&mut page), before);
+        let (stale, rx) = mpsc::channel();
+        page.background = Some(rx);
         click(&mut page, "Permit and activate");
+        assert!(stale.send(store.snapshot()).is_err());
         let before = store.snapshot()?;
         before.require_active(&key("standard"))?;
         select(&mut page, "alternate");

@@ -2,6 +2,23 @@
 
 CT reads a packaged Windows executable's registration without starting it. Native management works even with no active mods. In a notebook, every stage needs an active version of its owner. This includes the shell utilities, help, and the management commands themselves.
 
+## Add a build from the Mods page
+
+Choose **Add mod**. Click an executable in the searchable PATH table, enter its name or path, or use **Browse**. A bare name uses the first match on PATH. When several directories contain the same filename, click the exact path you want.
+
+**Review build** reads the registration and verifies the declared runtime files. Check the provider, version and commands. Choose **Keep a managed copy** to isolate the files in a versioned directory, or **Track in place** to follow the original location. **Add build** checks the reviewed executable again and records it without granting permission.
+
+Expand a row with its arrow to inspect the build and registration. The checkboxes mark rows for bulk actions. The four status columns describe the build itself.
+
+| Column | Meaning |
+| --- | --- |
+| Present | The executable and declared runtime files match. |
+| Permitted | You approved this exact build. |
+| Selected | CT remembers this version as your choice for the mod, even while the files are absent. |
+| Active | The selected version is present, permitted and free of conflicts. Its commands are available in the shell, subject to operation permissions. |
+
+For example, replacing a tracked executable can leave the old build selected but inactive. Restoring the exact files can make it active again. **Check for updates** looks for new builds at known locations and on PATH.
+
 ## Try it in an isolated profile
 
 Use a fresh PowerShell session and set `$ct` to the built `cloud_terrastodon.exe`. Set `$companions` to the parent of the two packaged directories. The commands below register managed copies of the two companions, including their declared DLLs.
