@@ -340,6 +340,7 @@ impl MyApp {
                 PortalPage::StartingPoints
                 | PortalPage::SelectedItems
                 | PortalPage::WorkDirs
+                | PortalPage::Mods
                 | PortalPage::FileDrop
                 | PortalPage::Logs
                 | PortalPage::BackgroundWork
@@ -601,6 +602,7 @@ impl MyApp {
                 PortalPage::StartingPoints
                 | PortalPage::SelectedItems
                 | PortalPage::WorkDirs
+                | PortalPage::Mods
                 | PortalPage::FileDrop
                 | PortalPage::Logs
                 | PortalPage::BackgroundWork

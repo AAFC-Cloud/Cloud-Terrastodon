@@ -105,6 +105,7 @@ mod management_group_inventory_row;
 mod management_group_overview;
 mod management_group_tree;
 mod management_group_tree_row;
+mod mod_manager;
 mod network_security_group_rule_rows;
 mod network_security_group_rules;
 mod network_security_rule_row;

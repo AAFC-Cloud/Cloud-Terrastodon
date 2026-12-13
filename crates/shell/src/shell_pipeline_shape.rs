@@ -15,6 +15,7 @@ use teamy_cancellation::CancellationScope;
 
 /// The logical type flowing through a pipeline that is only inspecting a schema.
 pub enum ShellPipelineShape {
+    Foreign(crate::foreign_shape::ForeignShape),
     Reflected {
         value: &'static Shape,
         pipeline_rows: Option<&'static Shape>,
@@ -50,7 +51,7 @@ impl ShellPipelineShape {
     pub(crate) fn source_shape(&self) -> Option<&'static Shape> {
         match self {
             Self::Reflected { value, .. } | Self::Serialized(value) => Some(*value),
-            Self::List(_) | Self::Projection { .. } => None,
+            Self::Foreign(_) | Self::List(_) | Self::Projection { .. } => None,
         }
     }
 
@@ -63,7 +64,7 @@ impl ShellPipelineShape {
             } => pipeline_rows.unwrap_or(value),
             Self::Serialized(value) => value,
             Self::List(item) => return Some((None, item, true)),
-            Self::Projection { .. } => return None,
+            Self::Foreign(_) | Self::Projection { .. } => return None,
         };
         let container = Self::innermost(value)?;
         if value.has_any_proxy() || container.has_any_proxy() {
@@ -80,6 +81,7 @@ impl ShellPipelineShape {
 
     pub fn materialized_rows(self) -> Option<Self> {
         match self {
+            Self::Foreign(value) => value.is_list().then_some(Self::Foreign(value)),
             Self::Reflected {
                 value,
                 pipeline_rows,
@@ -92,6 +94,7 @@ impl ShellPipelineShape {
 
     pub fn selected(self, args: &SelectCommand) -> Result<Option<Self>> {
         let (value, row_list, serialized) = match self {
+            Self::Foreign(value) => return Ok(Some(Self::Foreign(value.selected(args)?))),
             Self::Reflected { value, .. } => (value, false, false),
             Self::Serialized(value) => (value, false, true),
             Self::List(item) => (item, true, true),
@@ -229,6 +232,7 @@ impl ShellPipelineShape {
 
     pub fn describe(self, depth: usize, scope: &CancellationScope) -> Result<Vec<ShellShapeType>> {
         match self {
+            Self::Foreign(value) => value.describe(depth, scope),
             Self::Reflected { value, .. } | Self::Serialized(value) => {
                 ShellShapeType::describe(value, depth, scope)
             }

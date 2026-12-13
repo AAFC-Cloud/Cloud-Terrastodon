@@ -1,0 +1,166 @@
+use crate::Build;
+use crate::Catalogue;
+use crate::InventoryRow;
+use crate::Origin;
+use cloud_terrastodon_ctmp::ModDescriptor;
+use cloud_terrastodon_ctmp::Thing;
+use eyre::Result;
+use eyre::ensure;
+use eyre::eyre;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    pub catalogue: Catalogue,
+    pub rows: Vec<InventoryRow>,
+}
+
+impl Snapshot {
+    /// Only consult inactive advertisements after active route resolution.
+    pub fn diagnose(&self, root: &str) -> Result<()> {
+        let claims = |descriptor: &ModDescriptor| {
+            descriptor
+                .commands
+                .iter()
+                .any(|command| command.spellings().any(|name| name == root))
+        };
+        if self.active().any(|(_, descriptor)| claims(descriptor)) {
+            return Ok(());
+        }
+        for row in self.rows.iter().filter(|r| !r.active) {
+            if claims(self.catalogue.resolve(&row.key)?.1) {
+                let reason = row.issue.as_deref().unwrap_or("disabled");
+                eyre::bail!(
+                    "Found `{root}`, but the {} mod is {reason}. Open Mods to review its version.",
+                    row.id
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub fn has_builtin(&self, id: &str) -> bool {
+        self.active().any(|(build, descriptor)| {
+            descriptor.id == id && matches!(build.origin, Origin::BuiltIn)
+        })
+    }
+
+    pub fn require_builtin(&self, id: &str, command: &str) -> Result<()> {
+        ensure!(
+            self.has_builtin(id),
+            "Found `{command}`, but the {id} mod is disabled. Open Mods to permit and activate it."
+        );
+        Ok(())
+    }
+
+    pub fn foreign(&self) -> impl Iterator<Item = (&Build, &ModDescriptor)> {
+        self.active()
+            .filter(|(build, _)| !matches!(build.origin, Origin::BuiltIn))
+    }
+
+    pub fn active(&self) -> impl Iterator<Item = (&Build, &ModDescriptor)> {
+        self.rows
+            .iter()
+            .filter(|r| r.active)
+            .filter_map(|r| self.catalogue.resolve(&r.key).ok())
+    }
+
+    pub fn row(&self, key: &str) -> Result<&InventoryRow> {
+        self.rows
+            .iter()
+            .find(|r| r.key == key)
+            .ok_or_else(|| eyre!("unknown version {key}"))
+    }
+
+    pub fn require_active(&self, key: &str) -> Result<()> {
+        let row = self.row(key)?;
+        ensure!(
+            row.active,
+            "{} is inactive: {}",
+            row.id,
+            row.issue.as_deref().unwrap_or("not permitted or selected")
+        );
+        Ok(())
+    }
+
+    pub(crate) fn observe(
+        catalogue: Catalogue,
+        mut verify: impl FnMut(&Build) -> Result<()>,
+    ) -> Result<Self> {
+        let mut rows = Vec::new();
+        for build in catalogue.builds.values() {
+            let issue = verify(build).err().map(|e| format!("{e:#}"));
+            let origin = match &build.origin {
+                Origin::BuiltIn => "built-in".to_owned(),
+                Origin::InPlace(path) => format!("in place {}", path.display()),
+                Origin::Managed { source, executable } => {
+                    format!("managed {} from {}", executable.display(), source.display())
+                }
+            };
+            for descriptor in &build.manifest.mods {
+                let key = build.key(&descriptor.id);
+                if catalogue.removed.contains(&key) {
+                    continue;
+                }
+                rows.push(InventoryRow {
+                    id: descriptor.id.clone(),
+                    provider: build.manifest.provider.clone(),
+                    version: build.manifest.version.clone(),
+                    origin: origin.clone(),
+                    present: issue.is_none(),
+                    issue: issue.clone(),
+                    permitted: catalogue.permits.contains(&key),
+                    selected: catalogue.selections.get(&descriptor.id) == Some(&key),
+                    active: false,
+                    key,
+                });
+            }
+        }
+        // Later successful selections keep their names if an older suspended
+        // build reappears. A proposed change must preserve all active owners.
+        let mut names = BTreeMap::new();
+        let mut types: BTreeMap<&str, (&Thing, &str)> = BTreeMap::new();
+        for owner in catalogue.order.iter().rev() {
+            let Some(row) = rows
+                .iter_mut()
+                .find(|r| r.selected && r.permitted && r.present && &r.id == owner)
+            else {
+                continue;
+            };
+            let (_, descriptor) = catalogue.resolve(&row.key)?;
+            let roots = descriptor
+                .commands
+                .iter()
+                .flat_map(|c| c.spellings())
+                .collect::<BTreeSet<_>>();
+            if let Some((name, previous)) = roots
+                .iter()
+                .find_map(|n| names.get(n).map(|other| (n, other)))
+            {
+                row.issue = Some(format!(
+                    "command {name:?} claimed by {previous} and {owner}"
+                ));
+                continue;
+            }
+            if let Some((id, previous)) = descriptor.things.iter().find_map(|(id, shape)| {
+                let (old, previous) = types.get(id.as_str())?;
+                (*old != shape).then_some((id, previous))
+            }) {
+                row.issue = Some(format!(
+                    "incompatible Thing {id} from {previous} and {owner}"
+                ));
+                continue;
+            }
+            for name in roots {
+                names.insert(name, owner);
+            }
+            for (name, thing) in &descriptor.things {
+                types.insert(name, (thing, owner));
+            }
+            row.active = true;
+        }
+        rows.sort_by(|a, b| a.key.cmp(&b.key));
+        Ok(Self { catalogue, rows })
+    }
+}

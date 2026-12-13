@@ -61,7 +61,13 @@ impl NotebookCellApproval {
                     execution_timeout: None,
                     max_uses,
                     scope: self.scope.resolve(origin, notebook_id, cell_id),
-                    argument_match: OperationAuthorizationArgumentMatch::AnyArguments,
+                    argument_match: if stage.requires_mod_admission() {
+                        OperationAuthorizationArgumentMatch::StructurallyEquivalent(
+                            stage.canonical_arguments.clone().ok_or_else(|| eyre::eyre!("mod approval requires canonical arguments"))?
+                        )
+                    } else {
+                        OperationAuthorizationArgumentMatch::AnyArguments
+                    },
                     approved_subspace_snapshot: snapshot.clone(),
                     rule_id: None,
                     note: Some(format!(

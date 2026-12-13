@@ -1,6 +1,7 @@
 use crate::AgentShellCommand;
 use crate::CloudTerrastodonShellContext;
 use crate::ShellStageGlobalArgs;
+use crate::mod_catalogue::live_catalogue;
 use crate::shell_cli_source::ShellCliSource;
 use crate::shell_help_command::ShellHelpCommand;
 use crate::shell_pipeline_shape::ShellPipelineShape;
@@ -70,7 +71,11 @@ impl HelpCommand {
     }
 
     pub(crate) fn prepare(&self) -> Result<(&'static AgentShellCommand, String, bool)> {
-        self.command_scope()?;
+        if let Some(snapshot) = live_catalogue()? {
+            self.live_scope(&snapshot, None)?;
+        } else {
+            self.command_scope()?;
+        }
         let command = AgentShellCommand::for_args(self)?;
         let mut summary = command.name.clone();
         if !self.command.is_empty() {
@@ -96,6 +101,9 @@ impl HelpCommand {
         context: Option<&CloudTerrastodonShellContext>,
         scope: &CancellationScope,
     ) -> Result<CliOutput> {
+        if let Some(snapshot) = live_catalogue()? {
+            return self.live_output(&snapshot, context);
+        }
         if self.short {
             let paths: Vec<_> = self
                 .matching_commands_in_context(context)?
@@ -148,7 +156,9 @@ impl HelpCommand {
 
     pub(crate) fn static_output_shape(&self) -> Option<ShellPipelineShape> {
         // Leave invalid requests to prepare so schema inspection reports the same error.
-        self.command_scope().ok()?;
+        if live_catalogue().ok()?.is_none() {
+            self.command_scope().ok()?;
+        }
         Some(ShellPipelineShape::reflected(if self.short {
             Vec::<String>::SHAPE
         } else if self.text {
@@ -168,6 +178,9 @@ impl HelpCommand {
         context: Option<&CloudTerrastodonShellContext>,
         scope: &CancellationScope,
     ) -> Result<String> {
+        if let Some(snapshot) = live_catalogue()? {
+            return Ok(self.live_scope(&snapshot, context)?.render_live(self.short));
+        }
         let commands = self.matching_commands_in_context(context)?;
         if self.short {
             return Ok(commands

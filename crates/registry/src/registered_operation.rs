@@ -116,7 +116,10 @@ impl RegisteredOperation {
     }
 
     /// Expand one subspace of this operation into a transitive snapshot tree.
-    pub fn expand_snapshot(&self, subspace_index: usize) -> Result<TransitiveActionSubspaceSnapshot> {
+    pub fn expand_snapshot(
+        &self,
+        subspace_index: usize,
+    ) -> Result<TransitiveActionSubspaceSnapshot> {
         self.action_space()?
             .expand_snapshot(subspace_index, &Self::action_space_for_shape)
     }
@@ -165,26 +168,39 @@ impl RegisteredOperation {
 /// - `cli { ask_by_default: ... }` attaches a `RegisteredCliLeaf` adapter and
 ///   derives effects and read-only subspace metadata directly from the
 ///   operation's `ActionSubspace` enum.
+/// - `provider` exports a companion's typed contract without linking CT's
+///   cloud executor. The provider retains its concrete service binding.
 /// - The default form exposes a typed SDK `Operation` to runtime discovery and
 ///   invocation.
 #[macro_export]
 macro_rules! register_operation {
+    (@action_space $request:ty, $contract:path) => {
+        fn action_space() -> ::eyre::Result<&'static $crate::ActionSpace> {
+            static SPACE: ::std::sync::LazyLock<::eyre::Result<$crate::ActionSpace>> =
+                ::std::sync::LazyLock::new(|| {
+                    $crate::ActionSpace::build::<<$request as $contract>::Subspace>(
+                        <$request as ::facet::Facet<'static>>::SHAPE,
+                        <$request as $contract>::subspace_spec,
+                    )
+                });
+            SPACE.as_ref().map_err(|error| ::eyre::eyre!("{error:#}"))
+        }
+    };
+    ($request:ty, provider $(,)?) => {
+        const _: () = {
+            $crate::register_operation!(@action_space $request, $crate::ProviderOperation);
+            $crate::register_operation!(
+                @contract
+                $request,
+                <<$request as $crate::ProviderOperation>::Output as ::facet::Facet<'static>>::SHAPE,
+                action_space,
+                &()
+            );
+        };
+    };
     ($args:ty, cli { ask_by_default: $ask:expr $(,)? } $(,)?) => {
         const _: () = {
-            fn action_space() -> ::eyre::Result<&'static $crate::ActionSpace> {
-                static SPACE: ::std::sync::LazyLock<::eyre::Result<$crate::ActionSpace>> =
-                    ::std::sync::LazyLock::new(|| {
-                        $crate::ActionSpace::build::<
-                            <$args as ::cloud_terrastodon_execution::Operation>::Subspace,
-                        >(
-                            <$args as ::facet::Facet<'static>>::SHAPE,
-                            <$args as ::cloud_terrastodon_execution::Operation>::subspace_spec,
-                        )
-                    });
-                SPACE
-                    .as_ref()
-                    .map_err(|error| ::eyre::eyre!("{error:#}"))
-            }
+            $crate::register_operation!(@action_space $args, ::cloud_terrastodon_execution::Operation);
 
             fn possible_effects() -> &'static [$crate::Effect] {
                 static EFFECTS: ::std::sync::LazyLock<Vec<$crate::Effect>> =
@@ -222,20 +238,7 @@ macro_rules! register_operation {
     };
     ($request:ty $(,)?) => {
         const _: () = {
-            fn action_space() -> ::eyre::Result<&'static $crate::ActionSpace> {
-                static SPACE: ::std::sync::LazyLock<::eyre::Result<$crate::ActionSpace>> =
-                    ::std::sync::LazyLock::new(|| {
-                        $crate::ActionSpace::build::<
-                            <$request as ::cloud_terrastodon_execution::Operation>::Subspace,
-                        >(
-                            <$request as ::facet::Facet<'static>>::SHAPE,
-                            <$request as ::cloud_terrastodon_execution::Operation>::subspace_spec,
-                        )
-                    });
-                SPACE
-                    .as_ref()
-                    .map_err(|error| ::eyre::eyre!("{error:#}"))
-            }
+            $crate::register_operation!(@action_space $request, ::cloud_terrastodon_execution::Operation);
 
             fn possible_effects() -> &'static [$crate::Effect] {
                 static EFFECTS: ::std::sync::LazyLock<Vec<$crate::Effect>> =
@@ -293,20 +296,7 @@ macro_rules! register_operation {
     };
     ($request:ty, internal $(,)?) => {
         const _: () = {
-            fn action_space() -> ::eyre::Result<&'static $crate::ActionSpace> {
-                static SPACE: ::std::sync::LazyLock<::eyre::Result<$crate::ActionSpace>> =
-                    ::std::sync::LazyLock::new(|| {
-                        $crate::ActionSpace::build::<
-                            <$request as ::cloud_terrastodon_execution::Operation>::Subspace,
-                        >(
-                            <$request as ::facet::Facet<'static>>::SHAPE,
-                            <$request as ::cloud_terrastodon_execution::Operation>::subspace_spec,
-                        )
-                    });
-                SPACE
-                    .as_ref()
-                    .map_err(|error| ::eyre::eyre!("{error:#}"))
-            }
+            $crate::register_operation!(@action_space $request, ::cloud_terrastodon_execution::Operation);
 
             static INTERNAL_ADAPTER: () = ();
 

@@ -74,10 +74,18 @@ pub struct CloudTerrastodonShellExpression {
     input: Option<CliOutput>,
 }
 
+tokio::task_local! {
+    static PARSE_CATALOGUE: Option<Arc<cloud_terrastodon_mods::Snapshot>>;
+}
+
 impl FromStr for CloudTerrastodonShellExpression {
     type Err = Report;
 
     fn from_str(input: &str) -> Result<Self> {
+        if PARSE_CATALOGUE.try_with(|_| ()).is_err() {
+            let snapshot = crate::mod_catalogue::live_catalogue()?.map(Arc::new);
+            return PARSE_CATALOGUE.sync_scope(snapshot, || Self::from_str(input));
+        }
         let mut parts = ShellTokenStream::split_top_level(input, &[';'])?;
         if parts.len() > 1 && parts.last().is_some_and(|part| part.trim().is_empty()) {
             parts.pop();
@@ -332,10 +340,7 @@ impl CloudTerrastodonShellExpression {
         }
         Self::parse_command(args, position)
     }
-    pub(crate) fn parse_command(
-        args: Vec<String>,
-        position: usize,
-    ) -> Result<ShellPipelineStage> {
+    pub(crate) fn parse_command(args: Vec<String>, position: usize) -> Result<ShellPipelineStage> {
         let start = usize::from(args.first().is_some_and(|program| program == "ct"));
         let mut stage_args = args[start..].to_vec();
         ensure!(
@@ -361,6 +366,22 @@ impl CloudTerrastodonShellExpression {
             !stage_args.is_empty(),
             "Shell stage {position} needs a command"
         );
+        let catalogue = match PARSE_CATALOGUE.try_with(Clone::clone) {
+            Ok(value) => value,
+            Err(_) => crate::mod_catalogue::live_catalogue()?.map(Arc::new),
+        };
+        if let Some(snapshot) = catalogue {
+            if let Some(stage) = crate::foreign_invocation::ForeignInvocation::resolve(
+                &snapshot,
+                &stage_args,
+                &invocation,
+                position,
+                &global_args,
+            )? {
+                return Ok(stage);
+            }
+            snapshot.diagnose(&stage_args[0])?;
+        }
         if ShapeCommand::defaults_to_show(&stage_args[0], stage_args.get(1).map(String::as_str)) {
             stage_args.insert(1, "show".to_owned());
         }
@@ -561,7 +582,9 @@ impl CloudTerrastodonShellExpression {
         {
             return Ok(Arc::clone(parsed));
         }
-        let parsed = Arc::new(source.parse::<Self>()?);
+        // Policy syntax is private to CT. A replacement mod cannot change
+        // the meaning of a saved rule or participate in parsing it.
+        let parsed = Arc::new(PARSE_CATALOGUE.sync_scope(None, || source.parse::<Self>())?);
         if let Ok(mut guard) = cache.write() {
             guard.insert(source.to_owned(), Arc::clone(&parsed));
         }
@@ -614,7 +637,8 @@ impl CloudTerrastodonShellExpression {
         rule_eval: &'a RuleEvaluationContext,
     ) -> ExecutionFuture<'a, CliOutput> {
         Box::pin(async move {
-            let rewrite = self.preflight_with_input(initial_input.as_ref(), Some(variables), None)?;
+            let rewrite =
+                self.preflight_with_input(initial_input.as_ref(), Some(variables), None)?;
             let first_command = rewrite.as_ref().map_or(0, |rewrite| rewrite.position);
             let mut input = match rewrite {
                 Some(rewrite) => {
@@ -638,7 +662,7 @@ impl CloudTerrastodonShellExpression {
                                 stage.position, stage.command_path
                             )
                         })?,
-                    ShellStageCommand::Registered(_) => {
+                    ShellStageCommand::Registered(_) | ShellStageCommand::Foreign(_) => {
                         bail!(
                             "Shell stage {} (`{}`) is unavailable in the rule-evaluation context",
                             stage.position,
@@ -680,7 +704,13 @@ impl CloudTerrastodonShellExpression {
         Box::pin(async move {
             let shell_context = Self::default_shell_context(executor.origin());
             let prepared = self
-                .prepare_in(executor, tool_results, variables.read(), None, shell_context)
+                .prepare_in(
+                    executor,
+                    tool_results,
+                    variables.read(),
+                    None,
+                    shell_context,
+                )
                 .await?;
             prepared
                 .invoke_in(executor, rule_store, variables, None, None)
@@ -892,9 +922,8 @@ impl CloudTerrastodonShellExpression {
                     Some(sign_in.alias.as_str()),
                     executor,
                 );
-                stage.resolved_scope = Some(ResolvedAuthenticationScope::Azure(
-                    sign_in.authentication(),
-                ));
+                stage.resolved_scope =
+                    Some(ResolvedAuthenticationScope::Azure(sign_in.authentication()));
                 stage.notes.push(if sign_in.reauthenticate {
                     "Opens an account reauthentication widget in the notebook.".to_owned()
                 } else {
@@ -918,9 +947,7 @@ impl CloudTerrastodonShellExpression {
     }
 
     fn standalone_azure_login(&self) -> Option<&AccountLoginAzureArgs> {
-        if self.commands.len() != 1
-            || !self.following_statements.is_empty()
-            || self.input.is_some()
+        if self.commands.len() != 1 || !self.following_statements.is_empty() || self.input.is_some()
         {
             return None;
         }
@@ -1016,8 +1043,7 @@ impl CloudTerrastodonShellExpression {
         if !stage.will_execute {
             return Ok(());
         }
-        AgentShellCommand::resolve(&stage.command)?
-            .require_context(&CloudTerrastodonShellContext::notebook())
+        stage.require_context(&CloudTerrastodonShellContext::notebook())
     }
 
     fn prepare_in<'a>(
@@ -1043,8 +1069,7 @@ impl CloudTerrastodonShellExpression {
                 && self.input.is_none();
             for command in &self.commands[first_command..] {
                 let approval = &stages[command.position - 1];
-                let resolved = AgentShellCommand::resolve(&approval.command)?;
-                resolved.require_context(&shell_context).wrap_err_with(|| {
+                approval.require_context(&shell_context).wrap_err_with(|| {
                     format!(
                         "Shell stage {} (`{}`)",
                         command.position, command.command_path
@@ -1072,9 +1097,8 @@ impl CloudTerrastodonShellExpression {
                         None,
                         executor,
                     );
-                    stage.resolved_scope = Some(ResolvedAuthenticationScope::Azure(
-                        sign_in.authentication(),
-                    ));
+                    stage.resolved_scope =
+                        Some(ResolvedAuthenticationScope::Azure(sign_in.authentication()));
                     stage.notes.push(if sign_in.reauthenticate {
                         "Replaces the selected credential session and asks you to sign in."
                             .to_owned()
@@ -1156,6 +1180,17 @@ impl CloudTerrastodonShellExpression {
         variables: Option<&ShellVariables>,
         tool_results: Option<&ShellToolResults>,
     ) -> Result<Option<PipelineRewrite>> {
+        if let Some(snapshot) = crate::mod_catalogue::live_catalogue()? {
+            for command in &self.commands {
+                if let ShellStageCommand::Foreign(call) = &command.args {
+                    snapshot.require_active(&call.key)?;
+                    continue;
+                }
+                let name = &command.approval()?.command;
+                let owner = AgentShellCommand::resolve(name)?.mod_id();
+                snapshot.require_builtin(owner, name)?;
+            }
+        }
         self.preflight_with_input(self.input.as_ref(), variables, tool_results)
     }
 
@@ -1624,16 +1659,11 @@ mod tests {
 
     #[test]
     fn reports_the_position_and_invocation_of_a_disallowed_stage() -> Result<()> {
-        let Err(error) =
-            "echo sample | ct az rg browse".parse::<CloudTerrastodonShellExpression>()
+        let Err(error) = "echo sample | ct az rg browse".parse::<CloudTerrastodonShellExpression>()
         else {
             panic!("unregistered mounted leaf was accepted");
         };
-        assert!(
-            error
-                .to_string()
-                .contains("Shell stage 2 (`az rg browse`)")
-        );
+        assert!(error.to_string().contains("Shell stage 2 (`az rg browse`)"));
         Ok(())
     }
 
@@ -1862,8 +1892,7 @@ mod tests {
 
         CancellationToken::new().with_scope(|scope| {
             let invocation = "agent rule add --help | select arguments";
-            let valid: CloudTerrastodonShellExpression =
-                format!("{invocation} | shape").parse()?;
+            let valid: CloudTerrastodonShellExpression = format!("{invocation} | shape").parse()?;
             let PipelineRewrite { evaluate, .. } = valid.preflight(None, None)?.unwrap();
             let described = evaluate(&scope)?;
             let types = described
@@ -1893,8 +1922,7 @@ mod tests {
                 .get::<Vec<ShellHelpArgument>>()?;
             assert!(arguments.iter().any(|arg| arg.name == "exact_arguments"));
 
-            let unknown: CloudTerrastodonShellExpression =
-                "help nonexistent | shape".parse()?;
+            let unknown: CloudTerrastodonShellExpression = "help nonexistent | shape".parse()?;
             assert!(unknown.preflight(None, None).is_err());
             Ok(())
         })

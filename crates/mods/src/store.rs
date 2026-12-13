@@ -1,0 +1,256 @@
+use crate::Build;
+use crate::Catalogue;
+use crate::Change;
+use crate::Origin;
+use crate::Snapshot;
+use cloud_terrastodon_pathing::AppDir;
+use eyre::Context;
+use eyre::Result;
+use eyre::ensure;
+use eyre::eyre;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::SystemTime;
+use tempfile::NamedTempFile;
+
+/// A single profile. The stable lock file survives atomic catalogue replacement.
+pub struct Store {
+    directory: PathBuf,
+    host: Build,
+    // Positive observations only. Admission always rehashes the selected
+    // executable and DLLs independent of these discovery hints.
+    verified: Mutex<
+        BTreeMap<
+            String,
+            (
+                cloud_terrastodon_ctmp::Manifest,
+                Vec<(PathBuf, u64, SystemTime)>,
+            ),
+        >,
+    >,
+}
+
+impl Store {
+    pub fn profile() -> PathBuf {
+        std::env::var_os("CTMP_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| AppDir::Config.as_path_buf().join("mods"))
+    }
+
+    pub fn new(directory: PathBuf, host: Build) -> Result<Self> {
+        ensure!(
+            matches!(host.origin, Origin::BuiltIn),
+            "host contract required"
+        );
+        host.manifest.validate()?;
+        Ok(Self {
+            directory,
+            host,
+            verified: Mutex::default(),
+        })
+    }
+
+    fn transaction(&self, edit: impl FnOnce(&mut Catalogue) -> Result<()>) -> Result<Snapshot> {
+        fs::create_dir_all(&self.directory)?;
+        let lock = fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.directory.join("catalogue.lock"))?;
+        lock.lock()?;
+        let path = self.directory.join("catalogue.json");
+        let mut catalogue = match fs::read_to_string(&path) {
+            Ok(contents) => {
+                facet_json::from_str::<Catalogue>(&contents).wrap_err("invalid mod catalogue")?
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Catalogue::default(),
+            Err(e) => return Err(e.into()),
+        };
+        let before = catalogue.clone();
+        catalogue.remember(self.host.clone());
+        edit(&mut catalogue)?;
+        let changed = catalogue != before;
+        let snapshot = self.observe(catalogue)?;
+        if changed {
+            let mut file = NamedTempFile::new_in(&self.directory)?;
+            file.write_all(facet_json::to_string(&snapshot.catalogue)?.as_bytes())?;
+            file.as_file().sync_all()?;
+            file.persist(path).map_err(|e| e.error)?;
+        }
+        Ok(snapshot)
+    }
+
+    fn observe(&self, catalogue: Catalogue) -> Result<Snapshot> {
+        Snapshot::observe(catalogue, |build| {
+            let Some(path) = build.origin.executable() else {
+                return build.verify(&self.host.digest);
+            };
+            let parent = path
+                .parent()
+                .ok_or_else(|| eyre!("missing provider directory"))?;
+            let mut stamps = Vec::new();
+            for file in std::iter::once(path.to_owned()).chain(
+                build
+                    .manifest
+                    .dependencies
+                    .keys()
+                    .map(|name| parent.join(name)),
+            ) {
+                let metadata = file
+                    .metadata()
+                    .wrap_err_with(|| format!("checking {}", file.display()))?;
+                stamps.push((file, metadata.len(), metadata.modified()?));
+            }
+            let mut cache = self
+                .verified
+                .lock()
+                .map_err(|_| eyre!("inventory cache unavailable"))?;
+            if !cache
+                .get(&build.digest)
+                .is_some_and(|(manifest, files)| manifest == &build.manifest && files == &stamps)
+            {
+                build.verify(&self.host.digest)?;
+                cache.insert(build.digest.clone(), (build.manifest.clone(), stamps));
+            }
+            Ok(())
+        })
+    }
+
+    pub fn snapshot(&self) -> Result<Snapshot> {
+        self.transaction(|_| Ok(()))
+    }
+
+    /// Inspect before displaying an authorization prompt. The same digest
+    /// must still be present when adding the reviewed executable.
+    pub fn add(&self, path: &Path, in_place: bool, expected: Option<&str>) -> Result<Snapshot> {
+        let mut build = Build::inspect(path)?;
+        ensure!(
+            expected.is_none_or(|id| id == build.digest),
+            "candidate changed since review"
+        );
+        let source = path.canonicalize()?;
+        if !in_place {
+            build.origin = self.stage(&source, &build)?;
+        }
+        self.transaction(|catalogue| {
+            build.verify(&self.host.digest)?;
+            catalogue.remember(build);
+            Ok(())
+        })
+    }
+
+    fn stage(&self, source: &Path, build: &Build) -> Result<Origin> {
+        let versions = self.directory.join("versions");
+        fs::create_dir_all(&versions)?;
+        let directory = versions.join(&build.digest);
+        let name = source
+            .file_name()
+            .ok_or_else(|| eyre!("no executable name"))?;
+        let parent = source
+            .parent()
+            .ok_or_else(|| eyre!("no executable directory"))?;
+        let executable = directory.join(name);
+        if !directory.exists() {
+            let temp = tempfile::tempdir_in(&versions)?;
+            fs::copy(source, temp.path().join(name))?;
+            for file in build.manifest.dependencies.keys() {
+                fs::copy(parent.join(file), temp.path().join(file))?;
+            }
+            let staged = Build::inspect(&temp.path().join(name))?;
+            ensure!(
+                staged.digest == build.digest,
+                "candidate changed during staging"
+            );
+            if let Err(error) = fs::rename(temp.path(), &directory)
+                && !directory.exists()
+            {
+                return Err(error.into());
+            }
+        }
+        Ok(Origin::Managed {
+            source: source.to_owned(),
+            executable,
+        })
+    }
+
+    /// Recheck known sources and same-name candidates on PATH without launching
+    /// them. Only new builds become pending. Keep an existing managed copy.
+    pub fn discover(&self) -> Result<Snapshot> {
+        let search = std::env::var_os("PATH").unwrap_or_default();
+        self.discover_in(std::env::split_paths(&search).collect())
+    }
+
+    pub fn discover_in(&self, search: Vec<PathBuf>) -> Result<Snapshot> {
+        self.transaction(|catalogue| {
+            let mut sources = BTreeSet::new();
+            for build in catalogue.builds.values() {
+                if build
+                    .manifest
+                    .mods
+                    .iter()
+                    .all(|m| catalogue.removed.contains(&build.key(&m.id)))
+                {
+                    continue;
+                }
+                let source = match &build.origin {
+                    Origin::BuiltIn => continue,
+                    Origin::InPlace(path) | Origin::Managed { source: path, .. } => path,
+                };
+                sources.insert(source.clone());
+                if let Some(name) = source.file_name() {
+                    sources.extend(
+                        search
+                            .iter()
+                            .filter(|p| p.is_absolute())
+                            .map(|dir| dir.join(name)),
+                    );
+                }
+            }
+            for source in sources {
+                if let Ok(build) = Build::inspect(&source)
+                    && !catalogue.builds.contains_key(&build.digest)
+                {
+                    catalogue.remember(build);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub fn change(&self, changes: &[Change]) -> Result<Snapshot> {
+        self.transaction(|catalogue| {
+            let current = self.observe(catalogue.clone())?;
+            catalogue.apply(changes)?;
+            let proposed = self.observe(catalogue.clone())?;
+            let mut verified = BTreeSet::new();
+            for edit in changes {
+                match edit {
+                    Change::Permit(key) | Change::Activate(key) => {
+                        let row = proposed.row(key)?;
+                        ensure!(row.present, "cannot permit {key}: {:?}", row.issue);
+                        let (build, _) = proposed.catalogue.resolve(key)?;
+                        if verified.insert(&build.digest) {
+                            build.verify(&self.host.digest)?;
+                        }
+                        if matches!(edit, Change::Activate(_)) {
+                            proposed.require_active(key)?;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for row in current.rows.iter().filter(|row| row.active) {
+                if catalogue.selections.get(&row.id) == Some(&row.key) {
+                    proposed.require_active(&row.key)?;
+                }
+            }
+            Ok(())
+        })
+    }
+}

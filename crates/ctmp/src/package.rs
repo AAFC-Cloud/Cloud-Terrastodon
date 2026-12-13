@@ -1,0 +1,123 @@
+use crate::Manifest;
+use eyre::Context;
+use eyre::Result;
+use eyre::ensure;
+use eyre::eyre;
+use object::LittleEndian;
+use object::read::pe::PeFile64;
+use sha2::Digest;
+use sha2::Sha256;
+use std::fs;
+use std::path::Path;
+
+const RCDATA: u32 = 10;
+const CTMP: u32 = 0x4354;
+
+pub fn digest(data: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(data))
+}
+
+pub fn file_digest(path: &Path) -> Result<String> {
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut fs::File::open(path)?, &mut hasher)?;
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+impl Manifest {
+    /// Read PE section bytes directly. A candidate never enters the OS loader.
+    pub fn inspect(image: &[u8]) -> Result<Self> {
+        let file = PeFile64::parse(image)?;
+        let sections = file.section_table();
+        let resources = file
+            .data_directories()
+            .resource_directory(image, &sections)?
+            .ok_or_else(|| eyre!("missing PE resource directory"))?;
+        let mut table = resources.root()?;
+        for id in [RCDATA, CTMP] {
+            let mut matches = table
+                .entries
+                .iter()
+                .filter(|e| e.name_or_id.get(LittleEndian) == id);
+            let entry = matches
+                .next()
+                .ok_or_else(|| eyre!("missing CTMP resource"))?;
+            ensure!(matches.next().is_none(), "ambiguous CTMP resource");
+            table = entry
+                .data(resources)?
+                .table()
+                .ok_or_else(|| eyre!("invalid CTMP resource directory"))?;
+        }
+        let [entry] = table.entries else {
+            eyre::bail!("expected a single neutral CTMP resource");
+        };
+        ensure!(
+            entry.name_or_id.get(LittleEndian) == 0,
+            "unexpected CTMP language"
+        );
+        let data = entry
+            .data(resources)?
+            .data()
+            .ok_or_else(|| eyre!("invalid CTMP data entry"))?;
+        let bytes = sections
+            .pe_data_at(image, data.offset_to_data.get(LittleEndian))
+            .and_then(|bytes| bytes.get(..data.size.get(LittleEndian) as usize))
+            .ok_or_else(|| eyre!("invalid CTMP resource bounds"))?;
+        Self::decode(bytes)
+    }
+
+    pub fn verify_dependencies(&self, directory: &Path) -> Result<()> {
+        self.validate()?;
+        for (file, expected) in &self.dependencies {
+            let path = directory.join(file);
+            let hash =
+                file_digest(&path).wrap_err_with(|| format!("checking {}", path.display()))?;
+            ensure!(&hash == expected, "changed dependency {file}");
+        }
+        Ok(())
+    }
+
+    /// Write only to an unsigned staging artifact supplied by the builder.
+    #[cfg(windows)]
+    pub fn embed(&self, path: &Path) -> Result<()> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::System::LibraryLoader::BeginUpdateResourceW;
+        use windows_sys::Win32::System::LibraryLoader::EndUpdateResourceW;
+        use windows_sys::Win32::System::LibraryLoader::UpdateResourceW;
+
+        let encoded = self.encode()?;
+        ensure!(encoded.len() <= 8 * 1024 * 1024, "oversized CTMP resource");
+        let mut wide = path.as_os_str().encode_wide().collect::<Vec<_>>();
+        ensure!(!wide.contains(&0), "embedded NUL in staging path");
+        wide.push(0);
+        // SAFETY: wide is NUL terminated, the numeric IDs are MAKEINTRESOURCE
+        // values and encoded remains alive through the update. Every opened
+        // update is ended once, discarding changes on failure.
+        unsafe {
+            let handle = BeginUpdateResourceW(wide.as_ptr(), 0);
+            if handle.is_null() {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            let success = UpdateResourceW(
+                handle,
+                RCDATA as *const u16,
+                CTMP as *const u16,
+                0,
+                encoded.as_ptr().cast(),
+                encoded.len() as u32,
+            );
+            if success == 0 {
+                let error = std::io::Error::last_os_error();
+                EndUpdateResourceW(handle, 1);
+                return Err(error.into());
+            }
+            if EndUpdateResourceW(handle, 0) == 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+        }
+        ensure!(
+            Self::inspect(&fs::read(path)?)? == *self,
+            "embedded contract differs from export"
+        );
+        Ok(())
+    }
+}

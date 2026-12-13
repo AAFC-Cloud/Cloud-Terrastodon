@@ -97,9 +97,7 @@ impl AgentApprovalPolicy {
         if self.catalog.is_some() {
             return Ok(ShellRuleEngine::new(self.active_shell_rules.clone()));
         }
-        let mut rules = ShellRuleEngine::with_shipped_built_ins()?
-            .rules()
-            .to_vec();
+        let mut rules = ShellRuleEngine::with_shipped_built_ins()?.rules().to_vec();
         rules.extend(self.active_shell_rules.iter().cloned());
         Ok(ShellRuleEngine::new(rules))
     }
@@ -137,12 +135,21 @@ impl AgentApprovalPolicy {
     }
 
     #[cfg(test)]
-    pub(crate) fn add_shell_rule(&mut self, id: &str, expression: ShellRuleExpression) -> Result<()> {
+    pub(crate) fn add_shell_rule(
+        &mut self,
+        id: &str,
+        expression: ShellRuleExpression,
+    ) -> Result<()> {
         let id: crate::AgentRuleId = id.parse()?;
-        if let Some(existing) = self.active_shell_rules.iter_mut().find(|entry| entry.id == id) {
+        if let Some(existing) = self
+            .active_shell_rules
+            .iter_mut()
+            .find(|entry| entry.id == id)
+        {
             existing.expression = expression;
         } else {
-            self.active_shell_rules.push(ShellRuleEntry { id, expression });
+            self.active_shell_rules
+                .push(ShellRuleEntry { id, expression });
         }
         Ok(())
     }
@@ -150,7 +157,7 @@ impl AgentApprovalPolicy {
     /// Evaluate a parsed stage against active `ct` shell rules and command defaults.
     pub(crate) fn evaluate_stage(
         &self,
-        command: &AgentShellCommand,
+        command: Option<&AgentShellCommand>,
         stage: &AgentShellStage,
     ) -> Result<AgentCommandRuleEvaluation> {
         self.evaluate_stage_with_log(
@@ -168,24 +175,26 @@ impl AgentApprovalPolicy {
     /// Decision log inspection is read-only and does not consume permit uses.
     pub(crate) fn evaluate_stage_with_log(
         &self,
-        command: &AgentShellCommand,
+        command: Option<&AgentShellCommand>,
         stage: &AgentShellStage,
         scope_context: &OperationAuthorizationScopeContext,
         decision_log: Option<&OperationAuthorizationDecisionLog>,
         now: Timestamp,
     ) -> Result<AgentCommandRuleEvaluation> {
-        let fallback_rule = self
-            .rules
-            .get(command.name.as_str())
-            .copied()
-            .unwrap_or_else(|| AgentApprovalTarget::command_default(command));
+        // Never inherit grants for a built-in that used the same spelling.
+        let fallback_rule = command.map_or(AgentApprovalRule::Ask, |command| {
+            self.rules
+                .get(command.name.as_str())
+                .copied()
+                .unwrap_or_else(|| AgentApprovalTarget::command_default(command))
+        });
         if fallback_rule == AgentApprovalRule::Deny {
             return Ok(AgentCommandRuleEvaluation {
                 fallback_rule,
                 configured_rule: AgentApprovalRule::Deny,
-                effective_rule: self.effective_command_rule(command, AgentApprovalRule::Deny),
+                effective_rule: AgentApprovalRule::Deny,
                 matched_rule_ids: Vec::new(),
-                decision_reason: Some(format!("{} is denied by command gate", command.name)),
+                decision_reason: Some(format!("{} is denied by command gate", stage.command)),
                 last_granted_at: None,
                 stale_permit: None,
                 matched_permit: None,
@@ -263,7 +272,10 @@ impl AgentApprovalPolicy {
         Ok(AgentCommandRuleEvaluation {
             fallback_rule,
             configured_rule,
-            effective_rule: self.effective_command_rule(command, configured_rule),
+            effective_rule: command.map_or_else(
+                || self.settings.effective_rule(configured_rule),
+                |cmd| self.effective_command_rule(cmd, configured_rule),
+            ),
             matched_rule_ids,
             decision_reason,
             last_granted_at,
@@ -351,7 +363,11 @@ mod tests {
         ] {
             let expression: CloudTerrastodonShellExpression = command.parse()?;
             let evaluation = expression.single_stage()?.evaluate(&policy)?.evaluation;
-            assert_eq!(evaluation.effective_rule, AgentApprovalRule::Allow, "{command}");
+            assert_eq!(
+                evaluation.effective_rule,
+                AgentApprovalRule::Allow,
+                "{command}"
+            );
             assert_eq!(
                 evaluation.matched_rule_ids,
                 [ShellRuleExpression::BUILT_IN_AS_WITHOUT_MAX_TOKENS_ID],
@@ -362,7 +378,11 @@ mod tests {
         for command in ["as --max-tokens 100000", "as json --max-tokens 100000"] {
             let expression: CloudTerrastodonShellExpression = command.parse()?;
             assert_eq!(
-                expression.single_stage()?.evaluate(&policy)?.evaluation.effective_rule,
+                expression
+                    .single_stage()?
+                    .evaluate(&policy)?
+                    .evaluation
+                    .effective_rule,
                 AgentApprovalRule::Ask,
                 "{command}"
             );
@@ -392,7 +412,10 @@ mod tests {
             Some(&log),
             Timestamp::now(),
         )?;
-        assert_eq!(evaluation.evaluation.effective_rule, AgentApprovalRule::Allow);
+        assert_eq!(
+            evaluation.evaluation.effective_rule,
+            AgentApprovalRule::Allow
+        );
         Ok(())
     }
 
@@ -436,7 +459,10 @@ mod tests {
         policy.set(&"select".parse()?, AgentApprovalRule::Ask);
         let original: CloudTerrastodonShellExpression =
             "select --throttle-limit 02 --no-parallel name location".parse()?;
-        policy.add_shell_rule("exact-select", original.single_stage()?.exact_permit_rule()?)?;
+        policy.add_shell_rule(
+            "exact-select",
+            original.single_stage()?.exact_permit_rule()?,
+        )?;
         for (command, expected) in [
             (
                 "select --no-parallel --throttle-limit=2 name location",

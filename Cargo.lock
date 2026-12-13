@@ -1377,6 +1377,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "cloud_terrastodon_ctmp"
+version = "0.38.0"
+dependencies = [
+ "cloud_terrastodon_registry",
+ "eyre",
+ "object",
+ "sha2 0.10.9",
+ "teamy-cancellation",
+ "teamy-facet",
+ "teamy-facet-json",
+ "teamy-figue",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "cloud_terrastodon_entrypoint"
 version = "0.38.0"
 dependencies = [
@@ -1402,6 +1418,7 @@ dependencies = [
  "cloud_terrastodon_execution",
  "cloud_terrastodon_gitea",
  "cloud_terrastodon_hcl",
+ "cloud_terrastodon_mods",
  "cloud_terrastodon_ollama_cli",
  "cloud_terrastodon_pathing",
  "cloud_terrastodon_registry",
@@ -1636,6 +1653,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cloud_terrastodon_mods"
+version = "0.38.0"
+dependencies = [
+ "cloud_terrastodon_ctmp",
+ "cloud_terrastodon_pathing",
+ "eyre",
+ "teamy-facet",
+ "teamy-facet-json",
+ "tempfile",
+]
+
+[[package]]
 name = "cloud_terrastodon_ollama"
 version = "0.38.0"
 dependencies = [
@@ -1723,6 +1752,7 @@ dependencies = [
  "teamy-cancellation",
  "teamy-facet",
  "teamy-facet-reflect",
+ "tokio",
 ]
 
 [[package]]
@@ -1815,7 +1845,9 @@ dependencies = [
  "cloud_terrastodon_azure_devops_cli",
  "cloud_terrastodon_azure_devops_types",
  "cloud_terrastodon_cache",
+ "cloud_terrastodon_ctmp",
  "cloud_terrastodon_execution",
+ "cloud_terrastodon_mods",
  "cloud_terrastodon_pathing",
  "cloud_terrastodon_registry",
  "eyre",
@@ -1927,6 +1959,7 @@ dependencies = [
  "cloud_terrastodon_hcl",
  "cloud_terrastodon_iconography",
  "cloud_terrastodon_iconography_azure",
+ "cloud_terrastodon_mods",
  "cloud_terrastodon_ollama",
  "cloud_terrastodon_ollama_types",
  "cloud_terrastodon_pathing",

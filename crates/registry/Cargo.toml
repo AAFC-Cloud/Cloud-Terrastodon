@@ -18,5 +18,8 @@ facet-reflect.workspace = true
 linkme.workspace = true
 teamy-cancellation.workspace = true
 
+[dev-dependencies]
+tokio.workspace = true
+
 [lints]
 workspace = true

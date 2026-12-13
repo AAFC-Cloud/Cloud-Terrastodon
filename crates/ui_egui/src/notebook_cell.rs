@@ -45,8 +45,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
-use teamy_cancellation::CancellationToken;
 use teamy_cancellation::CancellationScope;
+use teamy_cancellation::CancellationToken;
 use teamy_tracing::DiagnosticReport;
 use teamy_tracing::capture::LogBuffer;
 use tokio::runtime::Handle;
@@ -272,9 +272,8 @@ impl NotebookCell {
                 })
             }
             Err(error) => {
-                let error_summary = NotebookCellExecutionSummary::bounded_preview(&format!(
-                    "{error:#}"
-                ));
+                let error_summary =
+                    NotebookCellExecutionSummary::bounded_preview(&format!("{error:#}"));
                 self.error = Some(capture_gui_failure(error, "Shell cell failed"));
                 if was_automatic {
                     return None;
@@ -533,6 +532,10 @@ impl NotebookCell {
             let resize_id = ui.make_persistent_id("result-height");
             if let Some(error) = &self.error {
                 ui.separator();
+                if let Some(owner) = crate::mod_manager::ModManager::disabled_owner(&error.to_string())
+                    && ui.button(format!("Open Mods · {owner}")).clicked() {
+                    return Some(NotebookCellAction::OpenMods(owner.to_owned()));
+                }
                 show_cell_error(ui, resize_id, &self.source, error);
             }
             let output_action =
@@ -612,7 +615,11 @@ impl NotebookCell {
             "Private by default: the paired Agent cannot read this cell's output without explicit disclosure. Click to share with the Agent."
         };
         if ui
-            .add(Button::new(label).selected(shared).frame_when_inactive(shared))
+            .add(
+                Button::new(label)
+                    .selected(shared)
+                    .frame_when_inactive(shared),
+            )
             .on_hover_text(tooltip)
             .clicked()
         {

@@ -1,0 +1,73 @@
+use crate::AgentShellCommand;
+use cloud_terrastodon_ctmp::Command;
+use cloud_terrastodon_ctmp::Manifest;
+use cloud_terrastodon_ctmp::ModDescriptor;
+use cloud_terrastodon_ctmp::PROTOCOL;
+use cloud_terrastodon_ctmp::file_digest;
+use cloud_terrastodon_mods::Build;
+use cloud_terrastodon_mods::Origin;
+use cloud_terrastodon_mods::Snapshot;
+use cloud_terrastodon_mods::Store;
+use eyre::Result;
+use eyre::eyre;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::sync::LazyLock;
+use std::sync::OnceLock;
+
+static HOST: OnceLock<()> = OnceLock::new();
+
+/// Enable the CT application profile at host startup. Standalone embedded
+/// shells retain their explicitly linked commands without touching user data.
+pub fn use_host_catalogue() {
+    HOST.get_or_init(|| ());
+}
+
+pub(crate) fn live_catalogue() -> Result<Option<Snapshot>> {
+    HOST.get().map(|()| mod_store()?.snapshot()).transpose()
+}
+
+pub fn mod_store() -> Result<&'static Store> {
+    static STORE: LazyLock<Result<Store>> = LazyLock::new(|| {
+        let mut roots: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for operation in AgentShellCommand::catalogue().map_err(|e| eyre!("{e:#}"))? {
+            let owner = operation.mod_id();
+            let names = roots.entry(owner).or_default();
+            for spelling in std::iter::once(&operation.name).chain(&operation.aliases) {
+                if let Some(root) = spelling.split_whitespace().next() {
+                    if owner == "azure-dev-ops" && matches!(root, "az" | "azure") {
+                        // A shared native parent is already reserved by Azure.
+                        continue;
+                    }
+                    names.insert(root);
+                }
+            }
+        }
+        let mods = roots
+            .into_iter()
+            .map(|(id, names)| ModDescriptor {
+                id: id.to_owned(),
+                commands: names
+                    .into_iter()
+                    .map(|name| Command::new(name, &[]))
+                    .collect(),
+                things: BTreeMap::new(),
+            })
+            .collect();
+        Store::new(
+            Store::profile(),
+            Build {
+                digest: file_digest(&std::env::current_exe()?)?,
+                origin: Origin::BuiltIn,
+                manifest: Manifest {
+                    protocol: PROTOCOL,
+                    provider: "cloud-terrastodon".into(),
+                    version: env!("CARGO_PKG_VERSION").into(),
+                    mods,
+                    dependencies: BTreeMap::new(),
+                },
+            },
+        )
+    });
+    STORE.as_ref().map_err(|error| eyre!("{error:#}"))
+}

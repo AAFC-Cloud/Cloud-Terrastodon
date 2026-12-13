@@ -1,20 +1,20 @@
 # Cloud Terrastodon Mod Protocol implementation plan
 
-**Status** — Grill Me Q1–37 recorded, 2026-12-13. Awaiting confirmation of the milestone-one plan.
+**Status** — Active, 2026-12-13. Q1–37 confirmed. The user authorized the full plan through batch 8.
 **Branch** — `feature/ctmp`, based on `revamp/shell-operation-authorization` at `79292170` (includes teamy-cancellation 0.8.5).
-**Resume here** — Check the latest user response for confirmation before coding. Once confirmed, update this status and start with 1.1. No implementation batches or runtime checks have been completed.
+**Resume here** — Continue the first unfinished item. Work locally on `feature/ctmp` in CT, Teamy TTS and Teamy Transcriber in their primary checkouts. Use local path dependencies and patches. Modify Facet ecosystem sources only if needed. Do not publish crates, push or install over the user's running tools.
 
 ## What the first milestone proves
 
 With Teamy Transcriber and Teamy TTS stopped, register both packaged executables while the CT application is closed. On first launch, run `help list` in a notebook and follow the disabled-command error to Mods. Permit and activate the shell and both companions. The same notebook now lists their active commands. Change the active selection from another terminal and verify the next query reflects it. Validate a pipeline over a result type CT has never compiled, without running its producer. Repeat with an independently authored third mod and an unchanged CT binary.
 
-**Stop after batches 1–6.** The Mods management page belongs here. General UI composition and routing (7), the first authorized Vox round trip (8), and voice automation come later. Do not wait for an LLM, a device, a running provider, frontier sign-in or a Weavy design to prove offline discovery.
+**Milestone one ends after batches 1–6.** The Mods management page belongs here. The full-plan goal supersedes the earlier stopping point. Continue into UI composition and routing (7) and the first authorized Vox round trip (8). Future voice automation is outside this goal. Do not wait for an LLM, a device, a running provider, frontier sign-in or a Weavy design to prove offline discovery.
 
 ### Maintaining this plan
 
 Use [ ] for pending, [~] for started, [x] for verified and [!] for blocked. Update each heading and put completion evidence directly below it. Include affected repositories, revisions, exact checks and results, unresolved risks and the next safe step. On a block, record the failing evidence and unblock condition. Update decisions in place when superseded. Keep this file with the work through context resets.
 
-Read [AGENTS.md](../AGENTS.md) and each companion's instructions before editing. Inspect Git status and preserve other work. Transcriber had unrelated local edits at review. Keep coherent review batches across repositories and record the corresponding revisions here. Use the existing target directory. Stop for the user on disk exhaustion. Inspect tests before running them. Cargo offline mode controls dependency fetching only. Use isolated local configuration and synthetic data, without production accounts, transcripts or recordings.
+Read [AGENTS.md](../AGENTS.md) and each companion's instructions before editing. Inspect Git status and preserve other work. For ambiguous dictation or design intent, consult the original session journals in `D:\OneDrive\Documents\Transcripts` and the December 12 Teamy Transcriber export. Use the confirmed Q1–37 decisions here where they supersede brainstorming. Do not use those journals as test data. Keep coherent review batches across repositories and record the corresponding revisions here. Use the existing target directory. Stop for the user on disk exhaustion. Inspect tests before running them. Cargo offline mode controls dependency fetching only. Use isolated local configuration and synthetic data, without production accounts, transcripts or recordings.
 
 ## Agreed behavior
 
@@ -57,31 +57,45 @@ Read [AGENTS.md](../AGENTS.md) and each companion's instructions before editing.
 
 Checks below are planned, run from this repository unless marked otherwise. Existing tests are regression anchors. Add focused checks for the new behavior and record their actual names and outcomes here. Examples using `ct` denote the native Cloud Terrastodon CLI. The Cargo binary is `cloud_terrastodon`. Proposed mod commands are acceptance examples.
 
-### [ ] 1.1 Extract reusable execution contracts
+### [x] 1.1 Extract reusable execution contracts
+
+**Progress** — CT starts at plan commit `2e3dc30e`, TTS at `696c15c`, Transcriber at `b506326`. The user requested a local commit of existing Studio transcript work on main. The clean primary checkout now uses `feature/ctmp` at that commit. The temporary CTMP worktree was removed. Use a shared build cache on the larger drive, with dev and test debug information disabled for the local validation builds.
+
+**Evidence** — The shared registry now owns ExecutionFuture, ProviderOperation and the common action-space builder. The injected Service stays in the provider. Native auth and session adapters stay with CT. `cargo tree --locked --offline -p cloud_terrastodon_registry --depth 1` and the CTMP graph have no cloud services or GUI. The independent `--test provider_operation`, execution_contract_tests `authentication_rebinding_preserves_partitioned_reuse_dependencies_and_cancellation` and both entrypoint tests below passed. The native executor still depends on native auth types. The extraction establishes a service-independent boundary for consumers.
 
 Trace [Operation](../crates/execution/src/operation.rs), [CliCommand](../crates/app/src/cli_command.rs), [AuthenticationProvider](../crates/execution/src/authentication_provider.rs) and [execution dependencies](../crates/execution/Cargo.toml). The blanket CLI implementation already derives output from `Operation::Output`. Keep it. Separate generic operation registration from concrete service selectors, session handling and canonicalization in execution and auth_types. Keep cancellation, principal and account isolation, cache partitioning, action spaces and authorization intact. Provide registration points for service adapters. No credential bytes in exported metadata.
 
 **Verify** — Check the shared crate dependency graph with `cargo tree --locked -p cloud_terrastodon_registry` and repeat for the extracted crates. Build an independent consumer without cloud service types, UI or the application. Run `cargo test --locked --offline -p cloud_terrastodon_entrypoint --lib all_registered_operations_expand_valid_acyclic_action_spaces`. Verify scoped auth and cancellation with existing offline tests.
 
-### [ ] 1.2 Unify the command catalogue
+### [~] 1.2 Unify the command catalogue
+
+**Progress** — One EchoCommand now returns the pipeline value on both surfaces. This changes standalone echo from logging to rendered output. The shell catalogue resolves logical ownership including the Azure DevOps compatibility mount. `catalogue_reflects_aliases_and_requires_explicit_registration` and `parses_bare_and_ct_prefixed_commands` passed. Check native-only inventory, active selection and disabled diagnostics together in 5–6.
 
 Start at [native composition](../crates/entrypoint/src/cli/mod.rs), [shell CLI source](../crates/shell/src/shell_cli_source.rs) and [agent catalogue](../crates/shell/src/agent_shell_command.rs). Reconcile native-only and shell-only leaves, including `echo`. Attach ownership once. Preserve context-specific availability and interactive restrictions. Distinguish advertised commands from callable commands in existing catalogue tests.
 
 **Verify** — Run `cargo test --locked --offline -p cloud_terrastodon_entrypoint --lib all_contract_registrations_resolve_a_registered_thing` and `cargo test --locked --offline -p cloud_terrastodon_shell --lib parses_bare_and_ct_prefixed_commands`. Exercise native vs shell permissions, aliases, pipeline echo and the empty selection case. Prove no duplicate operation registration.
 
-### [ ] 2.1 Export CTMP metadata from the linked registry
+### [~] 2.1 Export CTMP metadata from the linked registry
+
+**Progress** — `cargo test --offline --locked -p cloud_terrastodon_ctmp` passed all three initial integration tests. The owned graph preserves nested names, explicit sharing, source moves and hidden fields. Add independent provider coverage, context constraints, operation and projected field checks during integration.
 
 Build a versioned manifest for one provider with one or more mods. Include protocol compatibility, identities, types, operations, command metadata and dependency inventory. Reuse [nested shape traversal](../crates/registry/src/registered_shape.rs) and [operation contracts](../crates/registry/src/registered_operation.rs). Keep runtime constructors and machine-local state in their owner process.
 
 **Verify** — Round-trip a typed multi-mod fixture. Test independent modules with the same short type name, transparent IDs, deliberate cross-mod references, missing references, incompatible contracts and reordered declarations. Verify moving a source file preserves an exported identity.
 
-### [ ] 2.2 Package and inspect executables
+### [~] 2.2 Package and inspect executables
+
+**Progress** — The Windows packager reads a trusted post-link export, hashes named DLLs, embeds RCDATA and independently parses bytes with object. The PE test rejects missing, truncated and damaged metadata and compares the extracted contract. The test uses a copied executable. Verify the launch counter with the third provider.
 
 After linking, run the trusted build artifact's registry exporter in the packaging workflow. Embed the result as a Windows resource before signing. Compute the final executable digest externally after embedding and any signing. Avoid a self-referential digest. Use the actual linked registrations. A normal build script runs too early to inspect them. Keep install-time inspection static and validate version and bounds before accepting metadata.
 
 **Verify** — Compare exported and independently extracted metadata. Inspect a test executable that records any launch and prove zero launches. Reject missing, malformed, unsupported and inconsistent metadata without disturbing other registrations. Demonstrate one provider exposing two mods independently.
 
-### [ ] 3.1 Migrate Teamy Transcriber and Teamy TTS
+### [x] 3.1 Migrate Teamy Transcriber and Teamy TTS
+
+**Local revisions** — Teamy Transcriber `5cda6a6` and Teamy TTS `c5502b5` on feature/ctmp. Both retain their standalone flows. Only model show has a registered typed result in each companion. All other leaves remain in the reflected inventory with unavailable metadata pending migration.
+
+**Progress** — Both companions passed `cargo check --offline --locked` and `cargo build --offline --locked` with default native features, CUDA 13.3 and temporary build outputs under D:/Repos/.ctmp-companions. TTS reported existing SAPI linker export warnings. During offline lockfile resolution only, Cargo's 14-day age rule was relaxed for the already cached Teamy releases using CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow. Both use Facet rc.11, Figue rc.10, cancellation 0.8.5, matching CT. Transcriber also uses tracing 0.3.1. The local CTMP and registry paths refer to the D: checkout. The staged Transcriber passed standalone help and packaging with 13 groups and three CUDA DLLs. Its model report exports exists as core::bool. No user installation changed.
 
 In each companion, adapt `src/cli/mod.rs` and its leaves to CT's shared registrations. Export all commands. Migrate both `model show` operations to concrete result contracts before wrapping for terminal display. Preserve standalone operation and formatting. Include companion-side CT install delegation. Integrate post-link packaging with the existing PowerShell build/update flow.
 
@@ -93,37 +107,51 @@ In each companion, adapt `src/cli/mod.rs` and its leaves to CT's shared registra
 
 **Verify** — In each companion run `cargo check --locked --offline` with the intended native prerequisites and compare its reflected CLI inventory to the packaged metadata. Confirm the shared crates use compatible Facet, Figue and cancellation releases. The initial pins differ across repositories. Record the resolved sources, features and versions.
 
-### [ ] 3.2 Protect shared native dependencies
+### [~] 3.2 Protect shared native dependencies
+
+**Progress** — Isolated PowerShell checks against TTS tools/runtime-inventory.ps1 passed for conflict refusal before any copy, missing-file copy and reuse of identical existing bytes without timestamp changes. TTS still supports GLADOS_CUDNN_LIBRARY in standalone mode. Clear any runtime overrides in the provider launch environment. The inventory authenticates the declared adjacent DLLs only.
 
 Both installers can target Cargo's shared bin directory. Change TTS to avoid replacing another application's differing runtime DLLs. Include the executable and explicitly enumerated local runtime dependencies with hashes. Account for dynamic loading and path overrides. Document coverage limits. Keep user configuration, recordings and mutable data separate. Do not hash the entire shared directory.
 
 **Verify** — Stage isolated test installs with an identical DLL and a conflicting DLL. Demonstrate reuse or safe refusal, no unrelated changes, and detection of a changed DLL with an unchanged executable. Avoid modifying the user's installed applications.
 
-### [ ] 4.1 Persist registration, discovery and version decisions
+**Packaging evidence** — Staged TTS help and static inventory succeeded with 14 groups, 24 DLLs and sample_rate_hz as core::u32. The independently linked rain_gauge example advertises a nested station, renamed field and unknown reset output. Packaged all three using tools/package-ctmp.ps1. The launch sentinel for rain-gauge remained absent after registration, activation and shell discovery.
+
+### [~] 4.1 Persist registration, discovery and version decisions
+
+**Evidence** — Ran `cargo test --offline --locked -p cloud_terrastodon_mods --test lifecycle` twice, three tests passed. Managed source updates, in-place replacement and restoration, dependency changes and revocation covered. The native smoke test used CLOUD_TERRASTODON_PROFILE and CTMP_HOME under a dedicated QA directory with staged copies only.
 
 Default to managed copies with a per-build directory and a record of the original source. Support explicit in-place tracking. Inspect registered sources and discover updates via PATH without executing candidates. Track known versions, observed locations, inventory checks, version permits, explicit revocations and selection separately. List CT's current built-ins in Mods even before permission.
 
 **Verify** — Exercise the upgrade example across restarts for both modes, including same-label rebuilds, missing dependencies and a managed source update. Prove exact restoration resumes A, then repeat separately after disablement, revocation, selection of B and a conflicting activation. Confirm no discovery or update action grants permission.
 
-### [ ] 4.2 Make catalogue changes atomic
+### [~] 4.2 Make catalogue changes atomic
+
+**Evidence** — The lifecycle tests exercise competing writers, conflict rollback, multiple IDs and explicit replacement. Native mod permit --activate succeeded in one request for 11 built-ins and three independent executables. Check suspended builds and stale selections again during runtime integration.
 
 Use one workflow for CLI and GUI mutations. Revalidate the complete proposed activation set including aliases, version identity and file presence. Handle concurrent writers and stale observations without losing an update. Preserve the previous usable catalogue on failure. Refresh open consumers at a command boundary and keep one consistent snapshot per pipeline.
 
 **Verify** — Test both conflict examples, an explicit replacement, two permitted builds of one ID, multiple IDs from one binary, simultaneous changes and interrupted persistence. Reopen storage after a rejected bulk change and compare all grants and selections.
 
-### [ ] 5.1 Ship shared mod management and the egui Mods page
+### [~] 5.1 Ship shared mod management and the egui Mods page
+
+**Progress** — Native mod list returned only unpermitted built-ins at cold start. Native mod add accepted the three managed builds. The egui manager uses ReflectedTable, with selection keyed by mod and digest, background inspection, explicit replacement and a notebook error link. Test the rendered table and shared workflow.
 
 Provide list, inspect, add, remove, permit, revoke, activate and deactivate workflows, plus combined permit-and-activate. Show identity, version, origin, presence, changed files, permit, selection and conflict details. Use [ReflectedTable](../crates/ui_egui/src/reflected_table.rs) for Ctrl toggles and Shift ranges. Keep the management page and CLI reachable with zero active mods. Follow [CLI and egui parity](cli-egui-parity.md).
 
 **Verify** — Run `cargo run --locked --offline --bin cloud_terrastodon -- mod list` against an isolated profile once implemented. Cross-check CLI and GUI after each change. Exercise first launch, bulk selection after sorting, rejected activation, replacement and revocation on the real page. Verify an updated CT needs fresh built-in permits.
 
-### [ ] 5.2 Exercise management through notebooks and Agent Chat
+### [~] 5.2 Exercise management through notebooks and Agent Chat
+
+**Progress** — The notebook binds CTMP approvals to canonical arguments. Preparation leaves limited grants for dispatch. Agent Chat defers log use to executor admission for these calls. Test with `cargo test --offline --locked -p cloud_terrastodon_entrypoint --test mod_admission` in the isolated child process.
 
 Expose the same typed mutations once the relevant mod is active. Preserve the caller's identity and use the existing approval system. Review the exact target build and changes, including the full set for bulk actions. A proposed policy change cannot authorize itself.
 
 **Verify** — With isolated policy state, exercise both callers. Missing permission and explicit denial leave state unchanged. Approve one specific request, confirm the requested change persists, then verify a second request needs fresh approval in the absence of a standing rule. Check deliberate remembered rules separately. Confirm a stale target or conflicting bulk action cannot partially apply.
 
-### [ ] 6.1 Show live structured help
+### [~] 6.1 Show live structured help
+
+**Progress** — With CT build 055c7ee9 a cold shell help list reported the disabled shell owner. After activation, shell help list --short included both model show operations, rain-gauge recent/reset, mod list and echo. The same CT binary handled all three providers without a new link. Next check suffix routing and the notebook.
 
 Unify [structured help](../crates/shell/src/shell_help_command.rs), [text and short forms](../crates/shell/src/help_command.rs), suffix resolution, the notebook command panel and agent discovery around active versions. Keep per-context filtering. Gate shell help, including suffixes, on the shell mod. Resolve active spellings first. Use inactive metadata only for diagnostics when no active route matches. Distinguish disabled owners, missing files and unknown commands. Offer the notebook jump to Mods. Render help without probing, spawning or connecting. Preserve active built-ins when a manifest is invalid.
 
@@ -131,7 +159,9 @@ Unify [structured help](../crates/shell/src/shell_help_command.rs), [text and sh
 
 **Optional follow-up from Q35** — Consider `teamy-tts --version` in the shell, reporting the active build first and optionally listing other permitted inactive builds from local metadata. Keep this separate from ordinary help.
 
-### [ ] 6.2 Validate foreign pipelines offline
+### [~] 6.2 Validate foreign pipelines offline
+
+**Evidence** — Ran all four cells below through the native shell using the same managed installations across a CT rebuild. The new CT build required new built-in permits. Received bool and u32 and both invalid projections failed at stage 2. Also verified rain recent with select station then select code (Vec<String>), select millimetres (Vec<u32>), rejection of the sensitive secret field and rejection of rain reset with unavailable output. Suffix help for Transcriber and help tts piped to select name both succeeded. Rain launch marker absent throughout. No interactive app or model required. Repeat the checks through a persistent notebook session.
 
 Extend [ShellPipelineShape](../crates/shell/src/shell_pipeline_shape.rs) beyond static shapes. Plan against owned descriptors, preserving domain identity, effective field names, field visibility and collection semantics. Inspecting a pipeline must never execute its prefix. Runtime-only key lookup cannot prove static validity.
 

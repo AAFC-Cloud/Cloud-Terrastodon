@@ -262,6 +262,7 @@ impl AgentChatToolHandler {
             let covered_by_log = evaluated.evaluation.matched_permit.is_some()
                 && evaluated.evaluation.matched_permit_uses.is_some();
             if covered_by_log
+                && !evaluated.stage.requires_mod_admission()
                 && evaluated.stage.subspace_snapshot().children.is_empty()
                 && evaluated.stage.read_scope()?.is_none()
                 && let Some(permit) = &evaluated.evaluation.matched_permit
@@ -338,7 +339,7 @@ impl AgentChatToolHandler {
     pub(super) fn check_rule_access(&self, prepared: &[AgentShellStage]) -> Result<bool> {
         let mut changes_rules = false;
         for stage in prepared.iter().filter(|stage| stage.will_execute) {
-            let command = AgentShellCommand::resolve(&stage.command)?;
+            let Some(command) = stage.built_in()? else {continue};
             if !command.is_rule_command() {
                 continue;
             }
@@ -738,12 +739,9 @@ impl OllamaToolHandler for AgentChatToolHandler {
             self.thread_id.is_some(),
             self.rule_refinement.is_some(),
         );
-        let commands = AgentShellCommand::catalogue_for_context(&shell_context)?
+        let commands = AgentShellCommand::discover(&shell_context,self.rules.settings.read_only)?
             .into_iter()
-            .filter(|command| {
-                !self.rules.settings.read_only || command.supports_read_only_invocation()
-            })
-            .map(|command| format!("{}: {}", command.display_name(), command.description))
+            .map(|(name, description)| format!("{name}: {description}"))
             .collect::<Vec<_>>()
             .join("\n");
         Ok(vec![OllamaToolDefinition {

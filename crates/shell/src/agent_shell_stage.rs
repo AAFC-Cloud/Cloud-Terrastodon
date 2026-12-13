@@ -58,9 +58,38 @@ pub struct AgentShellStage {
 }
 
 impl AgentShellStage {
+    /// These operations go through executor admission at dispatch. Preview
+    /// and review must not consume a use from the decision log.
+    pub fn requires_mod_admission(&self) -> bool {
+        self.operation_name.starts_with("ctmp/") || self.command.starts_with("mod ")
+    }
+
+    pub fn built_in(&self) -> Result<Option<&'static AgentShellCommand>> {
+        if self.operation_name.starts_with("ctmp/") {
+            return Ok(None);
+        }
+        AgentShellCommand::resolve(&self.command).map(Some)
+    }
+
+    pub(crate) fn require_context(
+        &self,
+        context: &crate::CloudTerrastodonShellContext,
+    ) -> Result<()> {
+        if let Some(command) = self.built_in()? {
+            return command.require_context(context);
+        }
+        ensure!(
+            !context.has(crate::ShellContextKind::RuleEvaluation),
+            "provider unavailable during rule evaluation"
+        );
+        Ok(())
+    }
+
     /// Only executing commands declared to read service data qualify for a read grant.
     pub fn read_scope(&self) -> Result<Option<&ResolvedAuthenticationScope>> {
-        let command = AgentShellCommand::resolve(&self.command)?;
+        let Some(command) = self.built_in()? else {
+            return Ok(None);
+        };
         let is_read_only = self.is_read_only()?;
         Ok(self.resolved_scope.as_ref().filter(|_| {
             self.will_execute && is_read_only && command.registration.effects().next().is_some()
@@ -186,7 +215,7 @@ impl AgentShellStage {
     }
 
     pub fn evaluate(&self, policy: &AgentApprovalPolicy) -> Result<AgentShellStageEvaluation> {
-        let command = AgentShellCommand::resolve(&self.command)?;
+        let command = self.built_in()?;
         Ok(AgentShellStageEvaluation {
             evaluation: policy.evaluate_stage(command, self)?,
             stage: self.clone(),
@@ -202,7 +231,7 @@ impl AgentShellStage {
         decision_log: Option<&OperationAuthorizationDecisionLog>,
         now: Timestamp,
     ) -> Result<AgentShellStageEvaluation> {
-        let command = AgentShellCommand::resolve(&self.command)?;
+        let command = self.built_in()?;
         Ok(AgentShellStageEvaluation {
             evaluation: policy.evaluate_stage_with_log(
                 command,

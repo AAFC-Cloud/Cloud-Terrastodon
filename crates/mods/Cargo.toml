@@ -1,0 +1,19 @@
+[package]
+name = "cloud_terrastodon_mods"
+description = "Local Cloud Terrastodon mod catalogue and version permits"
+version = "0.38.0" # CT_VERSION
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+cloud_terrastodon_ctmp.workspace = true
+cloud_terrastodon_pathing.workspace = true
+eyre.workspace = true
+facet.workspace = true
+facet-json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

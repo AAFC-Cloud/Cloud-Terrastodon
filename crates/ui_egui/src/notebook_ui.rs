@@ -367,11 +367,13 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
     }
 
     CentralPanel::default()
-        .frame(Frame::NONE.inner_margin(if view == NotebookView::AgentChat {
-            Margin::symmetric(12, 10)
-        } else {
-            Margin::symmetric(16, 12)
-        }))
+        .frame(
+            Frame::NONE.inner_margin(if view == NotebookView::AgentChat {
+                Margin::symmetric(12, 10)
+            } else {
+                Margin::symmetric(16, 12)
+            }),
+        )
         .show(ui, |ui| {
             if view == NotebookView::AgentChat {
                 show_paired_agent_chat_pane(app, ui, id, &title, &agent_profile_id);
@@ -692,6 +694,14 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                 }
                 None
             }
+            Some((_, NotebookCellAction::OpenMods(owner))) => {
+                app.mods.focus(owner);
+                crate::portal_tab_open::PortalTabOpen::Current(PortalTabTarget::Page(
+                    PortalPage::Mods,
+                ))
+                .apply(app);
+                None
+            }
             Some((_, NotebookCellAction::OpenDirectory(open))) => {
                 open.apply(app);
                 None
@@ -841,15 +851,15 @@ fn show_commands(app: &mut MyApp, ui: &mut Ui) {
     if ui.link("Rules & Profiles").clicked() {
         PortalTabOpen::Current(PortalTabTarget::Page(PortalPage::AgentChatTools)).apply(app);
     }
-    match AgentShellCommand::catalogue_for_context(&CloudTerrastodonShellContext::notebook()) {
+    match AgentShellCommand::discover(&CloudTerrastodonShellContext::notebook(),false) {
         Ok(commands) => {
             ScrollArea::vertical().show(ui, |ui| {
-                for command in commands
+                for (name,description) in commands
                     .into_iter()
-                    .filter(|command| !command.name.starts_with("tool-result "))
+                    .filter(|(name,_)| !name.starts_with("tool-result "))
                 {
-                    ui.monospace(command.display_name());
-                    ui.label(&command.description);
+                    ui.monospace(name);
+                    ui.label(description);
                 }
             });
         }

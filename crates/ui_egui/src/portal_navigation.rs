@@ -25,7 +25,7 @@ use eframe::egui::Vec2;
 use eframe::egui::WidgetInfo;
 use eframe::egui::WidgetType;
 
-const NAVIGATION_PAGES: [(PortalPage, &str); 19] = [
+const NAVIGATION_PAGES: [(PortalPage, &str); 20] = [
     (PortalPage::Home, "home"),
     (PortalPage::Resources, "resources"),
     (PortalPage::Subscriptions, "subscriptions"),
@@ -44,6 +44,7 @@ const NAVIGATION_PAGES: [(PortalPage, &str); 19] = [
     (PortalPage::StartingPoints, "starting-points"),
     (PortalPage::SelectedItems, "selected-items"),
     (PortalPage::WorkDirs, "work-directories"),
+    (PortalPage::Mods, "mods"),
     (PortalPage::FileDrop, "import-files"),
 ];
 

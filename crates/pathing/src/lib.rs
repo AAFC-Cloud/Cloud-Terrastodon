@@ -19,9 +19,25 @@ static PROJECT_DIRS: LazyLock<ProjectDirs> = LazyLock::new(|| {
     };
     project_dirs
 });
-static CACHE_DIR: LazyLock<PathBuf> = LazyLock::new(|| PROJECT_DIRS.cache_dir().to_path_buf());
-static DATA_DIR: LazyLock<PathBuf> = LazyLock::new(|| PROJECT_DIRS.data_dir().to_path_buf());
-static CONFIG_DIR: LazyLock<PathBuf> = LazyLock::new(|| PROJECT_DIRS.config_dir().to_path_buf());
+fn profile_path(name: &str, default: &Path) -> PathBuf {
+    match std::env::var_os("CLOUD_TERRASTODON_PROFILE") {
+        Some(path) => {
+            let root = PathBuf::from(path);
+            assert!(
+                root.is_absolute(),
+                "CLOUD_TERRASTODON_PROFILE must be absolute"
+            );
+            root.join(name)
+        }
+        None => default.to_owned(),
+    }
+}
+static CACHE_DIR: LazyLock<PathBuf> =
+    LazyLock::new(|| profile_path("cache", PROJECT_DIRS.cache_dir()));
+static DATA_DIR: LazyLock<PathBuf> =
+    LazyLock::new(|| profile_path("data", PROJECT_DIRS.data_dir()));
+static CONFIG_DIR: LazyLock<PathBuf> =
+    LazyLock::new(|| profile_path("config", PROJECT_DIRS.config_dir()));
 
 #[derive(Debug, Clone, Facet)]
 #[repr(u8)]

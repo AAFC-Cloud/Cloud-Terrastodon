@@ -6,8 +6,8 @@ use crate::ShellCommand;
 use crate::ShellCommandArgs;
 use crate::ShellCommandArgsSnapshot;
 use crate::ShellCommandContextRequirement;
-use crate::ShellStageGlobalArgs;
 use crate::ShellContextKind;
+use crate::ShellStageGlobalArgs;
 use crate::shell_cli_route::ShellCliRoute;
 use crate::shell_cli_source::ShellCliSource;
 use cloud_terrastodon_app::RegisteredCliLeaf;
@@ -46,6 +46,30 @@ pub struct AgentShellCommand {
 }
 
 impl AgentShellCommand {
+    /// Resolve ownership from the canonical path once aliases have been folded.
+    /// Azure DevOps has both a nested path and a compatibility mount.
+    pub fn mod_id(&self) -> &'static str {
+        self.owner_of(&self.name)
+    }
+
+    fn owner_of(&self, path: &str) -> &'static str {
+        let mut tokens = path.split_ascii_whitespace();
+        match (tokens.next(), tokens.next()) {
+            (Some("azure"), Some("dev-ops")) | (Some("azure-dev-ops"), _) => "azure-dev-ops",
+            (Some("azure"), _) => "azure",
+            (Some("source"), _) => "source",
+            (Some("tea"), _) => "gitea",
+            (Some("helix"), _) => "helix",
+            (Some("ollama"), _) => "ollama",
+            (Some("account"), _) => "account",
+            (Some("notebook"), _) => "notebook",
+            (Some("agent"), _) => "agent",
+            (Some("mod"), _) => "cloud-terrastodon",
+            _ if self.native_routes.is_empty() => "shell",
+            _ => "cloud-terrastodon",
+        }
+    }
+
     /// Return the declarative context requirement registered for this command, if any.
     pub fn context_requirement(&self) -> Result<Option<&'static ShellCommandContextRequirement>> {
         ShellCommandContextRequirement::for_shape(self.registration.shape)
@@ -53,7 +77,9 @@ impl AgentShellCommand {
 
     /// Whether this command's context requirement is satisfied by `context`.
     pub fn is_available_in(&self, context: &CloudTerrastodonShellContext) -> bool {
-        context.allows_shape(self.registration.shape).unwrap_or(false)
+        context
+            .allows_shape(self.registration.shape)
+            .unwrap_or(false)
     }
 
     /// Verify that this command is allowed in `context`.
@@ -470,7 +496,13 @@ impl AgentShellCommand {
                     });
                 } else if subcommand.args().has_subcommands() {
                     let names = names.into_iter().map(|name| format!("{name} ")).collect();
-                    pending.push((names, cli_path, shape, subcommand.args(), compatibility_alias));
+                    pending.push((
+                        names,
+                        cli_path,
+                        shape,
+                        subcommand.args(),
+                        compatibility_alias,
+                    ));
                 }
             }
         }
@@ -517,6 +549,21 @@ mod tests {
         use std::collections::BTreeSet;
 
         let commands = AgentShellCommand::catalogue().unwrap();
+        let echo = AgentShellCommand::resolve("echo").unwrap();
+        assert_eq!(echo.mod_id(), "shell");
+        assert_eq!(commands.iter().filter(|c| c.name == "echo").count(), 1);
+        assert_eq!(
+            AgentShellCommand::resolve("az subscription list")
+                .unwrap()
+                .mod_id(),
+            "azure"
+        );
+        assert_eq!(
+            AgentShellCommand::resolve("azure dev-ops project list")
+                .unwrap()
+                .mod_id(),
+            "azure-dev-ops"
+        );
         let names = commands
             .iter()
             .map(|command| command.name.as_str())
@@ -631,7 +678,10 @@ mod tests {
         let as_command = AgentShellCommand::resolve("as").unwrap();
         for alias in ["format", "render", "display", "to", "into"] {
             assert!(
-                as_command.aliases.iter().any(|candidate| candidate == alias),
+                as_command
+                    .aliases
+                    .iter()
+                    .any(|candidate| candidate == alias),
                 "expected as alias {alias:?}, found {:?}",
                 as_command.aliases
             );
@@ -689,16 +739,16 @@ mod tests {
     }
 
     #[test]
-    fn context_enumeration_filters_agent_chat_notebook_terminal_and_rule_evaluation() -> Result<()> {
+    fn context_enumeration_filters_agent_chat_notebook_terminal_and_rule_evaluation() -> Result<()>
+    {
         use std::collections::BTreeSet;
 
-        let names_for =
-            |context: &CloudTerrastodonShellContext| -> Result<BTreeSet<&'static str>> {
-                Ok(AgentShellCommand::catalogue_for_context(context)?
-                    .into_iter()
-                    .map(|command| command.name.as_str())
-                    .collect())
-            };
+        let names_for = |context: &CloudTerrastodonShellContext| -> Result<BTreeSet<&'static str>> {
+            Ok(AgentShellCommand::catalogue_for_context(context)?
+                .into_iter()
+                .map(|command| command.name.as_str())
+                .collect())
+        };
 
         let notebook = names_for(&CloudTerrastodonShellContext::notebook())?;
         let terminal = names_for(&CloudTerrastodonShellContext::terminal())?;
@@ -940,8 +990,14 @@ mod tests {
             .supports(requirement)
             .unwrap_err()
             .to_string();
-        assert!(supports_error.contains("ForEachCommand"), "{supports_error}");
-        assert!(supports_error.contains("shell-workspace"), "{supports_error}");
+        assert!(
+            supports_error.contains("ForEachCommand"),
+            "{supports_error}"
+        );
+        assert!(
+            supports_error.contains("shell-workspace"),
+            "{supports_error}"
+        );
         assert!(
             CloudTerrastodonShellContext::notebook()
                 .supports(requirement)

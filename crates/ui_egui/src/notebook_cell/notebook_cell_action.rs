@@ -11,6 +11,7 @@ pub(crate) enum NotebookCellAction {
     DisclosureChanged(NotebookCellDisclosure),
     SourceCommitted,
     OpenDirectory(PortalTabOpen),
+    OpenMods(String),
     OpenAccount {
         authentication: AzureBearerAuthenticationSelection,
         reauthenticate: bool,

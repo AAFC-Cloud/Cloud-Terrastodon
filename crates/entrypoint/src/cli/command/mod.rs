@@ -14,7 +14,6 @@ pub mod copy_results;
 pub mod dump;
 pub mod dump_azure_devops;
 pub mod dump_everything;
-pub mod echo;
 pub mod egui;
 pub mod excalidraw;
 pub mod extract_uuid;
@@ -43,7 +42,6 @@ use crate::cli::copy_results::CopyResultsArgs;
 use crate::cli::dump::DumpArgs;
 use crate::cli::dump_azure_devops::DumpAzureDevOpsArgs;
 use crate::cli::dump_everything::DumpEverythingArgs;
-use crate::cli::echo::EchoArgs;
 use crate::cli::egui::EguiArgs;
 use crate::cli::excalidraw::ExcalidrawArgs;
 use crate::cli::extract_uuid::ExtractUuidArgs;
@@ -63,8 +61,10 @@ use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_bmc_helix_cli::BmcHelixArgs;
 use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_shell::NotebookArgs;
 use cloud_terrastodon_ollama_cli::OllamaArgs;
+use cloud_terrastodon_shell::EchoCommand;
+use cloud_terrastodon_shell::ModArgs;
+use cloud_terrastodon_shell::NotebookArgs;
 use eyre::Result;
 
 /// Top-level commands defined by the host.
@@ -81,8 +81,10 @@ pub enum CloudTerrastodonCommand {
     Egui(EguiArgs),
     /// Interact with local Excalidraw documents through the filesystem.
     Excalidraw(ExcalidrawArgs),
-    /// Emit a message through the configured logging pipeline.
-    Echo(EchoArgs),
+    /// Return the supplied text, or pass through the previous result in a pipeline.
+    Echo(EchoCommand),
+    /// Inspect, register and select local mod builds.
+    Mod(ModArgs),
     /// Remove generated artifacts.
     Clean(CleanArgs),
     /// Write Terraform import definitions for known resources.
@@ -165,7 +167,8 @@ impl CloudTerrastodonCommand {
             CloudTerrastodonCommand::Excalidraw(args) => {
                 return Box::pin(args.invoke(cancellation)).await;
             }
-            CloudTerrastodonCommand::Echo(args) => Box::pin(args.invoke(cancellation)).await,
+            CloudTerrastodonCommand::Echo(args) => return args.invoke(None),
+            CloudTerrastodonCommand::Mod(args) => return args.invoke().await,
             CloudTerrastodonCommand::Clean(args) => {
                 Box::pin(args.invoke(executor.cache()?, cancellation)).await
             }

@@ -31,6 +31,7 @@ use std::ffi::OsString;
 
 /// The executable command selected for a parsed shell stage.
 pub(crate) enum ShellStageCommand {
+    Foreign(Box<crate::foreign_invocation::ForeignInvocation>),
     Shell(ShellCommandArgs),
     Registered(Box<dyn CliCommand>),
 }
@@ -103,6 +104,7 @@ impl ShellStageCommand {
 
     pub(crate) fn args_snapshot(&self) -> Option<ShellCommandArgsSnapshot> {
         match self {
+            Self::Foreign(_) => None,
             Self::Shell(_) => None,
             Self::Registered(leaf) => leaf.args_output().map(ShellCommandArgsSnapshot::new),
         }
@@ -143,7 +145,10 @@ impl ShellStageCommand {
 
         let decision_request =
             stage.to_decision_request(executor.origin(), executor.scope_context().clone());
-        if executor.has_authorization_policies() {
+        if stage.requires_mod_admission() {
+            // No provider code, account resolution or filesystem mutation in
+            // preparation. Consume any single-use grant only at dispatch.
+        } else if executor.has_authorization_policies() {
             executor
                 .evaluate_authorization_request(&decision_request)
                 .await?;
@@ -184,6 +189,7 @@ impl ShellStageCommand {
 
     pub(crate) fn planning_arguments(&self) -> Result<Option<Peek<'_, 'static>>> {
         match self {
+            Self::Foreign(_) => Ok(None),
             Self::Shell(args) => RegisteredCliLeaf::selected_value(Peek::new(args)),
             Self::Registered(leaf) => Ok(Some(leaf.as_ref().peek())),
         }
@@ -191,6 +197,7 @@ impl ShellStageCommand {
 
     pub(crate) fn shell_command(&self) -> Option<&ShellCommand> {
         match self {
+            Self::Foreign(_) => None,
             Self::Shell(args) => args.command.as_ref(),
             Self::Registered(_) => None,
         }
@@ -198,6 +205,7 @@ impl ShellStageCommand {
 
     pub(crate) fn into_shell_command(self) -> Option<ShellCommand> {
         match self {
+            Self::Foreign(_) => None,
             Self::Shell(args) => args.command,
             Self::Registered(_) => None,
         }
@@ -205,6 +213,7 @@ impl ShellStageCommand {
 
     pub(crate) fn invocation_plan(&mut self) -> Option<InvocationPlan> {
         match self {
+            Self::Foreign(call) => Some(call.plan.clone()),
             Self::Shell(_) => None,
             Self::Registered(leaf) => leaf.invocation_plan(),
         }
@@ -212,6 +221,7 @@ impl ShellStageCommand {
 
     pub(crate) fn bound_arguments(&self, command: &str) -> Result<Vec<OsString>> {
         match self {
+            Self::Foreign(_) => Err(eyre!("provider arguments are already bound")),
             Self::Shell(args) => Ok(args.to_args()?),
             Self::Registered(leaf) => Ok(command
                 .split_whitespace()
@@ -223,6 +233,7 @@ impl ShellStageCommand {
 
     pub(crate) fn static_source_shape(&self) -> Option<ShellPipelineShape> {
         match self {
+            Self::Foreign(call) => call.shape(),
             Self::Shell(args) => args.static_source_shape(),
             Self::Registered(leaf) => Some(ShellPipelineShape::reflected(leaf.output_shape())),
         }
@@ -237,6 +248,7 @@ impl ShellStageCommand {
         identity: &mut Option<ResolvedAuthenticationScope>,
     ) -> Result<bool> {
         match self {
+            Self::Foreign(_) => Ok(false),
             Self::Shell(args) => {
                 let (_, _, uses_cache) = args
                     .prepare(executor, tool_results, approval_notes, rule_change)
@@ -259,6 +271,11 @@ impl ShellStageCommand {
         variables: &mut ShellVariableAccess<'_>,
     ) -> Result<CliOutput> {
         match self {
+            Self::Foreign(call) => Err(eyre!(
+                "{} requires authorized provider transport ({} arguments)",
+                call.key,
+                call.arguments.len()
+            )),
             Self::Shell(args) => {
                 args.invoke(executor, input, tool_results, rule_store, variables)
                     .await

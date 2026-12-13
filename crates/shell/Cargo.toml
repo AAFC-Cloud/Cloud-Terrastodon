@@ -11,6 +11,8 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+cloud_terrastodon_ctmp.workspace = true
+cloud_terrastodon_mods.workspace = true
 cloud_terrastodon_app.workspace = true
 cloud_terrastodon_auth_cli.workspace = true
 cloud_terrastodon_auth_types.workspace = true
@@ -38,7 +40,6 @@ tempfile.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 
-[dev-dependencies]
 tokio.workspace = true
 
 [lints]

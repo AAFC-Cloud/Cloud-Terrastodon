@@ -130,6 +130,14 @@ linkme = { version = "0.3.36" }
 version = "0.38.0"        # CT_VERSION
 path = "./crates/pathing"
 
+[workspace.dependencies.cloud_terrastodon_ctmp]
+path = "crates/ctmp"
+version = "0.38.0" # CT_VERSION
+
+[workspace.dependencies.cloud_terrastodon_mods]
+path = "crates/mods"
+version = "0.38.0" # CT_VERSION
+
 [workspace.dependencies.cloud_terrastodon_cache]
 version = "0.38.0" # CT_VERSION
 path = "./crates/cache"
@@ -481,6 +489,10 @@ full = [
 # in docs/build-performance.md.
 [profile.dev]
 debug = 1
+
+# CTMP checks large CUDA dependency inventories even in development builds.
+[profile.dev.package."sha2:0.10.9"]
+opt-level = 3
 
 # Reuse the expensive CLI crate's release code generation across local edits.
 # Limit the cache to this crate and retain normal release optimization.

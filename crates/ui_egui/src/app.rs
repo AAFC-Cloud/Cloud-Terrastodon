@@ -78,6 +78,7 @@ pub struct MyApp {
     pub(crate) helix: PortalHelixContent,
     pub(crate) agent_chat: AgentChat,
     pub(crate) notebooks: NotebookRegistry,
+    pub(crate) mods: crate::mod_manager::ModManager,
     // The displayed content is attached while invoking its existing page widgets.
     azure_tab: PortalTabId,
     azure_tabs: HashMap<PortalTabId, PortalAzureContent>,
@@ -190,6 +191,7 @@ impl MyApp {
             helix: PortalHelixContent::default(),
             agent_chat: AgentChat::default(),
             notebooks: NotebookRegistry::default(),
+            mods: Default::default(),
             azure_tab: tabs.active_id(),
             azure_tabs: HashMap::new(),
             next_account_generation: 1,
@@ -552,15 +554,12 @@ impl MyApp {
         configure: impl FnOnce(&mut Self, PortalTabId),
     ) -> PortalTabId {
         let source = source.unwrap_or_else(|| self.tabs.active_id());
-        let from_devops_list = self
-            .tabs
-            .tab(source)
-            .is_some_and(|tab| {
-                matches!(
-                    tab.target(),
-                    PortalTabTarget::Page(PortalPage::AzureDevOpsOrganizations)
-                )
-            });
+        let from_devops_list = self.tabs.tab(source).is_some_and(|tab| {
+            matches!(
+                tab.target(),
+                PortalTabTarget::Page(PortalPage::AzureDevOpsOrganizations)
+            )
+        });
         let tab = self
             .tabs
             .open_in_split(target.clone(), destination, side, collapse_navigation);
@@ -585,15 +584,12 @@ impl MyApp {
         configure: impl FnOnce(&mut Self, PortalTabId),
     ) -> PortalTabId {
         let source = source.unwrap_or_else(|| self.tabs.active_id());
-        let from_devops_list = self
-            .tabs
-            .tab(source)
-            .is_some_and(|tab| {
-                matches!(
-                    tab.target(),
-                    PortalTabTarget::Page(PortalPage::AzureDevOpsOrganizations)
-                )
-            });
+        let from_devops_list = self.tabs.tab(source).is_some_and(|tab| {
+            matches!(
+                tab.target(),
+                PortalTabTarget::Page(PortalPage::AzureDevOpsOrganizations)
+            )
+        });
         let tab = self.tabs.open_in_pane(target.clone(), destination);
         self.sync_azure_content();
         self.seed_tab_content(tab, source);

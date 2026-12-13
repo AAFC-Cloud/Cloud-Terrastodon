@@ -1,0 +1,149 @@
+use crate::Argument;
+use crate::Contract;
+use crate::Output;
+use crate::TypeGraph;
+use cloud_terrastodon_registry::RegisteredOperation;
+use eyre::Result;
+use facet::Def;
+use facet::Facet;
+use facet::Shape;
+use facet::Type;
+use facet::UserType;
+use figue::Schema;
+
+/// A spelling tree. The host only resolves a route within an active mod.
+#[derive(Debug, Clone, PartialEq, Eq, Facet)]
+pub struct Command {
+    pub name: String,
+    pub aliases: Vec<String>,
+    pub description: Option<String>,
+    pub details: Option<String>,
+    pub arguments: Vec<Argument>,
+    #[facet(recursive_type)]
+    pub children: Vec<Command>,
+    pub contract: Option<Contract>,
+}
+
+impl Command {
+    pub fn new(name: &str, aliases: &[&str]) -> Self {
+        Self {
+            name: name.to_owned(),
+            aliases: aliases.iter().map(|alias| (*alias).to_owned()).collect(),
+            description: None,
+            details: None,
+            arguments: Vec::new(),
+            children: Vec::new(),
+            contract: None,
+        }
+    }
+
+    pub fn spellings(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.name.as_str()).chain(self.aliases.iter().map(String::as_str))
+    }
+
+    pub fn child(&self, spelling: &str) -> Option<&Self> {
+        self.children
+            .iter()
+            .find(|c| c.spellings().any(|s| s == spelling))
+    }
+
+    /// Walk the configured schema, including dynamically mounted families.
+    /// Leaves without a registered implementation remain visible as unavailable.
+    pub fn reflect<T: Facet<'static>>(
+        &mut self,
+        schema: &Schema,
+        types: &mut TypeGraph,
+    ) -> Result<()> {
+        let mut pending = vec![(schema.args(), Some(T::SHAPE), self)];
+        while let Some((level, parent, command)) = pending.pop() {
+            command.arguments = level
+                .args()
+                .into_iter()
+                .map(|(_, arg)| {
+                    let mut flags = arg
+                        .long_flag_names()
+                        .map(|name| format!("--{name}"))
+                        .collect::<Vec<_>>();
+                    if let Some(short) = arg.kind().short() {
+                        flags.push(format!("-{short}"));
+                    }
+                    let value = arg.value().inner_if_option();
+                    Argument {
+                        name: arg.name().to_owned(),
+                        flags,
+                        value_type: value.type_identifier().to_owned(),
+                        label: arg.label().map(str::to_owned),
+                        accepted_values: value.enum_variants().unwrap_or_default().to_vec(),
+                        required: arg.required(),
+                        repeatable: arg.multiple(),
+                        counted: arg.kind().is_counted(),
+                        has_default: arg.default().is_some(),
+                        description: arg.docs().summary().map(str::to_owned),
+                        details: arg.docs().details().map(str::to_owned),
+                    }
+                })
+                .collect();
+            let mut levels = Vec::new();
+            for sub in level.subcommands().values() {
+                let mut child = Self::new(sub.cli_name(), &[]);
+                child.aliases = sub.aliases().to_vec();
+                child.aliases.extend(sub.short().map(|s| s.to_string()));
+                child.description = sub.docs().summary().map(str::to_owned);
+                child.details = sub.docs().details().map(str::to_owned);
+                let shape = sub.mounted_shape().or_else(|| {
+                    Self::payload(
+                        parent?,
+                        level.subcommand_field_name()?,
+                        sub.effective_name(),
+                    )
+                });
+                if let Some(args) = shape {
+                    if let Some(op) = RegisteredOperation::for_shape(args)? {
+                        child.contract = Some(Contract::linked(types, op)?);
+                    } else if !sub.args().has_subcommands() {
+                        child.contract = Some(Contract {
+                            input: types.export(args)?,
+                            output: Output::Unavailable,
+                            effects: Vec::new(),
+                        });
+                    }
+                }
+                levels.push((sub.args(), shape));
+                command.children.push(child);
+            }
+            pending.extend(
+                levels
+                    .into_iter()
+                    .zip(&mut command.children)
+                    .map(|((args, shape), child)| (args, shape, child)),
+            );
+        }
+        Ok(())
+    }
+
+    fn payload(parent: &'static Shape, field: &str, name: &str) -> Option<&'static Shape> {
+        let Type::User(UserType::Struct(args)) = parent.ty else {
+            return None;
+        };
+        let shape = args
+            .fields
+            .iter()
+            .find(|f| f.name == field || f.effective_name() == field)?
+            .shape();
+        let shape = match shape.def {
+            Def::Option(o) => o.t(),
+            _ => shape,
+        };
+        let Type::User(UserType::Enum(commands)) = shape.ty else {
+            return None;
+        };
+        let variant = commands
+            .variants
+            .iter()
+            .find(|v| v.effective_name() == name)?;
+        let [payload] = variant.data.fields else {
+            return None;
+        };
+        Some(payload.shape())
+    }
+}

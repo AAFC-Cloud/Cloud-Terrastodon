@@ -669,6 +669,11 @@ impl CloudTerrastodonExecutor {
                         pending_asks.push(ask);
                     }
                     OperationAuthorizationDecision::Permit(permit) => {
+                        if !permit.matches_identity(&decision_request) {
+                            return Err(InvocationDenied::new(format!(
+                                "Authorization permit does not match caller, operation or arguments for {operation}"
+                            )));
+                        }
                         if permit.is_expired_at(now).map_err(|error| {
                             InvocationDenied::new(format!(
                                 "Failed to verify permit expiration for `{operation}`: {error:#}"

@@ -27,6 +27,7 @@ pub fn entrypoint(
     build_timestamp: BuildTimestamp,
 ) -> Result<()> {
     cloud_terrastodon_app::prepare_process()?;
+    cloud_terrastodon_shell::use_host_catalogue();
 
     let implementation_revision = git_rev.to_string();
     set_git_revision(git_rev)?;
@@ -636,8 +637,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn migrated_cli_operation_enforces_read_only_policy_across_child_operations()
-    -> Result<()> {
+    async fn migrated_cli_operation_enforces_read_only_policy_across_child_operations() -> Result<()>
+    {
         use cloud_terrastodon_cache::WorkCache;
         use cloud_terrastodon_command::CancellationToken;
         use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
@@ -728,7 +729,10 @@ mod tests {
                     .prepare_notebook(&executor)
                     .await?;
                 assert_eq!(prepared.stages().len(), 1);
-                assert_eq!(prepared.stages()[0].command, "azure dev-ops organization add");
+                assert_eq!(
+                    prepared.stages()[0].command,
+                    "azure dev-ops organization add"
+                );
 
                 let auto_err = command
                     .parse::<CloudTerrastodonShellExpression>()?
@@ -777,7 +781,10 @@ mod tests {
 
         let prune = operation.expand_snapshot(prune_entry.index)?;
         assert!(!prune.is_read_only());
-        assert_eq!(prune.transitive_effects(), vec![Effect::Read, Effect::Write]);
+        assert_eq!(
+            prune.transitive_effects(),
+            vec![Effect::Read, Effect::Write]
+        );
         assert!(dry_run.covers(&prune).is_err());
         Ok(())
     }

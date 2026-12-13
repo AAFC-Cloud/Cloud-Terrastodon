@@ -383,6 +383,7 @@ impl CommandProfile {
         }
 
         if self.read_only_subspaces_permitted
+            && !request.operation.starts_with("ctmp/")
             && !self.force_ask
             && is_read_only
             && let Some(snapshot) = request.subspace_snapshot.clone()
