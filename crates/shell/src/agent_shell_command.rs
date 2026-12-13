@@ -535,11 +535,7 @@ mod tests {
             "agent rule list",
             "agent rule test",
             "agent thread rename",
-            "as facet",
-            "as json",
-            "as rich",
-            "as text",
-            "as tree",
+            "as",
             "azure dev-ops build definition folder prune",
             "azure dev-ops build list",
             "azure dev-ops organization group list",
@@ -632,6 +628,15 @@ mod tests {
         assert!(organization_show.is_available_to_agent());
         assert!(organization_show.is_read_only());
         assert!(organization_show.registration.ask_by_default);
+        let as_command = AgentShellCommand::resolve("as").unwrap();
+        for alias in ["format", "render", "display", "to", "into"] {
+            assert!(
+                as_command.aliases.iter().any(|candidate| candidate == alias),
+                "expected as alias {alias:?}, found {:?}",
+                as_command.aliases
+            );
+            assert_eq!(AgentShellCommand::resolve(alias).unwrap().name, "as");
+        }
         assert_eq!(
             AgentShellCommand::resolve("azure dev-ops group list")
                 .unwrap()
@@ -786,11 +791,7 @@ mod tests {
         }
 
         for expected_allowed in [
-            "as facet",
-            "as json",
-            "as rich",
-            "as text",
-            "as tree",
+            "as",
             "count",
             "deny",
             "echo",

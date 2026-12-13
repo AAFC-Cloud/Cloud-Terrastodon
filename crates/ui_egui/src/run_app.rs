@@ -1,6 +1,8 @@
 use crate::app::MyApp;
 use crate::gui_work_cache::GuiWorkCache;
 use crate::portal_typography;
+#[cfg(windows)]
+use crate::windows_focus_sync::WindowsFocusSync;
 use cloud_terrastodon_auth::CloudTerrastodonAccountStore;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
@@ -59,7 +61,7 @@ pub(crate) async fn run_app_with_work_cache(
     let (_shutdown, run) = executor.with_async_child_scope(move |executor| async move {
         let viewport = ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([640.0, 480.0]);
+            .with_min_inner_size([320.0, 240.0]);
         // Eframe installs its default icon again on the first frame unless an
         // explicit icon is supplied. Windows uses the executable resource below.
         #[cfg(windows)]
@@ -124,6 +126,11 @@ pub(crate) async fn run_app_with_work_cache(
                                 .await
                             })?;
                             app.work_cache = work_cache;
+                            #[cfg(windows)]
+                            {
+                                app.windows_focus_sync =
+                                    WindowsFocusSync::from_creation_context(cc);
+                            }
                             app.restore_portal_history(cc.storage);
                             app.record_portal_visit();
                             Ok(Box::new(app))

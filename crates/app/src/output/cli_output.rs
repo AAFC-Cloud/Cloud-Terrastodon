@@ -20,6 +20,7 @@ pub struct CliOutput {
     value: Option<Arc<dyn CliOutputValue>>,
     result: eyre::Result<()>,
     presentation: Option<OutputPresentation>,
+    max_share_tokens: Option<u64>,
     // Completed work can owe a final report even after cancellation. Keep that
     // responsibility with the output, rather than teaching App about commands.
     required_emission: Option<&'static str>,
@@ -30,6 +31,7 @@ impl core::fmt::Debug for CliOutput {
         f.debug_struct("CliOutput")
             .field("has_value", &self.value.is_some())
             .field("has_error", &self.result.is_err())
+            .field("max_share_tokens", &self.max_share_tokens)
             .field("required_emission", &self.required_emission)
             .finish()
     }
@@ -43,6 +45,7 @@ impl CliOutput {
             value: Some(Arc::new(value)),
             result: Ok(()),
             presentation: None,
+            max_share_tokens: None,
             required_emission: None,
         }
     }
@@ -54,6 +57,7 @@ impl CliOutput {
             value: None,
             result: Ok(()),
             presentation: None,
+            max_share_tokens: None,
             required_emission: None,
         }
     }
@@ -66,6 +70,7 @@ impl CliOutput {
         Self {
             value: self.value.clone(),
             presentation: self.presentation,
+            max_share_tokens: self.max_share_tokens,
             ..Self::none()
         }
     }
@@ -85,6 +90,25 @@ impl CliOutput {
 
     pub fn presentation(&self) -> Option<OutputPresentation> {
         self.presentation
+    }
+
+    /// Cap the estimated tokens shared for this result with an agent model.
+    #[must_use]
+    pub fn with_max_share_tokens(mut self, max_tokens: u64) -> Self {
+        self.max_share_tokens = Some(max_tokens);
+        self
+    }
+
+    /// The estimated token ceiling for sharing this result with an agent model.
+    pub fn max_share_tokens(&self) -> Option<u64> {
+        self.max_share_tokens
+    }
+
+    /// Remove any sharing token ceiling so a one-off limit does not stick to saved results.
+    #[must_use]
+    pub fn without_max_share_tokens(mut self) -> Self {
+        self.max_share_tokens = None;
+        self
     }
 
     /// The format preferred for automatic terminal emission.

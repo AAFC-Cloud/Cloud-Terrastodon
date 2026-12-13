@@ -676,13 +676,33 @@ mod tests {
 
         let id = NotebookId::new();
         let editor = NotebookView::Editor.target(id);
+        let agent_chat = NotebookView::AgentChat.target(id);
         let permissions = NotebookView::Permissions.target(id);
+        assert_eq!(
+            NotebookView::ALL,
+            [
+                NotebookView::Editor,
+                NotebookView::AgentChat,
+                NotebookView::Permissions,
+                NotebookView::History,
+                NotebookView::Variables,
+            ]
+        );
         assert_eq!(
             hierarchy_from_ancestors(&editor, &[]),
             [
                 PortalTabTarget::Page(PortalPage::Home),
                 PortalTabTarget::Page(PortalPage::Notebooks),
                 editor.clone(),
+            ]
+        );
+        assert_eq!(
+            hierarchy_from_ancestors(&agent_chat, &[]),
+            [
+                PortalTabTarget::Page(PortalPage::Home),
+                PortalTabTarget::Page(PortalPage::Notebooks),
+                editor.clone(),
+                agent_chat,
             ]
         );
         assert_eq!(

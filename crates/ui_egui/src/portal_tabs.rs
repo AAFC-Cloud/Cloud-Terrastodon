@@ -10,6 +10,7 @@ use crate::portal_tab_group::PortalTabGroup;
 use crate::portal_tab_group_id::PortalTabGroupId;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::sidebar_state::SidebarState;
 use cloud_terrastodon_azure::AzureStorageAccountId;
 use eframe::egui::Color32;
 use eframe::egui::Modifiers;
@@ -111,13 +112,41 @@ impl PortalTabs {
         self.panes.get(&pane).map(|pane| pane.active)
     }
 
+    #[cfg(test)]
     pub fn pane_expanded(&self, pane: PortalPaneId) -> bool {
-        self.panes.get(&pane).is_some_and(|pane| pane.expanded)
+        self.panes
+            .get(&pane)
+            .is_some_and(|pane| pane.tabs_rail.expanded)
     }
 
+    #[cfg(test)]
     pub fn set_pane_expanded(&mut self, pane: PortalPaneId, expanded: bool) {
         if let Some(pane) = self.panes.get_mut(&pane) {
-            pane.expanded = expanded;
+            pane.tabs_rail.expanded = expanded;
+        }
+    }
+
+    pub fn pane_tabs_rail(&self, pane: PortalPaneId) -> SidebarState {
+        self.panes
+            .get(&pane)
+            .map_or(SidebarState::expanded(), |pane| pane.tabs_rail)
+    }
+
+    pub fn set_pane_tabs_rail(&mut self, pane: PortalPaneId, state: SidebarState) {
+        if let Some(pane) = self.panes.get_mut(&pane) {
+            pane.tabs_rail = state;
+        }
+    }
+
+    pub fn pane_resource_navigation(&self, pane: PortalPaneId) -> SidebarState {
+        self.panes
+            .get(&pane)
+            .map_or(SidebarState::expanded(), |pane| pane.resource_navigation)
+    }
+
+    pub fn set_pane_resource_navigation(&mut self, pane: PortalPaneId, state: SidebarState) {
+        if let Some(pane) = self.panes.get_mut(&pane) {
+            pane.resource_navigation = state;
         }
     }
 
@@ -194,7 +223,8 @@ impl PortalTabs {
         };
         let pane = PortalPane {
             active: first,
-            expanded: self.pane_expanded(source),
+            tabs_rail: self.pane_tabs_rail(source),
+            resource_navigation: self.pane_resource_navigation(source),
         };
         let new = PortalPaneId(self.next_pane_id);
         if !self.layout.split(destination, new, side) {
@@ -409,6 +439,60 @@ impl PortalTabs {
         let tab = self.new_tab(target, true);
         let id = tab.id;
         self.tabs.push(tab);
+        id
+    }
+
+    /// Open a new tab inside `pane` and focus it.
+    pub fn open_in_pane(&mut self, target: PortalTabTarget, pane: PortalPaneId) -> PortalTabId {
+        let mut tab = self.new_tab(target, false);
+        tab.pane = if self.panes.contains_key(&pane) {
+            pane
+        } else {
+            self.active_pane()
+        };
+        let id = tab.id;
+        self.insert_and_select(self.tabs.len(), tab);
+        id
+    }
+
+    /// Open a new tab in a fresh split beside `destination` and focus it.
+    pub fn open_in_split(
+        &mut self,
+        target: PortalTabTarget,
+        destination: PortalPaneId,
+        side: PortalSplitSide,
+        collapse_navigation: bool,
+    ) -> PortalTabId {
+        let destination = if self.panes.contains_key(&destination) {
+            destination
+        } else {
+            self.active_pane()
+        };
+        let mut tab = self.new_tab(target, false);
+        let id = tab.id;
+        let new_pane = PortalPaneId(self.next_pane_id);
+        if !self.layout.split(destination, new_pane, side) {
+            tab.pane = destination;
+            self.insert_and_select(self.tabs.len(), tab);
+            return id;
+        }
+        self.next_pane_id += 1;
+        let mut tabs_rail = self.pane_tabs_rail(destination);
+        let mut resource_navigation = self.pane_resource_navigation(destination);
+        if collapse_navigation {
+            tabs_rail = tabs_rail.collapsed_vertically();
+            resource_navigation = resource_navigation.collapsed_vertically();
+        }
+        self.panes.insert(
+            new_pane,
+            PortalPane {
+                active: id,
+                tabs_rail,
+                resource_navigation,
+            },
+        );
+        tab.pane = new_pane;
+        self.insert_and_select(self.tabs.len(), tab);
         id
     }
 
@@ -1400,5 +1484,51 @@ mod tests {
         assert_eq!(tabs.close(0), Some(output));
         assert!(!tabs.has_storage_account(&id));
         Ok(())
+    }
+
+    #[test]
+    fn open_in_split_collapses_only_the_new_panes_navigation_vertically() {
+        let mut tabs = PortalTabs::default();
+        let root_pane = tabs.active_pane();
+        assert!(!tabs.pane_tabs_rail(root_pane).collapsed_vertically);
+        assert!(!tabs.pane_resource_navigation(root_pane).collapsed_vertically);
+
+        let right_tab = tabs.open_in_split(
+            PortalTabTarget::Page(PortalPage::Notebooks),
+            root_pane,
+            PortalSplitSide::Right,
+            true,
+        );
+        let right_pane = tabs.tab(right_tab).unwrap().pane;
+        assert_ne!(right_pane, root_pane);
+        assert!(tabs.is_split());
+        assert_eq!(tabs.active_id(), right_tab);
+        assert!(!tabs.pane_tabs_rail(root_pane).collapsed_vertically);
+        assert!(!tabs.pane_resource_navigation(root_pane).collapsed_vertically);
+        assert!(tabs.pane_tabs_rail(right_pane).collapsed_vertically);
+        assert!(tabs.pane_tabs_rail(right_pane).expanded);
+        assert!(tabs.pane_resource_navigation(right_pane).collapsed_vertically);
+        assert!(tabs.pane_resource_navigation(right_pane).expanded);
+
+        // Repositioning the collapsed pane preserves its vertical collapse state.
+        tabs.split_tabs(&[right_tab], right_pane, root_pane, PortalSplitSide::Bottom);
+        let moved_pane = tabs.tab(right_tab).unwrap().pane;
+        assert!(tabs.pane_tabs_rail(moved_pane).collapsed_vertically);
+        assert!(tabs.pane_resource_navigation(moved_pane).collapsed_vertically);
+
+        // Normal split keeps the destination pane's non-collapsed vertical state.
+        let uncollapsed_tab = tabs.open_in_split(
+            PortalTabTarget::Page(PortalPage::Resources),
+            root_pane,
+            PortalSplitSide::Right,
+            false,
+        );
+        let uncollapsed_pane = tabs.tab(uncollapsed_tab).unwrap().pane;
+        assert!(!tabs.pane_tabs_rail(uncollapsed_pane).collapsed_vertically);
+        assert!(
+            !tabs
+                .pane_resource_navigation(uncollapsed_pane)
+                .collapsed_vertically
+        );
     }
 }

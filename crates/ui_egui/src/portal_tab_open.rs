@@ -1,5 +1,7 @@
 use crate::app::MyApp;
+use crate::portal_split_side::PortalSplitSide;
 use crate::portal_tab_id::PortalTabId;
+use crate::portal_tab_menu::menu_item;
 use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_auth_types::AuthSource;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
@@ -9,11 +11,16 @@ use cloud_terrastodon_azure::SubscriptionName;
 use eframe::egui::PointerButton;
 use eframe::egui::Response;
 
-/// Open a destination using the current tab policy or in a separate background tab.
+/// Open a destination using the current tab policy, in a background tab, or in a split pane.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum PortalTabOpen {
     Current(PortalTabTarget),
     Background(PortalTabTarget),
+    Split {
+        target: PortalTabTarget,
+        side: PortalSplitSide,
+        collapse_navigation: bool,
+    },
     /// A reflected Azure link can identify the tenant and seed a client-side search.
     AzureLink {
         target: PortalTabTarget,
@@ -91,7 +98,7 @@ impl PortalTabOpen {
                 background: true,
                 account,
             },
-            Self::Background(_) => self,
+            Self::Background(_) | Self::Split { .. } => self,
         }
     }
 
@@ -114,6 +121,43 @@ impl PortalTabOpen {
         } else {
             None
         }
+    }
+
+    /// Handle click, middle/Ctrl-click, and a right-click split menu for a navigation item.
+    pub fn from_navigation_response(
+        response: &Response,
+        target: impl FnOnce() -> PortalTabTarget,
+    ) -> Option<Self> {
+        let mut menu_choice: Option<Option<(PortalSplitSide, bool)>> = None;
+        response.context_menu(|ui| {
+            if menu_item(ui, "Open in new tab", None) {
+                menu_choice = Some(None);
+            }
+            ui.separator();
+            if menu_item(ui, "Split right", None) {
+                menu_choice = Some(Some((PortalSplitSide::Right, false)));
+            }
+            if menu_item(ui, "Split down", None) {
+                menu_choice = Some(Some((PortalSplitSide::Bottom, false)));
+            }
+            if menu_item(ui, "Split right (nav collapsed)", None) {
+                menu_choice = Some(Some((PortalSplitSide::Right, true)));
+            }
+            if menu_item(ui, "Split down (nav collapsed)", None) {
+                menu_choice = Some(Some((PortalSplitSide::Bottom, true)));
+            }
+        });
+        if let Some(choice) = menu_choice {
+            return Some(match choice {
+                None => Self::Background(target()),
+                Some((side, collapse_navigation)) => Self::Split {
+                    target: target(),
+                    side,
+                    collapse_navigation,
+                },
+            });
+        }
+        Self::from_response(response, target)
     }
 
     /// Apply the navigation and report whether the current view should stop drawing.
@@ -142,6 +186,21 @@ impl PortalTabOpen {
             Self::Current(target) => app.navigate_tab_with(target, after_open),
             Self::Background(target) => {
                 app.open_background_tab_with(target, after_open);
+                true
+            }
+            Self::Split {
+                target,
+                side,
+                collapse_navigation,
+            } => {
+                app.open_split_tab_with(
+                    target,
+                    app.tabs.active_pane(),
+                    side,
+                    collapse_navigation,
+                    None,
+                    after_open,
+                );
                 true
             }
             Self::DirectoryLink {
@@ -228,5 +287,100 @@ impl PortalTabOpen {
             app.account_picker.set_selection_error(tab, None);
             app.reset_azure_content_for_tab(tab);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::portal_page::PortalPage;
+    use eframe::egui::Context;
+    use eframe::egui::Event;
+    use eframe::egui::Modifiers;
+    use eframe::egui::Pos2;
+    use eframe::egui::RawInput;
+    use eframe::egui::Rect;
+    use eframe::egui::Vec2;
+    use eframe::egui::accesskit::Action;
+    use eframe::egui::accesskit::ActionRequest;
+    use eframe::egui::accesskit::TreeId;
+
+    #[test]
+    fn navigation_context_menu_offers_split_and_collapsed_split_actions() {
+        let context = Context::default();
+        context.enable_accesskit();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0));
+        let run = |events| {
+            let mut result = None;
+            let mut rect = Rect::ZERO;
+            let mut output = context.run_ui(
+                RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let response = ui.button("Agent Chat");
+                    rect = response.rect;
+                    result = PortalTabOpen::from_navigation_response(&response, || {
+                        PortalTabTarget::Page(PortalPage::Notebooks)
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            (output, result, rect)
+        };
+
+        let (_, _, button_rect) = run(Vec::new());
+        let center = button_rect.center();
+        let (menu_frame, _, _) = run(vec![
+            Event::PointerMoved(center),
+            Event::PointerButton {
+                pos: center,
+                button: PointerButton::Secondary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+            Event::PointerButton {
+                pos: center,
+                button: PointerButton::Secondary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        let tree = menu_frame.platform_output.accesskit_update.unwrap();
+        for expected in [
+            "Open in new tab",
+            "Split right",
+            "Split down",
+            "Split right (nav collapsed)",
+            "Split down (nav collapsed)",
+        ] {
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some(expected)),
+                "missing navigation context menu item {expected:?}"
+            );
+        }
+        let (target_node, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Split right (nav collapsed)"))
+            .expect("Split right (nav collapsed) should exist");
+        let (_, chosen, _) = run(vec![Event::AccessKitActionRequest(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: *target_node,
+            data: None,
+        })]);
+        assert_eq!(
+            chosen,
+            Some(PortalTabOpen::Split {
+                target: PortalTabTarget::Page(PortalPage::Notebooks),
+                side: PortalSplitSide::Right,
+                collapse_navigation: true,
+            })
+        );
     }
 }

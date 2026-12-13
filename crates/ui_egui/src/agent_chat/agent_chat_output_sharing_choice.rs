@@ -1,15 +1,27 @@
 use cloud_terrastodon_shell::AgentApprovalRule;
+use facet::Facet;
 
 /// How the final output of an approved pipeline should be handled after execution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Facet)]
+#[facet(rename_all = "kebab-case")]
+#[repr(u8)]
 pub(super) enum AgentChatOutputSharingChoice {
-    /// Share the pipeline's output with the model automatically (within the byte budget).
+    /// Share the command output with the model automatically (within the token budget).
+    #[default]
     ShareAutomatically,
-    /// Pause after execution so the user can inspect the output before sharing it.
+    /// Run the command, then pause so you can inspect the output before sharing it with the model.
     ReviewBeforeSharing,
 }
 
 impl AgentChatOutputSharingChoice {
+    pub(super) const fn from_variant_index(index: usize) -> Option<Self> {
+        match index {
+            0 => Some(Self::ShareAutomatically),
+            1 => Some(Self::ReviewBeforeSharing),
+            _ => None,
+        }
+    }
+
     pub(super) const fn default_for_rule(rule: AgentApprovalRule) -> Self {
         match rule {
             AgentApprovalRule::Allow => Self::ShareAutomatically,

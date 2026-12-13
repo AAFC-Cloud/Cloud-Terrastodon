@@ -35,6 +35,7 @@ use crate::scope_iam_thumbnails::scope_iam_thumbnail;
 use crate::scope_iam_thumbnails::with_iam_thumbnails;
 use crate::scope_navigation::navigation_tile;
 use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
+use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_types::AzureBearerAuthSource;
 use cloud_terrastodon_azure::EntraApplicationObjectId;
@@ -149,16 +150,22 @@ fn show_directory_object_navigation(
     ui: &mut Ui,
     sections: impl IntoIterator<Item = (&'static str, ImageSource<'static>, bool, PortalTabTarget)>,
 ) -> bool {
-    let expanded = app.resource_navigation_expanded;
+    let pane = app.tabs.active_pane();
+    let mut sidebar = app.tabs.pane_resource_navigation(pane);
+    if sidebar.collapsed_vertically {
+        return false;
+    }
+    let expanded = sidebar.expanded;
     let open = Panel::left(ui.make_persistent_id("entra-object-navigation"))
         .exact_size(if expanded { 228.0 } else { 44.0 })
         .resizable(false)
         .frame(Frame::NONE)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            sidebar_expansion_toggle(
+            sidebar_expansion_toggle(ui, &mut sidebar.expanded, "resource navigation");
+            sidebar_vertical_collapse_toggle(
                 ui,
-                &mut app.resource_navigation_expanded,
+                &mut sidebar.collapsed_vertically,
                 "resource navigation",
             );
             ScrollArea::vertical()
@@ -176,6 +183,7 @@ fn show_directory_object_navigation(
                 .inner
         })
         .inner;
+    app.tabs.set_pane_resource_navigation(pane, sidebar);
     match open {
         Some(PortalTabOpen::Current(target)) => {
             app.tabs.replace_current(target);
@@ -370,40 +378,49 @@ fn show_directory_page(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget) {
             });
         });
 
-    let expanded = app.resource_navigation_expanded;
-    let destination = Panel::left(ui.make_persistent_id("entra-directory-navigation"))
-        .exact_size(if expanded { 174.0 } else { 44.0 })
-        .resizable(false)
-        .frame(Frame::NONE)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            sidebar_expansion_toggle(
-                ui,
-                &mut app.resource_navigation_expanded,
-                "directory navigation",
-            );
-            let mut next = None;
-            for (section, label) in [
-                (PortalPage::Entra, "Overview"),
-                (PortalPage::EntraUsers, "Users"),
-                (PortalPage::EntraGroups, "Groups"),
-                (PortalPage::EntraAppRegistrations, "App registrations"),
-                (PortalPage::EntraMyUser, "My User"),
-            ] {
-                if let Some(open) = navigation_tile(
+    let pane = app.tabs.active_pane();
+    let mut sidebar = app.tabs.pane_resource_navigation(pane);
+    let destination = if sidebar.collapsed_vertically {
+        None
+    } else {
+        let expanded = sidebar.expanded;
+        let destination = Panel::left(ui.make_persistent_id("entra-directory-navigation"))
+            .exact_size(if expanded { 174.0 } else { 44.0 })
+            .resizable(false)
+            .frame(Frame::NONE)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                sidebar_expansion_toggle(ui, &mut sidebar.expanded, "directory navigation");
+                sidebar_vertical_collapse_toggle(
                     ui,
-                    label,
-                    page_icon(section),
-                    section == page,
-                    expanded,
-                    || PortalTabTarget::Page(section),
-                ) {
-                    next = Some(open);
+                    &mut sidebar.collapsed_vertically,
+                    "directory navigation",
+                );
+                let mut next = None;
+                for (section, label) in [
+                    (PortalPage::Entra, "Overview"),
+                    (PortalPage::EntraUsers, "Users"),
+                    (PortalPage::EntraGroups, "Groups"),
+                    (PortalPage::EntraAppRegistrations, "App registrations"),
+                    (PortalPage::EntraMyUser, "My User"),
+                ] {
+                    if let Some(open) = navigation_tile(
+                        ui,
+                        label,
+                        page_icon(section),
+                        section == page,
+                        expanded,
+                        || PortalTabTarget::Page(section),
+                    ) {
+                        next = Some(open);
+                    }
                 }
-            }
-            next
-        })
-        .inner;
+                next
+            })
+            .inner;
+        app.tabs.set_pane_resource_navigation(pane, sidebar);
+        destination
+    };
     if destination.is_some_and(|open| open.apply(app)) {
         return;
     }

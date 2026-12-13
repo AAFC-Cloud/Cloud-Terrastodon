@@ -21,8 +21,12 @@ pub(super) enum AgentChatTurnEvent {
         model_text: Option<String>,
         estimated_response_tokens: Option<u64>,
         duration: Option<Duration>,
+        diagnostic: Option<DiagnosticReport>,
     },
-    ToolCommand(String),
+    ToolCommand {
+        command: String,
+        log_run_id: u64,
+    },
     PipelineReview(AgentChatPipelineReview),
     PipelineReviewRefreshed(Vec<AgentShellStageEvaluation>),
     PipelineRulesSaved,

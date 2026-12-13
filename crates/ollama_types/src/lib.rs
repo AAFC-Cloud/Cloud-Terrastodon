@@ -3,6 +3,7 @@
 mod ollama_chat_body;
 mod ollama_chat_debug_info;
 mod ollama_chat_frame;
+mod ollama_chat_options;
 mod ollama_chat_response;
 mod ollama_duration_nanoseconds_proxy;
 mod ollama_error_response;
@@ -38,6 +39,7 @@ mod ollama_tool_name;
 pub use ollama_chat_body::OllamaChatBody;
 pub use ollama_chat_debug_info::OllamaChatDebugInfo;
 pub use ollama_chat_frame::OllamaChatFrame;
+pub use ollama_chat_options::OllamaChatOptions;
 pub use ollama_chat_response::OllamaChatResponse;
 pub use ollama_error_response::OllamaErrorResponse;
 pub use ollama_image::OllamaImage;

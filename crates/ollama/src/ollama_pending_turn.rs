@@ -131,6 +131,19 @@ where
         // Only retain interrupted turns once progress happened (at least one
         // tool exchange or streamed reply); untouched failed requests roll back.
         if self.pending.len() > 1 {
+            if self
+                .pending
+                .last()
+                .is_some_and(|message| message.role != OllamaMessageRole::Assistant)
+            {
+                // Close any tool-terminated interrupted turn with an assistant
+                // message so the next user turn never follows `role: "tool"`
+                // directly, which breaks chat templates and yields empty replies.
+                self.pending.push(OllamaMessage::new(
+                    OllamaMessageRole::Assistant,
+                    "Stopped before finishing the reply.",
+                ));
+            }
             self.conversation
                 .commit_pending(std::mem::take(&mut self.pending));
             let snapshot = self.conversation.snapshot_body();

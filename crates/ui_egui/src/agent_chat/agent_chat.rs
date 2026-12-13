@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 use std::time::Instant;
 use teamy_tracing::DiagnosticReport;
+use teamy_tracing::capture::LogBuffer;
 use tracing::debug;
 
 /// The threads, model inventory, and approval rules owned by one GUI window.
@@ -32,8 +33,8 @@ pub(crate) struct AgentChat {
     pub(super) rules_error: Option<DiagnosticReport>,
     pub(super) decision_log: Option<OperationAuthorizationDecisionLog>,
     pub(super) shell_rule_draft: AgentChatShellRuleDraft,
-    pub(super) max_result_bytes_edit: Option<usize>,
-    pub(super) unknown_context_bytes_edit: Option<usize>,
+    pub(super) max_result_tokens_edit: Option<usize>,
+    pub(super) unknown_context_tokens_edit: Option<usize>,
     pub(super) prompt_draft: Option<String>,
     pub(super) prompt_error: Option<DiagnosticReport>,
     next_title_refresh: Option<Instant>,
@@ -72,8 +73,8 @@ impl AgentChat {
     }
 
     pub(crate) fn reload_approvals(&mut self) {
-        self.max_result_bytes_edit = None;
-        self.unknown_context_bytes_edit = None;
+        self.max_result_tokens_edit = None;
+        self.unknown_context_tokens_edit = None;
         self.refresh_approval_snapshot();
     }
 
@@ -176,7 +177,12 @@ impl AgentChat {
         !self.models.is_loading()
     }
 
-    fn poll(&mut self, ctx: &Context, sign_ins: &mut Vec<AgentChatAccountSignIn>) {
+    fn poll(
+        &mut self,
+        ctx: &Context,
+        log_capture: &LogBuffer,
+        sign_ins: &mut Vec<AgentChatAccountSignIn>,
+    ) {
         self.models.poll();
         let now = Instant::now();
         let refresh_titles = self.next_title_refresh.is_none_or(|next| now >= next);
@@ -192,7 +198,7 @@ impl AgentChat {
         }
         let mut rules_changed = false;
         for thread in &mut self.threads {
-            rules_changed |= thread.poll(sign_ins);
+            rules_changed |= thread.poll(log_capture, sign_ins);
             if refresh_titles && let Err(error) = thread.refresh_title() {
                 debug!(thread = %thread.id(), %error, "Could not refresh chat title");
             }
@@ -215,7 +221,7 @@ impl AgentChat {
 impl MyApp {
     pub(crate) fn poll_agent_chat(&mut self, ctx: &Context) {
         let mut sign_ins = Vec::new();
-        self.agent_chat.poll(ctx, &mut sign_ins);
+        self.agent_chat.poll(ctx, &self.log_capture, &mut sign_ins);
         for request in sign_ins {
             if !request.started.is_closed() {
                 let result = self.start_agent_account_sign_in(request.sign_in, ctx);
@@ -253,6 +259,7 @@ impl MyApp {
             self.account_authentication_updates.subscribe(),
             &self.work_cache,
             &self.work_tracker,
+            self.log_toast_cursor,
             ctx,
         );
         let index = self.agent_chat.threads.len();

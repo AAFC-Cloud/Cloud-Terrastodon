@@ -1,3 +1,4 @@
+use crate::OllamaChatOptions;
 use crate::OllamaMessage;
 use crate::OllamaModelName;
 use crate::OllamaToolDefinition;
@@ -11,6 +12,8 @@ pub struct OllamaChatBody {
     pub stream: bool,
     #[facet(default, skip_serializing_if = Vec::is_empty)]
     pub tools: Vec<OllamaToolDefinition>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub options: Option<OllamaChatOptions>,
 }
 
 cloud_terrastodon_registry::register_thing!(OllamaChatBody);

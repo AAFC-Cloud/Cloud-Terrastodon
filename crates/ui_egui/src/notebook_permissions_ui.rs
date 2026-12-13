@@ -30,8 +30,6 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
     let (
         mut human_profile_id,
         mut agent_profile_id,
-        human_profile,
-        agent_profile,
         mut sort,
         mut search,
         mut write_only,
@@ -44,8 +42,6 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
         (
             workspace.human_profile_id.clone(),
             workspace.agent_profile_id.clone(),
-            workspace.resolved_human_profile(),
-            workspace.resolved_agent_profile(),
             workspace.permissions_sort,
             workspace.permissions_search.clone(),
             workspace.permissions_write_only,
@@ -111,10 +107,10 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
 
     let mut profiles_changed = false;
     if let Some(workspace) = app.notebooks.open.get_mut(&notebook_id) {
-        if workspace.set_profile(&store, ExecutionOrigin::User, human_profile_id) {
+        if workspace.set_profile(&store, ExecutionOrigin::User, human_profile_id.clone()) {
             profiles_changed = true;
         }
-        if workspace.set_profile(&store, ExecutionOrigin::Agent, agent_profile_id) {
+        if workspace.set_profile(&store, ExecutionOrigin::Agent, agent_profile_id.clone()) {
             profiles_changed = true;
         }
     }
@@ -134,40 +130,33 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
     ui.add_space(6.0);
 
     let now = Timestamp::now();
-    let mut rows = NotebookPermissionsRow::build_rows(
+    let Some(workspace) = app.notebooks.open.get_mut(&notebook_id) else {
+        ui.label("Notebook could not be loaded.");
+        return;
+    };
+    workspace.permissions_cache.refresh(
         notebook_id,
-        &human_profile,
-        &agent_profile,
+        &human_profile_id,
+        &agent_profile_id,
         &decision_log,
         now,
         &scope,
+        &search,
+        write_only,
+        granted_only,
+        sort,
     );
-    let total = rows.len();
+    let total = workspace.permissions_cache.total_rows();
+    let visible_count = workspace.permissions_cache.visible_rows().len();
 
-    let query = search.trim().to_ascii_lowercase();
-    rows.retain(|row| {
-        if write_only && !row.is_write {
-            return false;
-        }
-        if granted_only && !row.granted {
-            return false;
-        }
-        if query.is_empty() {
-            return true;
-        }
-        row.display_name.to_ascii_lowercase().contains(&query)
-            || row.command_name.to_ascii_lowercase().contains(&query)
-            || row.description.to_ascii_lowercase().contains(&query)
-            || row.source_label.to_ascii_lowercase().contains(&query)
-            || row.principal.label().to_ascii_lowercase().contains(&query)
-            || row.effect_label.to_ascii_lowercase().contains(&query)
-            || row.status_label.to_ascii_lowercase().contains(&query)
-    });
-    NotebookPermissionsRow::sort_rows(&mut rows, sort);
+    show_inventory_result_count(
+        ui,
+        ("notebook-permissions", notebook_id),
+        visible_count,
+        total,
+    );
 
-    show_inventory_result_count(ui, ("notebook-permissions", notebook_id), rows.len(), total);
-
-    let mut grant_index = None;
+    let mut grant_row_index = None;
     let mut revoke_id = None;
     show_inventory_table(ui, |table| {
         table
@@ -214,9 +203,18 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
                 });
             })
             .body(|body| {
-                body.rows(28.0, rows.len(), |mut row_ui| {
-                    let index = row_ui.index();
-                    let row = &rows[index];
+                body.rows(28.0, visible_count, |mut row_ui| {
+                    let visible_index = row_ui.index();
+                    let Some(&row_index) = workspace
+                        .permissions_cache
+                        .visible_rows()
+                        .get(visible_index)
+                    else {
+                        return;
+                    };
+                    let Some(row) = workspace.permissions_cache.row(row_index) else {
+                        return;
+                    };
                     row_ui.col(|ui| {
                         let color = if row.is_write {
                             Color32::from_rgb(164, 38, 44)
@@ -278,7 +276,7 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
                                 ))
                                 .clicked()
                             {
-                                grant_index = Some(index);
+                                grant_row_index = Some(row_index);
                             }
                         } else {
                             ui.weak("—");
@@ -289,36 +287,41 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
     });
 
     let mut action_error = None;
-    if let Some(index) = grant_index
-        && let Some(row) = rows.get(index)
-        && let Err(error) = row.grant_in_notebook(&decision_log, notebook_id)
+    if let Some(index) = grant_row_index
+        && let Some(row) = workspace.permissions_cache.row(index)
     {
-        action_error = Some(capture_gui_failure(
-            error,
-            "Could not grant Notebook permission",
-        ));
+        match row.grant_in_notebook(&decision_log, notebook_id) {
+            Ok(()) => ui.ctx().request_repaint(),
+            Err(error) => {
+                action_error = Some(capture_gui_failure(
+                    error,
+                    "Could not grant Notebook permission",
+                ));
+            }
+        }
     }
-    if let Some(permit_id) = revoke_id
-        && let Err(error) = decision_log.revoke_permit(
+    if let Some(permit_id) = revoke_id {
+        match decision_log.revoke_permit(
             permit_id,
             Timestamp::now(),
             Some("Revoked from Notebook Permissions blade".to_owned()),
-        )
-    {
-        action_error = Some(capture_gui_failure(
-            error,
-            "Could not revoke Notebook permission",
-        ));
+        ) {
+            Ok(()) => ui.ctx().request_repaint(),
+            Err(error) => {
+                action_error = Some(capture_gui_failure(
+                    error,
+                    "Could not revoke Notebook permission",
+                ));
+            }
+        }
     }
 
-    if let Some(workspace) = app.notebooks.open.get_mut(&notebook_id) {
-        workspace.permissions_sort = sort;
-        workspace.permissions_search = search;
-        workspace.permissions_write_only = write_only;
-        workspace.permissions_granted_only = granted_only;
-        if action_error.is_some() {
-            workspace.last_error = action_error;
-        }
+    workspace.permissions_sort = sort;
+    workspace.permissions_search = search;
+    workspace.permissions_write_only = write_only;
+    workspace.permissions_granted_only = granted_only;
+    if action_error.is_some() {
+        workspace.last_error = action_error;
     }
 }
 

@@ -11,11 +11,14 @@ use super::agent_chat_pipeline_review_outcome::AgentChatPipelineReviewOutcome;
 use super::agent_chat_reply_stopped::AgentChatReplyStopped;
 use super::agent_chat_review::AgentChatReview;
 use super::agent_chat_review_decision::AgentChatReviewDecision;
+use super::agent_chat_review_response_draft::AgentChatReviewResponseDraft;
+use super::agent_chat_tool_logs::AgentChatToolLogs;
 use super::agent_chat_tool_result::AgentChatToolResult;
 use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
 use super::agent_chat_turn_event::AgentChatTurnEvent;
 use super::agent_tool_result_budget::AgentToolResultBudget;
 use super::estimate_text_tokens::estimate_text_tokens;
+use super::rendered_shell_tool_output::RenderedShellToolOutput;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::gui_work_cache::GuiWorkCache;
 use cloud_terrastodon_app::CliOutput;
@@ -58,10 +61,12 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 use teamy_cancellation::CancellationScope;
+use teamy_tracing::DiagnosticReport;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
+use tracing::Instrument;
 
 /// Admits tool calls, parsed shell commands, and disclosure of their results.
 pub(super) struct AgentChatToolHandler {
@@ -112,7 +117,7 @@ impl AgentChatToolHandler {
                     deferred_stages: Vec::new(),
                     offer_scoped_permits: false,
                     scope_context: self.scope_context.clone(),
-                    deny_reason: String::new(),
+                    response: AgentChatReviewResponseDraft::default(),
                     answer,
                 }))?;
                 let reply = decision
@@ -366,18 +371,29 @@ impl AgentChatToolHandler {
     }
 
     fn reject(&self, message: String, duration: Option<Duration>) -> Result<String> {
+        self.reject_with_diagnostic(message.clone(), message, None, duration)
+    }
+
+    fn reject_with_diagnostic(
+        &self,
+        local_message: String,
+        model_message: String,
+        diagnostic: Option<DiagnosticReport>,
+        duration: Option<Duration>,
+    ) -> Result<String> {
         const MAX_REJECTION_BYTES: usize = 8 * 1024;
         let budget = self
             .result_budget
-            .available_bytes()
+            .available_bytes(None)
             .clamp(1024, MAX_REJECTION_BYTES);
-        let plain = plain_message_text(&message);
+        let plain = plain_message_text(&model_message);
         let tool_result = truncate_utf8_for_model(&plain, budget);
         self.publish(AgentChatTurnEvent::Tool {
-            message,
+            message: local_message,
             model_text: Some(tool_result.clone()),
             estimated_response_tokens: Some(estimate_text_tokens(&tool_result)),
             duration,
+            diagnostic,
         })?;
         Ok(tool_result)
     }
@@ -422,16 +438,18 @@ impl AgentChatToolHandler {
             Err(error) => {
                 executor.cancellation().bail_if_cancelled()?;
                 let report = capture_gui_failure(error, "Agent shell pipeline failed");
-                let mut message = String::from("Command failed");
+                let mut model_message = String::from("Command failed");
                 for cause in report.report.chain() {
-                    write!(message, "\n{cause}")?;
+                    write!(model_message, "\n{cause}")?;
                 }
-                let diagnostic = plain_message_text(&message);
+                let diagnostic = plain_message_text(&model_message);
+                let local_message = format!("Command failed\n\n{report}");
                 self.publish(AgentChatTurnEvent::Tool {
-                    message,
+                    message: local_message,
                     model_text: None,
                     estimated_response_tokens: None,
                     duration: None,
+                    diagnostic: Some(report),
                 })?;
                 CliOutput::facet_with_text(diagnostic, |diagnostic, writer, _| {
                     writer.write_all(diagnostic.as_bytes())?;
@@ -448,11 +466,19 @@ impl AgentChatToolHandler {
             (_, Some(AgentChatOutputSharingChoice::ReviewBeforeSharing)) => AgentApprovalRule::Ask,
             (rule, None) => rule,
         };
-        let budget = self.result_budget.available_bytes();
+        let requested_max_tokens = output.max_share_tokens();
+        let runner_headroom_tokens = self.result_budget.runner_headroom_tokens();
+        let allowance_tokens = self
+            .result_budget
+            .available_tokens(requested_max_tokens);
         let serialized = if rule == AgentApprovalRule::Deny {
-            Ok(None)
+            None
         } else {
-            render_shell_tool_output(&output, budget, executor)
+            Some(render_shell_tool_output(
+                &output,
+                allowance_tokens,
+                executor,
+            ))
         };
         let withheld_reply = |reason: Option<&str>| match reason {
             Some(reason) => {
@@ -479,29 +505,50 @@ impl AgentChatToolHandler {
             _ if rule == AgentApprovalRule::Deny => {
                 (AgentChatToolResultStatus::Withheld, withheld_reply(None))
             }
-            Ok(Some(payload)) if rule == AgentApprovalRule::Allow => {
+            Some(Ok(RenderedShellToolOutput::Fitted { payload }))
+                if rule == AgentApprovalRule::Allow =>
+            {
                 (AgentChatToolResultStatus::Shared, payload)
             }
-            Ok(Some(payload)) => (AgentChatToolResultStatus::AwaitingApproval, payload),
-            Ok(None) => (
-                AgentChatToolResultStatus::TooLarge {
-                    allowance_bytes: budget,
-                },
-                format!(
-                    "{completion} Tool result #{index} was withheld because its JSON exceeds the current {budget}-byte allowance. {}",
-                    inspection()
-                ),
-            ),
-            Err(error) => {
+            Some(Ok(RenderedShellToolOutput::Fitted { payload })) => {
+                (AgentChatToolResultStatus::AwaitingApproval, payload)
+            }
+            Some(Ok(RenderedShellToolOutput::TooLarge {
+                format,
+                actual_bytes,
+                actual_capped,
+            })) => {
+                let actual_tokens = (actual_bytes as u64).div_ceil(4);
+                (
+                    AgentChatToolResultStatus::TooLarge {
+                        allowance_tokens,
+                        actual_tokens,
+                        actual_tokens_capped: actual_capped,
+                        runner_headroom_tokens,
+                    },
+                    too_large_notice(
+                        completion,
+                        index,
+                        format,
+                        actual_bytes,
+                        actual_capped,
+                        actual_tokens,
+                        allowance_tokens,
+                        runner_headroom_tokens,
+                    ),
+                )
+            }
+            Some(Err(error)) => {
                 serialization_error = Some(error);
                 (
                     AgentChatToolResultStatus::Unavailable,
                     format!(
-                        "{completion} Tool result #{index} could not be shared as JSON. {}",
+                        "{completion} Tool result #{index} could not be shared with the model. {}",
                         inspection()
                     ),
                 )
             }
+            None => (AgentChatToolResultStatus::Withheld, withheld_reply(None)),
         };
         let immediate_model_text = (!matches!(
             status,
@@ -522,17 +569,19 @@ impl AgentChatToolHandler {
         if let Some(error) = serialization_error {
             let report = capture_gui_failure(error, "Could not serialize Agent Chat tool result");
             self.publish(AgentChatTurnEvent::Tool {
-                message: format!("{:#}", report.report),
+                message: report.to_string(),
                 model_text: None,
                 estimated_response_tokens: None,
                 duration: None,
+                diagnostic: Some(report),
             })?;
         }
         let awaiting_output_disclosure = status == AgentChatToolResultStatus::AwaitingApproval;
         let has_deferred_permits = !deferred_stages.is_empty();
         if !awaiting_output_disclosure && !has_deferred_permits {
             if status == AgentChatToolResultStatus::Shared {
-                self.result_budget.record_shared_bytes(payload.len());
+                self.result_budget
+                    .record_shared_tokens(estimate_text_tokens(&payload));
             }
             return Ok(payload);
         }
@@ -546,7 +595,11 @@ impl AgentChatToolHandler {
         let (title, summary) = if awaiting_output_disclosure {
             (
                 "Share tool result with the model",
-                format!("Tool result #{index} · {} JSON bytes", payload.len()),
+                format!(
+                    "Tool result #{index} · ≈{} tokens ({} bytes)",
+                    estimate_text_tokens(&payload),
+                    payload.len()
+                ),
             )
         } else {
             (
@@ -563,7 +616,7 @@ impl AgentChatToolHandler {
             deferred_stages: deferred_reviews,
             offer_scoped_permits,
             scope_context,
-            deny_reason: String::new(),
+            response: AgentChatReviewResponseDraft::default(),
             answer,
         }))?;
         let reply = decision
@@ -621,7 +674,8 @@ impl AgentChatToolHandler {
             match reply.decision.into_outcome() {
                 Ok(Ok(())) => {
                     if status == AgentChatToolResultStatus::Shared {
-                        self.result_budget.record_shared_bytes(payload.len());
+                        self.result_budget
+                            .record_shared_tokens(estimate_text_tokens(&payload));
                     }
                     return Ok(payload);
                 }
@@ -666,7 +720,8 @@ impl AgentChatToolHandler {
         if status == AgentChatToolResultStatus::Shared
             && let Ok(payload) = &response
         {
-            self.result_budget.record_shared_bytes(payload.len());
+            self.result_budget
+                .record_shared_tokens(estimate_text_tokens(payload));
         }
         response
     }
@@ -702,6 +757,7 @@ impl OllamaToolHandler for AgentChatToolHandler {
                         "To inspect saved result 0, call the tool with {{\"command\":\"tool-result show 0 | shape\"}}. ",
                         "For a small projection of resource groups, pass {{\"command\":\"tool-result show 0 | select name, subscription_name | limit 5\"}}. ",
                         "Prefer targeted show commands over list when the target is known, omit --no-cache unless fresh data is needed, and filter saved results with tool-result show N | where ... instead of re-fetching. ",
+                        "Use `as text` for a compact human-readable rendering, or `as --max-tokens N` to request a larger sharing allowance when the full output matters. ",
                         "Example: az resource-group list --account ACCOUNT --tenant TENANT | limit 3. ",
                         "Use account list | select id, alias, namespace to look up configured accounts. ",
                         "Use az tenant list | select tenant_id, aliases, default_account to look up tracked tenants. ",
@@ -749,7 +805,12 @@ impl OllamaToolHandler for AgentChatToolHandler {
                     );
                 }
             };
-            self.publish(AgentChatTurnEvent::ToolCommand(command.clone()))?;
+            let log_run_id = AgentChatToolLogs::next_run_id();
+            let tool_span = AgentChatToolLogs::span(log_run_id);
+            self.publish(AgentChatTurnEvent::ToolCommand {
+                command: command.clone(),
+                log_run_id,
+            })?;
             let review_started = Instant::now();
             if let Err(reason) = self
                 .review(
@@ -770,8 +831,13 @@ impl OllamaToolHandler for AgentChatToolHandler {
             let expression = match command.parse::<CloudTerrastodonShellExpression>() {
                 Ok(expression) => expression,
                 Err(error) => {
-                    return self.reject(
-                        format!("Command rejected: {error:#}"),
+                    let report = capture_gui_failure(error, "Agent shell command parse failed");
+                    let model_message = format!("Command rejected: {:#}", report.report);
+                    let local_message = format!("Command rejected\n\n{report}");
+                    return self.reject_with_diagnostic(
+                        local_message,
+                        model_message,
+                        Some(report),
                         Some(phase_started.elapsed()),
                     );
                 }
@@ -794,7 +860,7 @@ impl OllamaToolHandler for AgentChatToolHandler {
             if self.rules.settings.read_only {
                 executor = executor.with_read_only_policy();
             }
-            let preparation = {
+            let preparation = async {
                 let prepare_executor = self
                     .work_cache
                     .job_executor(&executor.with_authorization_policy(rule_engine))?;
@@ -807,13 +873,21 @@ impl OllamaToolHandler for AgentChatToolHandler {
                         .prepare_with_tool_results(&prepare_executor, &self.tool_results)
                         .await
                 }
-            };
+            }
+            .instrument(tool_span.clone())
+            .await;
             let prepared = match preparation {
                 Ok(prepared) => prepared,
                 Err(error) => {
                     executor.cancellation().bail_if_cancelled()?;
-                    return self.reject(
-                        format!("Command could not be prepared: {error:#}"),
+                    let report =
+                        capture_gui_failure(error, "Agent shell pipeline preparation failed");
+                    let model_message = format!("Command could not be prepared: {:#}", report.report);
+                    let local_message = format!("Command could not be prepared\n\n{report}");
+                    return self.reject_with_diagnostic(
+                        local_message,
+                        model_message,
+                        Some(report),
                         Some(phase_started.elapsed()),
                     );
                 }
@@ -868,6 +942,7 @@ impl OllamaToolHandler for AgentChatToolHandler {
                     )
                     .await
             }
+            .instrument(tool_span)
             .await;
             let execution_duration = execution_started.elapsed();
             let review_outcome = call_approval.into_review_outcome();
@@ -940,23 +1015,103 @@ impl AgentChatToolHandler {
 
 fn render_shell_tool_output(
     output: &CliOutput,
-    budget: usize,
+    allowance_tokens: u64,
     executor: &CloudTerrastodonExecutor,
-) -> Result<Option<String>> {
-    let mut writer = AgentChatOutputBuffer::new(budget);
+) -> Result<RenderedShellToolOutput> {
+    let format = match output.default_format() {
+        Some(OutputFormat::Text) => OutputFormat::Text,
+        Some(OutputFormat::FacetPretty) => OutputFormat::FacetPretty,
+        Some(OutputFormat::Json) | Some(OutputFormat::Auto) | None => OutputFormat::Json,
+    };
+    let budget_bytes = allowance_tokens
+        .saturating_mul(4)
+        .min(usize::MAX as u64) as usize;
+    let mut writer = AgentChatOutputBuffer::new(budget_bytes).with_count_cap(16 * 1024 * 1024);
     let result = output.clone_value().write_to(
-        Some(OutputFormat::Json),
+        Some(format),
         false,
         &mut writer,
         executor.cancellation(),
     );
     if writer.exceeded() {
-        return Ok(None);
+        return Ok(RenderedShellToolOutput::TooLarge {
+            format,
+            actual_bytes: writer.total_bytes(),
+            actual_capped: writer.count_capped(),
+        });
     }
-    result.wrap_err("rendering the agent shell result as JSON")?;
-    String::from_utf8(writer.into_bytes())
-        .map(Some)
-        .wrap_err("decoding agent shell output")
+    result.wrap_err_with(|| {
+        format!(
+            "rendering the agent shell result as {}",
+            output_format_name(format)
+        )
+    })?;
+    let mut text = String::from_utf8(writer.into_bytes()).wrap_err("decoding agent shell output")?;
+    if format != OutputFormat::Json {
+        text = plain_message_text(&text);
+    }
+    Ok(RenderedShellToolOutput::Fitted { payload: text })
+}
+
+fn output_format_name(format: OutputFormat) -> &'static str {
+    match format {
+        OutputFormat::Json => "JSON",
+        OutputFormat::Text => "text",
+        OutputFormat::FacetPretty => "Facet pretty",
+        OutputFormat::Auto => "automatic",
+    }
+}
+
+fn suggested_max_tokens(actual_tokens: u64) -> u64 {
+    if actual_tokens > 1_000 {
+        actual_tokens.div_ceil(1_000).saturating_mul(1_000)
+    } else {
+        actual_tokens.max(1)
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The notice names each measured sharing dimension explicitly"
+)]
+fn too_large_notice(
+    completion: &str,
+    index: usize,
+    format: OutputFormat,
+    actual_bytes: usize,
+    actual_capped: bool,
+    actual_tokens: u64,
+    allowance_tokens: u64,
+    runner_headroom_tokens: u64,
+) -> String {
+    let estimate = if actual_capped {
+        format!(">{actual_tokens}")
+    } else {
+        format!("≈{actual_tokens}")
+    };
+    let mut notice = format!(
+        "{completion} Tool result #{index} was withheld because its {} output is {estimate} tokens ({actual_bytes} bytes), above the {allowance_tokens}-token sharing allowance. Runner context headroom is {runner_headroom_tokens} tokens.",
+        output_format_name(format)
+    );
+    if !actual_capped && actual_tokens <= runner_headroom_tokens {
+        notice.push_str(&format!(
+            " Inspect or narrow it with `tool-result show {index} | shape --depth 3`, `where`, `select`, or `limit`."
+        ));
+        if format != OutputFormat::Text {
+            notice.push_str(&format!(
+                " Request denser text with `tool-result show {index} | as text`."
+            ));
+        }
+        notice.push_str(&format!(
+            " To request the full output in this chat, run `tool-result show {index} | as --max-tokens {}` (requires approval unless permitted).",
+            suggested_max_tokens(actual_tokens)
+        ));
+    } else {
+        notice.push_str(
+            " It exceeds the remaining runner context headroom. Narrow it with `shape`, `where`, `select`, or `limit`, or increase the model or thread context window.",
+        );
+    }
+    notice
 }
 
 fn format_denial(prefix: &str, reason: Option<&str>) -> String {

@@ -2,7 +2,7 @@ use super::agent_chat::AgentChat;
 use super::agent_chat_attachment::AgentChatAttachment;
 use super::agent_chat_bubble_palette::AgentChatBubblePalette;
 use super::agent_chat_composer::attach_dropped_images;
-use super::agent_chat_composer::show_composer;
+use super::agent_chat_composer::show_composer_panel;
 use super::agent_chat_model_load::AgentChatModelLoad;
 use super::agent_chat_model_status::show_model_status;
 use super::agent_chat_prompt_ui::show_system_prompt;
@@ -10,6 +10,7 @@ use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
 use super::agent_chat_rule_reviews::show_rule_reviews;
 use super::agent_chat_rule_reviews::show_shell_rule_authoring;
 use super::agent_chat_thread::AgentChatThread;
+use super::agent_chat_thread_limits::show_thread_limits;
 use super::agent_chat_thread_options::show_thread_options;
 use super::agent_chat_token_rate::AgentChatTokenRate;
 use super::agent_chat_transcript::conversation_text;
@@ -30,12 +31,15 @@ use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_table_sort::ReflectedTableSort;
 use crate::scope_navigation::navigation_tile;
 use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
+use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
+use crate::sidebar_state::SidebarState;
 use cloud_terrastodon_ollama_types::OllamaModel;
 use cloud_terrastodon_ollama_types::OllamaModelCapability;
 use cloud_terrastodon_shell::AgentApprovalPolicy;
 use cloud_terrastodon_shell::AgentApprovalRule;
 use cloud_terrastodon_shell::AgentApprovalTarget;
 use cloud_terrastodon_shell::AgentChatSettings;
+use cloud_terrastodon_shell::AgentModelDefaults;
 use cloud_terrastodon_shell::AgentShellCommand;
 use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::NotebookId;
@@ -56,8 +60,6 @@ use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
-use eframe::egui::scroll_area::DragScroll;
-use eframe::egui::scroll_area::ScrollSource;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::text::TextFormat;
 use egui_extras::Column;
@@ -112,7 +114,6 @@ pub(crate) fn show_paired_agent_chat_pane(
         }
     }
 
-    let mut open_settings = None;
     ui.horizontal_wrapped(|ui| {
         ui.strong("Agent Chat");
         if paired_indices.len() > 1
@@ -142,6 +143,11 @@ pub(crate) fn show_paired_agent_chat_pane(
                 });
         }
         if let Some(index) = selected_index {
+            let model_maximum_context = app
+                .agent_chat
+                .threads
+                .get(index)
+                .and_then(|thread| app.agent_chat.models.model_maximum_context(&thread.model));
             let rules = app.agent_chat.rules.as_ref();
             if let Some(thread) = app.agent_chat.threads.get_mut(index) {
                 ui.checkbox(&mut thread.show_turn_meter, "Turn meter")
@@ -149,6 +155,7 @@ pub(crate) fn show_paired_agent_chat_pane(
                         "Append a concise [turn | context | elapsed] line to tool outputs",
                     );
                 show_thread_options(ui, thread);
+                show_thread_limits(ui, thread, rules, model_maximum_context);
                 show_thread_copy_menu(ui, thread, rules, app.executor.cancellation());
             }
         }
@@ -158,29 +165,7 @@ pub(crate) fn show_paired_agent_chat_pane(
         {
             picking_model = !picking_model;
         }
-        if ui
-            .add(Button::new("Models").frame_when_inactive(false))
-            .clicked()
-        {
-            open_settings = Some(PortalPage::AgentChatModels);
-        }
-        if ui
-            .add(Button::new("Rules").frame_when_inactive(false))
-            .clicked()
-        {
-            open_settings = Some(PortalPage::AgentChatTools);
-        }
-        if ui
-            .add(Button::new("Prompt").frame_when_inactive(false))
-            .clicked()
-        {
-            open_settings = Some(PortalPage::AgentChatPrompt);
-        }
     });
-    if let Some(page) = open_settings {
-        app.navigate_current_tab(PortalTabTarget::Page(page));
-        return;
-    }
     ui.separator();
 
     if picking_model || selected_index.is_none() {
@@ -216,7 +201,7 @@ pub(crate) fn show_paired_agent_chat_pane(
     }
 
     if let Some(thread) = app.agent_chat.threads.get(index) {
-        show_thread_status(ui, thread);
+        show_thread_status(ui, thread, app.agent_chat.rules.as_ref());
         ui.add_space(4.0);
     }
 
@@ -243,14 +228,14 @@ pub(crate) fn show_agent_chat(app: &mut MyApp, ui: &mut Ui, page: PortalPage) {
         ui,
         None,
         app.agent_chat.rules.as_ref(),
+        None,
         app.executor.cancellation(),
     );
-    match show_agent_chat_navigation(
-        ui,
-        page,
-        &mut app.resource_navigation_expanded,
-        awaiting_review,
-    ) {
+    let pane = app.tabs.active_pane();
+    let mut sidebar = app.tabs.pane_resource_navigation(pane);
+    let destination = show_agent_chat_navigation(ui, page, &mut sidebar, awaiting_review);
+    app.tabs.set_pane_resource_navigation(pane, sidebar);
+    match destination {
         Some(PortalTabOpen::Current(target)) => {
             app.navigate_current_tab(target);
             return;
@@ -305,10 +290,13 @@ pub(crate) fn show_agent_chat(app: &mut MyApp, ui: &mut Ui, page: PortalPage) {
 fn show_agent_chat_navigation(
     ui: &mut Ui,
     page: PortalPage,
-    expanded: &mut bool,
+    sidebar: &mut SidebarState,
     awaiting_review: usize,
 ) -> Option<PortalTabOpen> {
-    let show_labels = *expanded;
+    if sidebar.collapsed_vertically {
+        return None;
+    }
+    let show_labels = sidebar.expanded;
     let tools = if awaiting_review == 0 {
         "Rules & Profiles".to_owned()
     } else {
@@ -320,7 +308,12 @@ fn show_agent_chat_navigation(
         .frame(Frame::NONE)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            sidebar_expansion_toggle(ui, expanded, "Notebooks and Agent navigation");
+            sidebar_expansion_toggle(ui, &mut sidebar.expanded, "Notebooks and Agent navigation");
+            sidebar_vertical_collapse_toggle(
+                ui,
+                &mut sidebar.collapsed_vertically,
+                "Notebooks and Agent navigation",
+            );
             [
                 (PortalPage::Notebooks, "Notebooks"),
                 (PortalPage::AgentChatModels, "Models"),
@@ -562,67 +555,22 @@ fn show_thread(
         ui.add_space(6.0);
     }
 
-    let approval_pending = thread
-        .turn
-        .as_ref()
-        .is_some_and(|turn| turn.review.is_some());
-    let deferred_permit_review_pending = thread
-        .turn
-        .as_ref()
-        .and_then(|turn| turn.review.as_ref())
-        .is_some_and(|review| review.has_deferred_permits());
-    let result_review_pending = thread
-        .turn
-        .as_ref()
-        .and_then(|turn| turn.review.as_ref())
-        .is_some_and(|review| review.tool_result_index.is_some());
-    let composer_height: f32 = if deferred_permit_review_pending {
-        440.0
-    } else if result_review_pending {
-        372.0
-    } else if approval_pending {
-        226.0
-    } else if thread.turn.is_some() {
-        46.0
-    } else if thread.attachments.is_empty() {
-        147.0
-    } else {
-        240.0
-    };
     let mut composer_refinement = None;
-    let send = Panel::bottom(ui.make_persistent_id("agent-chat-composer"))
-        .exact_size(composer_height.min(ui.available_height() * 0.72))
-        .resizable(false)
-        .frame(Frame::NONE.inner_margin(Margin::symmetric(0, 8)))
-        .show(ui, |ui| {
-            ScrollArea::vertical()
-                .id_salt("agent-chat-composer-content")
-                .scroll_source(ScrollSource {
-                    scroll_bar: true,
-                    drag: DragScroll::Never,
-                    mouse_wheel: true,
-                })
-                .content_margin(SCROLLBAR_GUTTER)
-                .min_scrolled_height(0.0)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    show_composer(
-                        ui,
-                        thread,
-                        app.executor.cancellation(),
-                        navigation,
-                        &mut composer_refinement,
-                    )
-                })
-                .inner
-        })
-        .inner;
+    let send = show_composer_panel(
+        ui,
+        thread,
+        app.executor.cancellation(),
+        navigation,
+        &mut composer_refinement,
+        SCROLLBAR_GUTTER,
+    );
     if send {
         thread.start_from_ui(
             &app.executor,
             app.account_authentication_updates.subscribe(),
             &app.work_cache,
             &app.work_tracker,
+            app.log_toast_cursor,
             ui.ctx(),
         );
     }
@@ -767,6 +715,7 @@ pub(super) fn show_agent_chat_header_bar(
     ui: &mut Ui,
     thread: Option<&mut AgentChatThread>,
     rules: Option<&AgentApprovalPolicy>,
+    model_maximum_context: Option<u64>,
     scope: &CancellationScope,
 ) {
     const HEADER_ROW_HEIGHT: f32 = 38.0;
@@ -789,6 +738,7 @@ pub(super) fn show_agent_chat_header_bar(
                         ui.add_space(4.0);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             show_thread_copy_menu(ui, thread, rules, scope);
+                            show_thread_limits(ui, thread, rules, model_maximum_context);
                             show_thread_options(ui, thread);
                             let remaining_width = ui.available_width().max(80.0);
                             ui.allocate_ui_with_layout(
@@ -804,7 +754,7 @@ pub(super) fn show_agent_chat_header_bar(
                                         .truncate(),
                                     )
                                     .on_hover_text(&thread.title);
-                                    show_thread_status(ui, thread);
+                                    show_thread_status(ui, thread, rules);
                                 },
                             );
                         });
@@ -898,10 +848,14 @@ fn show_transcript_copy_modes(ui: &mut Ui) -> Option<AgentChatTranscriptMode> {
     })
 }
 
-fn show_thread_status(ui: &mut Ui, thread: &AgentChatThread) {
-    let usage = thread.context_usage();
+fn show_thread_status(
+    ui: &mut Ui,
+    thread: &AgentChatThread,
+    policy: Option<&AgentApprovalPolicy>,
+) {
+    let usage = thread.context_usage(policy);
     let mut status = format!("{} · {}", thread.model.name, capabilities(&thread.model));
-    let detail = match (usage.last_used_tokens, usage.loaded_context_tokens) {
+    let mut detail = match (usage.last_used_tokens, usage.loaded_context_tokens) {
         (Some(used), Some(capacity)) => Some((
             format!(
                 "Runner context {} / {} tokens",
@@ -920,6 +874,20 @@ fn show_thread_status(ui: &mut Ui, thread: &AgentChatThread) {
         )),
         (None, None) => None,
     };
+    if let Some(requested) = usage.requested_context_tokens {
+        match &mut detail {
+            Some((text, _)) if usage.loaded_context_tokens != Some(requested) => {
+                text.push_str(&format!(" · next turn {}", format_token_count(requested)));
+            }
+            Some(_) => {}
+            None => {
+                detail = Some((
+                    format!("Target context {} tokens", format_token_count(requested)),
+                    "Context window requested for the next turn from the thread or model default.",
+                ));
+            }
+        }
+    }
     if let Some((context, _)) = &detail {
         status.push_str(" · ");
         status.push_str(context);
@@ -937,6 +905,9 @@ fn show_thread_status(ui: &mut Ui, thread: &AgentChatThread) {
 }
 
 fn show_models(ui: &mut Ui, app: &mut MyApp) {
+    if app.agent_chat.rules.is_none() && app.agent_chat.rules_error.is_none() {
+        app.agent_chat.reload_approvals();
+    }
     ui.heading("Installed models");
     if let Some(server) = &app.agent_chat.models.server {
         ui.weak(server.to_string());
@@ -950,6 +921,10 @@ fn show_models(ui: &mut Ui, app: &mut MyApp) {
     ) {
         tracing::debug!(%error, "Could not start reading Ollama model context metadata");
     }
+    let global_result_tokens = app.agent_chat.rules.as_ref().map_or_else(
+        || AgentChatSettings::default().max_result_tokens,
+        |rules| rules.settings.max_result_tokens,
+    );
     let catalogue = &app.agent_chat.models;
     if catalogue.models.is_empty() {
         return;
@@ -982,32 +957,58 @@ fn show_models(ui: &mut Ui, app: &mut MyApp) {
             models.sort_by_cached_key(|model| context_key(runner_context(model)));
         }
         3 => models.sort_by_key(|model| runner_context(model)),
-        4 => models.sort_by_cached_key(|model| sort.text_key(&capabilities_label(model))),
+        6 => models.sort_by_cached_key(|model| sort.text_key(&capabilities_label(model))),
         _ => {}
     }
     if sort.descending {
         models.reverse();
     }
+    let rows: Vec<_> = models
+        .into_iter()
+        .map(|model| {
+            (
+                model.clone(),
+                catalogue.model_maximum_context(model),
+                catalogue.loaded_context_length(&model.name),
+                catalogue.configured_context_length(model),
+            )
+        })
+        .collect();
     show_inventory_table(ui, |table| {
         table
             .id_salt("agent-installed-models")
             .column(Column::initial(180.0).clip(true))
-            .column(Column::initial(112.0).clip(true))
-            .column(Column::initial(115.0).clip(true))
-            .column(Column::initial(145.0).clip(true))
+            .column(Column::initial(96.0).clip(true))
+            .column(Column::initial(104.0).clip(true))
+            .column(Column::initial(126.0).clip(true))
+            .column(Column::initial(220.0).clip(true))
+            .column(Column::initial(185.0).clip(true))
             .column(Column::remainder().clip(true))
             .header(28.0, |mut header| {
-                for (column, label) in
-                    ["Model", "Size", "Model maximum", "Runner context", "Capabilities"]
-                        .into_iter()
-                        .enumerate()
+                for (column, label) in [
+                    "Model",
+                    "Size",
+                    "Model maximum",
+                    "Runner context",
+                    "Default context",
+                    "Result share limit",
+                    "Capabilities",
+                ]
+                .into_iter()
+                .enumerate()
                 {
-                    header.col(|ui| sort.show_column_header(ui, label, column, sort_id));
+                    header.col(|ui| {
+                        if column == 4 || column == 5 {
+                            ui.label(label);
+                        } else {
+                            sort.show_column_header(ui, label, column, sort_id);
+                        }
+                    });
                 }
             })
             .body(|body| {
-                body.rows(28.0, models.len(), |mut row| {
-                    let model = models[row.index()];
+                body.rows(34.0, rows.len(), |mut row| {
+                    let (model, maximum, runner, configured) = &rows[row.index()];
                     row.col(|ui| {
                         ui.add(Label::new(model.name.as_str()).truncate());
                     });
@@ -1015,24 +1016,48 @@ fn show_models(ui: &mut Ui, app: &mut MyApp) {
                         ui.label(size_label(model));
                     });
                     row.col(|ui| {
-                        if let Some(maximum) = catalogue.model_maximum_context(model) {
-                            ui.label(format_token_count(maximum))
+                        if let Some(maximum) = maximum {
+                            ui.label(format_token_count(*maximum))
                                 .on_hover_text("Maximum token context advertised by the model");
                         } else {
                             ui.weak("—").on_hover_text("Model maximum unavailable");
                         }
                     });
                     row.col(|ui| {
-                        if let Some(loaded) = catalogue.loaded_context_length(&model.name) {
-                            ui.label(format_token_count(loaded))
+                        if let Some(loaded) = runner {
+                            ui.label(format_token_count(*loaded))
                                 .on_hover_text("Runner context last reported by Ollama");
-                        } else if let Some(configured) = catalogue.configured_context_length(model) {
-                            ui.add(Label::new(format!("{} configured", format_token_count(configured))).truncate())
+                        } else if let Some(configured) = configured {
+                            ui.add(Label::new(format!("{} configured", format_token_count(*configured))).truncate())
                                 .on_hover_text("Saved Modelfile num_ctx. Actual allocation becomes available when the model runs.");
                         } else {
                             ui.weak("—")
                                 .on_hover_text("No loaded context or saved Modelfile override reported by Ollama");
                         }
+                    });
+                    row.col(|ui| {
+                        let defaults = app
+                            .agent_chat
+                            .rules
+                            .as_ref()
+                            .map(|rules| rules.model_defaults(model.name.as_str()))
+                            .unwrap_or_default();
+                        edit_model_context_default(ui, app, model.name.as_str(), *maximum, defaults);
+                    });
+                    row.col(|ui| {
+                        let defaults = app
+                            .agent_chat
+                            .rules
+                            .as_ref()
+                            .map(|rules| rules.model_defaults(model.name.as_str()))
+                            .unwrap_or_default();
+                        edit_model_result_default(
+                            ui,
+                            app,
+                            model.name.as_str(),
+                            global_result_tokens,
+                            defaults,
+                        );
                     });
                     row.col(|ui| {
                         let description = capabilities_label(model);
@@ -1042,6 +1067,136 @@ fn show_models(ui: &mut Ui, app: &mut MyApp) {
                 });
             });
     });
+}
+
+fn edit_model_context_default(
+    ui: &mut Ui,
+    app: &mut MyApp,
+    model: &str,
+    maximum: Option<u64>,
+    defaults: AgentModelDefaults,
+) {
+    let edit_id = ui.make_persistent_id(("model-context-default", model));
+    let mut custom = defaults.context_tokens.is_some();
+    let mut save = None;
+    let label = if custom { "Custom" } else { "Ollama default" };
+    if ui.checkbox(&mut custom, label).changed() {
+        let context_tokens = if custom {
+            Some(maximum.unwrap_or(32_768))
+        } else {
+            None
+        };
+        ui.data_mut(|data| data.remove::<u64>(edit_id));
+        save = Some(AgentModelDefaults {
+            context_tokens,
+            max_result_tokens: defaults.max_result_tokens,
+        });
+    }
+    if custom && let Some(current) = defaults.context_tokens {
+        let maximum_value = maximum.unwrap_or(u64::MAX).max(1024);
+        let mut value = ui
+            .data(|data| data.get_temp::<u64>(edit_id))
+            .unwrap_or(current)
+            .clamp(1024, maximum_value);
+        let response = ui.add(
+            DragValue::new(&mut value)
+                .speed(1024.0)
+                .range(1024..=maximum_value)
+                .suffix(" tok"),
+        );
+        if response.changed() {
+            ui.data_mut(|data| data.insert_temp(edit_id, value));
+        }
+        if response.drag_stopped() || response.lost_focus() {
+            ui.data_mut(|data| data.remove::<u64>(edit_id));
+            save = Some(AgentModelDefaults {
+                context_tokens: Some(value),
+                max_result_tokens: defaults.max_result_tokens,
+            });
+        }
+    }
+    if let Some(maximum) = maximum
+        && defaults.context_tokens != Some(maximum)
+        && ui
+            .small_button("Max")
+            .on_hover_text(format!(
+                "Set this model's default context to its maximum ({} tokens)",
+                format_token_count(maximum)
+            ))
+            .clicked()
+    {
+        ui.data_mut(|data| data.remove::<u64>(edit_id));
+        save = Some(AgentModelDefaults {
+            context_tokens: Some(maximum),
+            max_result_tokens: defaults.max_result_tokens,
+        });
+    }
+    if let Some(defaults) = save {
+        save_model_defaults(app, model, defaults);
+    }
+}
+
+fn edit_model_result_default(
+    ui: &mut Ui,
+    app: &mut MyApp,
+    model: &str,
+    inherited: usize,
+    defaults: AgentModelDefaults,
+) {
+    let edit_id = ui.make_persistent_id(("model-result-default", model));
+    let mut custom = defaults.max_result_tokens.is_some();
+    let mut save = None;
+    let label = if custom {
+        "Custom".to_owned()
+    } else {
+        format!("Inherit ({} tok)", format_token_count(inherited as u64))
+    };
+    if ui.checkbox(&mut custom, label).changed() {
+        let max_result_tokens = if custom { Some(inherited) } else { None };
+        ui.data_mut(|data| data.remove::<usize>(edit_id));
+        save = Some(AgentModelDefaults {
+            context_tokens: defaults.context_tokens,
+            max_result_tokens,
+        });
+    }
+    if custom && let Some(current) = defaults.max_result_tokens {
+        let mut value = ui
+            .data(|data| data.get_temp::<usize>(edit_id))
+            .unwrap_or(current);
+        let response = ui.add(DragValue::new(&mut value).speed(128.0).suffix(" tok"));
+        if response.changed() {
+            ui.data_mut(|data| data.insert_temp(edit_id, value));
+        }
+        if response.drag_stopped() || response.lost_focus() {
+            ui.data_mut(|data| data.remove::<usize>(edit_id));
+            save = Some(AgentModelDefaults {
+                context_tokens: defaults.context_tokens,
+                max_result_tokens: Some(value),
+            });
+        }
+    }
+    if let Some(defaults) = save {
+        save_model_defaults(app, model, defaults);
+    }
+}
+
+fn save_model_defaults(app: &mut MyApp, model: &str, defaults: AgentModelDefaults) {
+    match app
+        .agent_chat
+        .approval_store()
+        .set_model_defaults(model, defaults)
+    {
+        Ok(policy) => {
+            app.agent_chat.rules = Some(policy);
+            app.agent_chat.rules_error = None;
+        }
+        Err(error) => {
+            app.agent_chat.rules_error = Some(capture_gui_failure(
+                error,
+                "Could not save model defaults",
+            ));
+        }
+    }
 }
 
 fn capabilities_label(model: &OllamaModel) -> String {
@@ -1081,8 +1236,8 @@ fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
     let apply_limits = show_result_limits(
         ui,
         rules.settings,
-        &mut chat.max_result_bytes_edit,
-        &mut chat.unknown_context_bytes_edit,
+        &mut chat.max_result_tokens_edit,
+        &mut chat.unknown_context_tokens_edit,
     );
     ui.add_space(12.0);
     ui.heading("Approvals");
@@ -1224,11 +1379,11 @@ fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
         let store = chat.approval_store();
         match store.update_settings(|settings| {
             if apply_limits {
-                if let Some(bytes) = chat.max_result_bytes_edit {
-                    settings.max_result_bytes = bytes;
+                if let Some(tokens) = chat.max_result_tokens_edit {
+                    settings.max_result_tokens = tokens;
                 }
-                if let Some(bytes) = chat.unknown_context_bytes_edit {
-                    settings.unknown_context_bytes = bytes;
+                if let Some(tokens) = chat.unknown_context_tokens_edit {
+                    settings.unknown_context_tokens = tokens;
                 }
             }
             if approval_changed {
@@ -1240,8 +1395,8 @@ fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
         }) {
             Ok(policy) => {
                 if apply_limits {
-                    chat.max_result_bytes_edit = None;
-                    chat.unknown_context_bytes_edit = None;
+                    chat.max_result_tokens_edit = None;
+                    chat.unknown_context_tokens_edit = None;
                 }
                 chat.rules = Some(policy);
                 chat.rules_error = None;
@@ -1300,41 +1455,47 @@ fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
 fn show_result_limits(
     ui: &mut Ui,
     settings: AgentChatSettings,
-    max_result_bytes_edit: &mut Option<usize>,
-    unknown_context_bytes_edit: &mut Option<usize>,
+    max_result_tokens_edit: &mut Option<usize>,
+    unknown_context_tokens_edit: &mut Option<usize>,
 ) -> bool {
     ui.heading("Tool result limits");
     Grid::new("agent-tool-result-limits")
         .num_columns(2)
         .show(ui, |ui| {
             ui.label("Maximum per result");
-            let mut bytes = max_result_bytes_edit.unwrap_or(settings.max_result_bytes);
+            let mut tokens = max_result_tokens_edit.unwrap_or(settings.max_result_tokens);
             if ui
-                .add(DragValue::new(&mut bytes).speed(64).suffix(" bytes"))
-                .on_hover_text("Maximum serialized JSON size for one tool result. Zero disables sharing.")
+                .add(DragValue::new(&mut tokens).speed(128).suffix(" tokens"))
+                .on_hover_text(
+                    "Maximum estimated tokens shared for one tool result. Per-model defaults on the Models page and per-thread overrides in Limits inherit from this global default. Zero disables sharing.",
+                )
                 .changed()
             {
-                *max_result_bytes_edit = (bytes != settings.max_result_bytes).then_some(bytes);
+                *max_result_tokens_edit =
+                    (tokens != settings.max_result_tokens).then_some(tokens);
             }
             ui.end_row();
 
             ui.label("Fallback when context is unknown");
-            let mut bytes = unknown_context_bytes_edit.unwrap_or(settings.unknown_context_bytes);
+            let mut tokens =
+                unknown_context_tokens_edit.unwrap_or(settings.unknown_context_tokens);
             if ui
-                .add(DragValue::new(&mut bytes).speed(64).suffix(" bytes"))
+                .add(DragValue::new(&mut tokens).speed(128).suffix(" tokens"))
                 .on_hover_text(
-                    "Total JSON bytes available between model replies when the active context window is unknown.",
+                    "Total estimated tokens available between model replies when the active context window is unknown.",
                 )
                 .changed()
             {
-                *unknown_context_bytes_edit =
-                    (bytes != settings.unknown_context_bytes).then_some(bytes);
+                *unknown_context_tokens_edit =
+                    (tokens != settings.unknown_context_tokens).then_some(tokens);
             }
             ui.end_row();
         });
-    ui.weak("The model's remaining context can further reduce the limit.");
+    ui.weak(
+        "The runner's remaining context headroom can further reduce the limit. Per-model defaults and per-thread overrides inherit from these global values.",
+    );
     ui.add_enabled(
-        max_result_bytes_edit.is_some() || unknown_context_bytes_edit.is_some(),
+        max_result_tokens_edit.is_some() || unknown_context_tokens_edit.is_some(),
         Button::new("Apply limits"),
     )
     .clicked()

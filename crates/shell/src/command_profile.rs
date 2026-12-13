@@ -6,6 +6,7 @@ use crate::CommandProfileId;
 use crate::ShellRuleEngine;
 use crate::ShellRuleEntry;
 use crate::ShellRuleExpression;
+use crate::as_command::AsCommand;
 use crate::debug_command::DebugCommand;
 use crate::error_command::ErrorCommand;
 use crate::info_command::InfoCommand;
@@ -28,6 +29,7 @@ use eyre::WrapErr;
 use facet::Facet;
 use facet::Shape;
 use jiff::Timestamp;
+use std::sync::OnceLock;
 use teamy_cancellation::CancellationScope;
 
 /// Composable bundle of `ct` shell authorization rules and subspace predicates
@@ -54,6 +56,10 @@ impl CommandProfile {
     /// subspaces plus core workspace commands (`variable set`, log messages,
     /// `agent thread rename`).
     pub fn read_only_core() -> Result<Self> {
+        static CACHE: OnceLock<CommandProfile> = OnceLock::new();
+        if let Some(cached) = CACHE.get() {
+            return Ok(cached.clone());
+        }
         let core_shapes: [(&str, &'static Shape); 7] = [
             ("built-in:profile-core-variable-set", VariableSetCommand::SHAPE),
             ("built-in:profile-core-trace", TraceCommand::SHAPE),
@@ -80,22 +86,31 @@ impl CommandProfile {
                 expression,
             });
         }
-        Ok(Self {
-            id: CommandProfileId::built_in_read_only_core(),
-            name: "Read-only + Workspace Core".to_owned(),
-            description: "Allow read-only operations plus local variables, logs, and thread naming. Ask before other writes.".to_owned(),
-            principal: ExecutionOrigin::Agent,
-            read_only_subspaces_permitted: true,
-            force_ask: false,
-            deny_writes: false,
-            rules,
-        })
+        rules.push(Self::as_without_max_tokens_rule(
+            "built-in:profile-core-as-without-max-tokens",
+        )?);
+        Ok(CACHE
+            .get_or_init(|| Self {
+                id: CommandProfileId::built_in_read_only_core(),
+                name: "Read-only + Workspace Core".to_owned(),
+                description: "Allow read-only operations plus local variables, logs, and thread naming. Ask before other writes.".to_owned(),
+                principal: ExecutionOrigin::Agent,
+                read_only_subspaces_permitted: true,
+                force_ask: false,
+                deny_writes: false,
+                rules,
+            })
+            .clone())
     }
 
     /// Default Human Notebook profile (`built-in:strict-ask`): permits read-only
     /// subspaces plus local workspace variables and log output on manual Run while
     /// asking before other writes unless granted in the Notebook hierarchy.
     pub fn strict_ask() -> Result<Self> {
+        static CACHE: OnceLock<CommandProfile> = OnceLock::new();
+        if let Some(cached) = CACHE.get() {
+            return Ok(cached.clone());
+        }
         let workspace_core_shapes: [(&str, &'static Shape); 6] = [
             ("built-in:strict-ask-variable-set", VariableSetCommand::SHAPE),
             ("built-in:strict-ask-trace", TraceCommand::SHAPE),
@@ -118,16 +133,18 @@ impl CommandProfile {
                 expression,
             });
         }
-        Ok(Self {
-            id: CommandProfileId::built_in_strict_ask(),
-            name: "Strict ask on writes".to_owned(),
-            description: "Run read-only cells, local variables, and log statements directly; ask before other writes unless granted in the Notebook permission hierarchy.".to_owned(),
-            principal: ExecutionOrigin::User,
-            read_only_subspaces_permitted: true,
-            force_ask: false,
-            deny_writes: false,
-            rules,
-        })
+        Ok(CACHE
+            .get_or_init(|| Self {
+                id: CommandProfileId::built_in_strict_ask(),
+                name: "Strict ask on writes".to_owned(),
+                description: "Run read-only cells, local variables, and log statements directly; ask before other writes unless granted in the Notebook permission hierarchy.".to_owned(),
+                principal: ExecutionOrigin::User,
+                read_only_subspaces_permitted: true,
+                force_ask: false,
+                deny_writes: false,
+                rules,
+            })
+            .clone())
     }
 
     /// Monotonic profile that asks before every operation while keeping denials blocked.
@@ -145,17 +162,33 @@ impl CommandProfile {
     }
 
     /// Monotonic read-only profile that allows read-only operations and denies writes.
-    pub fn read_only() -> Self {
-        Self {
-            id: CommandProfileId::built_in_read_only(),
-            name: "Read-only".to_owned(),
-            description: "Use saved rules for reads and transformations. Deny all write operations.".to_owned(),
-            principal: ExecutionOrigin::Agent,
-            read_only_subspaces_permitted: true,
-            force_ask: false,
-            deny_writes: true,
-            rules: Vec::new(),
+    pub fn read_only() -> Result<Self> {
+        static CACHE: OnceLock<CommandProfile> = OnceLock::new();
+        if let Some(cached) = CACHE.get() {
+            return Ok(cached.clone());
         }
+        let rules = vec![Self::as_without_max_tokens_rule(
+            "built-in:profile-core-as-without-max-tokens",
+        )?];
+        Ok(CACHE
+            .get_or_init(|| Self {
+                id: CommandProfileId::built_in_read_only(),
+                name: "Read-only".to_owned(),
+                description: "Use saved rules for reads and transformations. Deny all write operations.".to_owned(),
+                principal: ExecutionOrigin::Agent,
+                read_only_subspaces_permitted: true,
+                force_ask: false,
+                deny_writes: true,
+                rules,
+            })
+            .clone())
+    }
+
+    fn as_without_max_tokens_rule(rule_id: &str) -> Result<ShellRuleEntry> {
+        Ok(ShellRuleEntry {
+            id: rule_id.parse::<AgentRuleId>()?,
+            expression: ShellRuleExpression::BUILT_IN_AS_WITHOUT_MAX_TOKENS_EXPRESSION.parse()?,
+        })
     }
 
     /// Shipped selectable profiles for Agent execution.
@@ -163,7 +196,7 @@ impl CommandProfile {
         Ok(vec![
             Self::read_only_core()?,
             Self::always_ask(),
-            Self::read_only(),
+            Self::read_only()?,
         ])
     }
 
@@ -172,7 +205,7 @@ impl CommandProfile {
         Ok(vec![
             Self::strict_ask()?,
             Self::always_ask(),
-            Self::read_only(),
+            Self::read_only()?,
         ])
     }
 
@@ -182,9 +215,19 @@ impl CommandProfile {
             CommandProfileId::BUILT_IN_READ_ONLY_CORE => Ok(Some(Self::read_only_core()?)),
             CommandProfileId::BUILT_IN_STRICT_ASK => Ok(Some(Self::strict_ask()?)),
             CommandProfileId::BUILT_IN_ALWAYS_ASK => Ok(Some(Self::always_ask())),
-            CommandProfileId::BUILT_IN_READ_ONLY => Ok(Some(Self::read_only())),
+            CommandProfileId::BUILT_IN_READ_ONLY => Ok(Some(Self::read_only()?)),
             _ => Ok(None),
         }
+    }
+
+    /// The sharing token ceiling requested by an `as` invocation, if any.
+    fn as_max_tokens(request: &OperationAuthorizationDecisionRequest) -> Option<u64> {
+        let value = request.canonical_arguments.as_ref()?.as_value();
+        let max_tokens = value.as_object()?.get("max_tokens")?;
+        if max_tokens.is_null() {
+            return None;
+        }
+        max_tokens.as_number()?.to_u64()
     }
 
     /// Apply this profile's monotonic attenuation settings onto [`AgentChatSettings`].
@@ -324,6 +367,21 @@ impl CommandProfile {
             }
         }
 
+        if request.origin == ExecutionOrigin::Agent
+            && request.operation == canonical_operation_name(AsCommand::SHAPE)
+            && Self::as_max_tokens(request).is_some()
+        {
+            return Ok(OperationAuthorizationDecision::Ask(
+                OperationAuthorizationAskDetails {
+                    reason: Some(
+                        "Output formatting with --max-tokens requires approval unless permitted"
+                            .to_owned(),
+                    ),
+                    ..ask_details
+                },
+            ));
+        }
+
         if self.read_only_subspaces_permitted
             && !self.force_ask
             && is_read_only
@@ -361,7 +419,11 @@ cloud_terrastodon_registry::register_thing!(CommandProfile);
 #[cfg(test)]
 mod tests {
     use super::CommandProfile;
+    use crate::AsFormat;
     use crate::CommandProfileId;
+    use crate::as_command::AsCommand;
+    use cloud_terrastodon_execution::CanonicalOperationArguments;
+    use std::num::NonZeroU64;
     use crate::info_command::InfoCommand;
     use crate::variable_set_command::VariableSetCommand;
     use cloud_terrastodon_execution::ExecutionOrigin;
@@ -472,11 +534,100 @@ mod tests {
             .await
     }
 
+    fn as_request(
+        max_tokens: Option<u64>,
+        origin: ExecutionOrigin,
+    ) -> Result<OperationAuthorizationDecisionRequest> {
+        let operation = canonical_operation_name(AsCommand::SHAPE);
+        let command = AsCommand {
+            format: Some(AsFormat::Text),
+            max_tokens: max_tokens.and_then(NonZeroU64::new),
+        };
+        let canonical = CanonicalOperationArguments::from_json_str(&facet_json::to_string(
+            &command,
+        )?)?;
+        Ok(OperationAuthorizationDecisionRequest {
+            operation: operation.clone(),
+            argument_shapes: Vec::new(),
+            canonical_arguments: Some(canonical),
+            presented_arguments: None,
+            subspace_snapshot: Some(snapshot(&operation, Vec::new())),
+            origin,
+            scope_context: OperationAuthorizationScopeContext::default(),
+            parent_permit: None,
+        })
+    }
+
+    #[tokio::test]
+    async fn as_without_max_tokens_is_permitted_and_a_ceiling_asks_until_permitted()
+    -> Result<()> {
+        let core = CommandProfile::read_only_core()?;
+        let read_only = CommandProfile::read_only()?;
+        let log = OperationAuthorizationDecisionLog::in_memory();
+        let now = Timestamp::UNIX_EPOCH;
+
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let without = as_request(None, ExecutionOrigin::Agent)?;
+                for profile in [&core, &read_only] {
+                    assert!(matches!(
+                        profile
+                            .evaluate_at(&without, &[], None, false, now, &scope)
+                            .await?,
+                        OperationAuthorizationDecision::Permit(_)
+                    ));
+                }
+
+                let with = as_request(Some(100_000), ExecutionOrigin::Agent)?;
+                for profile in [&core, &read_only] {
+                    assert!(matches!(
+                        profile
+                            .evaluate_at(&with, &[], None, false, now, &scope)
+                            .await?,
+                        OperationAuthorizationDecision::Ask(_)
+                    ));
+                }
+
+                let user = as_request(Some(100_000), ExecutionOrigin::User)?;
+                assert!(matches!(
+                    core.evaluate_at(&user, &[], None, false, now, &scope)
+                        .await?,
+                    OperationAuthorizationDecision::Permit(_)
+                ));
+
+                let operation = canonical_operation_name(AsCommand::SHAPE);
+                log.record_decision(OperationAuthorizationDecisionResponse::permit(
+                    OperationAuthorizationPermitDetails {
+                        permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
+                        operation: operation.clone(),
+                        granted_at: now,
+                        grant_timespan: None,
+                        execution_timeout: None,
+                        max_uses: None,
+                        scope: OperationAuthorizationScope::GlobalForOrigin(
+                            ExecutionOrigin::Agent,
+                        ),
+                        argument_match: OperationAuthorizationArgumentMatch::AnyArguments,
+                        approved_subspace_snapshot: snapshot(&operation, Vec::new()),
+                        rule_id: None,
+                        note: None,
+                    },
+                ))?;
+                assert!(matches!(
+                    core.evaluate_at(&with, &[], Some(&log), false, now, &scope)
+                        .await?,
+                    OperationAuthorizationDecision::Permit(_)
+                ));
+                eyre::Ok(())
+            })
+            .await
+    }
+
     #[tokio::test]
     async fn strict_ask_separates_human_and_agent_grants_and_read_only_denies_writes() -> Result<()>
     {
         let strict = CommandProfile::strict_ask()?;
-        let read_only = CommandProfile::read_only();
+        let read_only = CommandProfile::read_only()?;
         let always_ask = CommandProfile::always_ask();
         let log = OperationAuthorizationDecisionLog::in_memory();
         let now = Timestamp::UNIX_EPOCH;

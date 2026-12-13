@@ -7,6 +7,8 @@ use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_typography;
 use crate::scope_navigation::navigation_tile;
 use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
+use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
+use crate::sidebar_state::SidebarState;
 use eframe::egui::CentralPanel;
 use eframe::egui::Frame;
 use eframe::egui::Margin;
@@ -16,7 +18,11 @@ use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
 
 pub(crate) fn show_portal_about(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget) {
-    match about_navigation(ui, target, &mut app.resource_navigation_expanded) {
+    let pane = app.tabs.active_pane();
+    let mut sidebar = app.tabs.pane_resource_navigation(pane);
+    let destination = about_navigation(ui, target, &mut sidebar);
+    app.tabs.set_pane_resource_navigation(pane, sidebar);
+    match destination {
         Some(PortalTabOpen::Current(target)) => {
             app.navigate_current_tab(target);
             return;
@@ -65,9 +71,12 @@ pub(crate) fn show_portal_about(app: &mut MyApp, ui: &mut Ui, target: &PortalTab
 fn about_navigation(
     ui: &mut Ui,
     current: &PortalTabTarget,
-    expanded: &mut bool,
+    sidebar: &mut SidebarState,
 ) -> Option<PortalTabOpen> {
-    let show_labels = *expanded;
+    if sidebar.collapsed_vertically {
+        return None;
+    }
+    let show_labels = sidebar.expanded;
     // egui uses panel IDs as-is, even when the containing Ui is scoped.
     Panel::left(ui.make_persistent_id("portal-about-navigation"))
         .exact_size(if show_labels { 174.0 } else { 44.0 })
@@ -75,7 +84,12 @@ fn about_navigation(
         .frame(Frame::NONE)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            sidebar_expansion_toggle(ui, expanded, "about navigation");
+            sidebar_expansion_toggle(ui, &mut sidebar.expanded, "about navigation");
+            sidebar_vertical_collapse_toggle(
+                ui,
+                &mut sidebar.collapsed_vertically,
+                "about navigation",
+            );
             let mut destination = None;
             for page in [
                 PortalPage::About,
@@ -121,12 +135,12 @@ mod tests {
             ..Default::default()
         };
         let mut output = context.run_ui(input, |ui| {
-            let mut expanded = true;
+            let mut sidebar = SidebarState::expanded();
             for (page, top) in [(PortalPage::Logs, 0.0), (PortalPage::BackgroundWork, 265.0)] {
                 let bounds = Rect::from_min_size(Pos2::new(0.0, top), Vec2::new(650.0, 265.0));
                 let mut pane =
                     ui.new_child(UiBuilder::new().id_salt(page.title()).max_rect(bounds));
-                about_navigation(&mut pane, &PortalTabTarget::Page(page), &mut expanded);
+                about_navigation(&mut pane, &PortalTabTarget::Page(page), &mut sidebar);
             }
         });
         output.textures_delta.clear();

@@ -3,11 +3,14 @@ use super::agent_chat_permit_draft::AgentChatPermitDraft;
 use super::agent_chat_pipeline_permission::AgentChatPipelinePermission;
 use super::agent_chat_review_decision::AgentChatReviewDecision;
 use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
+use super::agent_chat_stage_grant_draft::AgentChatStageGrantDraft;
+use super::agent_chat_stage_promotion_draft::AgentChatStagePromotionDraft;
 use super::agent_chat_terminal_style::AgentChatTerminalStyle;
 use super::agent_chat_tool_result::AgentChatToolResult;
 use super::agent_chat_transcript_action::AgentChatTranscriptAction;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::portal_tab_open::PortalTabOpen;
+use crate::reflected_value_editor::ReflectedValueEditor;
 use cloud_terrastodon_execution::OperationAuthorizationScope;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_registry::Effect;
@@ -17,29 +20,34 @@ use cloud_terrastodon_shell::AgentCommandRuleEvaluation;
 use cloud_terrastodon_shell::AgentShellCommand;
 use cloud_terrastodon_shell::AgentShellStage;
 use cloud_terrastodon_shell::AgentShellStageEvaluation;
-use cloud_terrastodon_shell::ShellRuleExpression;
 use eframe::egui::Align;
+use eframe::egui::Button;
 use eframe::egui::CollapsingHeader;
+use eframe::egui::Color32;
 use eframe::egui::ComboBox;
+use eframe::egui::Label;
 use eframe::egui::Layout;
 use eframe::egui::RichText;
-use eframe::egui::TextEdit;
+use eframe::egui::Stroke;
+use eframe::egui::TextWrapMode;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
 use eyre::Result;
 use jiff::Timestamp;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use teamy_cancellation::CancellationScope;
 use teamy_tracing::DiagnosticReport;
 use teamy_tracing::gui::escape_display;
 
-/// A stage's parsed command, rule/log evaluation, and inline approval interaction.
+/// A stage's parsed command, rule/log evaluation, and inline grant draft state.
 pub(super) struct AgentChatPipelineStage {
     stage: AgentShellStage,
     evaluation: AgentCommandRuleEvaluation,
-    draft: AgentChatPermitDraft,
+    grant_draft: AgentChatStageGrantDraft,
+    promotion_draft: AgentChatStagePromotionDraft,
+    presentation_choices: BTreeMap<String, usize>,
     decision: Option<AgentChatReviewDecision<Option<AgentChatPipelinePermission>>>,
-    deny_reason: String,
     deferred_after_results: bool,
     rule_error: Option<DiagnosticReport>,
 }
@@ -49,12 +57,18 @@ impl AgentChatPipelineStage {
         AgentShellStageEvaluation { stage, evaluation }: AgentShellStageEvaluation,
         scope_context: &OperationAuthorizationScopeContext,
     ) -> Self {
+        let has_canonical_arguments = stage.canonical_arguments.is_some();
         Self {
             stage,
             evaluation,
-            draft: AgentChatPermitDraft::for_context(scope_context),
+            grant_draft: AgentChatStageGrantDraft::default(),
+            promotion_draft: AgentChatStagePromotionDraft::for_context(
+                true,
+                scope_context,
+                has_canonical_arguments,
+            ),
+            presentation_choices: BTreeMap::new(),
             decision: None,
-            deny_reason: String::new(),
             deferred_after_results: false,
             rule_error: None,
         }
@@ -66,10 +80,6 @@ impl AgentChatPipelineStage {
 
     pub(super) fn has_args_snapshot(&self) -> bool {
         self.stage.args_snapshot.is_some()
-    }
-
-    pub(super) fn deferred_after_results(&self) -> bool {
-        self.deferred_after_results
     }
 
     pub(super) fn clear_deferred_after_results(&mut self) {
@@ -90,12 +100,6 @@ impl AgentChatPipelineStage {
         self.evaluation = evaluation;
     }
 
-    pub(super) fn decision(
-        &self,
-    ) -> Option<&AgentChatReviewDecision<Option<AgentChatPipelinePermission>>> {
-        self.decision.as_ref()
-    }
-
     pub(super) fn needs_decision(&self) -> bool {
         self.stage.will_execute
             && self.evaluation.effective_rule == AgentApprovalRule::Ask
@@ -114,6 +118,117 @@ impl AgentChatPipelineStage {
                     | AgentChatReviewDecision::DenyAndStop { .. }
             )
         )
+    }
+
+    pub(super) fn allows_grant_customization(&self) -> bool {
+        self.stage.rule_change.is_none() && !self.requires_interactive_approval()
+    }
+
+    pub(super) fn refinement_request(&self) -> AgentChatRuleRefinement {
+        AgentChatRuleRefinement {
+            command: self.stage.command.clone(),
+            invocation: self.stage.invocation.clone(),
+        }
+    }
+
+    /// Render this stage's grant draft rows inside an already-open two-column grid.
+    pub(super) fn show_grant_draft_rows(
+        &mut self,
+        ui: &mut Ui,
+        stage_index: usize,
+        offer_scoped_permits: bool,
+        scope_context: &OperationAuthorizationScopeContext,
+    ) {
+        let allow_customization = self.allows_grant_customization();
+        let has_canonical_arguments = self.stage.canonical_arguments.is_some();
+        self.grant_draft.normalize_for_context(
+            allow_customization,
+            offer_scoped_permits,
+            scope_context,
+            has_canonical_arguments,
+        );
+        if !allow_customization {
+            ui.weak("Grant");
+            ui.label("Once")
+                .on_hover_text("Confirmation is required for each run of this command.");
+            ui.end_row();
+            return;
+        }
+        let mut editor = AgentChatPermitDraft::configure_editor(
+            ReflectedValueEditor::new().with_id_salt(("stage-grant", stage_index)),
+            scope_context,
+            has_canonical_arguments,
+        )
+        .with_enum_options::<AgentChatStageGrantDraft>(
+            Some(Box::new(move |index, _| {
+                offer_scoped_permits || index != AgentChatStageGrantDraft::VARIANT_SCOPED_PERMIT
+            })),
+            None,
+            Some(Box::new(|index, variant| {
+                AgentChatStageGrantDraft::label_for_variant_index(index)
+                    .map_or_else(|| variant.effective_name().to_owned(), str::to_owned)
+            })),
+        );
+        if editor.show_grid_rows(ui, "Grant", &mut self.grant_draft) {
+            self.grant_draft.normalize_for_context(
+                allow_customization,
+                offer_scoped_permits,
+                scope_context,
+                has_canonical_arguments,
+            );
+            self.rule_error = None;
+        }
+    }
+
+    /// Validate and build this stage's drafted permit/rule without committing it yet.
+    pub(super) fn preview_submit_permit(
+        &mut self,
+        offer_scoped_permits: bool,
+        scope_context: &OperationAuthorizationScopeContext,
+        now: Timestamp,
+    ) -> Result<(Option<AgentChatPipelinePermission>, bool)> {
+        let allow_customization = self.allows_grant_customization();
+        self.grant_draft.normalize_for_context(
+            allow_customization,
+            offer_scoped_permits,
+            scope_context,
+            self.stage.canonical_arguments.is_some(),
+        );
+        match self.grant_draft.resolve_permission(
+            &self.stage,
+            allow_customization,
+            scope_context,
+            now,
+        ) {
+            Ok(outcome) => {
+                self.rule_error = None;
+                Ok(outcome)
+            }
+            Err(error) => {
+                let message = format!("{error:#}");
+                self.rule_error = Some(capture_gui_failure(error, "Could not create a permit"));
+                Err(eyre::eyre!(message))
+            }
+        }
+    }
+
+    pub(super) fn commit_permit(
+        &mut self,
+        permission: Option<AgentChatPipelinePermission>,
+        deferred_after_results: bool,
+    ) {
+        self.decision = Some(AgentChatReviewDecision::Approve(permission));
+        self.deferred_after_results = deferred_after_results;
+        self.rule_error = None;
+    }
+
+    pub(super) fn commit_denial(
+        &mut self,
+        denial: AgentChatReviewDecision<Option<AgentChatPipelinePermission>>,
+    ) {
+        self.decision = Some(denial);
+        self.deferred_after_results = false;
+        self.rule_error = None;
     }
 
     pub(super) fn status(
@@ -207,7 +322,6 @@ impl AgentChatPipelineStage {
         navigation: &mut Option<PortalTabOpen>,
     ) -> Option<AgentChatTranscriptAction> {
         let can_decide = pending && self.needs_decision();
-        let prefix = if stage_index != 0 { "| " } else { "  " };
         let preview_format = view_mode
             .preview_format()
             .filter(|_| self.stage.args_snapshot.is_some());
@@ -233,9 +347,11 @@ impl AgentChatPipelineStage {
                         };
                         ui.label(RichText::new(escape_display(&label)).monospace().strong())
                             .on_hover_text(escape_display(&self.stage.operation_name));
-                    } else {
-                        let command = format!("{prefix}{}", self.invocation());
+                    } else if stage_index != 0 {
+                        let command = format!("| {}", self.invocation());
                         AgentChatTerminalStyle::show_command_line(ui, &command);
+                    } else {
+                        AgentChatTerminalStyle::show_command(ui, self.invocation());
                     }
                 });
             },
@@ -271,29 +387,13 @@ impl AgentChatPipelineStage {
         if can_decide {
             self.show_presented_arguments(ui);
             self.show_subspace_tree(ui);
-            if self.stage.rule_change.is_none()
-                && !self.requires_interactive_approval()
-                && offer_scoped_permits
-            {
-                self.draft
-                    .show_options(ui, &self.stage.operation_name, scope_context);
-            }
         } else {
             self.show_presented_argument_summary(ui);
         }
-        let mut action = can_decide
-            .then(|| {
-                ui.horizontal_wrapped(|ui| {
-                    self.show_decision_buttons(ui, offer_scoped_permits, scope_context)
-                })
-                .inner
-            })
-            .flatten()
-            .map(AgentChatTranscriptAction::Refine);
+        let mut action = None;
         if can_promote_after_run && self.can_promote_after_run() {
-            action = action.or_else(|| {
-                self.show_post_run_promotion(ui, stage_index, offer_scoped_permits, scope_context)
-            });
+            action =
+                self.show_post_run_promotion(ui, stage_index, offer_scoped_permits, scope_context);
         }
         if let Some(error) = &self.rule_error {
             ui.colored_label(ui.visuals().error_fg_color, format!("{:#}", error.report));
@@ -403,7 +503,6 @@ impl AgentChatPipelineStage {
                 ui.weak(format!("{label}:"));
                 if slot.choices.len() > 1 {
                     let selected = self
-                        .draft
                         .presentation_choices
                         .entry(slot_key.clone())
                         .or_insert(0);
@@ -500,8 +599,7 @@ impl AgentChatPipelineStage {
 
     fn can_promote_after_run(&self) -> bool {
         if !self.stage.will_execute
-            || self.stage.rule_change.is_some()
-            || self.requires_interactive_approval()
+            || !self.allows_grant_customization()
             || self.evaluation.effective_rule != AgentApprovalRule::Ask
             || self.deferred_after_results
         {
@@ -524,131 +622,90 @@ impl AgentChatPipelineStage {
         scope_context: &OperationAuthorizationScopeContext,
     ) -> Option<AgentChatTranscriptAction> {
         let mut action = None;
+        let has_canonical_arguments = self.stage.canonical_arguments.is_some();
         CollapsingHeader::new("Grant permit…")
             .id_salt(("post-run-permit", stage_index, &self.stage.operation_name))
             .default_open(false)
             .show(ui, |ui| {
-                if offer_scoped_permits {
-                    self.draft
-                        .show_options(ui, &self.stage.operation_name, scope_context);
+                self.promotion_draft.normalize_for_context(
+                    offer_scoped_permits,
+                    scope_context,
+                    has_canonical_arguments,
+                );
+                let mut editor = AgentChatPermitDraft::configure_editor(
+                    ReflectedValueEditor::new(),
+                    scope_context,
+                    has_canonical_arguments,
+                )
+                .with_enum_options::<AgentChatStagePromotionDraft>(
+                    Some(Box::new(move |index, _| {
+                        offer_scoped_permits
+                            || index != AgentChatStagePromotionDraft::VARIANT_SCOPED_PERMIT
+                    })),
+                    None,
+                    None,
+                );
+                if editor.show_grid(
+                    ui,
+                    (
+                        "post-run-promotion-grid",
+                        stage_index,
+                        &self.stage.operation_name,
+                    ),
+                    "Grant",
+                    &mut self.promotion_draft,
+                ) {
+                    self.promotion_draft.normalize_for_context(
+                        offer_scoped_permits,
+                        scope_context,
+                        has_canonical_arguments,
+                    );
+                    self.rule_error = None;
                 }
+                ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    if offer_scoped_permits
-                        && ui
-                            .button(format!(
-                                "Grant permit ({}, {})",
-                                self.draft.scope.label(),
-                                AgentChatPermitDraft::timespan_label(self.draft.timespan_step)
-                            ))
-                            .on_hover_text(
-                                "Record a scoped permit in the decision log for future calls.",
-                            )
-                            .clicked()
-                    {
-                        match self
-                            .draft
-                            .build_permit(&self.stage, scope_context, Timestamp::now())
-                        {
-                            Ok(permit) => {
+                    let submit = ui
+                        .add(
+                            Button::new(RichText::new("Submit").strong().color(Color32::WHITE))
+                                .fill(Color32::from_rgb(0, 103, 184))
+                                .stroke(Stroke::NONE)
+                                .corner_radius(6)
+                                .min_size(Vec2::new(72.0, 26.0)),
+                        )
+                        .clicked();
+                    if submit {
+                        match self.promotion_draft.build_permission(
+                            &self.stage,
+                            scope_context,
+                            Timestamp::now(),
+                        ) {
+                            Ok(permission) => {
                                 action = Some(AgentChatTranscriptAction::Promote {
                                     stage_index,
-                                    permission: AgentChatPipelinePermission::RecordPermit(
-                                        Box::new(permit),
-                                    ),
+                                    permission,
                                 });
                                 self.rule_error = None;
                             }
                             Err(error) => {
-                                self.rule_error =
-                                    Some(capture_gui_failure(error, "Could not create a permit"));
+                                self.rule_error = Some(capture_gui_failure(
+                                    error,
+                                    "Could not create a future permission",
+                                ));
                             }
                         }
                     }
                     if ui
-                        .button("Permit always with these arguments")
-                        .on_hover_text(
-                            "Save a shell rule matching this command's canonical arguments.",
+                        .add(
+                            Button::new("Refine permissions in new chat")
+                                .frame_when_inactive(false),
                         )
                         .clicked()
                     {
-                        match self.stage.exact_permit_rule() {
-                            Ok(rule) => {
-                                action = Some(AgentChatTranscriptAction::Promote {
-                                    stage_index,
-                                    permission: AgentChatPipelinePermission::SaveRule(rule),
-                                });
-                                self.rule_error = None;
-                            }
-                            Err(error) => {
-                                self.rule_error = Some(capture_gui_failure(
-                                    error,
-                                    "Could not create a permit rule",
-                                ));
-                            }
-                        }
-                    }
-                    if ui.button("Permit always with any arguments").clicked() {
-                        match ShellRuleExpression::for_operation_decision(
-                            &self.stage.operation_name,
-                            None,
-                            AgentApprovalRule::Allow,
-                        ) {
-                            Ok(rule) => {
-                                action = Some(AgentChatTranscriptAction::Promote {
-                                    stage_index,
-                                    permission: AgentChatPipelinePermission::SaveRule(rule),
-                                });
-                                self.rule_error = None;
-                            }
-                            Err(error) => {
-                                self.rule_error = Some(capture_gui_failure(
-                                    error,
-                                    "Could not create a permit rule",
-                                ));
-                            }
-                        }
-                    }
-                    if ui.button("Refine permissions in new chat").clicked() {
-                        action = Some(AgentChatTranscriptAction::Refine(
-                            AgentChatRuleRefinement {
-                                command: self.stage.command.clone(),
-                                invocation: self.stage.invocation.clone(),
-                            },
-                        ));
+                        action = Some(AgentChatTranscriptAction::Refine(self.refinement_request()));
                     }
                 });
             });
         action
-    }
-
-    fn approve_once(
-        &mut self,
-        scope_context: &OperationAuthorizationScopeContext,
-        defer_after_results: bool,
-    ) {
-        if self.draft.execution_timeout().is_some()
-            && self.stage.rule_change.is_none()
-            && !self.requires_interactive_approval()
-        {
-            match self
-                .draft
-                .build_once_permit(&self.stage, scope_context, Timestamp::now())
-            {
-                Ok(permit) => {
-                    self.decision = Some(AgentChatReviewDecision::Approve(Some(
-                        AgentChatPipelinePermission::RecordPermit(Box::new(permit)),
-                    )));
-                    self.deferred_after_results = defer_after_results;
-                    self.rule_error = None;
-                }
-                Err(error) => {
-                    self.rule_error = Some(capture_gui_failure(error, "Could not create a permit"));
-                }
-            }
-        } else {
-            self.decision = Some(AgentChatReviewDecision::Approve(None));
-            self.deferred_after_results = defer_after_results;
-        }
     }
 
     fn show_status(&self, ui: &mut Ui, status: &str, pending: bool) {
@@ -662,113 +719,9 @@ impl AgentChatPipelineStage {
         ui.label(RichText::new(status).color(color));
     }
 
-    fn show_decision_buttons(
-        &mut self,
-        ui: &mut Ui,
-        offer_scoped_permits: bool,
-        scope_context: &OperationAuthorizationScopeContext,
-    ) -> Option<AgentChatRuleRefinement> {
-        if ui.button("Permit once").clicked() {
-            self.approve_once(scope_context, false);
-        }
-        let mut refinement = None;
-        if self.stage.rule_change.is_none() && !self.requires_interactive_approval() {
-            if ui
-                .button("Permit once, decide after results")
-                .on_hover_text(
-                    "Run this stage once, then pause after seeing the results so you can decide whether to grant a reusable permit or save a rule.",
-                )
-                .clicked()
-            {
-                self.approve_once(scope_context, true);
-            }
-            if offer_scoped_permits
-                && ui
-                    .button(format!(
-                        "Grant permit ({}, {})",
-                        self.draft.scope.label(),
-                        AgentChatPermitDraft::timespan_label(self.draft.timespan_step)
-                    ))
-                    .on_hover_text(
-                        "Record a scoped permit in the decision log using the selected options.",
-                    )
-                    .clicked()
-            {
-                match self
-                    .draft
-                    .build_permit(&self.stage, scope_context, Timestamp::now())
-                {
-                    Ok(permit) => {
-                        self.decision = Some(AgentChatReviewDecision::Approve(Some(
-                            AgentChatPipelinePermission::RecordPermit(Box::new(permit)),
-                        )));
-                        self.rule_error = None;
-                    }
-                    Err(error) => {
-                        self.rule_error =
-                            Some(capture_gui_failure(error, "Could not create a permit"));
-                    }
-                }
-            }
-            if ui
-                .button("Permit always with these arguments")
-                .on_hover_text(
-                    "Save a shell rule matching this command's canonical arguments.",
-                )
-                .clicked()
-            {
-                self.permit_always(self.stage.exact_permit_rule());
-            }
-            if ui.button("Permit always with any arguments").clicked() {
-                self.permit_always(ShellRuleExpression::for_operation_decision(
-                    &self.stage.operation_name,
-                    None,
-                    AgentApprovalRule::Allow,
-                ));
-            }
-            if ui.button("Refine permissions in new chat").clicked() {
-                refinement = Some(AgentChatRuleRefinement {
-                    command: self.stage.command.clone(),
-                    invocation: self.stage.invocation.clone(),
-                });
-            }
-        }
-        if ui.button("Deny and continue").clicked() {
-            self.decision = Some(AgentChatReviewDecision::deny_and_continue(Some(
-                self.deny_reason.clone(),
-            )));
-        }
-        if ui.button("Deny and stop").clicked() {
-            self.decision = Some(AgentChatReviewDecision::deny_and_stop(Some(
-                self.deny_reason.clone(),
-            )));
-        }
-        ui.add(
-            TextEdit::singleline(&mut self.deny_reason)
-                .desired_width(220.0)
-                .hint_text("Optional deny reason…"),
-        );
-        refinement
-    }
-
     fn requires_interactive_approval(&self) -> bool {
         AgentShellCommand::resolve(&self.stage.command)
             .is_ok_and(AgentShellCommand::requires_interactive_approval)
-    }
-
-    fn permit_always(&mut self, rule: Result<ShellRuleExpression>) {
-        match rule {
-            Ok(rule) => {
-                self.decision = Some(AgentChatReviewDecision::Approve(Some(
-                    AgentChatPipelinePermission::SaveRule(rule),
-                )));
-                self.rule_error = None;
-            }
-            Err(error) => {
-                self.rule_error =
-                    Some(capture_gui_failure(error, "Could not create a permit rule"));
-            }
-        }
     }
 }
 
@@ -787,7 +740,10 @@ fn show_subspace_node(ui: &mut Ui, node: &TransitiveActionSubspaceSnapshot, dept
         }
         ui.label(RichText::new(format!("{prefix}{short_name}")).monospace())
             .on_hover_text(escape_display(&node.operation));
-        ui.weak(format!("{} · {effects}", node.subspace));
+        ui.add(
+            Label::new(RichText::new(format!("{} · {effects}", node.subspace)).weak())
+                .wrap_mode(TextWrapMode::Extend),
+        );
     });
     for child in &node.children {
         show_subspace_node(ui, child, depth + 1);
@@ -837,6 +793,7 @@ mod tests {
     use cloud_terrastodon_shell::AgentApprovalPolicy;
     use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
     use eframe::egui::Context;
+    use eframe::egui::Grid;
     use eframe::egui::Pos2;
     use eframe::egui::RawInput;
     use eframe::egui::Rect;
@@ -946,7 +903,8 @@ mod tests {
             ],
         });
         evaluation.evaluation.stale_permit = Some(OperationAuthorizationStalePermit {
-            permit_id: cloud_terrastodon_execution::OperationAuthorizationPermitDetails::new_permit_id(),
+            permit_id:
+                cloud_terrastodon_execution::OperationAuthorizationPermitDetails::new_permit_id(),
             granted_at: Timestamp::UNIX_EPOCH,
             drift_diagnostic: "child operation added Write effect".to_owned(),
         });
@@ -979,6 +937,9 @@ mod tests {
                             &scope,
                             &mut None,
                         );
+                        Grid::new("stage-grant-test").num_columns(2).show(ui, |ui| {
+                            stage.show_grant_draft_rows(ui, 0, true, &scope_context);
+                        });
                         eyre::Ok(())
                     })
                     .unwrap();
@@ -1014,8 +975,10 @@ mod tests {
             "expected child operation in rendered subspace tree: {rendered_texts:?}"
         );
         assert!(
-            labels.iter().any(|label| label.contains("Grant permit")),
-            "expected Grant permit button in labels: {labels:?}"
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.value() == Some("Once") || node.label() == Some("Once")),
+            "expected typed Grant selector defaulting to Once in tree nodes"
         );
         assert!(
             rendered_texts.iter().any(|text| text == "personal"),
@@ -1024,6 +987,64 @@ mod tests {
         assert!(
             rendered_texts.iter().any(|text| text == "work"),
             "expected account alias presentation dropdown in rendered text: {rendered_texts:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cli_view_prefixes_first_stage_with_prompt_and_later_stages_with_pipe() -> Result<()> {
+        let mut evaluations = "account list | select id"
+            .parse::<CloudTerrastodonShellExpression>()?
+            .approval_evaluations(&AgentApprovalPolicy::default())?;
+        let scope_context = OperationAuthorizationScopeContext::default();
+        let mut stages: Vec<_> = evaluations
+            .drain(..)
+            .map(|evaluation| AgentChatPipelineStage::new(evaluation, &scope_context))
+            .collect();
+        let mut output = Context::default().run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 480.0))),
+                ..Default::default()
+            },
+            |ui| {
+                teamy_cancellation::CancellationToken::new()
+                    .with_scope(|scope| {
+                        for (stage_index, stage) in stages.iter_mut().enumerate() {
+                            let status = stage.status(false, false, false, false);
+                            stage.show(
+                                ui,
+                                stage_index,
+                                false,
+                                false,
+                                false,
+                                &scope_context,
+                                status,
+                                AgentChatCommandViewMode::Cli,
+                                &scope,
+                                &mut None,
+                            );
+                        }
+                        eyre::Ok(())
+                    })
+                    .unwrap();
+            },
+        );
+        output.textures_delta.clear();
+        let mut rendered_texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_shape_texts(&clipped.shape, &mut rendered_texts);
+        }
+        assert!(
+            rendered_texts.iter().any(|text| text == "$ account list"),
+            "first pipeline stage should use `$ ` prefix: {rendered_texts:?}"
+        );
+        assert!(
+            rendered_texts.iter().any(|text| text == "| select id"),
+            "subsequent pipeline stages should use `| ` prefix: {rendered_texts:?}"
+        );
+        assert!(
+            !rendered_texts.iter().any(|text| text == "  account list"),
+            "first pipeline stage should not use leading spaces: {rendered_texts:?}"
         );
         Ok(())
     }
@@ -1045,8 +1066,14 @@ mod tests {
         for (mode, expected_snippet) in [
             (AgentChatCommandViewMode::Tree, "AccountLoginAzureArgs"),
             (AgentChatCommandViewMode::Tree, "reauthenticate"),
-            (AgentChatCommandViewMode::FacetPretty, "AccountLoginAzureArgs"),
-            (AgentChatCommandViewMode::FacetPretty, "reauthenticate: true"),
+            (
+                AgentChatCommandViewMode::FacetPretty,
+                "AccountLoginAzureArgs",
+            ),
+            (
+                AgentChatCommandViewMode::FacetPretty,
+                "reauthenticate: true",
+            ),
             (AgentChatCommandViewMode::Json, "\"reauthenticate\": true"),
         ] {
             let mut output = context.run_ui(
@@ -1087,6 +1114,95 @@ mod tests {
                 "expected {expected_snippet:?} in {mode:?} view: {rendered_texts:?}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn post_run_promotion_uses_typed_grant_builder_and_single_submit() -> Result<()> {
+        use eframe::egui::Event;
+        use eframe::egui::accesskit::Action;
+        use eframe::egui::accesskit::ActionRequest;
+        use eframe::egui::accesskit::TreeId;
+
+        let evaluation = "az resource-group list --account personal --tenant personal"
+            .parse::<CloudTerrastodonShellExpression>()?
+            .approval_evaluations(&AgentApprovalPolicy::default())?
+            .remove(0);
+        let scope_context = OperationAuthorizationScopeContext::default()
+            .with_thread_id("thread-promote")
+            .with_turn_id("turn-1")
+            .with_tool_call_id("call-1");
+        let mut stage = AgentChatPipelineStage::new(evaluation, &scope_context);
+        stage.commit_permit(None, false);
+
+        let context = Context::default();
+        context.enable_accesskit();
+        let draw = |stage: &mut AgentChatPipelineStage, events| {
+            let mut action = None;
+            let mut frame = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 480.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let status = stage.status(false, false, false, false);
+                    teamy_cancellation::CancellationToken::new()
+                        .with_scope(|scope| {
+                            action = stage.show(
+                                ui,
+                                0,
+                                false,
+                                true,
+                                true,
+                                &scope_context,
+                                status,
+                                AgentChatCommandViewMode::Cli,
+                                &scope,
+                                &mut None,
+                            );
+                            eyre::Ok(())
+                        })
+                        .unwrap();
+                },
+            );
+            frame.textures_delta.clear();
+            (frame, action)
+        };
+        let click = |stage: &mut AgentChatPipelineStage, label: &str| {
+            let (frame, _) = draw(stage, Vec::new());
+            let tree = frame.platform_output.accesskit_update.unwrap();
+            let (target, _) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label) || node.value() == Some(label))
+                .unwrap_or_else(|| panic!("expected post-run control {label:?}"));
+            draw(
+                stage,
+                vec![Event::AccessKitActionRequest(ActionRequest {
+                    action: Action::Click,
+                    target_tree: TreeId::ROOT,
+                    target_node: *target,
+                    data: None,
+                })],
+            )
+            .1
+        };
+
+        assert!(click(&mut stage, "Grant permit…").is_none());
+        assert!(click(&mut stage, "Scoped permit").is_none());
+        assert!(click(&mut stage, "Permanent rule").is_none());
+        assert!(click(&mut stage, "Equivalent arguments").is_none());
+        assert!(click(&mut stage, "Any arguments").is_none());
+        let Some(AgentChatTranscriptAction::Promote {
+            stage_index: 0,
+            permission: AgentChatPipelinePermission::SaveRule(rule),
+        }) = click(&mut stage, "Submit")
+        else {
+            panic!("expected SaveRule promotion after clicking Submit");
+        };
+        assert!(rule.as_str().contains("AzureResourceGroupListArgs"));
+        assert!(!rule.as_str().contains("--equivalent-args"));
         Ok(())
     }
 }

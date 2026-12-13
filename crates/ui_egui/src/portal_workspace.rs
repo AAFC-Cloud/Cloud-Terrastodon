@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::portal_navigation_drag::PortalNavigationDrag;
 use crate::portal_page::PortalPage;
 use crate::portal_pane_id::PortalPaneId;
 use crate::portal_pane_layout::PortalPaneLayout;
@@ -6,6 +7,7 @@ use crate::portal_split::PortalSplit;
 use crate::portal_split_handle::show_split_junctions;
 use crate::portal_split_side::PortalSplitSide;
 use crate::portal_tab_drag::PortalTabDrag;
+use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::scope_tags_browser::refresh_tagged_inventories;
 use eframe::egui::Align;
@@ -13,9 +15,11 @@ use eframe::egui::Color32;
 use eframe::egui::CursorIcon;
 use eframe::egui::DragAndDrop;
 use eframe::egui::Frame;
+use eframe::egui::Id;
 use eframe::egui::Layout;
 use eframe::egui::Margin;
 use eframe::egui::PointerButton;
+use eframe::egui::Pos2;
 use eframe::egui::Rect;
 use eframe::egui::Sense;
 use eframe::egui::Stroke;
@@ -128,6 +132,7 @@ impl MyApp {
             self.tabs.select(index);
             pane.ctx().request_repaint();
         }
+        track_alt_tab_drag(&pane, tab, content_bounds);
 
         let previous = self.tabs.active_id();
         self.tabs.set_active_for_render(tab);
@@ -136,6 +141,9 @@ impl MyApp {
             .resource_inventories
             .retain(|&pane, _| pane == id);
         refresh_tagged_inventories(self);
+        pane.ctx().data_mut(|data| {
+            data.insert_temp(PortalNavigationDrag::rendering_tab_id(), tab);
+        });
         let margin = match &target {
             PortalTabTarget::Page(page)
                 if *page != PortalPage::Home
@@ -177,59 +185,215 @@ impl MyApp {
         bounds: Rect,
         content: Rect,
     ) {
-        let Some(drag) = DragAndDrop::payload::<PortalTabDrag>(ui.ctx()) else {
-            return;
-        };
         let Some(pointer) = ui.input(|input| input.pointer.interact_pos()) else {
             return;
         };
         if !content.contains(pointer) || !ui.rect_contains_pointer(content) {
             return;
         }
-        let Some(source) = drag.source_pane(&self.tabs) else {
-            return;
-        };
-        let tabs = drag.tabs(&self.tabs);
-        if tabs.is_empty() {
+        if let Some(drag) = DragAndDrop::payload::<PortalTabDrag>(ui.ctx()) {
+            let Some(source) = drag.source_pane(&self.tabs) else {
+                return;
+            };
+            let tabs = drag.tabs(&self.tabs);
+            if tabs.is_empty() {
+                return;
+            }
+            // Drop in the center to join an existing pane, or at an edge to split it.
+            let join = self.tabs.is_split()
+                && content.shrink2(content.size() * 0.22).contains(pointer)
+                && tabs
+                    .iter()
+                    .any(|&id| self.tabs.tab(id).is_some_and(|tab| tab.pane != destination));
+            let side = PortalSplitSide::nearest(content, pointer);
+            paint_workspace_drop_preview(ui, bounds, side, join);
+            if ui.input(|input| input.pointer.button_released(PointerButton::Primary)) {
+                DragAndDrop::take_payload::<PortalTabDrag>(ui.ctx());
+                if join {
+                    self.tabs.move_tabs_to_pane(&tabs, destination);
+                } else {
+                    self.tabs.split_tabs(&tabs, source, destination, side);
+                }
+                self.sync_azure_content();
+                ui.ctx().request_repaint();
+            }
             return;
         }
-        // Drop in the center to join an existing pane, or at an edge to split it.
-        let join = self.tabs.is_split()
-            && content.shrink2(content.size() * 0.22).contains(pointer)
-            && tabs
-                .iter()
-                .any(|&id| self.tabs.tab(id).is_some_and(|tab| tab.pane != destination));
-        let side = PortalSplitSide::nearest(content, pointer);
-        let preview = if join {
-            bounds
-        } else {
-            let (first, _, second) = PortalSplit::new(side).layout(bounds);
-            match side {
-                PortalSplitSide::Left | PortalSplitSide::Top => first,
-                PortalSplitSide::Right | PortalSplitSide::Bottom => second,
+        if let Some(drag) = DragAndDrop::payload::<PortalNavigationDrag>(ui.ctx()) {
+            if drag.origin_rail.is_some_and(|rail| rail.contains(pointer)) {
+                return;
             }
-        };
-        // Use the workspace painter so the split preview also covers the tab rail.
-        ui.painter().rect_filled(
-            preview,
-            0.0,
-            Color32::from_rgba_unmultiplied(0, 120, 212, 38),
-        );
-        ui.painter().rect_stroke(
-            preview,
-            0.0,
-            Stroke::new(2.0, Color32::from_rgb(0, 120, 212)),
-            StrokeKind::Inside,
-        );
-        if ui.input(|input| input.pointer.button_released(PointerButton::Primary)) {
-            DragAndDrop::take_payload::<PortalTabDrag>(ui.ctx());
-            if join {
-                self.tabs.move_tabs_to_pane(&tabs, destination);
-            } else {
-                self.tabs.split_tabs(&tabs, source, destination, side);
+            let join =
+                self.tabs.is_split() && content.shrink2(content.size() * 0.22).contains(pointer);
+            let side = PortalSplitSide::nearest(content, pointer);
+            paint_workspace_drop_preview(ui, bounds, side, join);
+            if ui.input(|input| input.pointer.button_released(PointerButton::Primary))
+                && let Some(drag) = DragAndDrop::take_payload::<PortalNavigationDrag>(ui.ctx())
+            {
+                if join {
+                    self.open_pane_tab_with(
+                        drag.target.clone(),
+                        destination,
+                        drag.source_tab,
+                        |_, _| {},
+                    );
+                } else {
+                    self.open_split_tab_with(
+                        drag.target.clone(),
+                        destination,
+                        side,
+                        true,
+                        drag.source_tab,
+                        |_, _| {},
+                    );
+                }
+                ui.ctx().request_repaint();
             }
-            self.sync_azure_content();
-            ui.ctx().request_repaint();
         }
+    }
+}
+
+fn paint_workspace_drop_preview(ui: &Ui, bounds: Rect, side: PortalSplitSide, join: bool) {
+    let preview = if join {
+        bounds
+    } else {
+        let (first, _, second) = PortalSplit::new(side).layout(bounds);
+        match side {
+            PortalSplitSide::Left | PortalSplitSide::Top => first,
+            PortalSplitSide::Right | PortalSplitSide::Bottom => second,
+        }
+    };
+    // Use the workspace painter so the split preview also covers the tab rail.
+    ui.painter().rect_filled(
+        preview,
+        0.0,
+        Color32::from_rgba_unmultiplied(0, 120, 212, 38),
+    );
+    ui.painter().rect_stroke(
+        preview,
+        0.0,
+        Stroke::new(2.0, Color32::from_rgb(0, 120, 212)),
+        StrokeKind::Inside,
+    );
+}
+
+fn track_alt_tab_drag(pane: &Ui, tab: PortalTabId, content_bounds: Rect) {
+    let alt_drag_key = Id::new("portal_alt_tab_drag");
+    let (alt_only, primary_pressed, primary_down, pointer_pos) = pane.input(|input| {
+        let mods = input.modifiers;
+        (
+            mods.alt && !mods.ctrl && !mods.command && !mods.shift,
+            input.pointer.button_pressed(PointerButton::Primary),
+            input.pointer.primary_down(),
+            input.pointer.interact_pos(),
+        )
+    });
+    if !primary_down {
+        pane.ctx()
+            .data_mut(|data| data.remove::<(PortalTabId, Pos2)>(alt_drag_key));
+        return;
+    }
+    if alt_only
+        && primary_pressed
+        && pane.rect_contains_pointer(content_bounds)
+        && !DragAndDrop::has_any_payload(pane.ctx())
+        && let Some(pos) = pointer_pos
+    {
+        pane.ctx()
+            .data_mut(|data| data.insert_temp(alt_drag_key, (tab, pos)));
+        return;
+    }
+    if let Some((origin_tab, origin_pos)) = pane
+        .ctx()
+        .data(|data| data.get_temp::<(PortalTabId, Pos2)>(alt_drag_key))
+        && origin_tab == tab
+        && let Some(pos) = pointer_pos
+        && (pos - origin_pos).length() >= 4.0
+        && !DragAndDrop::has_any_payload(pane.ctx())
+    {
+        pane.ctx()
+            .data_mut(|data| data.remove::<(PortalTabId, Pos2)>(alt_drag_key));
+        pane.ctx().stop_dragging();
+        DragAndDrop::set_payload(pane.ctx(), PortalTabDrag::Tab(tab));
+        pane.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        pane.ctx().request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::Context;
+    use eframe::egui::Event;
+    use eframe::egui::Modifiers;
+    use eframe::egui::RawInput;
+    use eframe::egui::Vec2;
+
+    #[test]
+    fn alt_drag_in_pane_content_starts_tab_drag_payload() {
+        let context = Context::default();
+        let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+        let tab = PortalTabId(7);
+        let run = |mut events: Vec<Event>, modifiers| {
+            events.insert(0, Event::ModifiersChanged(modifiers));
+            let mut output = context.run_ui(
+                RawInput {
+                    screen_rect: Some(bounds),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    track_alt_tab_drag(ui, tab, bounds);
+                },
+            );
+            output.textures_delta.clear();
+        };
+
+        let origin = Pos2::new(100.0, 100.0);
+        let moved = Pos2::new(140.0, 120.0);
+
+        // Plain drag without Alt does not start a tab drag.
+        run(
+            vec![
+                Event::PointerMoved(origin),
+                Event::PointerButton {
+                    pos: origin,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            Modifiers::NONE,
+        );
+        run(vec![Event::PointerMoved(moved)], Modifiers::NONE);
+        assert!(DragAndDrop::payload::<PortalTabDrag>(&context).is_none());
+        run(
+            vec![Event::PointerButton {
+                pos: moved,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+            Modifiers::NONE,
+        );
+
+        // Alt + primary drag starts PortalTabDrag::Tab(tab).
+        run(
+            vec![
+                Event::PointerMoved(origin),
+                Event::PointerButton {
+                    pos: origin,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::ALT,
+                },
+            ],
+            Modifiers::ALT,
+        );
+        run(vec![Event::PointerMoved(moved)], Modifiers::ALT);
+        assert_eq!(
+            DragAndDrop::payload::<PortalTabDrag>(&context).as_deref(),
+            Some(&PortalTabDrag::Tab(tab))
+        );
     }
 }

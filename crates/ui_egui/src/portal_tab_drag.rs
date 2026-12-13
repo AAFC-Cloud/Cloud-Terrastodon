@@ -15,7 +15,7 @@ use eframe::egui::StrokeKind;
 use eframe::egui::Ui;
 
 /// The tab, selection, or contiguous group being repositioned in the workspace.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PortalTabDrag {
     Tab(PortalTabId),
     PinnedTab(PortalTabId),

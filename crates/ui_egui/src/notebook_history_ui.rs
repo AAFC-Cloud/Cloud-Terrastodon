@@ -166,7 +166,10 @@ pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: N
     let touched_cell = selected_event.and_then(event_touched_cell);
 
     let mut clicked_revision = None;
-    let event_list_width = (ui.available_width() * 0.34).clamp(220.0, 340.0);
+    let available_width = ui.available_width().max(0.0);
+    let event_list_width = (available_width * 0.34)
+        .clamp(220.0_f32.min(available_width), 340.0)
+        .min(available_width);
     Panel::left(ui.make_persistent_id(("notebook-history-events", notebook_id)))
         .exact_size(event_list_width)
         .resizable(true)

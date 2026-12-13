@@ -157,6 +157,38 @@ impl OperationAuthorizationDecisionLog {
         )
     }
 
+    /// Return a monotonically advancing revision for the append-only log.
+    ///
+    /// Every recorded decision, permit use, or revocation appends an entry, so
+    /// callers can cheaply detect whether cached views derived from this log are
+    /// stale. Returns `0` if the log lock is poisoned.
+    pub fn revision(&self) -> u64 {
+        self.lock_state()
+            .map_or(0, |state| state.entries.len() as u64)
+    }
+
+    /// Return the earliest expiration instant among active permits that apply to
+    /// `notebook_id` at `now`, if any timed permit is active.
+    ///
+    /// Cached Notebook permission views can use this to refresh automatically
+    /// when a timed permit expires instead of waiting for another log entry.
+    pub fn earliest_active_expiry_for_notebook(
+        &self,
+        notebook_id: &str,
+        now: Timestamp,
+    ) -> Result<Option<Timestamp>> {
+        let scope_context = OperationAuthorizationScopeContext::default()
+            .with_notebook_id(notebook_id)
+            .with_thread_id(notebook_id);
+        let mut earliest: Option<Timestamp> = None;
+        for (permit, _) in self.active_permits_filtered(None, &scope_context, now)? {
+            if let Some(expiry) = permit.expires_at()? {
+                earliest = Some(earliest.map_or(expiry, |current| current.min(expiry)));
+            }
+        }
+        Ok(earliest)
+    }
+
     /// Return the total recorded usage count for `permit_id`.
     pub fn usage_count(&self, permit_id: Uuid) -> Result<u64> {
         let state = self.lock_state()?;

@@ -35,6 +35,7 @@ pub const TAG_ICON: ImageSource = i!("../assets/tag.svg");
 pub const TAGS_ICON: ImageSource = i!("../assets/tags.svg");
 pub(crate) const ACCESS_CONTROL_ICON: ImageSource = i!("../assets/access-control.svg");
 pub(crate) const ACTIVITY_LOG_ICON: ImageSource = i!("../assets/activity-log.svg");
+pub(crate) const AGENT_CHAT_ICON: ImageSource = i!("../assets/agent-chat.svg");
 pub(crate) const STORAGE_EXPLORER_ICON: ImageSource = i!("../assets/work-directories.svg");
 
 /// Adapt the shared embedded SVG catalogue to egui's image cache. Packaged SVG

@@ -1,9 +1,11 @@
 use super::agent_chat_attachment::AgentChatAttachment;
 use super::agent_chat_composer::show_composer;
+use super::agent_chat_composer::show_composer_panel;
 use super::agent_chat_entry::AgentChatEntry;
 use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
 use super::agent_chat_thread::AgentChatThread;
 use super::agent_chat_token_rate::AgentChatTokenRate;
+use super::agent_chat_tool_logs::AgentChatToolLogs;
 use super::agent_chat_tool_result::AgentChatToolResult;
 use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
 use super::agent_chat_transcript::conversation_text;
@@ -11,19 +13,45 @@ use super::agent_chat_transcript_mode::AgentChatTranscriptMode;
 use super::agent_chat_ui::show_agent_chat_header_bar;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_cache::WorkCache;
+use cloud_terrastodon_ollama_types::OllamaImage;
 use cloud_terrastodon_ollama_types::OllamaModel;
 use cloud_terrastodon_ollama_types::OllamaServerUrl;
 use cloud_terrastodon_shell::AgentApprovalPolicy;
+use cloud_terrastodon_shell::AgentChatSettings;
 use cloud_terrastodon_shell::AgentChatThreadTitleStore;
+use cloud_terrastodon_shell::AgentModelDefaults;
 use cloud_terrastodon_shell::AgentPromptStore;
+use eframe::egui::Color32;
+use eframe::egui::ColorImage;
 use eframe::egui::Context;
+use eframe::egui::CornerRadius;
 use eframe::egui::Event;
+use eframe::egui::FullOutput;
+use eframe::egui::Id;
 use eframe::egui::Key;
+use eframe::egui::Margin;
 use eframe::egui::Modifiers;
+use eframe::egui::MouseWheelUnit;
+use eframe::egui::PointerButton;
+use eframe::egui::Pos2;
 use eframe::egui::RawInput;
+use eframe::egui::Rect;
+use eframe::egui::Shape;
+use eframe::egui::Stroke;
 use eframe::egui::TextEdit;
+use eframe::egui::TextureOptions;
+use eframe::egui::TouchPhase;
+use eframe::egui::Vec2;
+use eframe::egui::ViewportId;
+use eframe::egui::ViewportInfo;
+use std::time::Duration;
 use teamy_cancellation::CancellationToken;
 use teamy_tracing::DiagnosticReport;
+use teamy_tracing::capture::LogBuffer;
+use teamy_tracing::capture::LogLevel;
+use teamy_tracing::capture::LogRecord;
+use teamy_tracing::capture::LogSpan;
+use teamy_tracing::capture::LogValue;
 
 fn thread() -> (WorkCache, AgentChatThread) {
     let model: OllamaModel = facet_json::from_str(
@@ -41,6 +69,59 @@ fn thread() -> (WorkCache, AgentChatThread) {
     )
     .unwrap();
     (cache, thread)
+}
+
+#[test]
+fn thread_limits_inherit_model_defaults_until_overridden() -> eyre::Result<()> {
+    let (_cache, mut thread) = thread();
+    let model = thread.model.name.as_str().to_owned();
+    let mut policy = AgentApprovalPolicy::default();
+    assert_eq!(thread.inherited_context_tokens(Some(&policy)), None);
+    assert_eq!(thread.effective_context_tokens(Some(&policy)), None);
+    assert_eq!(
+        thread.inherited_max_result_tokens(Some(&policy)),
+        (
+            AgentChatSettings::default().max_result_tokens,
+            "global default"
+        )
+    );
+
+    policy.set_model_defaults(
+        &model,
+        AgentModelDefaults {
+            context_tokens: Some(8_192),
+            max_result_tokens: Some(512),
+        },
+    );
+    assert_eq!(thread.inherited_context_tokens(Some(&policy)), Some(8_192));
+    assert_eq!(thread.effective_context_tokens(Some(&policy)), Some(8_192));
+    assert_eq!(
+        thread.context_usage(Some(&policy)).requested_context_tokens,
+        Some(8_192)
+    );
+    assert_eq!(
+        thread.inherited_max_result_tokens(Some(&policy)),
+        (512, "model default")
+    );
+    assert_eq!(thread.effective_max_result_tokens(Some(&policy)), 512);
+
+    thread.context_tokens_override = Some(32_768);
+    thread.max_result_tokens_override = Some(2_048);
+    policy.set_model_defaults(
+        &model,
+        AgentModelDefaults {
+            context_tokens: Some(16_384),
+            max_result_tokens: Some(1_024),
+        },
+    );
+    assert_eq!(thread.inherited_context_tokens(Some(&policy)), Some(16_384));
+    assert_eq!(thread.effective_context_tokens(Some(&policy)), Some(32_768));
+    assert_eq!(
+        thread.inherited_max_result_tokens(Some(&policy)),
+        (1_024, "model default")
+    );
+    assert_eq!(thread.effective_max_result_tokens(Some(&policy)), 2_048);
+    Ok(())
 }
 
 #[test]
@@ -144,75 +225,227 @@ fn composer_preserves_shift_enter_and_sends_on_enter() {
 }
 
 #[test]
-fn composer_focuses_when_clicking_padding_inside_scroll_area_and_accepts_typing() {
-    use eframe::egui::PointerButton;
-    use eframe::egui::Pos2;
-    use eframe::egui::Rect;
-    use eframe::egui::ScrollArea;
-    use eframe::egui::Vec2;
-    use eframe::egui::scroll_area::DragScroll;
-    use eframe::egui::scroll_area::ScrollSource;
-
+fn composer_padding_click_focuses_across_press_and_release_frames_and_accepts_typing() {
     let context = Context::default();
     let (_cache, mut thread) = thread();
-    let mut frame = |events| {
-        let mut composer_rect = Rect::NOTHING;
-        let mut output = context.run_ui(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 160.0))),
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                composer_rect = ScrollArea::vertical()
-                    .id_salt("agent-chat-composer-content")
-                    .scroll_source(ScrollSource {
-                        scroll_bar: true,
-                        drag: DragScroll::Never,
-                        mouse_wheel: true,
-                    })
-                    .min_scrolled_height(0.0)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let _ = CancellationToken::new()
-                            .with_scope(|scope| {
-                                eyre::Ok(show_composer(
-                                    ui,
-                                    &mut thread,
-                                    &scope,
-                                    &mut None,
-                                    &mut None,
-                                ))
-                            })
-                            .unwrap();
-                    })
-                    .inner_rect;
-            },
-        );
-        output.textures_delta.clear();
-        composer_rect
-    };
-
-    let rect = frame(vec![]);
-    // Click inside the outer rounded composer's top-left inner padding (outside the text line itself).
+    let (rect, draft_id, _) = run_composer_frame(&context, &mut thread, vec![], true);
+    // Click inside the outer rounded composer's top-left padding (outside the text line itself).
     let padding_click = Pos2::new(rect.min.x + 4.0, rect.min.y + 4.0);
-    frame(vec![
-        Event::PointerMoved(padding_click),
-        Event::PointerButton {
-            pos: padding_click,
-            button: PointerButton::Primary,
-            pressed: true,
-            modifiers: Modifiers::NONE,
-        },
-        Event::PointerButton {
-            pos: padding_click,
-            button: PointerButton::Primary,
-            pressed: false,
-            modifiers: Modifiers::NONE,
-        },
-    ]);
-    frame(vec![Event::Text("typed after padding click".into())]);
+
+    let (_, _, press_output) = run_composer_frame(
+        &context,
+        &mut thread,
+        vec![pointer_move(padding_click), pointer_press(padding_click)],
+        true,
+    );
+    assert!(context.memory(|memory| memory.has_focus(draft_id)));
+    assert!(press_output.platform_output.ime.is_some());
+    assert!(repaint_delay(&press_output) < Duration::MAX);
+
+    let (_, _, release_output) = run_composer_frame(
+        &context,
+        &mut thread,
+        vec![pointer_release(padding_click)],
+        true,
+    );
+    assert!(context.memory(|memory| memory.has_focus(draft_id)));
+    assert!(release_output.platform_output.ime.is_some());
+
+    run_composer_frame(
+        &context,
+        &mut thread,
+        vec![Event::Text("typed after padding click".into())],
+        true,
+    );
     assert_eq!(thread.draft, "typed after padding click");
+
+    // Clicking the padding again while already focused must not surrender focus.
+    let (_, _, press_again_output) = run_composer_frame(
+        &context,
+        &mut thread,
+        vec![pointer_press(padding_click)],
+        true,
+    );
+    assert!(context.memory(|memory| memory.has_focus(draft_id)));
+    assert!(press_again_output.platform_output.ime.is_some());
+
+    let (_, _, release_again_output) = run_composer_frame(
+        &context,
+        &mut thread,
+        vec![pointer_release(padding_click)],
+        true,
+    );
+    assert!(context.memory(|memory| memory.has_focus(draft_id)));
+    assert!(release_again_output.platform_output.ime.is_some());
+}
+
+#[test]
+fn composer_attachment_gap_click_retains_focus_and_accepts_typing() {
+    let context = Context::default();
+    let (_cache, mut thread) = thread();
+    let thumbnail = context.load_texture(
+        "test-attachment-thumbnail",
+        ColorImage::filled([1, 1], Color32::WHITE),
+        TextureOptions::NEAREST,
+    );
+    thread.attachments.push(AgentChatAttachment {
+        image: OllamaImage::from_bytes(b"test").unwrap(),
+        thumbnail,
+    });
+    let (rect, draft_id, _) = run_composer_frame(&context, &mut thread, vec![], true);
+    // Empty space beside the thumbnail: inside the composer input area, outside the text edit.
+    let gap_click = Pos2::new(rect.max.x - 30.0, rect.min.y + 12.0);
+
+    let (_, _, press_output) = run_composer_frame(
+        &context,
+        &mut thread,
+        vec![pointer_move(gap_click), pointer_press(gap_click)],
+        true,
+    );
+    assert!(context.memory(|memory| memory.has_focus(draft_id)));
+    assert!(repaint_delay(&press_output) < Duration::MAX);
+
+    let (_, _, release_output) = run_composer_frame(
+        &context,
+        &mut thread,
+        vec![pointer_release(gap_click)],
+        true,
+    );
+    assert!(context.memory(|memory| memory.has_focus(draft_id)));
+    assert!(repaint_delay(&release_output) < Duration::MAX);
+
+    let (_, _, settled_output) = run_composer_frame(&context, &mut thread, vec![], true);
+    assert!(settled_output.platform_output.ime.is_some());
+
+    run_composer_frame(
+        &context,
+        &mut thread,
+        vec![Event::Text("typed beside image".into())],
+        true,
+    );
+    assert_eq!(thread.draft, "typed beside image");
+}
+
+#[test]
+fn composer_border_tracks_focus_and_os_window_focus() {
+    let context = Context::default();
+    let (_cache, mut thread) = thread();
+    let style = context.global_style();
+    let focused_color = style.visuals.selection.stroke.color;
+    let unfocused_color = style.visuals.widgets.noninteractive.bg_stroke.color;
+    let (rect, draft_id, _) = run_composer_frame(&context, &mut thread, vec![], true);
+    let padding_click = Pos2::new(rect.min.x + 4.0, rect.min.y + 4.0);
+
+    run_composer_frame(
+        &context,
+        &mut thread,
+        vec![pointer_move(padding_click), pointer_press(padding_click)],
+        true,
+    );
+    let (_, _, focused_output) = run_composer_frame(
+        &context,
+        &mut thread,
+        vec![pointer_release(padding_click)],
+        true,
+    );
+    assert!(context.memory(|memory| memory.has_focus(draft_id)));
+    let stroke = composer_border_stroke(&focused_output, rect).expect("composer border");
+    assert_eq!(stroke.color, focused_color);
+
+    // The OS window lost focus while egui memory still holds the draft focus.
+    let (_, _, unfocused_output) = run_composer_frame(&context, &mut thread, vec![], false);
+    assert!(context.memory(|memory| memory.has_focus(draft_id)));
+    let stroke = composer_border_stroke(&unfocused_output, rect).expect("composer border");
+    assert_eq!(stroke.color, unfocused_color);
+
+    // Regain OS focus, then click outside the composer: the border must not stay blue.
+    let (rect, _, _) = run_composer_frame(&context, &mut thread, vec![], true);
+    let outside = Pos2::new((rect.max.x + 6.0).min(595.0), (rect.max.y + 6.0).min(155.0));
+    run_composer_frame(
+        &context,
+        &mut thread,
+        vec![pointer_move(outside), pointer_press(outside)],
+        true,
+    );
+    let (_, _, outside_release_output) =
+        run_composer_frame(&context, &mut thread, vec![pointer_release(outside)], true);
+    assert!(!context.memory(|memory| memory.has_focus(draft_id)));
+    let stroke = composer_border_stroke(&outside_release_output, rect).expect("composer border");
+    assert_eq!(stroke.color, unfocused_color);
+}
+
+fn run_composer_frame(
+    context: &Context,
+    thread: &mut AgentChatThread,
+    events: Vec<Event>,
+    focused: bool,
+) -> (Rect, Id, FullOutput) {
+    let mut composer_rect = Rect::NOTHING;
+    let mut draft_id = None;
+    let mut output = context.run_ui(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 160.0))),
+            focused,
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            composer_rect = ui
+                .scope(|ui| {
+                    draft_id = Some(ui.make_persistent_id("agent-chat-draft"));
+                    let _ = CancellationToken::new()
+                        .with_scope(|scope| {
+                            eyre::Ok(show_composer(ui, thread, &scope, &mut None, &mut None))
+                        })
+                        .unwrap();
+                })
+                .response
+                .rect;
+        },
+    );
+    output.textures_delta.clear();
+    (composer_rect, draft_id.unwrap(), output)
+}
+
+fn pointer_move(pos: Pos2) -> Event {
+    Event::PointerMoved(pos)
+}
+
+fn pointer_press(pos: Pos2) -> Event {
+    Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+fn pointer_release(pos: Pos2) -> Event {
+    Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+fn repaint_delay(output: &FullOutput) -> Duration {
+    output
+        .viewport_output
+        .get(&ViewportId::ROOT)
+        .map_or(Duration::MAX, |viewport| viewport.repaint_delay)
+}
+
+fn composer_border_stroke(output: &FullOutput, composer_rect: Rect) -> Option<Stroke> {
+    output
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            Shape::Rect(rect) if rect.rect == composer_rect && rect.stroke.width > 0.0 => {
+                Some(rect.stroke)
+            }
+            _ => None,
+        })
 }
 
 #[test]
@@ -281,7 +514,10 @@ fn transcript_export_includes_full_private_results_only_when_selected() -> eyre:
         .push(AgentChatEntry::tool_result(AgentChatToolResult {
             index: 3,
             status: AgentChatToolResultStatus::TooLarge {
-                allowance_bytes: 2048,
+                allowance_tokens: 512,
+                actual_tokens: 1024,
+                actual_tokens_capped: false,
+                runner_headroom_tokens: 4096,
             },
             model_text: Some(
                 "The command succeeded. Tool result #3 was withheld because its JSON exceeds the current 2048-byte allowance."
@@ -295,7 +531,7 @@ fn transcript_export_includes_full_private_results_only_when_selected() -> eyre:
     CancellationToken::new().with_scope(|scope| {
         let summary =
             conversation_text(&thread, AgentChatTranscriptMode::Summaries, None, &scope)?;
-        assert!(summary.contains("Tool result #3 · Too large to share"));
+        assert!(summary.contains("Tool result #3 · Withheld from model"));
         assert!(!summary.contains("last row"));
 
         let shapes = conversation_text(&thread, AgentChatTranscriptMode::Shapes, None, &scope)?;
@@ -757,7 +993,7 @@ fn header_bar_places_thread_metadata_and_controls_in_the_agent_chat_row() -> eyr
             let start_y = ui.cursor().top();
             CancellationToken::new()
                 .with_scope(|scope| {
-                    show_agent_chat_header_bar(ui, Some(&mut thread), None, &scope);
+                    show_agent_chat_header_bar(ui, Some(&mut thread), None, None, &scope);
                     eyre::Ok(())
                 })
                 .unwrap();
@@ -967,6 +1203,882 @@ fn user_assistant_and_tool_entries_display_tokens_per_second() -> eyre::Result<(
             texts.iter().any(|text| text.contains(expected)),
             "expected {expected:?} in transcript labels: {texts:?}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn right_aligned_user_message_does_not_expand_resizable_panel_width() {
+    use super::agent_chat_bubble_palette::AgentChatBubblePalette;
+    use super::agent_chat_transcript::show_message;
+    use super::agent_chat_transcript::show_system_prompt_bubble;
+    use eframe::egui::Color32;
+    use eframe::egui::Id;
+    use eframe::egui::Margin;
+    use eframe::egui::Panel;
+    use eframe::egui::Pos2;
+    use eframe::egui::Rect;
+    use eframe::egui::ScrollArea;
+    use eframe::egui::Vec2;
+    use eframe::egui::Visuals;
+    use std::time::Duration;
+
+    let rate = AgentChatTokenRate::from_estimated(1, Duration::from_secs(1));
+    for requested_width in [300.0_f32, 440.0] {
+        let context = Context::default();
+        context.set_visuals(Visuals::light());
+        let palette = AgentChatBubblePalette::from_user_accent(
+            Color32::from_rgb(0, 120, 212),
+            &Visuals::light(),
+        );
+        let mut widths = Vec::new();
+        for _ in 0..20 {
+            let mut observed_width = 0.0;
+            let mut output = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    observed_width = Panel::right(Id::new("resizable-agent-chat-panel"))
+                        .default_size(requested_width)
+                        .min_size(280.0)
+                        .resizable(true)
+                        .show(ui, |ui| {
+                            ScrollArea::vertical()
+                                .content_margin(Margin {
+                                    right: 16,
+                                    ..Margin::ZERO
+                                })
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    show_system_prompt_bubble(
+                                        ui,
+                                        "Synthetic system prompt.",
+                                        &palette,
+                                    );
+                                    show_message(
+                                        ui,
+                                        "You",
+                                        "hello",
+                                        &[],
+                                        Some(1),
+                                        rate,
+                                        &palette,
+                                        false,
+                                    );
+                                });
+                        })
+                        .response
+                        .rect
+                        .width();
+                },
+            );
+            output.textures_delta.clear();
+            widths.push(observed_width);
+        }
+        let first = widths[0];
+        let last = widths[19];
+        assert!(
+            (last - first).abs() < 0.01,
+            "panel width drifted from {first} to {last} at requested width {requested_width}: {widths:?}"
+        );
+    }
+}
+
+#[test]
+fn tool_command_header_actions_and_view_modes_do_not_overlap_across_widths() -> eyre::Result<()> {
+    use super::agent_chat_pipeline_review::AgentChatPipelineReview;
+    use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
+    use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
+    use cloud_terrastodon_shell::AgentApprovalPolicy;
+    use cloud_terrastodon_shell::AgentApprovalRule;
+    use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
+    use eframe::egui::Visuals;
+    use std::time::Duration;
+
+    let command = "az resource-group list --account personal --tenant personal";
+    let stages = command
+        .parse::<CloudTerrastodonShellExpression>()?
+        .approval_evaluations(&AgentApprovalPolicy::default())?;
+    let paired_result = AgentChatToolResult {
+        index: 0,
+        status: AgentChatToolResultStatus::Shared,
+        model_text: Some("\"ok\"".to_owned()),
+        estimated_response_tokens: None,
+        execution_duration: None,
+        output: CliOutput::facet("ok".to_owned()),
+    };
+    let rate = AgentChatTokenRate::from_ollama_eval(45, Duration::from_secs(1));
+    let mut review = AgentChatPipelineReview::new(
+        stages,
+        None,
+        OperationAuthorizationScopeContext::default(),
+        true,
+        AgentApprovalRule::Allow,
+    );
+
+    for width in [240.0_f32, 320.0, 420.0, 490.0, 640.0, 820.0] {
+        let context = Context::default();
+        context.set_visuals(Visuals::light());
+        let mut output = context.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 900.0))),
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(width);
+                let _ = CancellationToken::new().with_scope(|scope| {
+                    let mut navigation = None;
+                    review.show_with_heading_color(
+                        ui,
+                        command,
+                        rate,
+                        Color32::WHITE,
+                        None,
+                        Some(&paired_result),
+                        &scope,
+                        &mut navigation,
+                    );
+                    eyre::Ok(())
+                });
+            },
+        );
+        output.textures_delta.clear();
+        let rects = text_shape_rects(&output);
+        assert_no_text_overlap(&rects, &format!("tool command header at width {width}"));
+
+        if width == 820.0 {
+            let header =
+                find_text_rect(&rects, "Tool command").expect("Tool command heading should render");
+            let copy = find_text_rect(&rects, "Copy command").expect("Copy command should render");
+            assert!(
+                copy.left() > header.right(),
+                "Copy command {copy:?} should sit right of Tool command {header:?}"
+            );
+            assert!(
+                (copy.center().y - header.center().y).abs() < 4.0,
+                "Copy command {copy:?} should share the header row with Tool command {header:?}"
+            );
+            let header_bottom = header.bottom().max(copy.bottom());
+            let views = ["CLI", "Tree", "Facet Pretty", "JSON"].map(|label| {
+                find_text_rect(&rects, label)
+                    .unwrap_or_else(|| panic!("{label:?} view toggle should render"))
+            });
+            for rect in views {
+                assert!(
+                    rect.top() >= header_bottom - 1.0,
+                    "view toggle {rect:?} should sit below the header row ending at {header_bottom}"
+                );
+            }
+            let row_top = views[0].top();
+            for rect in &views {
+                assert!(
+                    (rect.top() - row_top).abs() < 1.0,
+                    "view toggles should share one row: {views:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn bubble_header_actions_do_not_overlap_at_narrow_widths() -> eyre::Result<()> {
+    use super::agent_chat_bubble_palette::AgentChatBubblePalette;
+    use super::agent_chat_transcript::show_entry;
+    use super::agent_chat_transcript::show_message;
+    use super::agent_chat_transcript::show_system_prompt_bubble;
+    use eframe::egui::Visuals;
+
+    let palette =
+        AgentChatBubblePalette::from_user_accent(Color32::from_rgb(0, 120, 212), &Visuals::light());
+    let prompt = "Line one.\nLine two.\nLine three.\nLine four is hidden until expanded.";
+
+    for width in [240.0_f32, 320.0, 420.0] {
+        let context = Context::default();
+        context.set_visuals(Visuals::light());
+        let draw = |events, draw: &mut dyn FnMut(&mut eframe::egui::Ui)| {
+            let mut output = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 600.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(width);
+                    draw(ui);
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+
+        let system = draw(vec![], &mut |ui| {
+            show_system_prompt_bubble(ui, prompt, &palette);
+        });
+        let rects = text_shape_rects(&system);
+        assert_no_text_overlap(&rects, &format!("system prompt at width {width}"));
+        assert!(find_text_rect(&rects, "Copy").is_some());
+        assert!(find_text_rect(&rects, "Show full").is_some());
+
+        let first = draw(vec![], &mut |ui| {
+            show_message(
+                ui,
+                "Assistant",
+                "A short reply with **markdown**.",
+                &[],
+                None,
+                None,
+                &palette,
+                false,
+            );
+        });
+        let bubble =
+            find_filled_rect(&first, palette.agent.fill).expect("assistant bubble should render");
+        let hovered = draw(vec![Event::PointerMoved(bubble.center())], &mut |ui| {
+            show_message(
+                ui,
+                "Assistant",
+                "A short reply with **markdown**.",
+                &[],
+                None,
+                None,
+                &palette,
+                false,
+            );
+        });
+        let rects = text_shape_rects(&hovered);
+        assert_no_text_overlap(&rects, &format!("hovered message at width {width}"));
+        assert!(find_text_rect(&rects, "Copy").is_some());
+        assert!(find_text_rect(&rects, "Plain text").is_some());
+
+        let mut entries = [
+            AgentChatEntry::tool_command("az rg list --account personal".to_owned()),
+            {
+                let mut entry = AgentChatEntry::new("Tool", "Command failed: synthetic");
+                entry.model_text = Some("Command failed: synthetic (shortened)".to_owned());
+                entry
+            },
+        ];
+        let tool = draw(vec![], &mut |ui| {
+            let _ = CancellationToken::new().with_scope(|scope| {
+                for index in 0..entries.len() {
+                    let (before, rest) = entries.split_at_mut(index);
+                    let (entry, after) = rest.split_first_mut().unwrap();
+                    ui.push_id(index, |ui| {
+                        show_entry(ui, before, entry, after, &palette, &scope, &mut None);
+                    });
+                }
+                eyre::Ok(())
+            });
+        });
+        let rects = text_shape_rects(&tool);
+        assert_no_text_overlap(&rects, &format!("tool message at width {width}"));
+        assert!(find_text_rect(&rects, "Copy with command").is_some());
+        assert!(find_text_rect(&rects, "Sent to model").is_some());
+    }
+    Ok(())
+}
+
+fn text_shape_rects(output: &FullOutput) -> Vec<(String, Rect)> {
+    fn walk(shape: &Shape, out: &mut Vec<(String, Rect)>) {
+        match shape {
+            Shape::Text(text) => {
+                let rect = text.visual_bounding_rect();
+                if !text.galley.text().is_empty() && rect.is_finite() && rect.is_positive() {
+                    out.push((text.galley.text().to_owned(), rect));
+                }
+            }
+            Shape::Vec(children) => {
+                for child in children {
+                    walk(child, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &output.shapes {
+        walk(&clipped.shape, &mut out);
+    }
+    out
+}
+
+fn assert_no_text_overlap(rects: &[(String, Rect)], scenario: &str) {
+    for (index, (text_a, a)) in rects.iter().enumerate() {
+        for (text_b, b) in &rects[index + 1..] {
+            let overlap = a.intersect(*b);
+            assert!(
+                overlap.width() <= 0.5 || overlap.height() <= 0.5,
+                "{scenario}: {text_a:?} {a:?} overlaps {text_b:?} {b:?}"
+            );
+        }
+    }
+}
+
+fn find_text_rect(rects: &[(String, Rect)], needle: &str) -> Option<Rect> {
+    rects
+        .iter()
+        .find(|(text, _)| text == needle)
+        .map(|(_, rect)| *rect)
+}
+
+fn find_filled_rect(output: &FullOutput, fill: Color32) -> Option<Rect> {
+    fn walk(shape: &Shape, fill: Color32) -> Option<Rect> {
+        match shape {
+            Shape::Rect(rect) if rect.fill == fill => Some(rect.rect),
+            Shape::Vec(children) => children.iter().find_map(|child| walk(child, fill)),
+            _ => None,
+        }
+    }
+    output
+        .shapes
+        .iter()
+        .find_map(|clipped| walk(&clipped.shape, fill))
+}
+
+fn run_composer_panel_frame(
+    context: &Context,
+    thread: &mut AgentChatThread,
+    pane_size: Vec2,
+    pixels_per_point: f32,
+    events: Vec<Event>,
+) -> (f32, FullOutput) {
+    let mut panel_height = 0.0;
+    let mut input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, pane_size)),
+        focused: true,
+        events,
+        ..Default::default()
+    };
+    input.viewports.insert(
+        ViewportId::ROOT,
+        ViewportInfo {
+            native_pixels_per_point: Some(pixels_per_point),
+            ..Default::default()
+        },
+    );
+    let mut output = context.run_ui(input, |ui| {
+        let before = ui.available_rect_before_wrap();
+        let _ = CancellationToken::new()
+            .with_scope(|scope| {
+                eyre::Ok(show_composer_panel(
+                    ui,
+                    thread,
+                    &scope,
+                    &mut None,
+                    &mut None,
+                    Margin {
+                        right: 16,
+                        ..Margin::ZERO
+                    },
+                ))
+            })
+            .unwrap();
+        let after = ui.available_rect_before_wrap();
+        panel_height = before.height() - after.height();
+    });
+    output.textures_delta.clear();
+    (panel_height, output)
+}
+
+fn find_composer_rounded_border(output: &FullOutput) -> Option<(Rect, Rect)> {
+    fn walk(shape: &Shape, clip: Rect) -> Option<(Rect, Rect)> {
+        match shape {
+            Shape::Rect(rect)
+                if rect.corner_radius == CornerRadius::same(10) && rect.stroke.width > 0.0 =>
+            {
+                Some((rect.rect, clip))
+            }
+            Shape::Vec(children) => children.iter().find_map(|child| walk(child, clip)),
+            _ => None,
+        }
+    }
+    output
+        .shapes
+        .iter()
+        .find_map(|clipped| walk(&clipped.shape, clipped.clip_rect))
+}
+
+fn find_text_with_clip(output: &FullOutput, needle: &str) -> Option<(Rect, Rect)> {
+    fn walk(shape: &Shape, clip: Rect, needle: &str) -> Option<(Rect, Rect)> {
+        match shape {
+            Shape::Text(text) if text.galley.text() == needle => {
+                Some((Rect::from_min_size(text.pos, text.galley.size()), clip))
+            }
+            Shape::Vec(children) => children.iter().find_map(|child| walk(child, clip, needle)),
+            _ => None,
+        }
+    }
+    output
+        .shapes
+        .iter()
+        .find_map(|clipped| walk(&clipped.shape, clipped.clip_rect, needle))
+}
+
+fn has_full_width_horizontal_separator(output: &FullOutput, min_width: f32) -> bool {
+    fn walk(shape: &Shape, min_width: f32) -> bool {
+        match shape {
+            Shape::LineSegment { points, stroke } => {
+                stroke.width > 0.0
+                    && (points[0].y - points[1].y).abs() < 0.5
+                    && (points[1].x - points[0].x).abs() >= min_width
+            }
+            Shape::Vec(children) => children.iter().any(|child| walk(child, min_width)),
+            _ => false,
+        }
+    }
+    output
+        .shapes
+        .iter()
+        .any(|clipped| walk(&clipped.shape, min_width))
+}
+
+#[test]
+fn composer_panel_expands_for_multiline_draft_without_scrolling_or_separator() {
+    let context = Context::default();
+    let (_cache, mut thread) = thread();
+    let pane_size = Vec2::new(600.0, 600.0);
+
+    let (empty_height, _) = run_composer_panel_frame(&context, &mut thread, pane_size, 2.0, vec![]);
+    thread.draft = concat!(
+        "each project inside the Team D-Man organization.\n",
+        " /fɹɜ˞itʃpɹɑdʒɛktɪ̃nsaɪdðətʰĩmtĩmænɔɹɡənəzeɪʃən/\n",
+        "List the pipelines and\n",
+        " /lɪstðəpʰaɪplaɪnzænd/\n",
+        "work items and repositories.\n",
+        " /wɜ˞kaɪtəmzændɹɪpɑzətɔɹiz/\n",
+    )
+    .to_owned();
+
+    let mut panel_height = 0.0;
+    let mut output = FullOutput::default();
+    for _ in 0..4 {
+        (panel_height, output) =
+            run_composer_panel_frame(&context, &mut thread, pane_size, 2.0, vec![]);
+    }
+
+    assert!(
+        panel_height > empty_height + 20.0,
+        "multiline draft should expand composer panel height ({panel_height}) beyond empty ({empty_height})"
+    );
+    assert!(
+        !has_full_width_horizontal_separator(&output, pane_size.x * 0.8),
+        "non-resizable composer panel should not draw a horizontal splitter line above the rounded card"
+    );
+
+    let (border_rect, border_clip) =
+        find_composer_rounded_border(&output).expect("composer rounded border should be drawn");
+    assert!(
+        border_rect.top() >= border_clip.top() - 1.0
+            && border_rect.bottom() <= border_clip.bottom() + 1.0,
+        "composer border {border_rect:?} should not be clipped by {border_clip:?}"
+    );
+
+    let (draft_rect, draft_clip) =
+        find_text_with_clip(&output, &thread.draft).expect("draft galley should be painted");
+    assert!(
+        draft_rect.top() >= draft_clip.top() - 1.0
+            && draft_rect.bottom() <= draft_clip.bottom() + 1.0,
+        "7-line draft {draft_rect:?} should fit inside {draft_clip:?} without vertical scrolling"
+    );
+
+    let (send_rect, send_clip) =
+        find_text_with_clip(&output, "Send").expect("Send button should be painted");
+    assert!(
+        send_rect.top() >= send_clip.top() - 1.0 && send_rect.bottom() <= send_clip.bottom() + 1.0,
+        "Send button {send_rect:?} should remain unclipped inside {send_clip:?}"
+    );
+}
+
+#[test]
+fn composer_panel_recovers_after_dpi_and_height_shrink_back_to_main_monitor() {
+    let context = Context::default();
+    let (_cache, mut thread) = thread();
+    thread.draft = concat!(
+        "each project inside the Team D-Man organization.\n",
+        " /fɹɜ˞itʃpɹɑdʒɛktɪ̃nsaɪdðətʰĩmtĩmænɔɹɡənəzeɪʃən/\n",
+        "List the pipelines and\n",
+        " /lɪstðəpʰaɪplaɪnzænd/\n",
+        "work items and repositories.\n",
+        " /wɜ˞kaɪtəmzændɹɪpɑzətɔɹiz/\n",
+    )
+    .to_owned();
+
+    // Start on main 200% DPI monitor.
+    let main_size = Vec2::new(600.0, 600.0);
+    for _ in 0..3 {
+        let _ = run_composer_panel_frame(&context, &mut thread, main_size, 2.0, vec![]);
+    }
+
+    // Move to a shorter 100% DPI side monitor so internal text scrolling activates, and scroll down.
+    let side_size = Vec2::new(600.0, 200.0);
+    let mut side_output = FullOutput::default();
+    for _ in 0..3 {
+        (_, side_output) = run_composer_panel_frame(&context, &mut thread, side_size, 1.0, vec![]);
+    }
+    let (side_border, side_border_clip) =
+        find_composer_rounded_border(&side_output).expect("composer border on side monitor");
+    assert!(
+        side_border.top() >= side_border_clip.top() - 1.0
+            && side_border.bottom() <= side_border_clip.bottom() + 1.0,
+        "even when internally scrolling on a short side monitor, the rounded border {side_border:?} must not clip against {side_border_clip:?}"
+    );
+    let wheel_pos = Pos2::new(side_border.center().x, side_border.top() + 24.0);
+    let _ = run_composer_panel_frame(
+        &context,
+        &mut thread,
+        side_size,
+        1.0,
+        vec![
+            pointer_move(wheel_pos),
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -80.0),
+                phase: TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+
+    // Move back to main 200% DPI monitor: composer must expand back and stop scrolling.
+    let mut main_output = FullOutput::default();
+    for _ in 0..4 {
+        (_, main_output) = run_composer_panel_frame(&context, &mut thread, main_size, 2.0, vec![]);
+    }
+    let (draft_rect, draft_clip) = find_text_with_clip(&main_output, &thread.draft)
+        .expect("draft galley after returning to main monitor");
+    assert!(
+        draft_rect.top() >= draft_clip.top() - 1.0
+            && draft_rect.bottom() <= draft_clip.bottom() + 1.0,
+        "returning to main monitor should unclip and unscroll the draft: {draft_rect:?} vs {draft_clip:?}"
+    );
+    let (border_rect, border_clip) = find_composer_rounded_border(&main_output)
+        .expect("composer border after returning to main monitor");
+    assert!(
+        border_rect.top() >= border_clip.top() - 1.0
+            && border_rect.bottom() <= border_clip.bottom() + 1.0,
+        "composer border {border_rect:?} should remain fully visible inside {border_clip:?}"
+    );
+}
+
+#[test]
+fn composer_panel_caps_very_long_draft_and_shrinks_back_when_cleared() {
+    let context = Context::default();
+    let (_cache, mut thread) = thread();
+    let pane_size = Vec2::new(600.0, 500.0);
+
+    let (empty_height, _) = run_composer_panel_frame(&context, &mut thread, pane_size, 1.0, vec![]);
+    thread.draft = (1..=30)
+        .map(|line| format!("line {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut tall_height = 0.0;
+    let mut tall_output = FullOutput::default();
+    for _ in 0..4 {
+        (tall_height, tall_output) =
+            run_composer_panel_frame(&context, &mut thread, pane_size, 1.0, vec![]);
+    }
+    assert!(
+        tall_height <= pane_size.y * 0.50 + 1.0,
+        "very long draft should cap composer panel height ({tall_height}) to preserve transcript space"
+    );
+    let (border_rect, border_clip) =
+        find_composer_rounded_border(&tall_output).expect("composer border for 30-line draft");
+    assert!(
+        border_rect.top() >= border_clip.top() - 1.0
+            && border_rect.bottom() <= border_clip.bottom() + 1.0,
+        "30-line draft should scroll text internally without clipping border {border_rect:?} against {border_clip:?}"
+    );
+    let (send_rect, send_clip) =
+        find_text_with_clip(&tall_output, "Send").expect("Send button for 30-line draft");
+    assert!(
+        send_rect.top() >= send_clip.top() - 1.0 && send_rect.bottom() <= send_clip.bottom() + 1.0,
+        "Send button {send_rect:?} must stay pinned and unclipped inside {send_clip:?}"
+    );
+
+    thread.draft.clear();
+    let mut cleared_height = 0.0;
+    for _ in 0..4 {
+        (cleared_height, _) =
+            run_composer_panel_frame(&context, &mut thread, pane_size, 1.0, vec![]);
+    }
+    assert!(
+        (cleared_height - empty_height).abs() <= 2.0,
+        "clearing the draft should shrink the composer panel back from {tall_height} to ~{empty_height}, got {cleared_height}"
+    );
+}
+
+#[test]
+fn tool_error_renders_diagnostic_report_view_and_tool_command_shows_captured_logs() {
+    use super::agent_chat_bubble_palette::AgentChatBubblePalette;
+    use super::agent_chat_transcript::show_entry;
+    use eframe::egui::Visuals;
+    use std::sync::Arc;
+    use std::time::SystemTime;
+
+    let context = Context::default();
+    context.set_visuals(Visuals::light());
+    let palette =
+        AgentChatBubblePalette::from_user_accent(Color32::from_rgb(0, 120, 212), &Visuals::light());
+
+    let run_id = AgentChatToolLogs::next_run_id();
+    let capture = LogBuffer::new();
+    capture.push(LogRecord {
+        timestamp: SystemTime::now(),
+        level: LogLevel::Warn,
+        target: Arc::from("cloud_terrastodon_rest"),
+        message: Arc::from("retrying azure devops request"),
+        fields: Vec::new(),
+        spans: vec![LogSpan {
+            name: Arc::from("agent_tool_call"),
+            fields: vec![("run_id".to_owned(), LogValue::Text(run_id.to_string()))],
+        }],
+        file: None,
+        line: None,
+    });
+
+    let mut command_entry = AgentChatEntry::tool_command_with_rate_and_logs(
+        "azure dev-ops build definition list".to_owned(),
+        None,
+        Some(AgentChatToolLogs::new(run_id, 0)),
+    );
+    command_entry
+        .tool_logs
+        .as_mut()
+        .unwrap()
+        .poll(&capture, true);
+
+    let report = DiagnosticReport::new(
+        eyre::eyre!("missing field `is_hosted` in type `AzureDevOpsAgentPoolReference`")
+            .wrap_err("Deserializing REST response"),
+    );
+    let mut error_entry = AgentChatEntry::new("Tool", format!("Command failed\n\n{report}"));
+    error_entry.diagnostic = Some(report);
+
+    let mut entries = [command_entry, error_entry];
+    let mut output = context.run_ui(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0))),
+            ..Default::default()
+        },
+        |ui| {
+            let _ = CancellationToken::new().with_scope(|scope| {
+                for index in 0..entries.len() {
+                    let (before, rest) = entries.split_at_mut(index);
+                    let (entry, after) = rest.split_first_mut().unwrap();
+                    let _ = show_entry(ui, before, entry, after, &palette, &scope, &mut None);
+                }
+                eyre::Ok(())
+            });
+        },
+    );
+    output.textures_delta.clear();
+
+    assert!(
+        find_filled_rect(&output, Color32::from_gray(30)).is_some(),
+        "tool failure diagnostic should render inside the dark DiagnosticReportView frame"
+    );
+    let texts = text_shape_rects(&output);
+    assert!(
+        texts.iter().any(|(text, _)| text == "Logs"),
+        "tool command with captured span logs should render the Logs collapsing section"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|(text, _)| text.contains("retrying azure devops request")),
+        "captured tool log message should be visible inside the tool command bubble"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|(text, _)| text.contains("Deserializing REST response")),
+        "diagnostic cause chain should render inside the tool error bubble"
+    );
+}
+
+#[test]
+fn pending_approval_response_builder_has_no_overlap_or_width_growth() -> eyre::Result<()> {
+    use super::agent_chat_bubble_palette::AgentChatBubblePalette;
+    use super::agent_chat_pipeline_review::AgentChatPipelineReview;
+    use super::agent_chat_transcript::show_entry;
+    use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
+    use cloud_terrastodon_shell::AgentApprovalPolicy;
+    use cloud_terrastodon_shell::AgentApprovalRule;
+    use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
+    use eframe::egui::Event;
+    use eframe::egui::Visuals;
+    use eframe::egui::accesskit::Action;
+    use eframe::egui::accesskit::ActionRequest;
+    use eframe::egui::accesskit::TreeId;
+    use tokio::sync::mpsc;
+
+    let command = "az resource-group list --account personal --tenant personal";
+    let scope_context = OperationAuthorizationScopeContext::default()
+        .with_thread_id("thread-layout")
+        .with_turn_id("turn-1")
+        .with_tool_call_id("call-1");
+    let palette =
+        AgentChatBubblePalette::from_user_accent(Color32::from_rgb(0, 120, 212), &Visuals::light());
+
+    for width in [300.0_f32, 420.0, 640.0, 820.0] {
+        let stages = command
+            .parse::<CloudTerrastodonShellExpression>()?
+            .approval_evaluations(&AgentApprovalPolicy::default())?;
+        let (actions, _rx) = mpsc::unbounded_channel();
+        let review = AgentChatPipelineReview::new(
+            stages,
+            Some(actions),
+            scope_context.clone(),
+            true,
+            AgentApprovalRule::Allow,
+        );
+        let mut entry = AgentChatEntry::tool_command(command.to_owned());
+        entry.pipeline_review = Some(review);
+
+        let context = Context::default();
+        context.set_visuals(Visuals::light());
+        context.enable_accesskit();
+
+        let draw = |entry: &mut AgentChatEntry, events: Vec<Event>| {
+            let mut max_right = 0.0_f32;
+            let mut output = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 900.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(width);
+                    let _ = CancellationToken::new().with_scope(|scope| {
+                        let _ = show_entry(ui, &[], entry, &[], &palette, &scope, &mut None);
+                        max_right = ui.min_rect().right();
+                        eyre::Ok(())
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            (output, max_right)
+        };
+
+        // Switch Grant -> Scoped permit (richest Permit variant) and verify zero text overlap.
+        let (first, _) = draw(&mut entry, Vec::new());
+        assert_no_text_overlap(
+            &text_shape_rects(&first),
+            &format!("pending Permit Once at width {width}"),
+        );
+        let tree = first.platform_output.accesskit_update.unwrap();
+        let (grant_id, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.value() == Some("Once"))
+            .expect("Grant selector should render");
+        let (opened, _) = draw(
+            &mut entry,
+            vec![Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: *grant_id,
+                data: None,
+            })],
+        );
+        let opened_tree = opened.platform_output.accesskit_update.unwrap();
+        let (scoped_id, _) = opened_tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Scoped permit"))
+            .expect("Scoped permit option should render");
+        let _ = draw(
+            &mut entry,
+            vec![Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: *scoped_id,
+                data: None,
+            })],
+        );
+
+        let (settled, baseline_right) = draw(&mut entry, Vec::new());
+        let settled_rects = text_shape_rects(&settled);
+        assert_no_text_overlap(
+            &settled_rects,
+            &format!("pending Permit Scoped permit at width {width}"),
+        );
+        let row_labels = [
+            "Decision",
+            "Grant",
+            "Scope",
+            "Arguments",
+            "Valid for",
+            "Timeout",
+            "Call budget",
+            "After running",
+        ];
+        let mut previous_y = f32::NEG_INFINITY;
+        for label in row_labels {
+            let rect = find_text_rect(&settled_rects, label)
+                .unwrap_or_else(|| panic!("expected row label {label:?} at width {width}"));
+            assert!(
+                rect.top() > previous_y,
+                "row label {label:?} ({rect:?}) should sit below previous row ({previous_y}) at width {width}"
+            );
+            previous_y = rect.top();
+        }
+        for frame_index in 0..8 {
+            let (_, right) = draw(&mut entry, Vec::new());
+            assert!(
+                (right - baseline_right).abs() < 0.5,
+                "width drifted on frame {frame_index} at pane width {width}: {baseline_right} -> {right}"
+            );
+        }
+
+        // Switch Decision -> Deny and verify zero text overlap and stable width.
+        let (before_deny, _) = draw(&mut entry, Vec::new());
+        let tree = before_deny.platform_output.accesskit_update.unwrap();
+        let (decision_id, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.value() == Some("Permit"))
+            .expect("Decision selector should render");
+        let (opened_decision, _) = draw(
+            &mut entry,
+            vec![Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: *decision_id,
+                data: None,
+            })],
+        );
+        let decision_tree = opened_decision.platform_output.accesskit_update.unwrap();
+        let (deny_id, _) = decision_tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Deny"))
+            .expect("Deny option should render");
+        let _ = draw(
+            &mut entry,
+            vec![Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: *deny_id,
+                data: None,
+            })],
+        );
+        let (deny_frame, deny_right) = draw(&mut entry, Vec::new());
+        assert_no_text_overlap(
+            &text_shape_rects(&deny_frame),
+            &format!("pending Deny at width {width}"),
+        );
+        for frame_index in 0..8 {
+            let (_, right) = draw(&mut entry, Vec::new());
+            assert!(
+                (right - deny_right).abs() < 0.5,
+                "Deny width drifted on frame {frame_index} at pane width {width}: {deny_right} -> {right}"
+            );
+        }
     }
     Ok(())
 }

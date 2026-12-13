@@ -21,10 +21,14 @@ use crate::portal_helix_content::PortalHelixContent;
 use crate::portal_history::PortalHistory;
 use crate::portal_log_toast::PortalLogToast;
 use crate::portal_page::PortalPage;
+use crate::portal_pane_id::PortalPaneId;
+use crate::portal_split_side::PortalSplitSide;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_tabs::PortalTabs;
 use crate::portal_work_item_leave::PortalWorkItemLeave;
+#[cfg(windows)]
+use crate::windows_focus_sync::WindowsFocusSync;
 use cloud_terrastodon_auth::CloudTerrastodonAccountStore;
 use cloud_terrastodon_auth::CredentialAuthenticationProvider;
 use cloud_terrastodon_auth_types::AuthSource;
@@ -105,7 +109,7 @@ pub struct MyApp {
     demo_workspace: Option<Box<PortalDemoWorkspace>>,
     demo_workspace_epoch: u64,
     pub navigation_expanded: bool,
-    pub(crate) resource_navigation_expanded: bool,
+    pub(crate) navigation_collapsed_vertically: bool,
     pub(crate) local_path_previews: HashMap<PathBuf, Loadable<LocalPathPreview>>,
     pub tx: UnboundedSender<AppboundWorkFinishedMessage<MyApp>>,
     pub rx: UnboundedReceiver<AppboundWorkFinishedMessage<MyApp>>,
@@ -118,6 +122,8 @@ pub struct MyApp {
     pub shutdown_settings: SyncSender<(EguiConfig, WorkDirsConfig)>,
     /// Formatted application version and revision for the About page.
     pub app_info: String,
+    #[cfg(windows)]
+    pub(crate) windows_focus_sync: WindowsFocusSync,
 }
 
 impl MyApp {
@@ -209,7 +215,7 @@ impl MyApp {
             demo_workspace: None,
             demo_workspace_epoch: 0,
             navigation_expanded: false,
-            resource_navigation_expanded: true,
+            navigation_collapsed_vertically: false,
             local_path_previews: Default::default(),
             tx,
             rx,
@@ -220,6 +226,8 @@ impl MyApp {
             work_tracker,
             shutdown_settings,
             app_info,
+            #[cfg(windows)]
+            windows_focus_sync: WindowsFocusSync::default(),
         };
         if let Some(account) = demo_account {
             app.set_demo_account(Some(account))
@@ -534,6 +542,72 @@ impl MyApp {
         tab
     }
 
+    pub(crate) fn open_split_tab_with(
+        &mut self,
+        target: PortalTabTarget,
+        destination: PortalPaneId,
+        side: PortalSplitSide,
+        collapse_navigation: bool,
+        source: Option<PortalTabId>,
+        configure: impl FnOnce(&mut Self, PortalTabId),
+    ) -> PortalTabId {
+        let source = source.unwrap_or_else(|| self.tabs.active_id());
+        let from_devops_list = self
+            .tabs
+            .tab(source)
+            .is_some_and(|tab| {
+                matches!(
+                    tab.target(),
+                    PortalTabTarget::Page(PortalPage::AzureDevOpsOrganizations)
+                )
+            });
+        let tab = self
+            .tabs
+            .open_in_split(target.clone(), destination, side, collapse_navigation);
+        self.sync_azure_content();
+        self.seed_tab_content(tab, source);
+        if from_devops_list
+            && let PortalTabTarget::AzureDevOpsOrganization { organization, .. } = &target
+        {
+            self.seed_azure_devops_organization_account(tab, organization);
+        }
+        configure(self, tab);
+        self.record_portal_visit_to(target, tab);
+        self.retain_open_tab_data();
+        tab
+    }
+
+    pub(crate) fn open_pane_tab_with(
+        &mut self,
+        target: PortalTabTarget,
+        destination: PortalPaneId,
+        source: Option<PortalTabId>,
+        configure: impl FnOnce(&mut Self, PortalTabId),
+    ) -> PortalTabId {
+        let source = source.unwrap_or_else(|| self.tabs.active_id());
+        let from_devops_list = self
+            .tabs
+            .tab(source)
+            .is_some_and(|tab| {
+                matches!(
+                    tab.target(),
+                    PortalTabTarget::Page(PortalPage::AzureDevOpsOrganizations)
+                )
+            });
+        let tab = self.tabs.open_in_pane(target.clone(), destination);
+        self.sync_azure_content();
+        self.seed_tab_content(tab, source);
+        if from_devops_list
+            && let PortalTabTarget::AzureDevOpsOrganization { organization, .. } = &target
+        {
+            self.seed_azure_devops_organization_account(tab, organization);
+        }
+        configure(self, tab);
+        self.record_portal_visit_to(target, tab);
+        self.retain_open_tab_data();
+        tab
+    }
+
     pub fn current_page(&self) -> PortalPage {
         self.tabs.active().page()
     }
@@ -607,6 +681,8 @@ impl App for MyApp {
     }
 
     fn raw_input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
+        #[cfg(windows)]
+        self.windows_focus_sync.sync(ctx, input);
         AgentChatAttachment::note_paste_shortcut(ctx, input);
     }
 

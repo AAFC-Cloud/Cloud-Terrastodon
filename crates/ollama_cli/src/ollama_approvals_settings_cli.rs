@@ -16,12 +16,12 @@ use facet::Shape;
 /// Show or update Agent Chat settings for future turns.
 #[derive(Debug, Clone, Facet)]
 pub struct OllamaApprovalsSettingsArgs {
-    /// Maximum JSON bytes in each tool result shared with the model.
+    /// Maximum estimated tokens in each tool result shared with the model.
     #[facet(figue::named)]
-    pub max_result_bytes: Option<usize>,
-    /// Total result JSON bytes between model responses when the context size is unknown.
+    pub max_result_tokens: Option<usize>,
+    /// Shared token allowance between model responses when the context size is unknown.
     #[facet(figue::named)]
-    pub unknown_context_bytes: Option<usize>,
+    pub unknown_context_tokens: Option<usize>,
     /// Require approval for steps that the configured rules would allow automatically.
     #[facet(figue::named, default)]
     pub force_approval: bool,
@@ -55,8 +55,8 @@ impl OllamaApprovalsSettingsArgs {
             (self.force_approval || self.use_configured_rules).then_some(self.force_approval);
         let read_only = (self.read_only || self.allow_writes).then_some(self.read_only);
         let store = AgentApprovalStore::app_home();
-        let policy = if self.max_result_bytes.is_none()
-            && self.unknown_context_bytes.is_none()
+        let policy = if self.max_result_tokens.is_none()
+            && self.unknown_context_tokens.is_none()
             && force_approval.is_none()
             && read_only.is_none()
         {
@@ -66,11 +66,11 @@ impl OllamaApprovalsSettingsArgs {
                 .cancellation()
                 .with_deferral("saving Agent Chat settings", |_| {
                     store.update_settings(|settings| {
-                        if let Some(max_result_bytes) = self.max_result_bytes {
-                            settings.max_result_bytes = max_result_bytes;
+                        if let Some(max_result_tokens) = self.max_result_tokens {
+                            settings.max_result_tokens = max_result_tokens;
                         }
-                        if let Some(unknown_context_bytes) = self.unknown_context_bytes {
-                            settings.unknown_context_bytes = unknown_context_bytes;
+                        if let Some(unknown_context_tokens) = self.unknown_context_tokens {
+                            settings.unknown_context_tokens = unknown_context_tokens;
                         }
                         if let Some(force_approval) = force_approval {
                             settings.force_approval = force_approval;
@@ -104,8 +104,8 @@ impl Operation for OllamaApprovalsSettingsArgs {
     }
 
     fn subspace(&self) -> Self::Subspace {
-        if self.max_result_bytes.is_none()
-            && self.unknown_context_bytes.is_none()
+        if self.max_result_tokens.is_none()
+            && self.unknown_context_tokens.is_none()
             && !self.force_approval
             && !self.use_configured_rules
             && !self.read_only
@@ -161,9 +161,9 @@ mod tests {
                 cli.args([
                     "approvals",
                     "settings",
-                    "--max-result-bytes",
+                    "--max-result-tokens",
                     "0",
-                    "--unknown-context-bytes",
+                    "--unknown-context-tokens",
                     "2048",
                     "--force-approval",
                 ])
@@ -177,8 +177,8 @@ mod tests {
         let OllamaApprovalsCommand::Settings(args) = approvals.command else {
             panic!("expected approval settings");
         };
-        assert_eq!(args.max_result_bytes, Some(0));
-        assert_eq!(args.unknown_context_bytes, Some(2048));
+        assert_eq!(args.max_result_tokens, Some(0));
+        assert_eq!(args.unknown_context_tokens, Some(2048));
         assert!(args.force_approval);
         assert!(!args.use_configured_rules);
         Ok(())

@@ -3,26 +3,37 @@ use cloud_terrastodon_execution::OperationAuthorizationScope;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use eyre::Result;
 use eyre::eyre;
+use facet::Facet;
 
 /// User-selectable lifetime boundary for an inline Agent Chat permit.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Facet)]
+#[facet(rename_all = "kebab-case")]
+#[repr(u8)]
 pub(super) enum AgentChatPermitScopeChoice {
+    /// Apply only to the current tool call.
     ToolCall,
+    /// Apply for the remainder of the current assistant turn.
     Turn,
+    /// Apply within the active notebook or thread.
     #[default]
     Thread,
+    /// Apply across all Agent notebooks.
     AllNotebooks,
+    /// Apply globally across every session.
     Global,
 }
 
 impl AgentChatPermitScopeChoice {
-    pub(super) const ALL: [Self; 5] = [
-        Self::ToolCall,
-        Self::Turn,
-        Self::Thread,
-        Self::AllNotebooks,
-        Self::Global,
-    ];
+    pub(super) const fn from_variant_index(index: usize) -> Option<Self> {
+        match index {
+            0 => Some(Self::ToolCall),
+            1 => Some(Self::Turn),
+            2 => Some(Self::Thread),
+            3 => Some(Self::AllNotebooks),
+            4 => Some(Self::Global),
+            _ => None,
+        }
+    }
 
     pub(super) const fn label(self) -> &'static str {
         match self {

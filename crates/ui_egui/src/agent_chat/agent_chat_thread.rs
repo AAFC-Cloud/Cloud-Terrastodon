@@ -10,6 +10,7 @@ use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
 use super::agent_chat_system_prompt;
 use super::agent_chat_token_rate::AgentChatTokenRate;
 use super::agent_chat_tool_handler::AgentChatToolHandler;
+use super::agent_chat_tool_logs::AgentChatToolLogs;
 use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
 use super::agent_chat_turn::AgentChatTurn;
 use super::agent_chat_turn_event::AgentChatTurnEvent;
@@ -29,6 +30,7 @@ use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_ollama::OllamaConversation;
 use cloud_terrastodon_ollama::OllamaRunningModelListRequest;
 use cloud_terrastodon_ollama_types::OllamaChatBody;
+use cloud_terrastodon_ollama_types::OllamaChatOptions;
 use cloud_terrastodon_ollama_types::OllamaMessage;
 use cloud_terrastodon_ollama_types::OllamaMessageRole;
 use cloud_terrastodon_ollama_types::OllamaModel;
@@ -38,6 +40,7 @@ use cloud_terrastodon_shell::AgentApprovalPolicy;
 use cloud_terrastodon_shell::AgentApprovalRule;
 use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::AgentApprovalTarget;
+use cloud_terrastodon_shell::AgentChatSettings;
 use cloud_terrastodon_shell::AgentChatThreadId;
 use cloud_terrastodon_shell::AgentChatThreadTitle;
 use cloud_terrastodon_shell::AgentChatThreadTitleOwner;
@@ -57,6 +60,7 @@ use std::time::Duration;
 use std::time::Instant;
 use teamy_cancellation::CancellationScope;
 use teamy_tracing::DiagnosticReport;
+use teamy_tracing::capture::LogBuffer;
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
 use tokio::sync::mpsc;
@@ -85,6 +89,10 @@ pub(super) struct AgentChatThread {
     pub notebook_id: Option<NotebookId>,
     pub profile_id: CommandProfileId,
     pub show_turn_meter: bool,
+    /// `None` inherits the selected model's default runner context window.
+    pub context_tokens_override: Option<u64>,
+    /// `None` inherits the model or global result sharing default.
+    pub max_result_tokens_override: Option<usize>,
     pub turn_count: u32,
     pub decision_log: OperationAuthorizationDecisionLog,
     pub selection_mode: bool,
@@ -98,6 +106,7 @@ pub(super) struct AgentChatThread {
     last_used_tokens: Option<u64>,
     loaded_context_tokens: Option<u64>,
     pending_context: Option<oneshot::Receiver<Option<u64>>>,
+    turn_log_cursor: usize,
 }
 
 impl AgentChatThread {
@@ -151,6 +160,8 @@ impl AgentChatThread {
             notebook_id: None,
             profile_id: CommandProfileId::built_in_read_only_core(),
             show_turn_meter: true,
+            context_tokens_override: None,
+            max_result_tokens_override: None,
             turn_count: 0,
             decision_log,
             selection_mode: false,
@@ -164,6 +175,7 @@ impl AgentChatThread {
             last_used_tokens: None,
             loaded_context_tokens,
             pending_context: None,
+            turn_log_cursor: 0,
         })
     }
 
@@ -280,6 +292,9 @@ impl AgentChatThread {
                 )],
                 stream: true,
                 tools: Vec::new(),
+                options: self.effective_context_tokens(rules).map(|num_ctx| OllamaChatOptions {
+                    num_ctx: Some(num_ctx),
+                }),
             }
         });
         if !include_tools {
@@ -331,6 +346,8 @@ impl AgentChatThread {
         thread.draft = refinement.initial_message(scope)?;
         thread.rule_refinement = Some(refinement.command);
         thread.profile_id = self.profile_id.clone();
+        thread.context_tokens_override = self.context_tokens_override;
+        thread.max_result_tokens_override = self.max_result_tokens_override;
         Ok(thread)
     }
 
@@ -342,16 +359,70 @@ impl AgentChatThread {
         self.supports(OllamaModelCapability::Vision)
     }
 
-    pub(super) fn context_usage(&self) -> AgentChatContextUsage {
+    pub(super) fn context_usage(
+        &self,
+        policy: Option<&AgentApprovalPolicy>,
+    ) -> AgentChatContextUsage {
         AgentChatContextUsage {
             last_used_tokens: self.last_used_tokens,
             loaded_context_tokens: self.loaded_context_tokens,
+            requested_context_tokens: self.effective_context_tokens(policy),
         }
     }
 
+    /// The model's saved runner context default, if the user configured one.
+    pub(super) fn inherited_context_tokens(
+        &self,
+        policy: Option<&AgentApprovalPolicy>,
+    ) -> Option<u64> {
+        policy.and_then(|policy| {
+            policy
+                .model_defaults(self.model.name.as_str())
+                .context_tokens
+        })
+    }
+
+    /// The runner context window this thread will request next turn.
+    pub(super) fn effective_context_tokens(
+        &self,
+        policy: Option<&AgentApprovalPolicy>,
+    ) -> Option<u64> {
+        self.context_tokens_override
+            .or_else(|| self.inherited_context_tokens(policy))
+    }
+
+    /// The inherited result sharing limit and a label naming where it came from.
+    pub(super) fn inherited_max_result_tokens(
+        &self,
+        policy: Option<&AgentApprovalPolicy>,
+    ) -> (usize, &'static str) {
+        if let Some(tokens) = policy.and_then(|policy| {
+            policy
+                .model_defaults(self.model.name.as_str())
+                .max_result_tokens
+        }) {
+            return (tokens, "model default");
+        }
+        let global = policy.map_or_else(
+            || AgentChatSettings::default().max_result_tokens,
+            |policy| policy.settings.max_result_tokens,
+        );
+        (global, "global default")
+    }
+
+    /// The result sharing limit this thread will use next turn.
+    pub(super) fn effective_max_result_tokens(
+        &self,
+        policy: Option<&AgentApprovalPolicy>,
+    ) -> usize {
+        self.max_result_tokens_override
+            .unwrap_or_else(|| self.inherited_max_result_tokens(policy).0)
+    }
+
     pub(super) fn record_error(&mut self, error: DiagnosticReport) {
-        self.entries
-            .push(AgentChatEntry::new("Error", error.styled().to_string()));
+        let mut entry = AgentChatEntry::new("Error", error.to_string());
+        entry.diagnostic = Some(error);
+        self.entries.push(entry);
     }
 
     pub(super) fn start_from_ui(
@@ -360,9 +431,17 @@ impl AgentChatThread {
         live_authentication: watch::Receiver<Arc<CredentialAuthenticationProvider>>,
         cache: &GuiWorkCache,
         tracker: &AppWorkTracker,
+        log_cursor: usize,
         ctx: &Context,
     ) {
-        if let Err(error) = self.start(executor, live_authentication, cache, tracker, ctx) {
+        if let Err(error) = self.start(
+            executor,
+            live_authentication,
+            cache,
+            tracker,
+            log_cursor,
+            ctx,
+        ) {
             self.record_error(capture_gui_failure(
                 error,
                 "Could not start Agent Chat reply",
@@ -376,6 +455,7 @@ impl AgentChatThread {
         live_authentication: watch::Receiver<Arc<CredentialAuthenticationProvider>>,
         cache: &GuiWorkCache,
         tracker: &AppWorkTracker,
+        log_cursor: usize,
         ctx: &Context,
     ) -> Result<()> {
         ensure!(
@@ -423,8 +503,14 @@ impl AgentChatThread {
         if let Some(notebook_id) = self.notebook_id {
             scope_context = scope_context.with_notebook_id(notebook_id.to_string());
         }
-        let budget = AgentToolResultBudget::new(self.loaded_context_tokens, rules.settings)
-            .with_turn_meter(AgentChatTurnMeter::new(turn_index, self.show_turn_meter));
+        let requested_num_ctx = self.effective_context_tokens(Some(&rules));
+        let max_result_tokens = self.effective_max_result_tokens(Some(&rules));
+        let budget = AgentToolResultBudget::new(
+            requested_num_ctx.or(self.loaded_context_tokens),
+            rules.settings,
+        )
+        .with_max_result_tokens(max_result_tokens)
+        .with_turn_meter(AgentChatTurnMeter::new(turn_index, self.show_turn_meter));
         if let Some(used) = self.last_used_tokens {
             budget.observe_response(Some(used));
         }
@@ -455,6 +541,7 @@ impl AgentChatThread {
                 let outcome = {
                     let mut conversation = conversation.lock().await;
                     conversation.set_system_prompt(system_prompt);
+                    conversation.set_num_ctx(requested_num_ctx);
                     conversation
                         .send_observing_requests(
                             user,
@@ -567,6 +654,7 @@ impl AgentChatThread {
         self.preview_started_at = None;
         self.last_generation_rate = None;
         self.pending_context = Some(receive_context);
+        self.turn_log_cursor = log_cursor;
         self.turn = Some(AgentChatTurn {
             events,
             cancellation,
@@ -634,7 +722,11 @@ impl AgentChatThread {
     }
 
     /// Drain turn events and report whether the saved command rules changed.
-    pub(super) fn poll(&mut self, sign_ins: &mut Vec<AgentChatAccountSignIn>) -> bool {
+    pub(super) fn poll(
+        &mut self,
+        log_capture: &LogBuffer,
+        sign_ins: &mut Vec<AgentChatAccountSignIn>,
+    ) -> bool {
         if let Some(pending) = &mut self.pending_context {
             match pending.try_recv() {
                 Ok(context) => {
@@ -645,10 +737,11 @@ impl AgentChatThread {
                 Err(oneshot::error::TryRecvError::Empty) => {}
             }
         }
+        let mut rules_changed = false;
         let Some(turn) = &mut self.turn else {
+            self.poll_tool_logs(log_capture);
             return false;
         };
-        let mut rules_changed = false;
         loop {
             match turn.events.try_recv() {
                 Ok(AgentChatTurnEvent::Delta(delta)) => {
@@ -667,7 +760,7 @@ impl AgentChatThread {
                 }
                 Ok(
                     event @ (AgentChatTurnEvent::Tool { .. }
-                    | AgentChatTurnEvent::ToolCommand(_)
+                    | AgentChatTurnEvent::ToolCommand { .. }
                     | AgentChatTurnEvent::ToolResult(_)),
                 ) => {
                     if !self.preview.is_empty() {
@@ -690,6 +783,7 @@ impl AgentChatThread {
                             model_text,
                             estimated_response_tokens,
                             duration,
+                            diagnostic,
                         } => {
                             let mut entry = AgentChatEntry::new("Tool", message);
                             entry.model_text = model_text;
@@ -699,12 +793,17 @@ impl AgentChatThread {
                                     AgentChatTokenRate::from_estimated(tokens, duration)
                                 },
                             );
+                            entry.diagnostic = diagnostic;
                             self.entries.push(entry);
                         }
-                        AgentChatTurnEvent::ToolCommand(command) => self.entries.push(
-                            AgentChatEntry::tool_command_with_rate(
+                        AgentChatTurnEvent::ToolCommand {
+                            command,
+                            log_run_id,
+                        } => self.entries.push(
+                            AgentChatEntry::tool_command_with_rate_and_logs(
                                 command,
                                 self.last_generation_rate,
+                                Some(AgentChatToolLogs::new(log_run_id, self.turn_log_cursor)),
                             ),
                         ),
                         AgentChatTurnEvent::ToolResult(result) => {
@@ -819,13 +918,14 @@ impl AgentChatThread {
                         "Stopped",
                         AgentChatReplyStopped { reason }.to_string(),
                     ));
+                    self.poll_tool_logs(log_capture);
                     return rules_changed;
                 }
                 Ok(AgentChatTurnEvent::Finished(outcome)) => {
                     self.turn = None;
                     self.cancel_pending_reviews();
                     match outcome {
-                        Ok(reply) if !reply.is_empty() => {
+                        Ok(reply) if !reply.trim().is_empty() => {
                             let rate = self.last_generation_rate.take().or_else(|| {
                                 self.preview_started_at.and_then(|started| {
                                     AgentChatTokenRate::from_estimated(
@@ -837,7 +937,13 @@ impl AgentChatThread {
                             self.entries
                                 .push(AgentChatEntry::assistant_with_rate(reply, rate));
                         }
-                        Ok(_) => {}
+                        Ok(_) => {
+                            self.keep_partial_reply();
+                            self.record_error(capture_gui_failure(
+                                eyre::eyre!("Ollama returned an empty reply without tool calls"),
+                                "Agent chat received an empty reply",
+                            ));
+                        }
                         Err(error) => {
                             self.keep_partial_reply();
                             self.record_error(error);
@@ -846,9 +952,13 @@ impl AgentChatThread {
                     self.preview.clear();
                     self.preview_started_at = None;
                     self.last_generation_rate = None;
+                    self.poll_tool_logs(log_capture);
                     return rules_changed;
                 }
-                Err(TryRecvError::Empty) => return rules_changed,
+                Err(TryRecvError::Empty) => {
+                    self.poll_tool_logs(log_capture);
+                    return rules_changed;
+                }
                 Err(TryRecvError::Disconnected) => {
                     let stopped = turn.cancellation.is_cancelled();
                     self.turn = None;
@@ -863,8 +973,23 @@ impl AgentChatThread {
                             "Agent chat failed",
                         ));
                     }
+                    self.poll_tool_logs(log_capture);
                     return rules_changed;
                 }
+            }
+        }
+    }
+
+    fn poll_tool_logs(&mut self, log_capture: &LogBuffer) {
+        let turn_finished = self.turn.is_none();
+        let entry_count = self.entries.len();
+        for index in 0..entry_count {
+            let has_following_outcome = self.entries[index + 1..]
+                .iter()
+                .any(|entry| matches!(entry.label, "Tool" | "Tool result" | "Tool command"));
+            let complete = turn_finished || has_following_outcome;
+            if let Some(logs) = &mut self.entries[index].tool_logs {
+                logs.poll(log_capture, complete);
             }
         }
     }

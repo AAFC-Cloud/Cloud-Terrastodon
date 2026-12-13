@@ -14,6 +14,7 @@ use cloud_terrastodon_app::OutputFormat;
 use cloud_terrastodon_app::OutputPresentation;
 use eframe::egui::Button;
 use eframe::egui::CollapsingHeader;
+use eframe::egui::Frame;
 use eframe::egui::Id;
 use eframe::egui::Label;
 use eframe::egui::RichText;
@@ -55,10 +56,18 @@ impl AgentChatToolResult {
     pub(super) fn summary(&self) -> String {
         let label = self.status.label();
         let mut summary = match self.status {
-            AgentChatToolResultStatus::TooLarge { allowance_bytes } => {
+            AgentChatToolResultStatus::TooLarge {
+                allowance_tokens,
+                actual_tokens,
+                actual_tokens_capped,
+                ..
+            } => {
+                let comparison = if actual_tokens_capped { ">" } else { "≈" };
                 format!(
-                    "Tool result #{} · {label} · {allowance_bytes} bytes available",
-                    self.index
+                    "Tool result #{} · Withheld from model ({comparison}{} > {} tokens) · expand to view full output",
+                    self.index,
+                    format_token_count(actual_tokens),
+                    format_token_count(allowance_tokens),
                 )
             }
             _ => format!("Tool result #{} · {label}", self.index),
@@ -137,6 +146,33 @@ impl AgentChatToolResult {
                 }
                 _ => AgentChatResultPreviewFormat::Output(OutputFormat::Json),
             });
+        if let AgentChatToolResultStatus::TooLarge {
+            allowance_tokens,
+            actual_tokens,
+            actual_tokens_capped,
+            runner_headroom_tokens,
+        } = self.status
+        {
+            let comparison = if actual_tokens_capped { ">" } else { "≈" };
+            Frame::NONE
+                .fill(ui.visuals().warn_fg_color.gamma_multiply(0.12))
+                .corner_radius(6)
+                .inner_margin(8)
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new("Withheld from model")
+                            .strong()
+                            .color(ui.visuals().warn_fg_color),
+                    );
+                    ui.label(format!(
+                        "This output is {comparison}{} tokens, above the {}-token share limit (runner headroom {} tokens). The full local data is shown below; choose \"Sent to model\" to see the exact notice Ollama received.",
+                        format_token_count(actual_tokens),
+                        format_token_count(allowance_tokens),
+                        format_token_count(runner_headroom_tokens),
+                    ));
+                });
+            ui.add_space(4.0);
+        }
         ui.horizontal_wrapped(|ui| {
             if self.model_text.is_some() {
                 let choice = AgentChatResultPreviewFormat::ModelInput;
@@ -162,7 +198,10 @@ impl AgentChatToolResult {
         });
         if format != AgentChatResultPreviewFormat::ModelInput
             && self.model_text.is_some()
-            && self.status != AgentChatToolResultStatus::Shared
+            && !matches!(
+                self.status,
+                AgentChatToolResultStatus::Shared | AgentChatToolResultStatus::TooLarge { .. }
+            )
         {
             ui.weak(
                 "Local preview only · Ollama received a short notice (choose \"Sent to model\" to inspect exact text).",
@@ -316,6 +355,26 @@ impl AgentChatToolResult {
                     {
                         ui.ctx().copy_text(text.clone());
                     }
+                    if paginated
+                        && ui
+                            .add(Button::new("Copy full output").frame_when_inactive(false))
+                            .clicked()
+                    {
+                        match output.render(Some(format), false, scope) {
+                            Ok(Some(full)) => {
+                                let full = if format == OutputFormat::Json {
+                                    full
+                                } else {
+                                    plain_message_text(&full)
+                                };
+                                ui.ctx().copy_text(full);
+                            }
+                            Ok(None) => {}
+                            Err(error) => {
+                                ui.weak(format!("Could not render the full output · {error}"));
+                            }
+                        }
+                    }
                     if let Some(command) = preceding_command
                         && ui
                             .add(Button::new("Copy with command").frame_when_inactive(false))
@@ -459,7 +518,12 @@ mod tests {
         let result = AgentChatToolResult {
             index: 0,
             output: CliOutput::facet(Arc::new(vec![Arc::new(group)])),
-            status: AgentChatToolResultStatus::TooLarge { allowance_bytes: 0 },
+            status: AgentChatToolResultStatus::TooLarge {
+                allowance_tokens: 0,
+                actual_tokens: 0,
+                actual_tokens_capped: false,
+                runner_headroom_tokens: 0,
+            },
             model_text: Some("The command succeeded. Tool result #0 was withheld.".to_owned()),
             estimated_response_tokens: None,
             execution_duration: None,
@@ -488,6 +552,73 @@ mod tests {
             assert_eq!(frame(None), Some(AgentChatResultPreviewFormat::Table),);
             let json = Some(AgentChatResultPreviewFormat::Output(OutputFormat::Json));
             assert_eq!(frame(json), json);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn too_large_results_keep_full_local_output_visible_and_summarize_withholding() -> Result<()> {
+        let result = AgentChatToolResult {
+            index: 4,
+            output: CliOutput::facet(vec!["first row".to_owned(), "last row marker".to_owned()]),
+            status: AgentChatToolResultStatus::TooLarge {
+                allowance_tokens: 100,
+                actual_tokens: 250,
+                actual_tokens_capped: false,
+                runner_headroom_tokens: 5_000,
+            },
+            model_text: Some(
+                "The command succeeded. Tool result #4 was withheld from the model.".to_owned(),
+            ),
+            estimated_response_tokens: Some(30),
+            execution_duration: None,
+        };
+        let summary = result.summary();
+        assert!(summary.contains("Withheld from model"), "{summary}");
+        assert!(summary.contains("≈250 > 100 tokens"), "{summary}");
+
+        let context = Context::default();
+        CancellationToken::new().with_scope(|scope| {
+            let mut output = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 640.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let picker_id = ui.make_persistent_id(("result-format", result.index));
+                    ui.data_mut(|data| {
+                        data.insert_temp(
+                            picker_id,
+                            AgentChatResultPreviewFormat::Output(OutputFormat::Text),
+                        );
+                    });
+                    result.show_preview(ui, None, &scope, true, &mut None);
+                },
+            );
+            output.textures_delta.clear();
+            fn collect(shape: &eframe::egui::Shape, texts: &mut Vec<String>) {
+                match shape {
+                    eframe::egui::Shape::Text(text) => texts.push(text.galley.text().to_owned()),
+                    eframe::egui::Shape::Vec(children) => {
+                        for child in children {
+                            collect(child, texts);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut texts = Vec::new();
+            for clipped in &output.shapes {
+                collect(&clipped.shape, &mut texts);
+            }
+            assert!(
+                texts.iter().any(|text| text == "Withheld from model"),
+                "expected the withholding banner: {texts:?}"
+            );
+            assert!(
+                texts.iter().any(|text| text.contains("last row marker")),
+                "expected the full local output to remain visible: {texts:?}"
+            );
             Ok(())
         })
     }
@@ -562,7 +693,10 @@ mod tests {
                 Ok(())
             }),
             status: AgentChatToolResultStatus::TooLarge {
-                allowance_bytes: 2048,
+                allowance_tokens: 512,
+                actual_tokens: 1024,
+                actual_tokens_capped: false,
+                runner_headroom_tokens: 4096,
             },
             model_text: None,
             estimated_response_tokens: None,

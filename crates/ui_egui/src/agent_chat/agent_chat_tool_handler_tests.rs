@@ -26,6 +26,7 @@ use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::OperationAuthorizationArgumentMatch;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
 use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
 use cloud_terrastodon_execution::OperationAuthorizationScope;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
@@ -189,7 +190,7 @@ async fn forced_approval_reviews_the_tool_command_and_result_separately() -> Res
                     ctx: Context::default(),
                 };
                 let (result, ()) = tokio::join!(handler.invoke(&call, &executor), async {
-                    let Some(AgentChatTurnEvent::ToolCommand(command)) = received.recv().await
+                    let Some(AgentChatTurnEvent::ToolCommand { command, .. }) = received.recv().await
                     else {
                         panic!("expected command transcript entry");
                     };
@@ -244,7 +245,7 @@ async fn forced_approval_reviews_the_tool_command_and_result_separately() -> Res
                         let review = expect_review(
                             &mut received,
                             "Share tool result with the model",
-                            "Tool result #0 · 18 JSON bytes",
+                            "Tool result #0 · ≈5 tokens (18 bytes)",
                         )
                         .await;
                         assert_eq!(review.tool_result_index, Some(0));
@@ -328,7 +329,7 @@ async fn read_only_thread_denies_prompt_changes_with_a_saved_allow_rule() -> Res
             let original = prompt_store.load()?;
             let mut rules =
                 rule_store.set(&"agent prompt set".parse()?, AgentApprovalRule::Allow)?;
-            rules.settings = CommandProfile::read_only().apply_to_settings(rules.settings);
+            rules.settings = CommandProfile::read_only()?.apply_to_settings(rules.settings);
             let (events, mut received) = mpsc::unbounded_channel();
             let handler = AgentChatToolHandler {
                 rule_refinement: None,
@@ -352,7 +353,7 @@ async fn read_only_thread_denies_prompt_changes_with_a_saved_allow_rule() -> Res
             assert_eq!(prompt_store.load()?, original);
             assert!(matches!(
                 received.try_recv()?,
-                AgentChatTurnEvent::ToolCommand(_)
+                AgentChatTurnEvent::ToolCommand { .. }
             ));
             assert!(matches!(
                 received.try_recv()?,
@@ -399,7 +400,7 @@ async fn an_invalid_projection_returns_field_names_before_pipeline_approval() ->
             assert!(reply.contains("\"subscription_name\""));
             assert!(matches!(
                 received.try_recv()?,
-                AgentChatTurnEvent::ToolCommand(_)
+                AgentChatTurnEvent::ToolCommand { .. }
             ));
             assert!(matches!(
                 received.try_recv()?,
@@ -444,7 +445,7 @@ async fn piped_organization_gets_its_own_agent_review_before_lookup() -> Result<
                     ctx: Context::default(),
                 };
                 let review = async {
-                    assert!(matches!(received.recv().await, Some(AgentChatTurnEvent::ToolCommand(_))));
+                    assert!(matches!(received.recv().await, Some(AgentChatTurnEvent::ToolCommand { .. })));
                     assert!(matches!(received.recv().await, Some(AgentChatTurnEvent::PipelineReview(review)) if !review.is_pending()));
                     let Some(AgentChatTurnEvent::PipelineReview(mut concrete)) = received.recv().await else {
                         panic!("expected a second review for the organization");
@@ -484,7 +485,7 @@ async fn large_tool_result_stays_local_without_a_share_review() -> Result<()> {
             );
             let (events, mut received) = mpsc::unbounded_channel();
             let mut rules = AgentApprovalPolicy::default();
-            rules.settings.max_result_bytes = 1024;
+            rules.settings.max_result_tokens = 256;
             let handler = AgentChatToolHandler {
                 rule_refinement: None,
                 thread_id: None,
@@ -504,11 +505,11 @@ async fn large_tool_result_stays_local_without_a_share_review() -> Result<()> {
             };
             let sent = timeout(Duration::from_secs(5), handler.invoke(&call, &executor)).await??;
             assert!(!sent.contains("private rows"));
-            assert!(sent.contains("1024-byte allowance"));
+            assert!(sent.contains("256-token sharing allowance"));
             assert!(sent.contains("tool-result show 0 | shape --depth 3"));
             assert!(matches!(
                 received.try_recv()?,
-                AgentChatTurnEvent::ToolCommand(_)
+                AgentChatTurnEvent::ToolCommand { .. }
             ));
             let AgentChatTurnEvent::PipelineReview(review) = received.try_recv()? else {
                 panic!("expected automatic pipeline decisions in history");
@@ -517,12 +518,19 @@ async fn large_tool_result_stays_local_without_a_share_review() -> Result<()> {
             let AgentChatTurnEvent::ToolResult(entry) = received.try_recv()? else {
                 panic!("expected result");
             };
-            assert_eq!(
-                entry.status,
-                AgentChatToolResultStatus::TooLarge {
-                    allowance_bytes: 1024
-                }
-            );
+            let AgentChatToolResultStatus::TooLarge {
+                allowance_tokens,
+                actual_tokens,
+                actual_tokens_capped,
+                runner_headroom_tokens,
+            } = entry.status
+            else {
+                panic!("expected the result to be withheld as too large");
+            };
+            assert_eq!(allowance_tokens, 256);
+            assert!(actual_tokens > allowance_tokens);
+            assert!(!actual_tokens_capped);
+            assert_eq!(runner_headroom_tokens, 2_048);
             assert_eq!(entry.output.peek_facet().unwrap().get::<String>()?, &value);
             assert_eq!(
                 entry.estimated_response_tokens,
@@ -554,34 +562,24 @@ async fn failed_pipeline_diagnostics_follow_the_result_sharing_rules() -> Result
                 scope,
             );
             for (rule, allowance, expected_status) in [
-                (
-                    AgentApprovalRule::Allow,
-                    4096,
-                    AgentChatToolResultStatus::Shared,
-                ),
+                (AgentApprovalRule::Allow, 4096, Some(AgentChatToolResultStatus::Shared)),
                 (
                     AgentApprovalRule::Ask,
                     4096,
-                    AgentChatToolResultStatus::AwaitingApproval,
+                    Some(AgentChatToolResultStatus::AwaitingApproval),
                 ),
                 (
                     AgentApprovalRule::Deny,
                     4096,
-                    AgentChatToolResultStatus::Withheld,
+                    Some(AgentChatToolResultStatus::Withheld),
                 ),
-                (
-                    AgentApprovalRule::Allow,
-                    32,
-                    AgentChatToolResultStatus::TooLarge {
-                        allowance_bytes: 32,
-                    },
-                ),
+                (AgentApprovalRule::Allow, 16, None),
             ] {
                 let (events, mut received) = mpsc::unbounded_channel();
                 let mut rules = AgentApprovalPolicy::default();
                 rules.set(&AgentApprovalTarget::ToolResult, rule);
-                rules.settings.max_result_bytes = allowance;
-                rules.settings.unknown_context_bytes = allowance;
+                rules.settings.max_result_tokens = allowance;
+                rules.settings.unknown_context_tokens = allowance;
                 let handler = AgentChatToolHandler {
                     rule_refinement: None,
                     thread_id: None,
@@ -604,7 +602,7 @@ async fn failed_pipeline_diagnostics_follow_the_result_sharing_rules() -> Result
                 let inspect_events = async {
                     assert!(matches!(
                         received.recv().await,
-                        Some(AgentChatTurnEvent::ToolCommand(_))
+                        Some(AgentChatTurnEvent::ToolCommand { .. })
                     ));
                     assert!(matches!(
                         received.recv().await,
@@ -615,11 +613,13 @@ async fn failed_pipeline_diagnostics_follow_the_result_sharing_rules() -> Result
                         model_text,
                         estimated_response_tokens,
                         duration,
+                        diagnostic,
                     }) = received.recv().await
                     else {
                         panic!("expected the local command failure");
                     };
                     assert!(message.contains("decoding JSON"));
+                    assert!(diagnostic.is_some());
                     assert_eq!(model_text, None);
                     assert_eq!(estimated_response_tokens, None);
                     assert_eq!(duration, None);
@@ -627,7 +627,22 @@ async fn failed_pipeline_diagnostics_follow_the_result_sharing_rules() -> Result
                         panic!("expected a retained command failure");
                     };
                     assert_eq!(entry.index, 0);
-                    assert_eq!(entry.status, expected_status);
+                    match expected_status {
+                        Some(expected) => assert_eq!(entry.status, expected),
+                        None => assert!(
+                            matches!(
+                                entry.status,
+                                AgentChatToolResultStatus::TooLarge {
+                                    allowance_tokens: 16,
+                                    actual_tokens_capped: false,
+                                    runner_headroom_tokens: 16,
+                                    ..
+                                }
+                            ),
+                            "unexpected status: {:?}",
+                            entry.status
+                        ),
+                    }
                     if rule == AgentApprovalRule::Ask {
                         assert_eq!(entry.estimated_response_tokens, None);
                         let Some(AgentChatTurnEvent::Review(review)) = received.recv().await else {
@@ -674,20 +689,25 @@ async fn failed_pipeline_diagnostics_follow_the_result_sharing_rules() -> Result
                 );
                 if matches!(
                     expected_status,
-                    AgentChatToolResultStatus::Shared | AgentChatToolResultStatus::AwaitingApproval
+                    Some(
+                        AgentChatToolResultStatus::Shared
+                            | AgentChatToolResultStatus::AwaitingApproval
+                    )
                 ) {
-                    assert_eq!(&facet_json::from_str::<String>(&reply)?, diagnostic);
+                    assert_eq!(reply.trim_end(), diagnostic.trim_end());
+                    let used = estimate_text_tokens(&reply);
                     assert_eq!(
-                        handler.result_budget.available_bytes(),
-                        allowance - reply.len()
+                        handler.result_budget.available_tokens(None),
+                        (allowance as u64).saturating_sub(used)
                     );
                 } else {
                     assert!(reply.starts_with("The command failed."));
                     assert!(!reply.contains("decoding JSON"));
                     assert!(reply.contains("tool result #0") || reply.contains("Tool result #0"));
-                    assert_eq!(handler.result_budget.available_bytes(), allowance);
+                    assert_eq!(handler.result_budget.available_tokens(None), allowance as u64);
                     if rule == AgentApprovalRule::Allow {
-                        assert!(reply.contains("tool-result show 0 | select"));
+                        assert!(reply.contains("runner context headroom"));
+                        assert!(reply.contains("shape"));
                     }
                 }
                 assert!(matches!(received.try_recv(), Err(TryRecvError::Empty)));
@@ -1027,7 +1047,7 @@ async fn a_permit_saved_in_chat_applies_to_the_next_tool_call() -> Result<()> {
                 tokio::join!(handler.invoke(&call, &executor), async {
                     assert!(matches!(
                         received.recv().await,
-                        Some(AgentChatTurnEvent::ToolCommand(_))
+                        Some(AgentChatTurnEvent::ToolCommand { .. })
                     ));
                     let Some(AgentChatTurnEvent::PipelineReview(mut review)) =
                         received.recv().await
@@ -1072,7 +1092,7 @@ async fn a_permit_saved_in_chat_applies_to_the_next_tool_call() -> Result<()> {
             assert_eq!(facet_json::from_str::<String>(&output)?, "hello");
             assert!(matches!(
                 received.try_recv()?,
-                AgentChatTurnEvent::ToolCommand(_)
+                AgentChatTurnEvent::ToolCommand { .. }
             ));
             let AgentChatTurnEvent::PipelineReview(review) = received.try_recv()? else {
                 panic!("expected automatic evaluation in the transcript");
@@ -1126,7 +1146,7 @@ async fn retry_reevaluates_a_waiting_pipeline_with_saved_rules() -> Result<()> {
                     tokio::join!(handler.invoke(&call, &executor), async {
                         assert!(matches!(
                             received.recv().await,
-                            Some(AgentChatTurnEvent::ToolCommand(_))
+                            Some(AgentChatTurnEvent::ToolCommand { .. })
                         ));
                         let Some(AgentChatTurnEvent::PipelineReview(mut review)) =
                             received.recv().await
@@ -1202,7 +1222,7 @@ async fn refinement_allows_speculation_and_requires_approval_to_save_a_scoped_ru
             assert!(rejected.contains("available in permission refinement chats"));
             assert!(matches!(
                 received.try_recv()?,
-                AgentChatTurnEvent::ToolCommand(_)
+                AgentChatTurnEvent::ToolCommand { .. }
             ));
             assert!(matches!(
                 received.try_recv()?,
@@ -1215,7 +1235,7 @@ async fn refinement_allows_speculation_and_requires_approval_to_save_a_scoped_ru
             assert!(evaluated.contains("echo hello"));
             assert!(matches!(
                 received.try_recv()?,
-                AgentChatTurnEvent::ToolCommand(_)
+                AgentChatTurnEvent::ToolCommand { .. }
             ));
             let AgentChatTurnEvent::PipelineReview(review) = received.try_recv()? else {
                 panic!("expected speculative evaluation in history");
@@ -1242,7 +1262,7 @@ async fn refinement_allows_speculation_and_requires_approval_to_save_a_scoped_ru
             assert!(rejected.contains("can change rules for \"echo\""));
             assert!(matches!(
                 received.try_recv()?,
-                AgentChatTurnEvent::ToolCommand(_)
+                AgentChatTurnEvent::ToolCommand { .. }
             ));
             assert!(matches!(
                 received.try_recv()?,
@@ -1255,7 +1275,7 @@ async fn refinement_allows_speculation_and_requires_approval_to_save_a_scoped_ru
                 tokio::join!(handler.invoke(&add, &executor), async {
                     assert!(matches!(
                         received.recv().await,
-                        Some(AgentChatTurnEvent::ToolCommand(_))
+                        Some(AgentChatTurnEvent::ToolCommand { .. })
                     ));
                     let Some(AgentChatTurnEvent::PipelineReview(mut review)) =
                         received.recv().await
@@ -1374,7 +1394,7 @@ async fn thread_scoped_permit_applies_within_budget_and_stops_after_revocation()
                 tokio::join!(handler.invoke(&call, &executor), async {
                     assert!(matches!(
                         received.recv().await,
-                        Some(AgentChatTurnEvent::ToolCommand(_))
+                        Some(AgentChatTurnEvent::ToolCommand { .. })
                     ));
                     let Some(AgentChatTurnEvent::PipelineReview(mut review)) =
                         received.recv().await
@@ -1414,7 +1434,7 @@ async fn thread_scoped_permit_applies_within_budget_and_stops_after_revocation()
             assert_eq!(facet_json::from_str::<String>(&second_output)?, "hello");
             assert!(matches!(
                 received.try_recv()?,
-                AgentChatTurnEvent::ToolCommand(_)
+                AgentChatTurnEvent::ToolCommand { .. }
             ));
             let AgentChatTurnEvent::PipelineReview(auto_review) = received.try_recv()? else {
                 panic!("expected non-pending review under thread permit");
@@ -1431,7 +1451,7 @@ async fn thread_scoped_permit_applies_within_budget_and_stops_after_revocation()
                 tokio::join!(handler.invoke(&call, &executor), async {
                     assert!(matches!(
                         received.recv().await,
-                        Some(AgentChatTurnEvent::ToolCommand(_))
+                        Some(AgentChatTurnEvent::ToolCommand { .. })
                     ));
                     let Some(AgentChatTurnEvent::PipelineReview(mut review)) =
                         received.recv().await
@@ -1501,7 +1521,7 @@ async fn pipeline_approval_output_sharing_override_works_without_overriding_hard
                     tokio::join!(handler.invoke(&ask_call, &executor), async {
                         assert!(matches!(
                             received.recv().await,
-                            Some(AgentChatTurnEvent::ToolCommand(_))
+                            Some(AgentChatTurnEvent::ToolCommand { .. })
                         ));
                         let Some(AgentChatTurnEvent::PipelineReview(mut review)) =
                             received.recv().await
@@ -1575,7 +1595,7 @@ async fn pipeline_approval_output_sharing_override_works_without_overriding_hard
                     tokio::join!(handler.invoke(&ask_call, &executor), async {
                         assert!(matches!(
                             received.recv().await,
-                            Some(AgentChatTurnEvent::ToolCommand(_))
+                            Some(AgentChatTurnEvent::ToolCommand { .. })
                         ));
                         let Some(AgentChatTurnEvent::PipelineReview(mut review)) =
                             received.recv().await
@@ -1637,7 +1657,7 @@ async fn pipeline_approval_output_sharing_override_works_without_overriding_hard
                     tokio::join!(handler.invoke(&ask_call, &executor), async {
                         assert!(matches!(
                             received.recv().await,
-                            Some(AgentChatTurnEvent::ToolCommand(_))
+                            Some(AgentChatTurnEvent::ToolCommand { .. })
                         ));
                         let Some(AgentChatTurnEvent::PipelineReview(mut review)) =
                             received.recv().await
@@ -1719,7 +1739,7 @@ async fn deferred_permit_decision_pauses_after_results_and_covers_subsequent_cal
                 tokio::join!(handler.invoke(&ask_call, &executor), async {
                     assert!(matches!(
                         received.recv().await,
-                        Some(AgentChatTurnEvent::ToolCommand(_))
+                        Some(AgentChatTurnEvent::ToolCommand { .. })
                     ));
                     let Some(AgentChatTurnEvent::PipelineReview(mut review)) =
                         received.recv().await
@@ -1800,7 +1820,7 @@ async fn deferred_permit_decision_pauses_after_results_and_covers_subsequent_cal
                 tokio::join!(handler.invoke(&ask_call, &executor), async {
                     assert!(matches!(
                         received.recv().await,
-                        Some(AgentChatTurnEvent::ToolCommand(_))
+                        Some(AgentChatTurnEvent::ToolCommand { .. })
                     ));
                     let Some(AgentChatTurnEvent::PipelineReview(review)) = received.recv().await
                     else {
@@ -1826,6 +1846,7 @@ async fn expect_tool_event(events: &mut UnboundedReceiver<AgentChatTurnEvent>, e
         model_text,
         estimated_response_tokens,
         duration,
+        ..
     }) = events.recv().await
     else {
         panic!("expected tool transcript event {expected:?}");
@@ -1947,16 +1968,18 @@ async fn multiline_command_rejection_forwards_full_diagnostic_to_model() -> Resu
             assert!(!reply.contains('\x1b'));
             assert!(matches!(
                 received.try_recv()?,
-                AgentChatTurnEvent::ToolCommand(_)
+                AgentChatTurnEvent::ToolCommand { .. }
             ));
             let AgentChatTurnEvent::Tool {
                 model_text,
                 estimated_response_tokens,
+                diagnostic,
                 ..
             } = received.try_recv()?
             else {
                 panic!("expected tool rejection event");
             };
+            assert!(diagnostic.is_some());
             assert_eq!(model_text.as_deref(), Some(reply.as_str()));
             assert_eq!(estimated_response_tokens, Some(estimate_text_tokens(&reply)));
             Ok(())
@@ -1999,7 +2022,7 @@ async fn optional_deny_reasons_reach_model_and_stopped_notice() -> Result<()> {
                     tokio::join!(handler.invoke(&call, &executor), async {
                         assert!(matches!(
                             received.recv().await,
-                            Some(AgentChatTurnEvent::ToolCommand(_))
+                            Some(AgentChatTurnEvent::ToolCommand { .. })
                         ));
                         let Some(AgentChatTurnEvent::Review(review)) = received.recv().await else {
                             panic!("expected tool call review");
@@ -2047,7 +2070,7 @@ async fn optional_deny_reasons_reach_model_and_stopped_notice() -> Result<()> {
                     tokio::join!(handler.invoke(&call, &executor), async {
                         assert!(matches!(
                             received.recv().await,
-                            Some(AgentChatTurnEvent::ToolCommand(_))
+                            Some(AgentChatTurnEvent::ToolCommand { .. })
                         ));
                         assert!(matches!(
                             received.recv().await,
@@ -2104,7 +2127,7 @@ async fn optional_deny_reasons_reach_model_and_stopped_notice() -> Result<()> {
                     tokio::join!(handler.invoke(&call, &executor), async {
                         assert!(matches!(
                             received.recv().await,
-                            Some(AgentChatTurnEvent::ToolCommand(_))
+                            Some(AgentChatTurnEvent::ToolCommand { .. })
                         ));
                         let Some(AgentChatTurnEvent::Review(review)) = received.recv().await else {
                             panic!("expected tool call review");
@@ -2149,7 +2172,7 @@ async fn deferred_permit_review_deny_and_continue_withholds_result_with_reason()
             let (events, mut received) = mpsc::unbounded_channel();
             let mut rules = AgentApprovalPolicy::default();
             rules.set(&AgentApprovalTarget::ToolResult, AgentApprovalRule::Allow);
-            let initial_budget = rules.settings.max_result_bytes;
+            let initial_budget = rules.settings.max_result_tokens;
             let handler = AgentChatToolHandler {
                 rule_refinement: None,
                 thread_id: None,
@@ -2175,7 +2198,7 @@ async fn deferred_permit_review_deny_and_continue_withholds_result_with_reason()
                 tokio::join!(handler.invoke(&ask_call, &executor), async {
                     assert!(matches!(
                         received.recv().await,
-                        Some(AgentChatTurnEvent::ToolCommand(_))
+                        Some(AgentChatTurnEvent::ToolCommand { .. })
                     ));
                     let Some(AgentChatTurnEvent::PipelineReview(mut review)) =
                         received.recv().await
@@ -2239,7 +2262,253 @@ async fn deferred_permit_review_deny_and_continue_withholds_result_with_reason()
                 reply?,
                 "The command succeeded. The user kept tool result #0 private. Reason: use show instead"
             );
-            assert_eq!(handler.result_budget.available_bytes(), initial_budget);
+            assert_eq!(
+                handler.result_budget.available_bytes(None),
+                initial_budget * 4
+            );
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn as_text_sends_plain_text_instead_of_json() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            let (events, mut received) = mpsc::unbounded_channel();
+            let rules = AgentApprovalPolicy::default();
+            let handler = AgentChatToolHandler {
+                rule_refinement: None,
+                thread_id: None,
+                rule_store: AgentApprovalStore::new(executor.cache()?.root().join("agent-chat")),
+                decision_log: OperationAuthorizationDecisionLog::in_memory(),
+                scope_context: OperationAuthorizationScopeContext::default()
+                    .with_thread_id("test-thread")
+                    .with_fresh_turn_id(),
+                result_budget: AgentToolResultBudget::new(Some(100_000), rules.settings)
+                    .with_max_result_tokens(20_000),
+                rules,
+                supports_tools: true,
+                work_cache: GuiWorkCache::CallerOwned,
+                live_authentication: None,
+                tool_results: Default::default(),
+                events,
+                ctx: Context::default(),
+            };
+            let reply = timeout(
+                Duration::from_secs(5),
+                handler.invoke(&shell_call("help --text | as text")?, &executor),
+            )
+            .await??;
+            let trimmed = reply.trim_start();
+            assert!(!trimmed.starts_with('{'));
+            assert!(!trimmed.starts_with('"'));
+            assert!(!trimmed.starts_with('['));
+            assert!(reply.contains('\n'), "expected plain multi-line help text: {reply:?}");
+            while received.try_recv().is_ok() {}
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn max_tokens_ceiling_asks_then_runs_under_an_any_arguments_permit() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            let store = AgentApprovalStore::new(executor.cache()?.root().join("agent-chat"));
+            let mut rules = AgentApprovalPolicy::default();
+            rules.settings.max_result_tokens = 100;
+            rules.settings.unknown_context_tokens = 100_000;
+            let decision_log = OperationAuthorizationDecisionLog::in_memory();
+            let (events, mut received) = mpsc::unbounded_channel();
+            let handler = AgentChatToolHandler {
+                rule_refinement: None,
+                thread_id: None,
+                rule_store: store,
+                decision_log: decision_log.clone(),
+                scope_context: OperationAuthorizationScopeContext::default()
+                    .with_thread_id("test-thread")
+                    .with_fresh_turn_id(),
+                result_budget: AgentToolResultBudget::new(Some(100_000), rules.settings),
+                rules,
+                supports_tools: true,
+                work_cache: GuiWorkCache::CallerOwned,
+                live_authentication: None,
+                tool_results: Default::default(),
+                events,
+                ctx: Context::default(),
+            };
+
+            // Save a result larger than the default share limit.
+            let large = "row ".repeat(400);
+            let saved = timeout(
+                Duration::from_secs(5),
+                handler.invoke(&shell_call(&format!("echo '{large}'"))?, &executor),
+            )
+            .await??;
+            assert!(saved.contains("withheld"));
+            assert!(handler.tool_results.get(0).is_ok());
+            while received.try_recv().is_ok() {}
+
+            let command = "tool-result show 0 | as --max-tokens 50000";
+            let call = shell_call(command)?;
+            let denied = timeout(Duration::from_secs(5), async {
+                tokio::join!(handler.invoke(&call, &executor), async {
+                    assert!(matches!(
+                        received.recv().await,
+                        Some(AgentChatTurnEvent::ToolCommand { .. })
+                    ));
+                    let Some(AgentChatTurnEvent::PipelineReview(mut review)) =
+                        received.recv().await
+                    else {
+                        panic!("expected the max-tokens ceiling to require review");
+                    };
+                    assert!(review.is_pending());
+                    assert!(
+                        review
+                            .take_actions()
+                            .unwrap()
+                            .send(AgentChatPipelineReviewAction::Decide(
+                                AgentChatReviewDecision::deny_and_continue(None),
+                            ))
+                            .is_ok()
+                    );
+                })
+            })
+            .await?;
+            assert_eq!(denied.0?, "Parsed pipeline denied");
+            while received.try_recv().is_ok() {}
+
+            let stage = command
+                .parse::<CloudTerrastodonShellExpression>()?
+                .review_read_only()?
+                .into_iter()
+                .find(|stage| stage.command == "as")
+                .expect("expected an as stage");
+            decision_log.record_decision(OperationAuthorizationDecisionResponse::permit(
+                OperationAuthorizationPermitDetails {
+                    permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
+                    operation: stage.operation_name.clone(),
+                    granted_at: jiff::Timestamp::now(),
+                    grant_timespan: None,
+                    execution_timeout: None,
+                    max_uses: None,
+                    scope: OperationAuthorizationScope::GlobalForOrigin(ExecutionOrigin::Agent),
+                    argument_match: OperationAuthorizationArgumentMatch::AnyArguments,
+                    approved_subspace_snapshot: stage.subspace_snapshot(),
+                    rule_id: None,
+                    note: Some("Allow as --max-tokens in this test".to_owned()),
+                },
+            ))?;
+
+            let shared = timeout(Duration::from_secs(5), handler.invoke(&call, &executor)).await??;
+            assert!(
+                shared.len() > 400,
+                "expected the permit to share more than the default result limit: {} bytes",
+                shared.len()
+            );
+            assert!(matches!(
+                received.try_recv()?,
+                AgentChatTurnEvent::ToolCommand { .. }
+            ));
+            let AgentChatTurnEvent::PipelineReview(review) = received.try_recv()? else {
+                panic!("expected automatic pipeline evaluation under the permit");
+            };
+            assert!(!review.is_pending());
+            let AgentChatTurnEvent::ToolResult(entry) = received.try_recv()? else {
+                panic!("expected a retained result");
+            };
+            assert_eq!(entry.status, AgentChatToolResultStatus::Shared);
+            assert!(matches!(received.try_recv(), Err(TryRecvError::Empty)));
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn too_large_notice_reports_measurements_and_context_aware_guidance() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            for (context_window, fits_headroom) in [(Some(100_000), true), (Some(1_000), false)] {
+                let mut rules = AgentApprovalPolicy::default();
+                rules.settings.max_result_tokens = 10;
+                rules.settings.unknown_context_tokens = 10;
+                let (events, mut received) = mpsc::unbounded_channel();
+                let handler = AgentChatToolHandler {
+                    rule_refinement: None,
+                    thread_id: None,
+                    rule_store: AgentApprovalStore::new(
+                        executor.cache()?.root().join("agent-chat"),
+                    ),
+                    decision_log: OperationAuthorizationDecisionLog::in_memory(),
+                    scope_context: OperationAuthorizationScopeContext::default()
+                        .with_thread_id("test-thread")
+                        .with_fresh_turn_id(),
+                    result_budget: AgentToolResultBudget::new(context_window, rules.settings),
+                    rules,
+                    supports_tools: true,
+                    work_cache: GuiWorkCache::CallerOwned,
+                    live_authentication: None,
+                    tool_results: Default::default(),
+                    events,
+                    ctx: Context::default(),
+                };
+                let value = "line ".repeat(800);
+                let sent = timeout(
+                    Duration::from_secs(5),
+                    handler.invoke(&shell_call(&format!("echo '{value}'"))?, &executor),
+                )
+                .await??;
+                assert!(matches!(
+                    received.try_recv()?,
+                    AgentChatTurnEvent::ToolCommand { .. }
+                ));
+                assert!(matches!(
+                    received.try_recv()?,
+                    AgentChatTurnEvent::PipelineReview(_)
+                ));
+                let AgentChatTurnEvent::ToolResult(entry) = received.try_recv()? else {
+                    panic!("expected a retained oversized result");
+                };
+                let AgentChatToolResultStatus::TooLarge {
+                    allowance_tokens,
+                    actual_tokens,
+                    actual_tokens_capped,
+                    runner_headroom_tokens,
+                } = entry.status
+                else {
+                    panic!("expected the result to be withheld as too large");
+                };
+                assert!(!actual_tokens_capped);
+                assert_eq!(allowance_tokens, 10);
+                assert!(sent.contains(&format!("≈{actual_tokens}")));
+                assert!(sent.contains("10-token sharing allowance"));
+                assert!(sent.contains(&format!("headroom is {runner_headroom_tokens}")));
+                if fits_headroom {
+                    assert!(actual_tokens <= runner_headroom_tokens);
+                    assert!(sent.contains("as text"));
+                    assert!(sent.contains("as --max-tokens"));
+                } else {
+                    assert!(actual_tokens > runner_headroom_tokens);
+                    assert!(sent.contains("exceeds the remaining runner context headroom"));
+                    assert!(!sent.contains("as --max-tokens"));
+                }
+            }
             Ok(())
         })
         .await

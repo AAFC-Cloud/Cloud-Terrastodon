@@ -2,6 +2,7 @@ use crate::AgentApprovalPolicy;
 use crate::AgentApprovalRule;
 use crate::AgentApprovalTarget;
 use crate::AgentChatSettings;
+use crate::AgentModelDefaults;
 use crate::AgentPromptStore;
 use crate::AgentRuleId;
 use crate::AgentRuleRecord;
@@ -101,7 +102,7 @@ impl AgentApprovalStore {
         let mut legacy_descriptions = Vec::new();
         let mut policy = match fs::read(&path) {
             Ok(bytes) => match facet_json::from_slice::<AgentApprovalPolicy>(&bytes) {
-                Ok(policy) => policy,
+                Ok(policy) => Self::migrate_legacy_settings(policy, &bytes),
                 Err(_) => {
                     // Gracefully recover pre-revamp approvals.json files that contained
                     // legacy `default_rules` or `AgentCommandRule` catalog shapes.
@@ -126,6 +127,40 @@ impl AgentApprovalStore {
         Ok(policy)
     }
 
+    /// Convert pre-token settings fields from an approvals.json that now decodes successfully.
+    fn migrate_legacy_settings(
+        mut policy: AgentApprovalPolicy,
+        bytes: &[u8],
+    ) -> AgentApprovalPolicy {
+        let Ok(value) = facet_json::from_slice::<facet_value::Value>(bytes) else {
+            return policy;
+        };
+        let Some(settings) = value
+            .as_object()
+            .and_then(|object| object.get("settings"))
+            .and_then(|settings| settings.as_object())
+        else {
+            return policy;
+        };
+        let number = |key: &str| {
+            settings
+                .get(key)
+                .and_then(|value| value.as_number())
+                .and_then(|number| number.to_u64())
+        };
+        if let Some(bytes) = number("max_result_bytes")
+            && settings.get("max_result_tokens").is_none()
+        {
+            policy.settings.max_result_tokens = (bytes as usize).div_ceil(4);
+        }
+        if let Some(bytes) = number("unknown_context_bytes")
+            && settings.get("unknown_context_tokens").is_none()
+        {
+            policy.settings.unknown_context_tokens = (bytes as usize).div_ceil(4);
+        }
+        policy
+    }
+
     fn recover_legacy_approvals(bytes: &[u8]) -> Result<(AgentApprovalPolicy, Vec<String>)> {
         let value: facet_value::Value = facet_json::from_slice(bytes)?;
         let Some(object) = value.as_object() else {
@@ -144,24 +179,45 @@ impl AgentApprovalStore {
         }
         if let Some(settings_obj) = object.get("settings").and_then(|v| v.as_object()) {
             if let Some(val) = settings_obj
+                .get("max_result_tokens")
+                .and_then(|v| v.as_number())
+                .and_then(|n| n.to_u64())
+            {
+                policy.settings.max_result_tokens = val as usize;
+            } else if let Some(val) = settings_obj
                 .get("max_result_bytes")
                 .and_then(|v| v.as_number())
                 .and_then(|n| n.to_u64())
             {
-                policy.settings.max_result_bytes = val as usize;
+                policy.settings.max_result_tokens = (val as usize).div_ceil(4);
             }
             if let Some(val) = settings_obj
+                .get("unknown_context_tokens")
+                .and_then(|v| v.as_number())
+                .and_then(|n| n.to_u64())
+            {
+                policy.settings.unknown_context_tokens = val as usize;
+            } else if let Some(val) = settings_obj
                 .get("unknown_context_bytes")
                 .and_then(|v| v.as_number())
                 .and_then(|n| n.to_u64())
             {
-                policy.settings.unknown_context_bytes = val as usize;
+                policy.settings.unknown_context_tokens = (val as usize).div_ceil(4);
             }
             if let Some(val) = settings_obj.get("force_approval").and_then(|v| v.as_bool()) {
                 policy.settings.force_approval = val;
             }
             if let Some(val) = settings_obj.get("read_only").and_then(|v| v.as_bool()) {
                 policy.settings.read_only = val;
+            }
+        }
+        if let Some(defaults_obj) = object.get("model_defaults").and_then(|v| v.as_object()) {
+            for (model, defaults) in defaults_obj.iter() {
+                if let Ok(encoded) = facet_json::to_string(defaults)
+                    && let Ok(defaults) = facet_json::from_str::<AgentModelDefaults>(&encoded)
+                {
+                    policy.model_defaults.insert(model.as_str().to_owned(), defaults);
+                }
             }
         }
         let mut legacy = Vec::new();
@@ -268,6 +324,19 @@ impl AgentApprovalStore {
             .map(|(policy, ())| policy)
     }
 
+    /// Save context window or result sharing defaults for one model.
+    pub fn set_model_defaults(
+        &self,
+        model: &str,
+        defaults: AgentModelDefaults,
+    ) -> Result<AgentApprovalPolicy> {
+        self.update(|policy| {
+            policy.set_model_defaults(model, defaults);
+            Ok(())
+        })
+        .map(|(policy, ())| policy)
+    }
+
     /// Change settings against the latest policy in the same transaction as rule edits.
     pub fn update_settings(
         &self,
@@ -362,7 +431,7 @@ mod tests {
         let store = AgentApprovalStore::new(directory.path().to_path_buf());
         let loaded = store.load()?;
         assert!(loaded.settings.force_approval);
-        assert_eq!(loaded.shell_rules().len(), 2);
+        assert_eq!(loaded.shell_rules().len(), 3);
 
         let legacy_records: Vec<_> = loaded
             .rule_records()
@@ -376,6 +445,61 @@ mod tests {
         );
         assert!(legacy_records[0].current.diagnostic.is_some());
         assert!(legacy_records[0].active().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn migrates_legacy_byte_limits_to_tokens() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = AgentApprovalStore::new(directory.path().to_path_buf());
+        fs::write(
+            directory.path().join("approvals.json"),
+            r#"{
+                "settings": {
+                    "max_result_bytes": 16000,
+                    "unknown_context_bytes": 2048
+                }
+            }"#,
+        )?;
+        let loaded = store.load()?;
+        assert_eq!(loaded.settings.max_result_tokens, 4_000);
+        assert_eq!(loaded.settings.unknown_context_tokens, 512);
+
+        fs::write(
+            directory.path().join("approvals.json"),
+            r#"{
+                "settings": {
+                    "max_result_tokens": 100,
+                    "max_result_bytes": 16000
+                }
+            }"#,
+        )?;
+        assert_eq!(store.load()?.settings.max_result_tokens, 100);
+        Ok(())
+    }
+
+    #[test]
+    fn model_defaults_survive_reopening_and_empty_values_are_removed() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let first = AgentApprovalStore::new(directory.path().to_path_buf());
+        let second = AgentApprovalStore::new(directory.path().to_path_buf());
+        let defaults = AgentModelDefaults {
+            context_tokens: Some(8_192),
+            max_result_tokens: Some(1_024),
+        };
+        first.set_model_defaults("qwen3", defaults)?;
+        assert_eq!(second.load()?.model_defaults("qwen3"), defaults);
+
+        first.set_model_defaults(
+            "qwen3",
+            AgentModelDefaults {
+                context_tokens: Some(0),
+                max_result_tokens: None,
+            },
+        )?;
+        let reloaded = second.load()?;
+        assert_eq!(reloaded.model_defaults("qwen3"), AgentModelDefaults::default());
+        assert!(reloaded.model_defaults.is_empty());
         Ok(())
     }
 
@@ -403,13 +527,13 @@ mod tests {
         assert_eq!(original.rule(&target), AgentApprovalRule::Ask);
 
         second.update_settings(|settings| {
-            settings.max_result_bytes = 8000;
+            settings.max_result_tokens = 8000;
             settings.force_approval = true;
         })?;
         second.review_rule(&"built-in:azure-explicit-identity".parse()?, 1, false)?;
         let latest = first.load()?;
-        assert_eq!(latest.settings.max_result_bytes, 8000);
-        assert_eq!(latest.shell_rules().len(), 1);
+        assert_eq!(latest.settings.max_result_tokens, 8000);
+        assert_eq!(latest.shell_rules().len(), 2);
         assert_eq!(
             latest.shell_rules()[0].id.as_str(),
             ShellRuleExpression::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_ID
@@ -448,7 +572,7 @@ mod tests {
             proposal.current.state,
             AgentRuleState::DisabledAwaitingReview
         );
-        assert_eq!(store.load()?.shell_rules().len(), 2);
+        assert_eq!(store.load()?.shell_rules().len(), 3);
 
         store.review_rule(&id, proposal.current.revision, true)?;
         let loaded = store.load()?;
@@ -480,7 +604,7 @@ mod tests {
 
         store.review_rule(&id, replacement.current.revision, false)?;
         let policy = store.load()?;
-        assert_eq!(policy.shell_rules().len(), 2);
+        assert_eq!(policy.shell_rules().len(), 3);
         let record = policy
             .rule_records()
             .iter()

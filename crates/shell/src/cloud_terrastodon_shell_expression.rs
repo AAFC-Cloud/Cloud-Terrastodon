@@ -1987,7 +1987,6 @@ mod tests {
                     ("tree", OutputPresentation::Tree),
                     ("rich", OutputPresentation::Rich),
                 ] {
-                    let canonical_format = format!("as {name}");
                     for commands in [
                         "shape | as",
                         "shape | to",
@@ -2005,7 +2004,7 @@ mod tests {
                                 .filter(|stage| stage.will_execute)
                                 .map(|stage| stage.command.as_str())
                                 .collect::<Vec<_>>(),
-                            ["shape show", canonical_format.as_str()]
+                            ["shape show", "as"]
                         );
                         assert_eq!(plan.invoke(&executor).await?.presentation(), Some(selected));
                     }

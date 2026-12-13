@@ -12,6 +12,7 @@ use crate::reflected_table_column::ReflectedTableColumn;
 use crate::resource_detail_header::resource_detail_header;
 use crate::scope_navigation::navigation_tile;
 use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
+use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
 use cloud_terrastodon_auth_types::AzureDevOpsAuthSelection;
 use cloud_terrastodon_azure_devops::AzureDevOpsBuildDefinition;
 use cloud_terrastodon_azure_devops::AzureDevOpsBuildDefinitionId;
@@ -70,43 +71,52 @@ pub(crate) fn show_azure_devops_pipeline(
         return;
     }
 
-    let expanded = app.resource_navigation_expanded;
-    let open = Panel::left(ui.make_persistent_id("devops-pipeline-navigation"))
-        .exact_size(if expanded { 174.0 } else { 44.0 })
-        .resizable(false)
-        .frame(Frame::new().fill(Color32::WHITE))
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            sidebar_expansion_toggle(
-                ui,
-                &mut app.resource_navigation_expanded,
-                "pipeline navigation",
-            );
-            ScrollArea::vertical()
-                .show(ui, |ui| {
-                    let mut destination = None;
-                    for section in PortalAzureDevOpsPipelineView::ALL {
-                        let active =
-                            std::mem::discriminant(&section) == std::mem::discriminant(view);
-                        if let Some(open) = navigation_tile(
-                            ui,
-                            section.label(),
-                            section.icon(),
-                            active,
-                            expanded,
-                            || {
-                                let section = if active { view.clone() } else { section };
-                                section.target(organization, project, definition_id)
-                            },
-                        ) {
-                            destination = Some(open);
+    let pane = app.tabs.active_pane();
+    let mut sidebar = app.tabs.pane_resource_navigation(pane);
+    let open = if sidebar.collapsed_vertically {
+        None
+    } else {
+        let expanded = sidebar.expanded;
+        let open = Panel::left(ui.make_persistent_id("devops-pipeline-navigation"))
+            .exact_size(if expanded { 174.0 } else { 44.0 })
+            .resizable(false)
+            .frame(Frame::new().fill(Color32::WHITE))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                sidebar_expansion_toggle(ui, &mut sidebar.expanded, "pipeline navigation");
+                sidebar_vertical_collapse_toggle(
+                    ui,
+                    &mut sidebar.collapsed_vertically,
+                    "pipeline navigation",
+                );
+                ScrollArea::vertical()
+                    .show(ui, |ui| {
+                        let mut destination = None;
+                        for section in PortalAzureDevOpsPipelineView::ALL {
+                            let active =
+                                std::mem::discriminant(&section) == std::mem::discriminant(view);
+                            if let Some(open) = navigation_tile(
+                                ui,
+                                section.label(),
+                                section.icon(),
+                                active,
+                                expanded,
+                                || {
+                                    let section = if active { view.clone() } else { section };
+                                    section.target(organization, project, definition_id)
+                                },
+                            ) {
+                                destination = Some(open);
+                            }
                         }
-                    }
-                    destination
-                })
-                .inner
-        })
-        .inner;
+                        destination
+                    })
+                    .inner
+            })
+            .inner;
+        app.tabs.set_pane_resource_navigation(pane, sidebar);
+        open
+    };
     if open.is_some_and(|open| open_pipeline_section(app, ui, open)) {
         return;
     }

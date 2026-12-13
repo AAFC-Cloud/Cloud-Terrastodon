@@ -24,7 +24,7 @@ impl ShellToolResults {
         );
         let mut outputs = self.outputs()?;
         let index = outputs.len();
-        outputs.push(output);
+        outputs.push(output.without_max_share_tokens());
         Ok(index)
     }
 

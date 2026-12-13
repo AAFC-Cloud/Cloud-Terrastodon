@@ -73,7 +73,13 @@ pub enum ShellCommand {
     /// Manage Agent Chat threads and command approval rules.
     Agent(AgentArgs),
     /// Choose how to display the previous result.
-    #[facet(figue::alias = "to", figue::alias = "into", figue::alias = "format")]
+    #[facet(
+        figue::alias = "to",
+        figue::alias = "into",
+        figue::alias = "format",
+        figue::alias = "render",
+        figue::alias = "display"
+    )]
     As(AsCommand),
     /// Count the rows in the previous command's output.
     Count(CountCommand),

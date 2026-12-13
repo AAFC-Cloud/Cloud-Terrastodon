@@ -3,6 +3,7 @@ use crate::AgentApprovalRule;
 use crate::AgentApprovalTarget;
 use crate::AgentChatSettings;
 use crate::AgentCommandRuleEvaluation;
+use crate::AgentModelDefaults;
 use crate::AgentRuleRecord;
 use crate::AgentShellCommand;
 use crate::AgentShellStage;
@@ -30,6 +31,9 @@ pub struct AgentApprovalPolicy {
     rules: BTreeMap<String, AgentApprovalRule>,
     #[facet(default)]
     pub settings: AgentChatSettings,
+    /// Saved per-model context window and tool-result sharing defaults.
+    #[facet(default, skip_serializing_if = BTreeMap::is_empty)]
+    pub model_defaults: BTreeMap<String, AgentModelDefaults>,
     /// Missing in a fresh policy; populated with shipped `built-in:` shell rules on reconciliation.
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub(crate) catalog: Option<AgentRuleCatalog>,
@@ -60,6 +64,21 @@ impl AgentApprovalPolicy {
 
     pub fn set(&mut self, target: &AgentApprovalTarget, rule: AgentApprovalRule) {
         self.rules.insert(target.name().to_owned(), rule);
+    }
+
+    /// The saved defaults for `model`, or empty defaults when none are configured.
+    pub fn model_defaults(&self, model: &str) -> AgentModelDefaults {
+        self.model_defaults.get(model).copied().unwrap_or_default()
+    }
+
+    /// Save or clear the defaults for `model`.
+    pub fn set_model_defaults(&mut self, model: &str, mut defaults: AgentModelDefaults) {
+        defaults.context_tokens = defaults.context_tokens.filter(|&tokens| tokens > 0);
+        if defaults.is_empty() {
+            self.model_defaults.remove(model);
+        } else {
+            self.model_defaults.insert(model.to_owned(), defaults);
+        }
     }
 
     /// Active `ct` shell rules (shipped built-ins + enabled user rules).
@@ -292,6 +311,13 @@ impl AgentApprovalPolicy {
 mod tests {
     use super::*;
     use crate::CloudTerrastodonShellExpression;
+    use crate::ShellRuleExpression;
+    use cloud_terrastodon_execution::OperationAuthorizationArgumentMatch;
+    use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
+    use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
+    use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
+    use cloud_terrastodon_execution::OperationAuthorizationScope;
+    use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 
     #[test]
     fn account_sign_in_requires_confirmation_even_with_a_saved_permit() -> Result<()> {
@@ -309,6 +335,64 @@ mod tests {
             AgentApprovalRule::Deny
         );
         assert!(expression.review_read_only().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn as_formatting_is_permitted_without_a_token_ceiling_and_asks_with_one() -> Result<()> {
+        let policy = AgentApprovalPolicy::default();
+        for command in [
+            "as json",
+            "render text",
+            "display facet",
+            "format tree",
+            "to rich",
+            "into text",
+        ] {
+            let expression: CloudTerrastodonShellExpression = command.parse()?;
+            let evaluation = expression.single_stage()?.evaluate(&policy)?.evaluation;
+            assert_eq!(evaluation.effective_rule, AgentApprovalRule::Allow, "{command}");
+            assert_eq!(
+                evaluation.matched_rule_ids,
+                [ShellRuleExpression::BUILT_IN_AS_WITHOUT_MAX_TOKENS_ID],
+                "{command}"
+            );
+        }
+
+        for command in ["as --max-tokens 100000", "as json --max-tokens 100000"] {
+            let expression: CloudTerrastodonShellExpression = command.parse()?;
+            assert_eq!(
+                expression.single_stage()?.evaluate(&policy)?.evaluation.effective_rule,
+                AgentApprovalRule::Ask,
+                "{command}"
+            );
+        }
+
+        let expression: CloudTerrastodonShellExpression = "as text --max-tokens 50000".parse()?;
+        let stage = expression.single_stage()?;
+        let log = OperationAuthorizationDecisionLog::in_memory();
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(
+            OperationAuthorizationPermitDetails {
+                permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
+                operation: stage.operation_name.clone(),
+                granted_at: Timestamp::now(),
+                grant_timespan: None,
+                execution_timeout: None,
+                max_uses: None,
+                scope: OperationAuthorizationScope::GlobalForOrigin(ExecutionOrigin::Agent),
+                argument_match: OperationAuthorizationArgumentMatch::AnyArguments,
+                approved_subspace_snapshot: stage.subspace_snapshot(),
+                rule_id: None,
+                note: None,
+            },
+        ))?;
+        let evaluation = stage.evaluate_with_log(
+            &policy,
+            &OperationAuthorizationScopeContext::default(),
+            Some(&log),
+            Timestamp::now(),
+        )?;
+        assert_eq!(evaluation.evaluation.effective_rule, AgentApprovalRule::Allow);
         Ok(())
     }
 

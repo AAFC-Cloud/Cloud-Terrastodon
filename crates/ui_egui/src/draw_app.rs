@@ -22,6 +22,7 @@ use crate::portal_resource_scope::PortalResourceScope;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::resource_output_ui::resource_output_ui;
 use crate::scope_detail::scope_detail_ui;
+use crate::sidebar_expansion_toggle::sidebar_vertical_expand_button;
 use crate::storage_explorer_ui::storage_container_ui;
 use crate::windows::azure_devops_organizations_window::azure_devops_organizations_ui;
 use crate::windows::dir_window::local_path_ui;
@@ -73,10 +74,7 @@ impl MyApp {
 
     pub(crate) fn show_portal_tab(&mut self, ui: &mut Ui, target: PortalTabTarget) {
         let tab = self.tabs.active_id();
-        if self.show_portal_visit_breadcrumbs(ui) {
-            return;
-        }
-        self.load_portal_hierarchy_if_needed(&target);
+        let pane = self.tabs.active_pane();
         let standard_heading = !target.page().is_entra()
             && !target.page().is_about_section()
             && !target.page().is_audit_section()
@@ -101,10 +99,63 @@ impl MyApp {
             );
         // Home places its account control beside the services heading.
         let show_picker = target.page() != PortalPage::Home && show_account_in_tab_header(&target);
-        let navigated = if show_picker && !standard_heading {
-            self.account_page_header(ui, |app, ui| app.show_portal_breadcrumbs(ui, &target))
+        let tabs_collapsed = self.tabs.pane_tabs_rail(pane).collapsed_vertically;
+        let resource_collapsed = target_has_resource_navigation(&target)
+            && self
+                .tabs
+                .pane_resource_navigation(pane)
+                .collapsed_vertically;
+        let navigated = if tabs_collapsed || resource_collapsed {
+            let mut navigated = false;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.add_space(6.0);
+                if tabs_collapsed {
+                    let mut sidebar = self.tabs.pane_tabs_rail(pane);
+                    sidebar_vertical_expand_button(
+                        ui,
+                        &mut sidebar.collapsed_vertically,
+                        "browser tabs",
+                        true,
+                    );
+                    self.tabs.set_pane_tabs_rail(pane, sidebar);
+                }
+                if resource_collapsed {
+                    let mut sidebar = self.tabs.pane_resource_navigation(pane);
+                    sidebar_vertical_expand_button(
+                        ui,
+                        &mut sidebar.collapsed_vertically,
+                        "section navigation",
+                        false,
+                    );
+                    self.tabs.set_pane_resource_navigation(pane, sidebar);
+                }
+                ui.vertical(|ui| {
+                    if self.show_portal_visit_breadcrumbs(ui) {
+                        navigated = true;
+                        return;
+                    }
+                    self.load_portal_hierarchy_if_needed(&target);
+                    navigated = if show_picker && !standard_heading {
+                        self.account_page_header(ui, |app, ui| {
+                            app.show_portal_breadcrumbs(ui, &target)
+                        })
+                    } else {
+                        self.show_portal_breadcrumbs(ui, &target)
+                    };
+                });
+            });
+            navigated
         } else {
-            self.show_portal_breadcrumbs(ui, &target)
+            if self.show_portal_visit_breadcrumbs(ui) {
+                return;
+            }
+            self.load_portal_hierarchy_if_needed(&target);
+            if show_picker && !standard_heading {
+                self.account_page_header(ui, |app, ui| app.show_portal_breadcrumbs(ui, &target))
+            } else {
+                self.show_portal_breadcrumbs(ui, &target)
+            }
         };
         if navigated || self.tabs.active_id() != tab {
             return;
@@ -263,6 +314,37 @@ impl MyApp {
                 ui.label("Drop Terraform files or directories into the window to open them.");
             }
         }
+    }
+}
+
+pub(crate) fn target_has_resource_navigation(target: &PortalTabTarget) -> bool {
+    match target {
+        PortalTabTarget::Page(page) => {
+            page.is_entra()
+                || page.is_about_section()
+                || page.is_audit_section()
+                || page.is_pim_section()
+                || page.is_notebooks_section()
+        }
+        PortalTabTarget::ResourceGroup(_)
+        | PortalTabTarget::Subscription(_)
+        | PortalTabTarget::ScopeView { .. }
+        | PortalTabTarget::ManagementGroup(_)
+        | PortalTabTarget::StorageAccount(_)
+        | PortalTabTarget::Resource(_)
+        | PortalTabTarget::EntraUser(_)
+        | PortalTabTarget::EntraUserSection { .. }
+        | PortalTabTarget::EntraGroup(_)
+        | PortalTabTarget::EntraGroupSection { .. }
+        | PortalTabTarget::EntraAppRegistration(_)
+        | PortalTabTarget::EntraAppRegistrationSection { .. }
+        | PortalTabTarget::AzureTenant(_)
+        | PortalTabTarget::AzureDevOpsOrganization { .. }
+        | PortalTabTarget::AzureDevOpsProject { .. }
+        | PortalTabTarget::AzureDevOpsPipeline { .. }
+        | PortalTabTarget::HelixServer { .. }
+        | PortalTabTarget::Notebook { .. } => true,
+        _ => false,
     }
 }
 

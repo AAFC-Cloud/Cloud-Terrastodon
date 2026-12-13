@@ -19,6 +19,7 @@ use cloud_terrastodon_shell::CommandProfile;
 use cloud_terrastodon_shell::NotebookId;
 use eyre::Result;
 use jiff::Timestamp;
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use teamy_cancellation::CancellationScope;
 
@@ -291,37 +292,39 @@ impl NotebookPermissionsRow {
         decision_log.record_decision(OperationAuthorizationDecisionResponse::permit(permit))
     }
 
-    /// Sort rows according to `sort`.
+    /// Compare two rows under `sort`.
     ///
     /// Default (`Effect`, ascending) intentionally surfaces **Granted Write** permissions
     /// at the very top so the reviewer immediately sees every write authority enabled for
     /// this Notebook before ungranted Writes and Read operations.
+    pub fn compare(&self, other: &Self, sort: NotebookPermissionsSort) -> Ordering {
+        let primary = match sort.column {
+            NotebookPermissionsSortColumn::Effect => {
+                Self::effect_priority(self).cmp(&Self::effect_priority(other))
+            }
+            NotebookPermissionsSortColumn::Granted => Self::status_priority(self)
+                .cmp(&Self::status_priority(other))
+                .then_with(|| other.is_write.cmp(&self.is_write)),
+            NotebookPermissionsSortColumn::Principal => {
+                self.principal.label().cmp(other.principal.label())
+            }
+            NotebookPermissionsSortColumn::Source => self.source_label.cmp(&other.source_label),
+            NotebookPermissionsSortColumn::Command => self.display_name.cmp(&other.display_name),
+        };
+        let directed = if sort.ascending {
+            primary
+        } else {
+            primary.reverse()
+        };
+        directed
+            .then_with(|| self.display_name.cmp(&other.display_name))
+            .then_with(|| self.principal.label().cmp(other.principal.label()))
+    }
+
+    /// Sort rows according to `sort`.
+    #[cfg(test)]
     pub fn sort_rows(rows: &mut [Self], sort: NotebookPermissionsSort) {
-        rows.sort_by(|left, right| {
-            let primary = match sort.column {
-                NotebookPermissionsSortColumn::Effect => {
-                    Self::effect_priority(left).cmp(&Self::effect_priority(right))
-                }
-                NotebookPermissionsSortColumn::Granted => Self::status_priority(left)
-                    .cmp(&Self::status_priority(right))
-                    .then_with(|| right.is_write.cmp(&left.is_write)),
-                NotebookPermissionsSortColumn::Principal => {
-                    left.principal.label().cmp(right.principal.label())
-                }
-                NotebookPermissionsSortColumn::Source => left.source_label.cmp(&right.source_label),
-                NotebookPermissionsSortColumn::Command => {
-                    left.display_name.cmp(&right.display_name)
-                }
-            };
-            let directed = if sort.ascending {
-                primary
-            } else {
-                primary.reverse()
-            };
-            directed
-                .then_with(|| left.display_name.cmp(&right.display_name))
-                .then_with(|| left.principal.label().cmp(right.principal.label()))
-        });
+        rows.sort_by(|left, right| left.compare(right, sort));
     }
 
     fn effect_priority(row: &Self) -> u8 {

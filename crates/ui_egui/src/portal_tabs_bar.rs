@@ -5,6 +5,7 @@ use crate::icons::portal_target_icon_in;
 use crate::portal_azure_content::PortalAzureContent;
 use crate::portal_azure_devops_pipeline_view::PortalAzureDevOpsPipelineView;
 use crate::portal_azure_devops_project_view::PortalAzureDevOpsProjectView;
+use crate::portal_navigation_drag::PortalNavigationDrag;
 use crate::portal_pane_id::PortalPaneId;
 use crate::portal_tab::PortalTab;
 use crate::portal_tab_action::PortalTabAction;
@@ -18,6 +19,7 @@ use crate::portal_tab_menu::REOPEN_TAB_SHORTCUT;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::resource_output::format_label;
 use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
+use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
 use eframe::egui::Align;
 use eframe::egui::Area;
 use eframe::egui::Atom;
@@ -73,8 +75,11 @@ impl MyApp {
     }
 
     pub(crate) fn portal_tabs_bar(&mut self, ui: &mut Ui, pane: PortalPaneId) {
-        let expanded = self.tabs.pane_expanded(pane);
-        let mut next_expansion = expanded;
+        let mut sidebar = self.tabs.pane_tabs_rail(pane);
+        if sidebar.collapsed_vertically {
+            return;
+        }
+        let expanded = sidebar.expanded;
         let mut action = None;
         let panel_id = ui.make_persistent_id(("portal_vertical_tabs", pane, expanded));
         let panel = if expanded {
@@ -95,7 +100,12 @@ impl MyApp {
                     .inner_margin(Margin::same(6)),
             )
             .show(ui, |ui| {
-                sidebar_expansion_toggle(ui, &mut next_expansion, "browser tabs");
+                sidebar_expansion_toggle(ui, &mut sidebar.expanded, "browser tabs");
+                sidebar_vertical_collapse_toggle(
+                    ui,
+                    &mut sidebar.collapsed_vertically,
+                    "browser tabs",
+                );
                 ui.spacing_mut().item_spacing = Vec2::splat(3.0);
                 self.show_pinned_tabs(ui, pane, &mut action);
                 let list_bounds = ui.available_rect_before_wrap();
@@ -119,9 +129,7 @@ impl MyApp {
                     action = Some(drop);
                 }
             });
-        if expanded != next_expansion {
-            self.tabs.set_pane_expanded(pane, next_expansion);
-        }
+        self.tabs.set_pane_tabs_rail(pane, sidebar);
         if let Some(action) = action {
             self.apply_portal_tab_action(ui, action);
         }
@@ -319,43 +327,61 @@ impl MyApp {
     }
 
     pub(crate) fn show_portal_tab_drag_preview(&self, ui: &mut Ui) {
-        let Some(drag) = DragAndDrop::payload::<PortalTabDrag>(ui.ctx()) else {
-            return;
-        };
-        let dragging = drag.tabs(&self.tabs);
-        let Some(tab) = drag
-            .tab_id()
-            .or_else(|| dragging.first().copied())
-            .and_then(|id| self.tabs.tab(id))
-        else {
-            return;
-        };
         let Some(pointer) = ui.input(|input| input.pointer.interact_pos()) else {
             return;
         };
-        Area::new(Id::new(("portal-tab-drag-preview", tab.id)))
-            .order(Order::Tooltip)
-            .current_pos(pointer + Vec2::new(12.0, 10.0))
-            .interactable(false)
-            .fade_in(false)
-            .show(ui, |ui| {
-                Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            Image::new(portal_target_icon_in(
-                                self.azure_content_for_tab(tab.id),
-                                tab.target(),
-                            ))
-                            .fit_to_exact_size(Vec2::splat(16.0)),
-                        );
-                        let title = RichText::new(self.tab_rail_title(tab));
-                        ui.label(if tab.preview { title.italics() } else { title });
-                        if dragging.len() > 1 {
-                            ui.label(format!("{} tabs", dragging.len()));
-                        }
+        if let Some(drag) = DragAndDrop::payload::<PortalTabDrag>(ui.ctx()) {
+            let dragging = drag.tabs(&self.tabs);
+            let Some(tab) = drag
+                .tab_id()
+                .or_else(|| dragging.first().copied())
+                .and_then(|id| self.tabs.tab(id))
+            else {
+                return;
+            };
+            Area::new(Id::new(("portal-tab-drag-preview", tab.id)))
+                .order(Order::Tooltip)
+                .current_pos(pointer + Vec2::new(12.0, 10.0))
+                .interactable(false)
+                .fade_in(false)
+                .show(ui, |ui| {
+                    Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                Image::new(portal_target_icon_in(
+                                    self.azure_content_for_tab(tab.id),
+                                    tab.target(),
+                                ))
+                                .fit_to_exact_size(Vec2::splat(16.0)),
+                            );
+                            let title = RichText::new(self.tab_rail_title(tab));
+                            ui.label(if tab.preview { title.italics() } else { title });
+                            if dragging.len() > 1 {
+                                ui.label(format!("{} tabs", dragging.len()));
+                            }
+                        });
                     });
                 });
-            });
+            return;
+        }
+        if let Some(drag) = DragAndDrop::payload::<PortalNavigationDrag>(ui.ctx()) {
+            Area::new(Id::new("portal-nav-drag-preview"))
+                .order(Order::Tooltip)
+                .current_pos(pointer + Vec2::new(12.0, 10.0))
+                .interactable(false)
+                .fade_in(false)
+                .show(ui, |ui| {
+                    Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                Image::new(drag.icon.clone())
+                                    .fit_to_exact_size(Vec2::splat(16.0)),
+                            );
+                            ui.label(&drag.title);
+                        });
+                    });
+                });
+        }
     }
 
     fn show_new_tab_button(

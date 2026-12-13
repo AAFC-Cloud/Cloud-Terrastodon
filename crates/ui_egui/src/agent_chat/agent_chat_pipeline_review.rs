@@ -1,29 +1,39 @@
 use super::agent_chat_command_view_mode::AgentChatCommandViewMode;
+use super::agent_chat_deny_follow_up::AgentChatDenyFollowUp;
 use super::agent_chat_message_body::plain_message_text;
 use super::agent_chat_output_sharing_choice::AgentChatOutputSharingChoice;
 use super::agent_chat_pipeline_approval::AgentChatPipelineApproval;
 use super::agent_chat_pipeline_permission::AgentChatPipelinePermission;
+use super::agent_chat_pipeline_response_draft::AgentChatPipelineResponseDraft;
 use super::agent_chat_pipeline_review_action::AgentChatPipelineReviewAction;
 use super::agent_chat_pipeline_stage::AgentChatPipelineStage;
 use super::agent_chat_review_decision::AgentChatReviewDecision;
+use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
 use super::agent_chat_token_rate::AgentChatTokenRate;
 use super::agent_chat_tool_result::AgentChatToolResult;
+use super::agent_chat_transcript::bubble_header_actions_width;
+use super::agent_chat_transcript::show_bubble_header_with_actions;
 use super::agent_chat_transcript_action::AgentChatTranscriptAction;
 use super::estimate_text_tokens::estimate_text_tokens;
 use crate::format_token_count::format_token_count;
 use crate::portal_tab_open::PortalTabOpen;
+use crate::reflected_value_editor::ReflectedValueEditor;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_shell::AgentApprovalRule;
 use cloud_terrastodon_shell::AgentShellStageEvaluation;
-use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::Color32;
-use eframe::egui::Layout;
+use eframe::egui::Grid;
+use eframe::egui::Label;
 use eframe::egui::RichText;
+use eframe::egui::Stroke;
 use eframe::egui::Ui;
+use eframe::egui::Vec2;
+use jiff::Timestamp;
 use std::fmt::Write;
 use teamy_cancellation::CancellationScope;
 use teamy_tracing::DiagnosticReport;
+use teamy_tracing::gui::escape_display;
 use tokio::sync::mpsc::UnboundedSender;
 
 /// A parsed pipeline and its approval record, kept together in the transcript.
@@ -38,7 +48,7 @@ pub(super) struct AgentChatPipelineReview {
     offer_scoped_permits: bool,
     permits_recorded: bool,
     tool_result_rule: AgentApprovalRule,
-    output_sharing: AgentChatOutputSharingChoice,
+    response: AgentChatPipelineResponseDraft,
     view_mode: AgentChatCommandViewMode,
 }
 
@@ -65,7 +75,9 @@ impl AgentChatPipelineReview {
             offer_scoped_permits,
             permits_recorded: false,
             tool_result_rule,
-            output_sharing: AgentChatOutputSharingChoice::default_for_rule(tool_result_rule),
+            response: AgentChatPipelineResponseDraft::default_for_tool_result_rule(
+                tool_result_rule,
+            ),
             view_mode: AgentChatCommandViewMode::default(),
         }
     }
@@ -115,7 +127,7 @@ impl AgentChatPipelineReview {
             .iter()
             .any(AgentChatPipelineStage::denied_by_rule);
         self.refreshing = false;
-        self.finish_if_decided();
+        self.finish_if_automatically_resolved();
     }
 
     pub(super) fn mark_rules_saved(&mut self) {
@@ -211,30 +223,45 @@ impl AgentChatPipelineReview {
         if !has_structured_view {
             self.view_mode = AgentChatCommandViewMode::Cli;
         }
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Tool command").strong().color(heading_color));
-            let mut metric = format!(
-                "≈{} text tokens",
-                format_token_count(estimate_text_tokens(command))
-            );
-            if let Some(rate) = token_rate {
-                metric.push_str(" · ");
-                metric.push_str(&rate.format_rate());
-            }
-            let tooltip = match token_rate {
-                Some(rate) => format!(
-                    "Estimate for the tool command string requested by the model.\n{}",
-                    rate.format_detail("Ollama generated", None)
-                ),
-                None => "Estimate for the tool command string requested by the model.".to_owned(),
-            };
-            ui.weak(metric).on_hover_text(tooltip);
-            if has_structured_view {
-                for mode in AgentChatCommandViewMode::ALL {
-                    ui.selectable_value(&mut self.view_mode, mode, mode.label());
+        let mut action_labels = vec!["Copy command"];
+        if paired_error.is_some() {
+            action_labels.push("Copy with error");
+        } else if paired_result.is_some() {
+            action_labels.push("Copy with output");
+        }
+        if self.refreshing {
+            action_labels.push("Checking rules…");
+        } else if self.is_pending() {
+            action_labels.push("Retry");
+        }
+        let actions_width = bubble_header_actions_width(ui, &action_labels);
+        show_bubble_header_with_actions(
+            ui,
+            actions_width,
+            true,
+            |ui| {
+                ui.label(RichText::new("Tool command").strong().color(heading_color));
+                let mut metric = format!(
+                    "≈{} text tokens",
+                    format_token_count(estimate_text_tokens(command))
+                );
+                if let Some(rate) = token_rate {
+                    metric.push_str(" · ");
+                    metric.push_str(&rate.format_rate());
                 }
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let tooltip = match token_rate {
+                    Some(rate) => format!(
+                        "Estimate for the tool command string requested by the model.\n{}",
+                        rate.format_detail("Ollama generated", None)
+                    ),
+                    None => {
+                        "Estimate for the tool command string requested by the model.".to_owned()
+                    }
+                };
+                ui.add(Label::new(RichText::new(metric).weak()).truncate())
+                    .on_hover_text(tooltip);
+            },
+            |ui| {
                 if ui
                     .add(Button::new("Copy command").frame_when_inactive(false))
                     .clicked()
@@ -267,34 +294,16 @@ impl AgentChatPipelineReview {
                 {
                     self.retry();
                 }
-            });
-        });
-        let pending = self.is_pending() && !self.refreshing;
-        if pending && !self.denied {
+            },
+        );
+        if has_structured_view {
             ui.horizontal_wrapped(|ui| {
-                ui.weak("After running:");
-                if self.tool_result_rule == AgentApprovalRule::Deny {
-                    ui.weak("Output withheld by policy");
-                } else {
-                    ui.selectable_value(
-                        &mut self.output_sharing,
-                        AgentChatOutputSharingChoice::ShareAutomatically,
-                        AgentChatOutputSharingChoice::ShareAutomatically.label(),
-                    )
-                    .on_hover_text(
-                        "Share the command output with the model automatically (within the byte budget).",
-                    );
-                    ui.selectable_value(
-                        &mut self.output_sharing,
-                        AgentChatOutputSharingChoice::ReviewBeforeSharing,
-                        AgentChatOutputSharingChoice::ReviewBeforeSharing.label(),
-                    )
-                    .on_hover_text(
-                        "Run the command, then pause so you can inspect the output before sharing it with the model.",
-                    );
+                for mode in AgentChatCommandViewMode::ALL {
+                    ui.selectable_value(&mut self.view_mode, mode, mode.label());
                 }
             });
         }
+        let pending = self.is_pending() && !self.refreshing;
         let mut action = None;
         let can_promote_after_run = !self.is_pending() && !self.cancelled && !self.denied;
         for (index, stage) in self.stages.iter_mut().enumerate() {
@@ -321,8 +330,23 @@ impl AgentChatPipelineReview {
                 })
                 .inner;
             action = action.or(request);
-            if stage.denied_by_user() {
-                self.denied = true;
+        }
+        if pending && !self.denied {
+            let asking_indices: Vec<usize> = self
+                .stages
+                .iter()
+                .enumerate()
+                .filter_map(|(index, stage)| stage.needs_decision().then_some(index))
+                .collect();
+            if !asking_indices.is_empty() {
+                ui.add_space(4.0);
+                ui.separator();
+                let (submitted, refinement) =
+                    self.show_response_builder(ui, command, &asking_indices);
+                action = action.or(refinement.map(AgentChatTranscriptAction::Refine));
+                if submitted {
+                    self.submit(&asking_indices);
+                }
             }
         }
         if self.denied {
@@ -330,11 +354,12 @@ impl AgentChatPipelineReview {
         } else if !self.is_pending()
             && !self.cancelled
             && self.tool_result_rule != AgentApprovalRule::Deny
-            && self.output_sharing != AgentChatOutputSharingChoice::default_for_rule(self.tool_result_rule)
+            && let AgentChatPipelineResponseDraft::Permit { after_running } = self.response
+            && after_running
+                != AgentChatOutputSharingChoice::default_for_rule(self.tool_result_rule)
         {
-            ui.weak(format!("After running · {}", self.output_sharing.label()));
+            ui.weak(format!("After running · {}", after_running.label()));
         }
-        self.finish_if_decided();
         action
     }
 
@@ -356,54 +381,161 @@ impl AgentChatPipelineReview {
         }
     }
 
-    fn finish_if_decided(&mut self) {
+    fn show_response_builder(
+        &mut self,
+        ui: &mut Ui,
+        command: &str,
+        asking_indices: &[usize],
+    ) -> (bool, Option<AgentChatRuleRefinement>) {
+        let mut refinement = None;
+        let was_permit = self.response.is_permit();
+        let single_stage = (asking_indices.len() == 1).then(|| asking_indices[0]);
+
+        Grid::new(("pipeline-response-grid", command))
+            .num_columns(2)
+            .spacing([10.0, 6.0])
+            .show(ui, |ui| {
+                let mut decision_editor =
+                    ReflectedValueEditor::new().with_enum::<AgentChatPipelineResponseDraft>();
+                let decision_changed =
+                    decision_editor.show_enum_selector_row(ui, "Decision", &mut self.response);
+                if decision_changed && !was_permit && self.response.is_permit() {
+                    self.response = AgentChatPipelineResponseDraft::default_for_tool_result_rule(
+                        self.tool_result_rule,
+                    );
+                }
+                match &mut self.response {
+                    AgentChatPipelineResponseDraft::Permit { after_running } => {
+                        if let Some(stage_index) = single_stage {
+                            let offer_scoped_permits = self.offer_scoped_permits;
+                            let scope_context = &self.scope_context;
+                            self.stages[stage_index].show_grant_draft_rows(
+                                ui,
+                                stage_index,
+                                offer_scoped_permits,
+                                scope_context,
+                            );
+                        }
+                        show_after_running_row(ui, self.tool_result_rule, after_running);
+                    }
+                    AgentChatPipelineResponseDraft::Deny(deny) => {
+                        ReflectedValueEditor::new()
+                            .with_enum::<AgentChatDenyFollowUp>()
+                            .show_grid_rows(ui, "Deny", deny);
+                    }
+                }
+            });
+
+        if single_stage.is_none() && self.response.is_permit() {
+            let offer_scoped_permits = self.offer_scoped_permits;
+            let scope_context = &self.scope_context;
+            for &stage_index in asking_indices {
+                ui.add_space(4.0);
+                let stage = &mut self.stages[stage_index];
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(escape_display(stage.invocation()))
+                            .monospace()
+                            .strong(),
+                    );
+                    if stage.allows_grant_customization()
+                        && ui
+                            .add(
+                                Button::new("Refine permissions in new chat")
+                                    .frame_when_inactive(false),
+                            )
+                            .clicked()
+                    {
+                        refinement = Some(stage.refinement_request());
+                    }
+                });
+                ui.indent(("multi-stage-grant-indent", stage_index), |ui| {
+                    Grid::new(("multi-stage-grant-grid", stage_index))
+                        .num_columns(2)
+                        .spacing([10.0, 6.0])
+                        .show(ui, |ui| {
+                            stage.show_grant_draft_rows(
+                                ui,
+                                stage_index,
+                                offer_scoped_permits,
+                                scope_context,
+                            );
+                        });
+                });
+            }
+        }
+
+        ui.add_space(4.0);
+        let mut submitted = false;
+        ui.horizontal_wrapped(|ui| {
+            submitted = ui
+                .add(
+                    Button::new(RichText::new("Submit").strong().color(Color32::WHITE))
+                        .fill(Color32::from_rgb(0, 103, 184))
+                        .stroke(Stroke::NONE)
+                        .corner_radius(6)
+                        .min_size(Vec2::new(72.0, 26.0)),
+                )
+                .clicked();
+            if let Some(stage_index) = single_stage
+                && self.stages[stage_index].allows_grant_customization()
+                && ui
+                    .add(Button::new("Refine permissions in new chat").frame_when_inactive(false))
+                    .clicked()
+            {
+                refinement = Some(self.stages[stage_index].refinement_request());
+            }
+        });
+        (submitted, refinement)
+    }
+
+    fn submit(&mut self, asking_indices: &[usize]) {
         if !self.is_pending() || self.refreshing {
             return;
         }
-        let decision = if let Some(stop_stage) = self.stages.iter().find(|stage| {
-            matches!(
-                stage.decision(),
-                Some(AgentChatReviewDecision::DenyAndStop { .. })
-            )
-        }) {
-            AgentChatReviewDecision::deny_and_stop(
-                stop_stage
-                    .decision()
-                    .and_then(AgentChatReviewDecision::deny_reason)
-                    .map(str::to_owned),
-            )
-        } else if self.denied {
-            let reason = self
-                .stages
-                .iter()
-                .find_map(|stage| stage.decision().and_then(AgentChatReviewDecision::deny_reason))
-                .map(str::to_owned);
-            AgentChatReviewDecision::deny_and_continue(reason)
-        } else {
-            if self.stages.iter().any(AgentChatPipelineStage::needs_decision) {
-                return;
+        let decision = match &self.response {
+            AgentChatPipelineResponseDraft::Deny(deny) => {
+                for &stage_index in asking_indices {
+                    self.stages[stage_index].commit_denial(deny.clone().into_decision());
+                }
+                self.denied = true;
+                deny.clone().into_decision()
             }
-            AgentChatReviewDecision::Approve(AgentChatPipelineApproval {
-                permissions: self
-                    .stages
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, stage)| match stage.decision() {
-                        Some(AgentChatReviewDecision::Approve(Some(permission))) => {
-                            Some((index, permission.clone()))
-                        }
-                        _ => None,
-                    })
-                    .collect(),
-                deferred_stages: self
-                    .stages
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, stage)| stage.deferred_after_results().then_some(index))
-                    .collect(),
-                output_sharing: (self.tool_result_rule != AgentApprovalRule::Deny)
-                    .then_some(self.output_sharing),
-            })
+            AgentChatPipelineResponseDraft::Permit { after_running } => {
+                let now = Timestamp::now();
+                let mut resolved = Vec::with_capacity(asking_indices.len());
+                let mut failed = false;
+                for &stage_index in asking_indices {
+                    match self.stages[stage_index].preview_submit_permit(
+                        self.offer_scoped_permits,
+                        &self.scope_context,
+                        now,
+                    ) {
+                        Ok(outcome) => resolved.push((stage_index, outcome)),
+                        Err(_) => failed = true,
+                    }
+                }
+                if failed {
+                    return;
+                }
+                let mut permissions = Vec::new();
+                let mut deferred_stages = Vec::new();
+                for (stage_index, (permission, deferred)) in resolved {
+                    if let Some(permission) = &permission {
+                        permissions.push((stage_index, permission.clone()));
+                    }
+                    if deferred {
+                        deferred_stages.push(stage_index);
+                    }
+                    self.stages[stage_index].commit_permit(permission, deferred);
+                }
+                AgentChatReviewDecision::Approve(AgentChatPipelineApproval {
+                    permissions,
+                    deferred_stages,
+                    output_sharing: (self.tool_result_rule != AgentApprovalRule::Deny)
+                        .then_some(*after_running),
+                })
+            }
         };
         if let Some(actions) = self.actions.take() {
             self.cancelled = actions
@@ -411,6 +543,63 @@ impl AgentChatPipelineReview {
                 .is_err();
         }
     }
+
+    fn finish_if_automatically_resolved(&mut self) {
+        if !self.is_pending() || self.refreshing {
+            return;
+        }
+        let decision = if self.denied {
+            AgentChatReviewDecision::deny_and_continue(None)
+        } else if !self
+            .stages
+            .iter()
+            .any(AgentChatPipelineStage::needs_decision)
+        {
+            let output_sharing = match self.response {
+                AgentChatPipelineResponseDraft::Permit { after_running }
+                    if self.tool_result_rule != AgentApprovalRule::Deny =>
+                {
+                    Some(after_running)
+                }
+                _ => None,
+            };
+            AgentChatReviewDecision::Approve(AgentChatPipelineApproval {
+                permissions: Vec::new(),
+                deferred_stages: Vec::new(),
+                output_sharing,
+            })
+        } else {
+            return;
+        };
+        if let Some(actions) = self.actions.take() {
+            self.cancelled = actions
+                .send(AgentChatPipelineReviewAction::Decide(decision))
+                .is_err();
+        }
+    }
+}
+
+fn show_after_running_row(
+    ui: &mut Ui,
+    tool_result_rule: AgentApprovalRule,
+    after_running: &mut AgentChatOutputSharingChoice,
+) {
+    let mut editor = if tool_result_rule == AgentApprovalRule::Deny {
+        ReflectedValueEditor::new().with_custom::<AgentChatOutputSharingChoice>(|ui, _| {
+            ui.weak("Output withheld by policy");
+            false
+        })
+    } else {
+        ReflectedValueEditor::new().with_enum_labels::<AgentChatOutputSharingChoice>(
+            |index, variant| {
+                AgentChatOutputSharingChoice::from_variant_index(index).map_or_else(
+                    || variant.effective_name().to_owned(),
+                    |choice| choice.label().to_owned(),
+                )
+            },
+        )
+    };
+    editor.show_grid_rows(ui, "After running", after_running);
 }
 
 #[cfg(test)]
@@ -425,12 +614,75 @@ mod tests {
     use eframe::egui::Pos2;
     use eframe::egui::RawInput;
     use eframe::egui::Rect;
-    use eframe::egui::Vec2;
     use eframe::egui::accesskit::Action;
     use eframe::egui::accesskit::ActionRequest;
     use eframe::egui::accesskit::Role;
     use eframe::egui::accesskit::TreeId;
     use tokio::sync::mpsc;
+
+    fn run_frame(
+        context: &Context,
+        review: &mut AgentChatPipelineReview,
+        command: &str,
+        events: Vec<Event>,
+    ) -> (eframe::egui::FullOutput, Option<AgentChatTranscriptAction>) {
+        let mut action = None;
+        let mut frame = context.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 640.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| action = review.show(ui, command),
+        );
+        frame.textures_delta.clear();
+        (frame, action)
+    }
+
+    fn click_nth(
+        context: &Context,
+        review: &mut AgentChatPipelineReview,
+        command: &str,
+        label: &str,
+        occurrence: usize,
+    ) -> Option<AgentChatTranscriptAction> {
+        let (frame, _) = run_frame(context, review, command, Vec::new());
+        let tree = frame.platform_output.accesskit_update.unwrap();
+        let mut matches: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.label() == Some(label) || node.value() == Some(label))
+            .collect();
+        matches.sort_by(|(_, a), (_, b)| {
+            let a_y = a.bounds().map_or(f64::INFINITY, |bounds| bounds.y0);
+            let b_y = b.bounds().map_or(f64::INFINITY, |bounds| bounds.y0);
+            a_y.total_cmp(&b_y)
+        });
+        let (target, _) = matches.get(occurrence).unwrap_or_else(|| {
+            panic!("approval control {label:?} occurrence {occurrence} is missing")
+        });
+        run_frame(
+            context,
+            review,
+            command,
+            vec![Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: *target,
+                data: None,
+            })],
+        )
+        .1
+    }
+
+    fn click(
+        context: &Context,
+        review: &mut AgentChatPipelineReview,
+        command: &str,
+        label: &str,
+    ) -> Option<AgentChatTranscriptAction> {
+        click_nth(context, review, command, label, 0)
+    }
 
     #[test]
     fn inline_approval_can_start_refinement_and_save_an_exact_rule() -> eyre::Result<()> {
@@ -457,48 +709,16 @@ mod tests {
 
         let context = Context::default();
         context.enable_accesskit();
-        let draw = |review: &mut AgentChatPipelineReview, events| {
-            let mut refinement = None;
-            let mut frame = context.run_ui(
-                RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 480.0))),
-                    events,
-                    ..Default::default()
-                },
-                |ui| refinement = review.show(ui, &command),
-            );
-            frame.textures_delta.clear();
-            (frame, refinement)
-        };
-        let click = |review: &mut AgentChatPipelineReview, label| {
-            let (frame, _) = draw(review, Vec::new());
-            let tree = frame.platform_output.accesskit_update.unwrap();
-            let (target, _) = tree
-                .nodes
-                .iter()
-                .filter(|(_, node)| node.label() == Some(label))
-                .min_by(|(_, a), (_, b)| {
-                    let a = a.bounds().map_or(f64::INFINITY, |bounds| bounds.y0);
-                    let b = b.bounds().map_or(f64::INFINITY, |bounds| bounds.y0);
-                    a.total_cmp(&b)
-                })
-                .unwrap_or_else(|| panic!("approval control {label:?} is missing"));
-            draw(
-                review,
-                vec![Event::AccessKitActionRequest(ActionRequest {
-                    action: Action::Click,
-                    target_tree: TreeId::ROOT,
-                    target_node: *target,
-                    data: None,
-                })],
-            )
-            .1
-        };
-        click(&mut review, "Permit once");
-        let Some(AgentChatTranscriptAction::Refine(refinement)) =
-            click(&mut review, "Refine permissions in new chat")
-        else {
-            panic!("expected rule refinement action");
+
+        // Both stage 0 ("account list") and stage 1 (azure) ask; refine stage 1.
+        let Some(AgentChatTranscriptAction::Refine(refinement)) = click_nth(
+            &context,
+            &mut review,
+            &command,
+            "Refine permissions in new chat",
+            1,
+        ) else {
+            panic!("expected rule refinement action for stage 1");
         };
         assert_eq!(refinement.command, "azure resource-group list");
         assert_eq!(refinement.invocation, azure);
@@ -506,13 +726,19 @@ mod tests {
             decision.try_recv().err(),
             Some(mpsc::error::TryRecvError::Empty)
         );
-        click(&mut review, "Retry");
+
+        click(&context, &mut review, &command, "Retry");
         assert!(matches!(
             decision.try_recv()?,
             AgentChatPipelineReviewAction::Retry
         ));
         review.apply_refreshed_rules(evaluated_stages()?);
-        click(&mut review, "Permit always with these arguments");
+
+        // Leave stage 0 on "Once", switch stage 1's Grant to "Permanent rule" (defaults to Equivalent arguments), then Submit.
+        click_nth(&context, &mut review, &command, "Once", 1);
+        click(&context, &mut review, &command, "Permanent rule");
+        click(&context, &mut review, &command, "Submit");
+
         let AgentChatPipelineReviewAction::Decide(AgentChatReviewDecision::Approve(approval)) =
             decision.try_recv()?
         else {
@@ -531,6 +757,62 @@ mod tests {
         assert!(rule.as_str().contains("AzureResourceGroupListArgs"));
         assert!(rule.as_str().contains("personal"));
         assert!(rule.as_str().contains("permit --equivalent-args"));
+        Ok(())
+    }
+
+    #[test]
+    fn permanent_rule_arguments_dropdown_selects_any_arguments_without_contradiction()
+    -> eyre::Result<()> {
+        let policy = AgentApprovalPolicy::default();
+        let command = "az resource-group list --account personal --tenant personal";
+        let evaluated = command
+            .parse::<CloudTerrastodonShellExpression>()?
+            .approval_evaluations(&policy)?;
+        let scope_context = OperationAuthorizationScopeContext::default()
+            .with_thread_id("thread-any-args")
+            .with_turn_id("turn-1")
+            .with_tool_call_id("call-1");
+        let (actions, mut decision) = mpsc::unbounded_channel();
+        let mut review = AgentChatPipelineReview::new(
+            evaluated,
+            Some(actions),
+            scope_context,
+            true,
+            AgentApprovalRule::Allow,
+        );
+
+        let context = Context::default();
+        context.enable_accesskit();
+
+        // Switch Grant -> Permanent rule, then Arguments -> Any arguments, then Submit.
+        click(&context, &mut review, command, "Once");
+        click(&context, &mut review, command, "Permanent rule");
+
+        // Verify scope/budget/duration controls are NOT rendered for Permanent rule.
+        let (frame, _) = run_frame(&context, &mut review, command, Vec::new());
+        let tree = frame.platform_output.accesskit_update.unwrap();
+        assert!(
+            !tree.nodes.iter().any(|(_, node)| {
+                node.label() == Some("This notebook") || node.value() == Some("This notebook")
+            }),
+            "Permanent rule must not expose Scoped permit controls"
+        );
+
+        click(&context, &mut review, command, "Equivalent arguments");
+        click(&context, &mut review, command, "Any arguments");
+        click(&context, &mut review, command, "Submit");
+
+        let AgentChatPipelineReviewAction::Decide(AgentChatReviewDecision::Approve(approval)) =
+            decision.try_recv()?
+        else {
+            panic!("expected permanent rule approval");
+        };
+        assert_eq!(approval.permissions.len(), 1);
+        let (0, AgentChatPipelinePermission::SaveRule(rule)) = &approval.permissions[0] else {
+            panic!("expected SaveRule permission");
+        };
+        assert!(rule.as_str().contains("AzureResourceGroupListArgs"));
+        assert!(!rule.as_str().contains("--equivalent-args"));
         Ok(())
     }
 
@@ -556,38 +838,10 @@ mod tests {
 
         let context = Context::default();
         context.enable_accesskit();
-        let mut frame = context.run_ui(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 480.0))),
-                ..Default::default()
-            },
-            |ui| {
-                review.show(ui, command);
-            },
-        );
-        frame.textures_delta.clear();
-        let tree = frame.platform_output.accesskit_update.take().unwrap();
-        let (target, _) = tree
-            .nodes
-            .iter()
-            .find(|(_, node)| node.label() == Some("Grant permit (This notebook, 8 hours)"))
-            .expect("Grant permit button should be visible");
-        let mut clicked = context.run_ui(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 480.0))),
-                events: vec![Event::AccessKitActionRequest(ActionRequest {
-                    action: Action::Click,
-                    target_tree: TreeId::ROOT,
-                    target_node: *target,
-                    data: None,
-                })],
-                ..Default::default()
-            },
-            |ui| {
-                review.show(ui, command);
-            },
-        );
-        clicked.textures_delta.clear();
+
+        click(&context, &mut review, command, "Once");
+        click(&context, &mut review, command, "Scoped permit");
+        click(&context, &mut review, command, "Submit");
 
         let AgentChatPipelineReviewAction::Decide(AgentChatReviewDecision::Approve(approval)) =
             decision.try_recv()?
@@ -633,43 +887,10 @@ mod tests {
 
         let context = Context::default();
         context.enable_accesskit();
-        let click = |review: &mut AgentChatPipelineReview, label| {
-            let mut frame = context.run_ui(
-                RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 480.0))),
-                    ..Default::default()
-                },
-                |ui| {
-                    review.show(ui, command);
-                },
-            );
-            frame.textures_delta.clear();
-            let tree = frame.platform_output.accesskit_update.take().unwrap();
-            let (target, _) = tree
-                .nodes
-                .iter()
-                .find(|(_, node)| node.label() == Some(label))
-                .unwrap_or_else(|| panic!("control {label:?} should be visible"));
-            let mut clicked = context.run_ui(
-                RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 480.0))),
-                    events: vec![Event::AccessKitActionRequest(ActionRequest {
-                        action: Action::Click,
-                        target_tree: TreeId::ROOT,
-                        target_node: *target,
-                        data: None,
-                    })],
-                    ..Default::default()
-                },
-                |ui| {
-                    review.show(ui, command);
-                },
-            );
-            clicked.textures_delta.clear();
-        };
 
-        click(&mut review, "Review output first");
-        click(&mut review, "Permit once");
+        click(&context, &mut review, command, "Share output");
+        click(&context, &mut review, command, "Review output first");
+        click(&context, &mut review, command, "Submit");
 
         let AgentChatPipelineReviewAction::Decide(AgentChatReviewDecision::Approve(approval)) =
             decision.try_recv()?
@@ -705,38 +926,10 @@ mod tests {
 
         let context = Context::default();
         context.enable_accesskit();
-        let mut frame = context.run_ui(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 480.0))),
-                ..Default::default()
-            },
-            |ui| {
-                review.show(ui, command);
-            },
-        );
-        frame.textures_delta.clear();
-        let tree = frame.platform_output.accesskit_update.take().unwrap();
-        let (target, _) = tree
-            .nodes
-            .iter()
-            .find(|(_, node)| node.label() == Some("Permit once, decide after results"))
-            .expect("defer permit button should be visible");
-        let mut clicked = context.run_ui(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 480.0))),
-                events: vec![Event::AccessKitActionRequest(ActionRequest {
-                    action: Action::Click,
-                    target_tree: TreeId::ROOT,
-                    target_node: *target,
-                    data: None,
-                })],
-                ..Default::default()
-            },
-            |ui| {
-                review.show(ui, command);
-            },
-        );
-        clicked.textures_delta.clear();
+
+        click(&context, &mut review, command, "Once");
+        click(&context, &mut review, command, "Once, decide after results");
+        click(&context, &mut review, command, "Submit");
 
         let AgentChatPipelineReviewAction::Decide(AgentChatReviewDecision::Approve(approval)) =
             decision.try_recv()?
@@ -749,7 +942,7 @@ mod tests {
     }
 
     #[test]
-    fn inline_denial_includes_optional_reason_text() -> eyre::Result<()> {
+    fn inline_denial_hides_permit_controls_and_includes_optional_reason_text() -> eyre::Result<()> {
         let policy = AgentApprovalPolicy::default();
         let command = "az resource-group list --account personal --tenant personal";
         let evaluated = command
@@ -770,73 +963,58 @@ mod tests {
 
         let context = Context::default();
         context.enable_accesskit();
-        let mut frame = context.run_ui(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 480.0))),
-                ..Default::default()
-            },
-            |ui| {
-                review.show(ui, command);
-            },
+
+        // While Permit is selected, Deny reason input must not exist.
+        let (initial, _) = run_frame(&context, &mut review, command, Vec::new());
+        let initial_tree = initial.platform_output.accesskit_update.unwrap();
+        assert!(
+            !initial_tree
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::TextInput),
+            "Deny reason field must not be rendered while Permit is selected"
         );
-        frame.textures_delta.clear();
-        let tree = frame.platform_output.accesskit_update.take().unwrap();
+
+        // Switch Decision from Permit -> Deny.
+        click(&context, &mut review, command, "Permit");
+        click(&context, &mut review, command, "Deny");
+
+        // Verify Permit-only controls (Grant, After running) are hidden and Deny fields appear.
+        let (after_deny, _) = run_frame(&context, &mut review, command, Vec::new());
+        let tree = after_deny.platform_output.accesskit_update.unwrap();
+        assert!(
+            !tree.nodes.iter().any(|(_, node)| {
+                node.label() == Some("Share output")
+                    || node.value() == Some("Share output")
+                    || node.label() == Some("Once")
+                    || node.value() == Some("Once")
+            }),
+            "Permit-only controls must be hidden while Deny is selected"
+        );
         let (input_target, _) = tree
             .nodes
             .iter()
             .find(|(_, node)| node.role() == Role::TextInput)
-            .expect("deny reason text field should be visible");
-        let (deny_target, _) = tree
-            .nodes
-            .iter()
-            .find(|(_, node)| node.label() == Some("Deny and continue"))
-            .expect("Deny and continue button should be visible");
+            .expect("deny reason text field should be visible under Deny");
 
-        let mut focused = context.run_ui(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 480.0))),
-                events: vec![Event::AccessKitActionRequest(ActionRequest {
-                    action: Action::Focus,
-                    target_tree: TreeId::ROOT,
-                    target_node: *input_target,
-                    data: None,
-                })],
-                ..Default::default()
-            },
-            |ui| {
-                review.show(ui, command);
-            },
+        run_frame(
+            &context,
+            &mut review,
+            command,
+            vec![Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Focus,
+                target_tree: TreeId::ROOT,
+                target_node: *input_target,
+                data: None,
+            })],
         );
-        focused.textures_delta.clear();
-
-        let mut typed = context.run_ui(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 480.0))),
-                events: vec![Event::Text("limit to 5 rows first".to_owned())],
-                ..Default::default()
-            },
-            |ui| {
-                review.show(ui, command);
-            },
+        run_frame(
+            &context,
+            &mut review,
+            command,
+            vec![Event::Text("limit to 5 rows first".to_owned())],
         );
-        typed.textures_delta.clear();
-
-        let mut clicked = context.run_ui(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 480.0))),
-                events: vec![Event::AccessKitActionRequest(ActionRequest {
-                    action: Action::Click,
-                    target_tree: TreeId::ROOT,
-                    target_node: *deny_target,
-                    data: None,
-                })],
-                ..Default::default()
-            },
-            |ui| {
-                review.show(ui, command);
-            },
-        );
-        clicked.textures_delta.clear();
+        click(&context, &mut review, command, "Submit");
 
         let AgentChatPipelineReviewAction::Decide(AgentChatReviewDecision::DenyAndContinue {
             reason,
@@ -848,6 +1026,87 @@ mod tests {
         let mut transcript = String::new();
         review.write_transcript(&mut transcript);
         assert!(transcript.contains("Deny reason · limit to 5 rows first"));
+        Ok(())
+    }
+
+    #[test]
+    fn inline_denial_can_select_stop_reply_and_submit() -> eyre::Result<()> {
+        let policy = AgentApprovalPolicy::default();
+        let command = "az resource-group list --account personal --tenant personal";
+        let evaluated = command
+            .parse::<CloudTerrastodonShellExpression>()?
+            .approval_evaluations(&policy)?;
+        let scope_context = OperationAuthorizationScopeContext::default()
+            .with_thread_id("thread-deny-stop")
+            .with_turn_id("turn-1")
+            .with_tool_call_id("call-1");
+        let (actions, mut decision) = mpsc::unbounded_channel();
+        let mut review = AgentChatPipelineReview::new(
+            evaluated,
+            Some(actions),
+            scope_context,
+            true,
+            AgentApprovalRule::Allow,
+        );
+
+        let context = Context::default();
+        context.enable_accesskit();
+
+        click(&context, &mut review, command, "Permit");
+        click(&context, &mut review, command, "Deny");
+        click(&context, &mut review, command, "Continue turn");
+        click(&context, &mut review, command, "Stop reply");
+        click(&context, &mut review, command, "Submit");
+
+        assert!(matches!(
+            decision.try_recv()?,
+            AgentChatPipelineReviewAction::Decide(AgentChatReviewDecision::DenyAndStop {
+                reason: None
+            })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn policy_denied_tool_result_keeps_after_running_read_only_and_submits_none() -> eyre::Result<()>
+    {
+        let policy = AgentApprovalPolicy::default();
+        let command = "az resource-group list --account personal --tenant personal";
+        let evaluated = command
+            .parse::<CloudTerrastodonShellExpression>()?
+            .approval_evaluations(&policy)?;
+        let scope_context = OperationAuthorizationScopeContext::default()
+            .with_thread_id("thread-withheld")
+            .with_turn_id("turn-1")
+            .with_tool_call_id("call-1");
+        let (actions, mut decision) = mpsc::unbounded_channel();
+        let mut review = AgentChatPipelineReview::new(
+            evaluated,
+            Some(actions),
+            scope_context,
+            true,
+            AgentApprovalRule::Deny,
+        );
+
+        let context = Context::default();
+        context.enable_accesskit();
+
+        let (frame, _) = run_frame(&context, &mut review, command, Vec::new());
+        let tree = frame.platform_output.accesskit_update.unwrap();
+        assert!(
+            !tree.nodes.iter().any(|(_, node)| {
+                node.value() == Some("Share output") || node.value() == Some("Review output first")
+            }),
+            "output sharing dropdown must not be editable when tool results are denied by policy"
+        );
+
+        click(&context, &mut review, command, "Submit");
+        let AgentChatPipelineReviewAction::Decide(AgentChatReviewDecision::Approve(approval)) =
+            decision.try_recv()?
+        else {
+            panic!("expected pipeline approval");
+        };
+        assert_eq!(approval.output_sharing, None);
         Ok(())
     }
 }

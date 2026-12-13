@@ -3,6 +3,7 @@ use crate::gui_work_cache::GuiWorkCache;
 use crate::notebook_cell::NotebookCell;
 use crate::notebook_cell::NotebookCellRunCompletion;
 use crate::notebook_cell::NotebookCellTrust;
+use crate::notebook_permissions_cache::NotebookPermissionsCache;
 use crate::notebook_permissions_sort::NotebookPermissionsSort;
 use crate::portal_tab_id::PortalTabId;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
@@ -38,11 +39,11 @@ pub(crate) struct NotebookWorkspace {
     pub cells: Vec<NotebookCell>,
     pub session_outputs: NotebookSessionOutputs,
     pub history_selected_revision: Option<NotebookRevision>,
-    pub agent_pane_open: bool,
     pub permissions_sort: NotebookPermissionsSort,
     pub permissions_search: String,
     pub permissions_write_only: bool,
     pub permissions_granted_only: bool,
+    pub permissions_cache: NotebookPermissionsCache,
     pub import: Option<String>,
     pub last_error: Option<DiagnosticReport>,
     next_cell: u64,
@@ -62,11 +63,11 @@ impl Default for NotebookWorkspace {
             cells: Vec::new(),
             session_outputs: NotebookSessionOutputs::default(),
             history_selected_revision: None,
-            agent_pane_open: false,
             permissions_sort: NotebookPermissionsSort::default(),
             permissions_search: String::new(),
             permissions_write_only: false,
             permissions_granted_only: false,
+            permissions_cache: NotebookPermissionsCache::default(),
             import: None,
             last_error: None,
             next_cell: 0,
@@ -91,11 +92,11 @@ impl NotebookWorkspace {
             cells: Vec::with_capacity(snapshot.cells.len()),
             session_outputs: NotebookSessionOutputs::default(),
             history_selected_revision: None,
-            agent_pane_open: false,
             permissions_sort: NotebookPermissionsSort::default(),
             permissions_search: String::new(),
             permissions_write_only: false,
             permissions_granted_only: false,
+            permissions_cache: NotebookPermissionsCache::default(),
             import: None,
             last_error: None,
             next_cell: 0,
@@ -159,13 +160,6 @@ impl NotebookWorkspace {
 
     pub fn resolved_human_profile(&self) -> CommandProfile {
         CommandProfile::resolve_built_in(&self.human_profile_id)
-            .ok()
-            .flatten()
-            .unwrap_or_else(CommandProfile::always_ask)
-    }
-
-    pub fn resolved_agent_profile(&self) -> CommandProfile {
-        CommandProfile::resolve_built_in(&self.agent_profile_id)
             .ok()
             .flatten()
             .unwrap_or_else(CommandProfile::always_ask)

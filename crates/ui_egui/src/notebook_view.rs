@@ -1,4 +1,5 @@
 use crate::icons::ACCESS_CONTROL_ICON;
+use crate::icons::AGENT_CHAT_ICON;
 use crate::icons::page_icon;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_target::PortalTabTarget;
@@ -12,14 +13,16 @@ use facet::Facet;
 pub enum NotebookView {
     #[default]
     Editor,
+    AgentChat,
     Permissions,
     History,
     Variables,
 }
 
 impl NotebookView {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Editor,
+        Self::AgentChat,
         Self::Permissions,
         Self::History,
         Self::Variables,
@@ -28,6 +31,7 @@ impl NotebookView {
     pub fn label(self) -> &'static str {
         match self {
             Self::Editor => "Editor",
+            Self::AgentChat => "Agent Chat",
             Self::Permissions => "Permissions",
             Self::History => "History",
             Self::Variables => "Variables",
@@ -37,6 +41,7 @@ impl NotebookView {
     pub(crate) fn icon(self) -> ImageSource<'static> {
         match self {
             Self::Editor => page_icon(PortalPage::Notebooks),
+            Self::AgentChat => AGENT_CHAT_ICON,
             Self::Permissions => ACCESS_CONTROL_ICON,
             Self::History => page_icon(PortalPage::History),
             Self::Variables => page_icon(PortalPage::SelectedItems),

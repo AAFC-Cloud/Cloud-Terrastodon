@@ -8,6 +8,7 @@ use super::agent_chat_message_body::show_terminal_text;
 use super::agent_chat_terminal_style::AgentChatTerminalStyle;
 use super::agent_chat_thread::AgentChatThread;
 use super::agent_chat_token_rate::AgentChatTokenRate;
+use super::agent_chat_tool_logs::AgentChatToolLogs;
 use super::agent_chat_tool_result::AgentChatToolResult;
 use super::agent_chat_transcript_action::AgentChatTranscriptAction;
 use super::agent_chat_transcript_mode::AgentChatTranscriptMode;
@@ -26,6 +27,7 @@ use eframe::egui::Layout;
 use eframe::egui::Margin;
 use eframe::egui::Rect;
 use eframe::egui::RichText;
+use eframe::egui::ScrollArea;
 use eframe::egui::Sense;
 use eframe::egui::TextStyle;
 use eframe::egui::TextureHandle;
@@ -34,6 +36,8 @@ use eframe::egui::Vec2;
 use eyre::Result;
 use std::collections::BTreeSet;
 use teamy_cancellation::CancellationScope;
+use teamy_tracing::DiagnosticReport;
+use teamy_tracing::gui::DiagnosticReportView;
 
 const BUBBLE_MARGIN: Margin = Margin::symmetric(12, 9);
 
@@ -126,6 +130,66 @@ fn append_heading(transcript: &mut String, label: &str) {
     transcript.push_str("\n\n");
 }
 
+/// Width needed to lay out `labels` as a single row of framed buttons,
+/// including their padding, the spacing between them, and the gap that
+/// separates them from the header's left content.
+///
+/// A small safety margin absorbs font rounding and button strokes so the
+/// measured width never lands one pixel short of the painted controls.
+pub(super) fn bubble_header_actions_width(ui: &Ui, labels: &[&str]) -> f32 {
+    if labels.is_empty() {
+        return 0.0;
+    }
+    let font = TextStyle::Button.resolve(ui.style());
+    let spacing = ui.spacing();
+    let text_width: f32 = labels
+        .iter()
+        .map(|label| {
+            ui.fonts_mut(|fonts| {
+                fonts
+                    .layout_no_wrap((*label).to_owned(), font.clone(), Color32::TRANSPARENT)
+                    .size()
+                    .x
+            })
+        })
+        .sum();
+    // One leading gap plus the gaps between labels.
+    let gaps = labels.len() as f32 * spacing.item_spacing.x;
+    text_width + labels.len() as f32 * 2.0 * spacing.button_padding.x + gaps + 4.0
+}
+
+/// Renders a bubble header's left content together with its actions.
+///
+/// Actions stay right-aligned on the header line when the left content fits on
+/// a single line and the remaining width can hold them. Otherwise they are
+/// rendered on their own wrapping row, so they can never paint over the left
+/// content at narrow widths. `wrap_actions` lets a caller skip that second row
+/// when none of its actions would be visible.
+pub(super) fn show_bubble_header_with_actions(
+    ui: &mut Ui,
+    actions_width: f32,
+    wrap_actions: bool,
+    left: impl FnOnce(&mut Ui),
+    actions: impl FnOnce(&mut Ui),
+) {
+    let mut actions = Some(actions);
+    let mut fits_inline = false;
+    ui.horizontal_wrapped(|ui| {
+        let start_y = ui.cursor().min.y;
+        left(ui);
+        fits_inline = (ui.cursor().min.y - start_y).abs() < 1.0
+            && ui.max_rect().right() - ui.cursor().min.x >= actions_width;
+        if fits_inline && let Some(actions) = actions.take() {
+            ui.with_layout(Layout::right_to_left(Align::Center), actions);
+        }
+    });
+    if let Some(actions) = actions
+        && wrap_actions
+    {
+        ui.horizontal_wrapped(actions);
+    }
+}
+
 pub(super) fn show_system_prompt_bubble(
     ui: &mut Ui,
     prompt: &str,
@@ -141,15 +205,25 @@ pub(super) fn show_system_prompt_bubble(
     let tokens = estimate_text_tokens(prompt);
 
     show_aligned_bubble(ui, Align::Center, width, palette.system, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("System prompt")
-                    .strong()
-                    .color(palette.system.label),
-            );
-            ui.weak(format!("≈{} text tokens", format_token_count(tokens)))
-                .on_hover_text("Estimate for the system prompt text sent for this thread.");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let mut action_labels = vec!["Copy"];
+        if truncated {
+            action_labels.push(if expanded { "Hide" } else { "Show full" });
+        }
+        let actions_width = bubble_header_actions_width(ui, &action_labels);
+        show_bubble_header_with_actions(
+            ui,
+            actions_width,
+            true,
+            |ui| {
+                ui.label(
+                    RichText::new("System prompt")
+                        .strong()
+                        .color(palette.system.label),
+                );
+                ui.weak(format!("≈{} text tokens", format_token_count(tokens)))
+                    .on_hover_text("Estimate for the system prompt text sent for this thread.");
+            },
+            |ui| {
                 if ui
                     .add(Button::new("Copy").frame_when_inactive(false))
                     .clicked()
@@ -167,8 +241,8 @@ pub(super) fn show_system_prompt_bubble(
                     expanded = !expanded;
                     ui.data_mut(|data| data.insert_temp(expanded_id, expanded));
                 }
-            });
-        });
+            },
+        );
         if expanded || !truncated {
             ui.add(Label::new(prompt).wrap().selectable(true));
         } else {
@@ -265,7 +339,7 @@ pub(super) fn show_entry(
     if let Some(review) = &mut entry.pipeline_review {
         let (paired_error, paired_result) = following_tool_outcome(after);
         return show_aligned_bubble(ui, Align::Min, tool_width, palette.tool, |ui| {
-            review.show_with_heading_color(
+            let action = review.show_with_heading_color(
                 ui,
                 &entry.text,
                 entry.token_rate,
@@ -274,7 +348,11 @@ pub(super) fn show_entry(
                 paired_result,
                 scope,
                 navigation,
-            )
+            );
+            if let Some(logs) = &mut entry.tool_logs {
+                logs.show(ui);
+            }
+            action
         })
         .1;
     }
@@ -296,6 +374,8 @@ pub(super) fn show_entry(
         entry.label,
         &entry.text,
         entry.model_text.as_deref(),
+        entry.diagnostic.as_ref(),
+        entry.tool_logs.as_mut(),
         &entry.thumbnails,
         entry.estimated_text_tokens,
         entry.token_rate,
@@ -326,6 +406,8 @@ pub(super) fn show_message(
         label,
         text,
         None,
+        None,
+        None,
         thumbnails,
         estimated_text_tokens,
         token_rate,
@@ -345,6 +427,8 @@ fn show_message_with_pairing(
     label: &str,
     text: &str,
     model_text: Option<&str>,
+    diagnostic: Option<&DiagnosticReport>,
+    tool_logs: Option<&mut AgentChatToolLogs>,
     thumbnails: &[TextureHandle],
     estimated_text_tokens: Option<u64>,
     token_rate: Option<AgentChatTokenRate>,
@@ -381,49 +465,84 @@ fn show_message_with_pairing(
         ui,
         label,
         text,
+        diagnostic.is_some(),
         thumbnails,
         estimated_text_tokens,
         token_rate,
         width_fraction,
         width_cap,
         streaming,
+        style.stroke.width,
     );
 
     let (bubble_rect, ()) = show_aligned_bubble(ui, alignment, bubble_width, style, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(label).strong().color(style.label));
-            if let Some(tokens) = estimated_text_tokens {
-                let mut metric = format!("≈{} text tokens", format_token_count(tokens));
-                if let Some(rate) = token_rate {
-                    metric.push_str(" · ");
-                    metric.push_str(&rate.format_rate());
-                }
-                let tooltip = token_metrics_tooltip(label, token_rate, streaming);
-                ui.weak(metric).on_hover_text(tooltip);
+        let copy_body = |use_model_text: bool| {
+            if use_model_text && let Some(sent) = model_text {
+                sent.to_owned()
+            } else {
+                plain_message_text(text)
             }
-            if local_only {
-                ui.weak("· Local only")
-                    .on_hover_text("Shown in this transcript only; not sent to Ollama.");
-            } else if label == "Tool" && model_text.is_some() {
-                if model_text_differs {
-                    ui.weak("· Truncated for model").on_hover_text(
-                        "Ollama received a shortened copy to fit the context allowance. Use \"Sent to model\" to inspect it.",
-                    );
-                } else {
-                    ui.weak("· Sent to model")
-                        .on_hover_text("This exact text was sent to Ollama as the tool message.");
+        };
+        let show_paired_copy = preceding_command.is_some() || paired_error.is_some();
+        let any_action_visible = hovered || show_paired_copy || model_text_differs;
+        let formatted_label = if matches!(label, "Tool" | "Tool command" | "Error") {
+            "Formatted"
+        } else {
+            "Markdown"
+        };
+        let model_view_label = if showing_model_text {
+            "Full view"
+        } else {
+            "Sent to model"
+        };
+        let plain_toggle_label = if plain { formatted_label } else { "Plain text" };
+        let mut action_labels = vec!["Copy"];
+        if show_paired_copy {
+            action_labels.push(if preceding_command.is_some() {
+                "Copy with command"
+            } else {
+                "Copy with error"
+            });
+        }
+        if model_text_differs {
+            action_labels.push(model_view_label);
+        }
+        if !showing_model_text {
+            action_labels.push(plain_toggle_label);
+        }
+        let actions_width = bubble_header_actions_width(ui, &action_labels);
+        show_bubble_header_with_actions(
+            ui,
+            actions_width,
+            any_action_visible,
+            |ui| {
+                ui.label(RichText::new(label).strong().color(style.label));
+                if let Some(tokens) = estimated_text_tokens {
+                    let mut metric = format!("≈{} text tokens", format_token_count(tokens));
+                    if let Some(rate) = token_rate {
+                        metric.push_str(" · ");
+                        metric.push_str(&rate.format_rate());
+                    }
+                    let tooltip = token_metrics_tooltip(label, token_rate, streaming);
+                    ui.weak(metric).on_hover_text(tooltip);
                 }
-            }
-            let copy_body = |use_model_text: bool| {
-                if use_model_text && let Some(sent) = model_text {
-                    sent.to_owned()
-                } else {
-                    plain_message_text(text)
+                if local_only {
+                    ui.weak("· Local only")
+                        .on_hover_text("Shown in this transcript only; not sent to Ollama.");
+                } else if label == "Tool" && model_text.is_some() {
+                    if model_text_differs {
+                        ui.weak("· Truncated for model").on_hover_text(
+                            "Ollama received a shortened copy to fit the context allowance. Use \"Sent to model\" to inspect it.",
+                        );
+                    } else {
+                        ui.weak("· Sent to model").on_hover_text(
+                            "This exact text was sent to Ollama as the tool message.",
+                        );
+                    }
                 }
-            };
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            },
+            |ui| {
                 ui.set_min_height(24.0);
-                let show_paired_copy = preceding_command.is_some() || paired_error.is_some();
                 if ui
                     .add_visible(
                         hovered || show_paired_copy || showing_model_text,
@@ -450,48 +569,57 @@ fn show_message_with_pairing(
                 }
                 if model_text_differs
                     && ui
-                        .add(
-                            Button::new(if showing_model_text {
-                                "Full view"
-                            } else {
-                                "Sent to model"
-                            })
-                            .frame_when_inactive(false),
-                        )
+                        .add(Button::new(model_view_label).frame_when_inactive(false))
                         .clicked()
                 {
                     showing_model_text = !showing_model_text;
                     ui.data_mut(|data| data.insert_temp(model_view_id, showing_model_text));
                 }
-                let formatted_label = if matches!(label, "Tool" | "Tool command" | "Error") {
-                    "Formatted"
-                } else {
-                    "Markdown"
-                };
                 if !showing_model_text
                     && ui
                         .add_visible(
                             hovered,
-                            Button::new(if plain { formatted_label } else { "Plain text" })
-                                .frame_when_inactive(false),
+                            Button::new(plain_toggle_label).frame_when_inactive(false),
                         )
                         .clicked()
                 {
                     plain = !plain;
                     ui.data_mut(|data| data.insert_temp(plain_id, plain));
                 }
-            });
-        });
+            },
+        );
         if showing_model_text && let Some(sent) = model_text {
             ui.add(Label::new(sent).wrap().selectable(true));
         } else if plain {
             ui.add(Label::new(plain_message_text(text)).wrap().selectable(true));
+        } else if let Some(report) = diagnostic {
+            // Match notebook cell error formatting: the diagnostic palette is designed for a dark background.
+            Frame::new()
+                .fill(Color32::from_gray(30))
+                .corner_radius(4)
+                .inner_margin(10.0)
+                .show(ui, |ui| {
+                    ScrollArea::vertical()
+                        .max_height(320.0)
+                        .min_scrolled_height(0.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.add(
+                                Label::new(DiagnosticReportView::new(report).layout_job())
+                                    .selectable(true)
+                                    .wrap(),
+                            );
+                        });
+                });
         } else if label == "Tool command" {
             AgentChatTerminalStyle::show_command(ui, text);
         } else if matches!(label, "Tool" | "Error") {
             show_terminal_text(ui, text);
         } else {
             show_markdown(ui, text);
+        }
+        if let Some(logs) = tool_logs {
+            logs.show(ui);
         }
         if !thumbnails.is_empty() {
             ui.horizontal_wrapped(|ui| {
@@ -538,12 +666,14 @@ fn preferred_bubble_width(
     ui: &Ui,
     label: &str,
     text: &str,
+    has_diagnostic: bool,
     thumbnails: &[TextureHandle],
     estimated_text_tokens: Option<u64>,
     token_rate: Option<AgentChatTokenRate>,
     width_fraction: f32,
     width_cap: f32,
     streaming: bool,
+    stroke_width: f32,
 ) -> f32 {
     let available = ui.available_width().max(1.0);
     let max_width = (available * width_fraction)
@@ -551,6 +681,7 @@ fn preferred_bubble_width(
         .max(available.min(260.0))
         .min(available);
     if streaming
+        || has_diagnostic
         || !thumbnails.is_empty()
         || matches!(label, "Tool command" | "Error")
     {
@@ -580,7 +711,8 @@ fn preferred_bubble_width(
             .size()
             .x
     });
-    let horizontal_chrome = f32::from(BUBBLE_MARGIN.left + BUBBLE_MARGIN.right) + 20.0;
+    let horizontal_chrome =
+        f32::from(BUBBLE_MARGIN.left + BUBBLE_MARGIN.right) + 20.0 + 2.0 * stroke_width;
     (measured + horizontal_chrome).clamp(min_width, max_width)
 }
 
@@ -598,15 +730,16 @@ fn show_aligned_bubble<R>(
         Align::Center => ((available - width) * 0.5).max(0.0),
         Align::Max => (available - width).max(0.0),
     };
-    let inner_width = (width - f32::from(BUBBLE_MARGIN.left + BUBBLE_MARGIN.right)).max(1.0);
+    let frame = Frame::new()
+        .fill(style.fill)
+        .stroke(style.stroke)
+        .corner_radius(style.corner_radius)
+        .inner_margin(BUBBLE_MARGIN);
+    let inner_width = (width - frame.total_margin().sum().x).max(1.0);
     let draw_bubble = |ui: &mut Ui| {
-        let frame = Frame::new()
-            .fill(style.fill)
-            .stroke(style.stroke)
-            .corner_radius(style.corner_radius)
-            .inner_margin(BUBBLE_MARGIN);
         let response = frame.show(ui, |ui| {
             ui.set_width(inner_width);
+            ui.set_max_width(inner_width);
             ui.with_layout(Layout::top_down(Align::Min), content).inner
         });
         (response.response.rect, response.inner)

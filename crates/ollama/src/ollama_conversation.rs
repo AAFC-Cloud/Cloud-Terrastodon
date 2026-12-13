@@ -4,6 +4,7 @@ use crate::OllamaToolHandler;
 use crate::ollama_pending_turn::OllamaPendingTurn;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_ollama_types::OllamaChatBody;
+use cloud_terrastodon_ollama_types::OllamaChatOptions;
 use cloud_terrastodon_ollama_types::OllamaChatResponse;
 use cloud_terrastodon_ollama_types::OllamaMessage;
 use cloud_terrastodon_ollama_types::OllamaMessageRole;
@@ -26,6 +27,7 @@ pub struct OllamaConversation {
     system_message: Option<OllamaMessage>,
     messages: Vec<OllamaMessage>,
     last_tools: Vec<OllamaToolDefinition>,
+    num_ctx: Option<u64>,
 }
 
 impl OllamaConversation {
@@ -37,12 +39,23 @@ impl OllamaConversation {
             system_message: None,
             messages: Vec::new(),
             last_tools: Vec::new(),
+            num_ctx: None,
         }
     }
 
     /// Set the system message that precedes the transcript on subsequent requests.
     pub fn set_system_prompt(&mut self, prompt: String) {
         self.system_message = Some(OllamaMessage::new(OllamaMessageRole::System, prompt));
+    }
+
+    /// Set or clear the requested runner context window (`options.num_ctx`) for subsequent requests.
+    pub fn set_num_ctx(&mut self, num_ctx: Option<u64>) {
+        self.num_ctx = num_ctx.filter(|&tokens| tokens > 0);
+    }
+
+    /// Inspect the currently requested runner context window (`options.num_ctx`).
+    pub fn num_ctx(&self) -> Option<u64> {
+        self.num_ctx
     }
 
     /// Clear the transcript while keeping the model.
@@ -72,6 +85,9 @@ impl OllamaConversation {
                 .collect(),
             stream: true,
             tools: self.last_tools.clone(),
+            options: self.num_ctx.map(|num_ctx| OllamaChatOptions {
+                num_ctx: Some(num_ctx),
+            }),
         }
     }
 
@@ -137,6 +153,7 @@ impl OllamaConversation {
                 model: model.clone(),
                 messages: body.messages,
                 tools: body.tools,
+                options: body.options,
             }
             .receive(executor, |chunk| {
                 received_frame = true;
@@ -166,6 +183,7 @@ impl OllamaConversation {
                 "Ollama did not return a complete assistant message"
             );
             if response.message.tool_calls.is_empty() {
+                ensure_non_empty_final_reply(&response)?;
                 turn.commit_final(response.message.clone());
                 return Ok(response);
             }
@@ -204,6 +222,32 @@ impl OllamaConversation {
             }
         }
         shortened
+    }
+}
+
+fn ensure_non_empty_final_reply(response: &OllamaChatResponse) -> Result<()> {
+    if !response.message.content.trim().is_empty() {
+        return Ok(());
+    }
+    let reason = response.done_reason.as_deref().unwrap_or("unknown");
+    let thinking_chars = response
+        .message
+        .thinking
+        .as_deref()
+        .map(str::trim)
+        .filter(|thinking| !thinking.is_empty())
+        .map(|thinking| thinking.chars().count());
+    match thinking_chars {
+        Some(chars) => {
+            bail!(
+                "Ollama returned no visible reply after {chars} thinking characters (done_reason: {reason})"
+            );
+        }
+        None => {
+            bail!(
+                "Ollama returned an empty assistant reply without tool calls (done_reason: {reason})"
+            );
+        }
     }
 }
 
@@ -430,6 +474,19 @@ mod tests {
         assert_eq!(body.messages.len(), 1);
         assert_eq!(body.messages[0].role, OllamaMessageRole::System);
         assert_eq!(body.messages[0].content, "Be concise.");
+        assert_eq!(body.options, None);
+
+        conversation.set_num_ctx(Some(131_072));
+        assert_eq!(conversation.num_ctx(), Some(131_072));
+        assert_eq!(
+            conversation.snapshot_body().options,
+            Some(OllamaChatOptions {
+                num_ctx: Some(131_072),
+            })
+        );
+        conversation.set_num_ctx(Some(0));
+        assert_eq!(conversation.num_ctx(), None);
+        assert_eq!(conversation.snapshot_body().options, None);
         Ok(())
     }
 
@@ -480,7 +537,7 @@ mod tests {
             let _ = turn.begin_tool_batch(second_assistant);
             turn.fail_tool_batch("Reply stopped after denial: use show instead");
         }
-        assert_eq!(conversation.messages().len(), 6);
+        assert_eq!(conversation.messages().len(), 7);
         assert_eq!(conversation.messages()[0].content, "Check user entitlement");
         assert_eq!(conversation.messages()[2].content, "account info");
         assert_eq!(conversation.messages()[4].role, OllamaMessageRole::Tool);
@@ -500,8 +557,16 @@ mod tests {
             conversation.messages()[5].tool_call_id.as_deref(),
             Some("call-3")
         );
+        assert_eq!(
+            conversation.messages()[6].role,
+            OllamaMessageRole::Assistant
+        );
+        assert_eq!(
+            conversation.messages()[6].content,
+            "Stopped before finishing the reply."
+        );
         assert_eq!(snapshots.len(), 1);
-        assert_eq!(snapshots[0].messages.len(), 7);
+        assert_eq!(snapshots[0].messages.len(), 8);
 
         // 3. Dropping mid-stream preserves the user prompt and streamed partial reply.
         {
@@ -514,12 +579,71 @@ mod tests {
             turn.record_streamed_content("We were checking ");
             turn.record_streamed_content("the entitlement");
         }
-        assert_eq!(conversation.messages().len(), 8);
-        assert_eq!(conversation.messages()[6].content, "What were we doing?");
+        assert_eq!(conversation.messages().len(), 9);
+        assert_eq!(conversation.messages()[7].content, "What were we doing?");
         assert_eq!(
-            conversation.messages()[7].content,
+            conversation.messages()[8].content,
             "We were checking the entitlement"
         );
+
+        // 4. Dropping after a completed tool batch while thinking (before any streamed text)
+        // also closes with an assistant message so the next user prompt never follows `tool`.
+        {
+            let mut on_request = |body: &OllamaChatBody| snapshots.push(body.clone());
+            let mut turn = OllamaPendingTurn::new(
+                &mut conversation,
+                &mut on_request,
+                OllamaMessage::new(OllamaMessageRole::User, "Fetch teams"),
+            );
+            let mut assistant = OllamaMessage::new(OllamaMessageRole::Assistant, "");
+            assistant.tool_calls = vec![call("shell_execute", "call-4")];
+            let (_, replies) = turn.begin_tool_batch(assistant);
+            let mut reply = OllamaMessage::new(OllamaMessageRole::Tool, "[]");
+            reply.tool_name = Some("shell_execute".to_owned());
+            reply.tool_call_id = Some("call-4".to_owned());
+            replies.push(reply);
+            turn.finish_tool_batch();
+        }
+        assert_eq!(conversation.messages().len(), 13);
+        assert_eq!(conversation.messages()[11].role, OllamaMessageRole::Tool);
+        assert_eq!(
+            conversation.messages()[12].role,
+            OllamaMessageRole::Assistant
+        );
+        assert_eq!(
+            conversation.messages()[12].content,
+            "Stopped before finishing the reply."
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_empty_and_thinking_only_final_replies() -> Result<()> {
+        let mut response: OllamaChatResponse = facet_json::from_str(
+            r#"{
+                "model": "test:latest",
+                "created_at": "2026-12-12T00:00:00Z",
+                "message": { "role": "assistant", "content": "" },
+                "done": true,
+                "done_reason": "stop"
+            }"#,
+        )?;
+        let empty_error = ensure_non_empty_final_reply(&response)
+            .unwrap_err()
+            .to_string();
+        assert!(empty_error.contains("empty assistant reply"));
+        assert!(empty_error.contains("done_reason: stop"));
+
+        response.message.thinking = Some("considering next step".to_owned());
+        response.done_reason = Some("length".to_owned());
+        let thinking_error = ensure_non_empty_final_reply(&response)
+            .unwrap_err()
+            .to_string();
+        assert!(thinking_error.contains("21 thinking characters"));
+        assert!(thinking_error.contains("done_reason: length"));
+
+        response.message.content = "Done.".to_owned();
+        ensure_non_empty_final_reply(&response)?;
         Ok(())
     }
 }

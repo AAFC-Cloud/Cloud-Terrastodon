@@ -20,6 +20,7 @@ use crate::reflected_value::ReflectedValue;
 use crate::resource_detail_header::resource_detail_header;
 use crate::scope_navigation::navigation_tile;
 use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
+use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountNamespace;
 use cloud_terrastodon_bmc_helix_types::BmcHelixServer;
 use cloud_terrastodon_bmc_helix_types::BmcHelixServerName;
@@ -73,45 +74,54 @@ pub(crate) fn show_helix_server(
     {
         return;
     }
-    let expanded = app.resource_navigation_expanded;
-    let open = Panel::left(ui.make_persistent_id("helix-server-navigation"))
-        .exact_size(if expanded { 174.0 } else { 44.0 })
-        .resizable(false)
-        .frame(Frame::NONE)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            sidebar_expansion_toggle(
-                ui,
-                &mut app.resource_navigation_expanded,
-                "Helix server navigation",
-            );
-            let overview = navigation_tile(
-                ui,
-                "Overview",
-                HELIX_ICON,
-                *view == Overview,
-                expanded,
-                || Overview.target(name),
-            );
-            let work_orders = navigation_tile(
-                ui,
-                "Work orders",
-                HELIX_WORK_ORDER_ICON,
-                *view == WorkOrders,
-                expanded,
-                || WorkOrders.target(name),
-            );
-            let tickets = navigation_tile(
-                ui,
-                "Tickets",
-                HELIX_TICKETS_ICON,
-                *view == Tickets,
-                expanded,
-                || Tickets.target(name),
-            );
-            overview.or(work_orders).or(tickets)
-        })
-        .inner;
+    let pane = app.tabs.active_pane();
+    let mut sidebar = app.tabs.pane_resource_navigation(pane);
+    let open = if sidebar.collapsed_vertically {
+        None
+    } else {
+        let expanded = sidebar.expanded;
+        let open = Panel::left(ui.make_persistent_id("helix-server-navigation"))
+            .exact_size(if expanded { 174.0 } else { 44.0 })
+            .resizable(false)
+            .frame(Frame::NONE)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                sidebar_expansion_toggle(ui, &mut sidebar.expanded, "Helix server navigation");
+                sidebar_vertical_collapse_toggle(
+                    ui,
+                    &mut sidebar.collapsed_vertically,
+                    "Helix server navigation",
+                );
+                let overview = navigation_tile(
+                    ui,
+                    "Overview",
+                    HELIX_ICON,
+                    *view == Overview,
+                    expanded,
+                    || Overview.target(name),
+                );
+                let work_orders = navigation_tile(
+                    ui,
+                    "Work orders",
+                    HELIX_WORK_ORDER_ICON,
+                    *view == WorkOrders,
+                    expanded,
+                    || WorkOrders.target(name),
+                );
+                let tickets = navigation_tile(
+                    ui,
+                    "Tickets",
+                    HELIX_TICKETS_ICON,
+                    *view == Tickets,
+                    expanded,
+                    || Tickets.target(name),
+                );
+                overview.or(work_orders).or(tickets)
+            })
+            .inner;
+        app.tabs.set_pane_resource_navigation(pane, sidebar);
+        open
+    };
     if let Some(open) = open {
         match open {
             PortalTabOpen::Current(target)

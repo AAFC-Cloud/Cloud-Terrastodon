@@ -4,6 +4,7 @@ use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_tabs::PortalTabs;
+use crate::sidebar_expansion_toggle::sidebar_vertical_expand_button;
 use eframe::egui::Align;
 use eframe::egui::Key;
 use eframe::egui::Layout;
@@ -84,6 +85,14 @@ impl MyApp {
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
+                    if self.navigation_collapsed_vertically {
+                        sidebar_vertical_expand_button(
+                            ui,
+                            &mut self.navigation_collapsed_vertically,
+                            "main navigation",
+                            false,
+                        );
+                    }
                     let mut action = None;
                     for (control, enabled) in [
                         (PortalBrowserControl::Back, can_go_back),

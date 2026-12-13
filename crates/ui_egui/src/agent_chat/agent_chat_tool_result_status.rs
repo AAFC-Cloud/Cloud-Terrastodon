@@ -4,7 +4,12 @@ pub(super) enum AgentChatToolResultStatus {
     AwaitingApproval,
     Shared,
     Withheld,
-    TooLarge { allowance_bytes: usize },
+    TooLarge {
+        allowance_tokens: u64,
+        actual_tokens: u64,
+        actual_tokens_capped: bool,
+        runner_headroom_tokens: u64,
+    },
     Unavailable,
     Cancelled,
 }
@@ -15,7 +20,7 @@ impl AgentChatToolResultStatus {
             Self::AwaitingApproval => "Awaiting approval",
             Self::Shared => "Shared with model",
             Self::Withheld => "Kept private",
-            Self::TooLarge { .. } => "Too large to share",
+            Self::TooLarge { .. } => "Withheld · too large for model",
             Self::Unavailable => "Sharing unavailable",
             Self::Cancelled => "Sharing cancelled",
         }

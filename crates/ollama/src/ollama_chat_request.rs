@@ -6,6 +6,7 @@ use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
 use cloud_terrastodon_ollama_types::OllamaChatBody;
 use cloud_terrastodon_ollama_types::OllamaChatFrame;
+use cloud_terrastodon_ollama_types::OllamaChatOptions;
 use cloud_terrastodon_ollama_types::OllamaChatResponse;
 use cloud_terrastodon_ollama_types::OllamaErrorResponse;
 use cloud_terrastodon_ollama_types::OllamaMessage;
@@ -40,6 +41,8 @@ pub struct OllamaChatRequest {
     pub messages: Vec<OllamaMessage>,
     #[facet(default)]
     pub tools: Vec<OllamaToolDefinition>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub options: Option<OllamaChatOptions>,
 }
 
 impl OllamaChatRequest {
@@ -55,6 +58,13 @@ impl OllamaChatRequest {
         let caller = Location::caller();
         async move {
             ensure!(!self.messages.is_empty(), "Ollama chat requires a message");
+            if let Some(options) = &self.options {
+                ensure!(
+                    options.num_ctx != Some(0),
+                    "Ollama options.num_ctx must be greater than zero"
+                );
+            }
+            let options = self.options.filter(|options| !options.is_empty());
             let model = OllamaModelListRequest {
                 server: self.server.clone(),
             }
@@ -72,6 +82,7 @@ impl OllamaChatRequest {
                 messages: self.messages,
                 stream: true,
                 tools: self.tools,
+                options,
             })?);
             let mut complete = None;
             let mut message = OllamaMessage::new(OllamaMessageRole::Assistant, "");

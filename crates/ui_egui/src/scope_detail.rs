@@ -57,7 +57,11 @@ pub(crate) fn scope_detail_ui(
     {
         return;
     }
-    match scope_navigation(ui, scope, view, &mut app.resource_navigation_expanded, icon) {
+    let pane = app.tabs.active_pane();
+    let mut sidebar = app.tabs.pane_resource_navigation(pane);
+    let destination = scope_navigation(ui, scope, view, &mut sidebar, icon);
+    app.tabs.set_pane_resource_navigation(pane, sidebar);
+    match destination {
         Some(PortalTabOpen::Current(next)) => {
             app.tabs.replace_current(next);
             app.record_portal_visit();
@@ -66,7 +70,9 @@ pub(crate) fn scope_detail_ui(
             return;
         }
         Some(open) => {
-            open.apply(app);
+            if open.apply(app) {
+                return;
+            }
         }
         None => {}
     }

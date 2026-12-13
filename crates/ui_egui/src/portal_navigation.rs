@@ -1,12 +1,16 @@
 use crate::app::MyApp;
 use crate::icons::page_icon;
+use crate::portal_navigation_drag::PortalNavigationDrag;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
+use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
 use eframe::egui::Align2;
 use eframe::egui::Button;
 use eframe::egui::Color32;
+use eframe::egui::CursorIcon;
+use eframe::egui::DragAndDrop;
 use eframe::egui::FontId;
 use eframe::egui::Frame;
 use eframe::egui::Id;
@@ -46,6 +50,9 @@ const NAVIGATION_PAGES: [(PortalPage, &str); 19] = [
 impl MyApp {
     /// A compact rail can expand to show destination labels without taking content space by default.
     pub fn portal_navigation(&mut self, ui: &mut Ui) {
+        if self.navigation_collapsed_vertically {
+            return;
+        }
         Panel::left("portal_navigation")
             .exact_size(if self.navigation_expanded {
                 200.0
@@ -59,6 +66,11 @@ impl MyApp {
                 ui.spacing_mut().button_padding = Vec2::new(12.0, 8.0);
                 let expanded = self.navigation_expanded;
                 sidebar_expansion_toggle(ui, &mut self.navigation_expanded, "main navigation");
+                sidebar_vertical_collapse_toggle(
+                    ui,
+                    &mut self.navigation_collapsed_vertically,
+                    "main navigation",
+                );
                 ScrollArea::vertical().show(ui, |ui| {
                     let id = Id::new("portal_navigation_order");
                     let saved: Vec<String> = ui
@@ -96,21 +108,38 @@ impl MyApp {
                     ui.separator();
                     let page = PortalPage::About;
                     let icon = Image::new(page_icon(page)).fit_to_exact_size(Vec2::splat(20.0));
-                    let response = ui
-                        .add_sized(
-                            [ui.available_width(), 40.0],
-                            if expanded {
-                                Button::image_and_text(icon, page.title())
-                            } else {
-                                Button::image(icon)
-                            }
-                            .frame(false)
-                            .selected(self.current_page().is_about_section()),
-                        )
-                        .on_hover_text("About Cloud Terrastodon");
-                    if let Some(action) =
-                        PortalTabOpen::from_response(&response, || PortalTabTarget::Page(page))
-                    {
+                    let response = ui.add_sized(
+                        [ui.available_width(), 40.0],
+                        if expanded {
+                            Button::image_and_text(icon, page.title())
+                        } else {
+                            Button::image(icon)
+                        }
+                        .frame(false)
+                        .selected(self.current_page().is_about_section())
+                        .sense(Sense::click_and_drag()),
+                    );
+                    if response.drag_started() {
+                        response.dnd_set_drag_payload(PortalNavigationDrag {
+                            target: PortalTabTarget::Page(page),
+                            title: page.title().to_owned(),
+                            icon: page_icon(page),
+                            source_tab: Some(self.tabs.active_id()),
+                            reorder_page: None,
+                            origin_rail: None,
+                        });
+                    }
+                    if response.dragged() {
+                        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                    }
+                    let response = if DragAndDrop::has_any_payload(ui.ctx()) {
+                        response
+                    } else {
+                        response.on_hover_text("About Cloud Terrastodon")
+                    };
+                    if let Some(action) = PortalTabOpen::from_navigation_response(&response, || {
+                        PortalTabTarget::Page(page)
+                    }) {
                         action.apply(self);
                     }
                 });
@@ -171,10 +200,23 @@ impl MyApp {
                 Color32::from_rgb(0, 120, 212),
             );
         }
-        response.dnd_set_drag_payload(page);
+        if response.drag_started() {
+            response.dnd_set_drag_payload(PortalNavigationDrag {
+                target: PortalTabTarget::Page(page),
+                title: page.title().to_owned(),
+                icon: page_icon(page),
+                source_tab: Some(self.tabs.active_id()),
+                reorder_page: Some(page),
+                origin_rail: None,
+            });
+        }
+        if response.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        }
         let mut moved = None;
-        if let Some(source) = response.dnd_hover_payload::<PortalPage>()
-            && *source != page
+        if let Some(drag) = response.dnd_hover_payload::<PortalNavigationDrag>()
+            && let Some(source) = drag.reorder_page
+            && source != page
             && let Some(pointer) = ui.input(|input| input.pointer.interact_pos())
         {
             let before = pointer.y < response.rect.center().y;
@@ -187,13 +229,20 @@ impl MyApp {
                 },
                 Stroke::new(2.0, Color32::from_rgb(0, 120, 212)),
             );
-            if response.dnd_release_payload::<PortalPage>().is_some() {
-                moved = Some((*source, before));
+            if response
+                .dnd_release_payload::<PortalNavigationDrag>()
+                .is_some()
+            {
+                moved = Some((source, before));
             }
         }
-        let response = response.on_hover_text(page.title());
+        let response = if DragAndDrop::has_any_payload(ui.ctx()) {
+            response
+        } else {
+            response.on_hover_text(page.title())
+        };
         if let Some(action) =
-            PortalTabOpen::from_response(&response, || PortalTabTarget::Page(page))
+            PortalTabOpen::from_navigation_response(&response, || PortalTabTarget::Page(page))
         {
             action.apply(self);
         }

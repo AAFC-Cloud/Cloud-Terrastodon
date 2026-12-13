@@ -9,6 +9,7 @@ use crate::portal_tab_open::PortalTabOpen;
 use crate::resource_detail_header::resource_detail_header;
 use crate::scope_navigation::navigation_tile;
 use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
+use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
 use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_azure_devops::AzureDevOpsProjectId;
 use cloud_terrastodon_command::app_work::Loadable;
@@ -46,38 +47,47 @@ pub(crate) fn show_azure_devops_project(
         return;
     }
 
-    let expanded = app.resource_navigation_expanded;
-    let open = Panel::left(ui.make_persistent_id("devops-project-navigation"))
-        .exact_size(if expanded { 174.0 } else { 44.0 })
-        .resizable(false)
-        .frame(Frame::new().fill(Color32::WHITE))
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            sidebar_expansion_toggle(
-                ui,
-                &mut app.resource_navigation_expanded,
-                "project navigation",
-            );
-            ScrollArea::vertical()
-                .show(ui, |ui| {
-                    let mut destination = None;
-                    for section in PortalAzureDevOpsProjectView::ALL {
-                        if let Some(open) = navigation_tile(
-                            ui,
-                            section.label(),
-                            section.icon(),
-                            section == view,
-                            expanded,
-                            || section.target(organization, project),
-                        ) {
-                            destination = Some(open);
+    let pane = app.tabs.active_pane();
+    let mut sidebar = app.tabs.pane_resource_navigation(pane);
+    let open = if sidebar.collapsed_vertically {
+        None
+    } else {
+        let expanded = sidebar.expanded;
+        let open = Panel::left(ui.make_persistent_id("devops-project-navigation"))
+            .exact_size(if expanded { 174.0 } else { 44.0 })
+            .resizable(false)
+            .frame(Frame::new().fill(Color32::WHITE))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                sidebar_expansion_toggle(ui, &mut sidebar.expanded, "project navigation");
+                sidebar_vertical_collapse_toggle(
+                    ui,
+                    &mut sidebar.collapsed_vertically,
+                    "project navigation",
+                );
+                ScrollArea::vertical()
+                    .show(ui, |ui| {
+                        let mut destination = None;
+                        for section in PortalAzureDevOpsProjectView::ALL {
+                            if let Some(open) = navigation_tile(
+                                ui,
+                                section.label(),
+                                section.icon(),
+                                section == view,
+                                expanded,
+                                || section.target(organization, project),
+                            ) {
+                                destination = Some(open);
+                            }
                         }
-                    }
-                    destination
-                })
-                .inner
-        })
-        .inner;
+                        destination
+                    })
+                    .inner
+            })
+            .inner;
+        app.tabs.set_pane_resource_navigation(pane, sidebar);
+        open
+    };
     match open {
         Some(PortalTabOpen::Current(target)) => {
             app.tabs.replace_current(target);
