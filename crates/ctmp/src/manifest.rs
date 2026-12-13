@@ -97,7 +97,12 @@ impl Manifest {
                     );
                 }
             }
-            validate_commands(&descriptor.commands, &descriptor.things, 0)?;
+            validate_commands(
+                &descriptor.commands,
+                &descriptor.things,
+                0,
+                &mut BTreeSet::new(),
+            )?;
         }
         Ok(())
     }
@@ -116,6 +121,7 @@ fn validate_commands(
     commands: &[Command],
     types: &BTreeMap<String, Thing>,
     depth: usize,
+    pages: &mut BTreeSet<String>,
 ) -> Result<()> {
     ensure!(depth <= 32, "command nesting exceeds CTMP limit");
     let mut names = BTreeSet::new();
@@ -140,7 +146,31 @@ fn validate_commands(
                 "missing declared effects"
             );
         }
-        validate_commands(&command.children, types, depth + 1)?;
+        if let Some(page) = &command.navigation {
+            ensure!(
+                identifier(&page.id) && pages.insert(page.id.clone()),
+                "invalid or duplicate page ID"
+            );
+            ensure!(
+                !page.label.trim().is_empty()
+                    && page.label.len() <= 120
+                    && !page.label.contains(char::is_control)
+                    && page.icon.chars().count() <= 4
+                    && !page.icon.contains(char::is_control),
+                "invalid page label or icon"
+            );
+            ensure!(
+                command
+                    .contract
+                    .as_ref()
+                    .is_some_and(|c| matches!(c.output, Output::Value(_))
+                        && c.effects
+                            .iter()
+                            .all(|effect| *effect == cloud_terrastodon_registry::Effect::Read)),
+                "page must reference a typed read operation"
+            );
+        }
+        validate_commands(&command.children, types, depth + 1, pages)?;
     }
     Ok(())
 }

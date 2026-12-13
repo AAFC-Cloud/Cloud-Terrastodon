@@ -116,6 +116,30 @@ impl MyApp {
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             if self.show_portal_address(ui, target, focus_search) {
                                 let search = self.azure.resource_search.clone();
+                                if search.contains('|') {
+                                    let parsed = search
+                                        .parse::<cloud_terrastodon_shell::OperationAddress>()
+                                        .and_then(|address| Ok((address.resolve()?.1, address)));
+                                    let (stage, address) = match parsed {
+                                        Ok(resolved) => resolved,
+                                        Err(error) => {
+                                            ui.colored_label(
+                                                ui.visuals().error_fg_color,
+                                                format!("{error:#}"),
+                                            );
+                                            return;
+                                        }
+                                    };
+                                    self.azure.resource_search.clear();
+                                    self.navigate_tab_with(
+                                        PortalTabTarget::Operation {
+                                            owner: stage.operation_name,
+                                            address: Box::new(address),
+                                        },
+                                        |_, _| {},
+                                    );
+                                    return;
+                                }
                                 self.navigate_tab_with(
                                     PortalTabTarget::Page(PortalPage::Resources),
                                     move |app, _| {

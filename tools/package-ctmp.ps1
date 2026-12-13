@@ -3,7 +3,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Executable,
-    [Parameter(Mandatory)][string[]]$Dependencies,
+    [AllowEmptyCollection()][string[]]$Dependencies = @(),
     [string]$Packager
 )
 

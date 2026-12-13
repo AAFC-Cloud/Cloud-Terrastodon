@@ -19,6 +19,8 @@ use std::time::Instant;
 /// external upgrades can never transfer a checkmark to a different build.
 #[derive(Default)]
 pub(crate) struct ModManager {
+    #[cfg(test)]
+    test_store: Option<std::sync::Arc<Store>>,
     snapshot: Option<Snapshot>,
     checked: HashMap<Id, bool>,
     focus: Option<String>,
@@ -50,9 +52,18 @@ impl ModManager {
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         let ctx = ui.ctx().clone();
+        #[cfg(test)]
+        let isolated = self.test_store.clone();
         // Inspecting a CUDA bundle may read gigabytes. Keep it off the frame thread.
         std::thread::spawn(move || {
-            let _ = tx.send(mod_store().and_then(task));
+            #[cfg(test)]
+            let result = match isolated.as_deref() {
+                Some(store) => task(store),
+                None => mod_store().and_then(task),
+            };
+            #[cfg(not(test))]
+            let result = mod_store().and_then(task);
+            let _ = tx.send(result);
             ctx.request_repaint();
         });
     }
@@ -70,7 +81,7 @@ impl ModManager {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui) {
+    fn poll(&mut self) {
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
                 Ok(result) => self.accept(result),
@@ -80,6 +91,25 @@ impl ModManager {
                 Err(mpsc::TryRecvError::Empty) => (),
             }
         }
+    }
+
+    pub fn inventory(&mut self, ui: &Ui) -> Option<&Snapshot> {
+        if !cloud_terrastodon_shell::host_catalogue_enabled() {
+            return None;
+        }
+        self.poll();
+        if self
+            .refreshed
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(3))
+        {
+            self.submit(ui, Store::snapshot);
+        }
+        ui.ctx().request_repaint_after(Duration::from_secs(3));
+        self.snapshot.as_ref()
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) {
+        self.poll();
         ui.heading("Mods");
         ui.label("Adding a build records its commands. Permit the exact build and activate it to use those commands in the shell.");
         let busy = self.pending.is_some();
@@ -208,10 +238,16 @@ impl ModManager {
             ReflectedTable::new("mod-versions", &columns)
                 .with_result_count()
                 .with_search_hint("Search builds")
-                .show_explorable_with_activation(ui, visible, |r| Id::new(&r.key), &mut self.checked, |r| activated = Some(Id::new(&r.key)));
+                .show_explorable_with_activation(
+                    ui,
+                    visible,
+                    |r| Id::new(&r.key),
+                    &mut self.checked,
+                    |r| activated = Some(Id::new(&r.key)),
+                );
             if let Some(id) = activated {
                 self.checked.clear();
-                self.checked.insert(id,true);
+                self.checked.insert(id, true);
             }
         }
         if add || discover || refresh || !edits.is_empty() {
@@ -240,41 +276,158 @@ impl ModManager {
 mod tests {
     use super::*;
     use cloud_terrastodon_mods::InventoryRow;
-    use eframe::egui::{Context,Event,Modifiers,PointerButton,Pos2,RawInput,Rect,Shape,Vec2};
+    use eframe::egui::{
+        Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, Vec2,
+    };
+
+    fn click_row(page: &mut ModManager, context: &Context, label: &str, modifiers: Modifiers) {
+        let mut draw = |mut events: Vec<Event>, modifiers| {
+            page.refreshed = Some(Instant::now());
+            events.insert(0, Event::ModifiersChanged(modifiers));
+            let mut frame = context.run_ui(
+                RawInput {
+                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1660., 800.))),
+                    ..Default::default()
+                },
+                |ui| page.show(ui),
+            );
+            frame.textures_delta.clear();
+            frame
+        };
+        let mut click = |label: &str, modifiers: Modifiers| {
+            draw(vec![], modifiers);
+            let frame = draw(vec![], modifiers);
+            let pos = frame
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label}"));
+            for pressed in [true, false] {
+                draw(
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers,
+                        },
+                    ],
+                    modifiers,
+                );
+            }
+        };
+        click(label, modifiers);
+        if let Some(rx) = page.pending.take() {
+            page.accept(rx.recv_timeout(Duration::from_secs(10)).unwrap());
+        }
+    }
+
+    #[test]
+    fn mods_page_rejects_conflicts_and_replaces_atomically() -> Result<()> {
+        use cloud_terrastodon_ctmp::{Command, Manifest, ModDescriptor, PROTOCOL, digest};
+        use cloud_terrastodon_mods::{Build, Origin};
+        let root = tempfile::tempdir()?;
+        let host = Build {
+            origin: Origin::BuiltIn,
+            digest: digest(b"fixture"),
+            manifest: Manifest {
+                protocol: PROTOCOL,
+                provider: "host".into(),
+                version: "fixture".into(),
+                mods: ["standard", "alternate"]
+                    .map(|name| ModDescriptor {
+                        id: name.into(),
+                        commands: vec![Command::new("select", &[])],
+                        things: Default::default(),
+                    })
+                    .to_vec(),
+                dependencies: Default::default(),
+            },
+        };
+        let key = |name: &str| host.key(name);
+        let store = std::sync::Arc::new(Store::new(root.path().into(), host.clone())?);
+        let mut page = ModManager {
+            test_store: Some(store.clone()),
+            ..Default::default()
+        };
+        page.accept(store.snapshot());
+        let ctx = Context::default();
+        let click =
+            |page: &mut ModManager, label: &str| click_row(page, &ctx, label, Modifiers::NONE);
+        let select = |page: &mut ModManager, name: &str| {
+            click(page, "Clear selection");
+            click_row(page, &ctx, name, Modifiers::CTRL);
+            assert_eq!(page.checked.get(&Id::new(key(name))), Some(&true));
+        };
+        select(&mut page, "standard");
+        click(&mut page, "Permit and activate");
+        let before = store.snapshot()?;
+        before.require_active(&key("standard"))?;
+        select(&mut page, "alternate");
+        click(&mut page, "Permit and activate");
+        assert!(
+            page.error.as_deref().is_some_and(|e| e.contains("select")),
+            "{:?}",
+            page.error
+        );
+        assert_eq!(store.snapshot()?.catalogue, before.catalogue);
+        click(&mut page, "Permit");
+        select(&mut page, "standard");
+        click(&mut page, "Mark for replacement");
+        select(&mut page, "alternate");
+        click(&mut page, "Replace and activate");
+        let after = store.snapshot()?;
+        after.require_active(&key("alternate"))?;
+        assert!(!after.row(&key("standard"))?.active);
+        click(&mut page, "Revoke");
+        assert!(!store.snapshot()?.row(&key("alternate"))?.permitted);
+        Ok(())
+    }
 
     #[test]
     fn mods_page_uses_version_keys_for_sorted_shift_ranges() {
         let mut page = ModManager::default();
         let context = Context::default();
-        let rows = ["zulu","alpha","bravo","charlie"].map(|name| InventoryRow {
-            id:name.into(), key:format!("{name}@1"),version:"1".into(),provider:"test".into(),
-            origin:"test".into(), present:true, selected:false,active:false,permitted:false,issue:None
+        let rows = ["zulu", "alpha", "bravo", "charlie"].map(|name| InventoryRow {
+            id: name.into(),
+            key: format!("{name}@1"),
+            version: "1".into(),
+            provider: "test".into(),
+            origin: "test".into(),
+            present: true,
+            selected: false,
+            active: false,
+            permitted: false,
+            issue: None,
         });
-        page.accept(Ok(Snapshot{catalogue:Default::default(),rows:rows.to_vec()}));
-        let mut draw = |events,modifiers| {
-            page.refreshed=Some(Instant::now());
-            context.run_ui(RawInput{events,modifiers,screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(1660.,800.))),..Default::default()},|ui|page.show(ui))
-        };
-        let mut click = |label:&str,modifiers:Modifiers| {
-            draw(vec![],modifiers);
-            let frame=draw(vec![],modifiers);
-            let pos=frame.shapes.iter().find_map(|clipped| match &clipped.shape {
-                Shape::Text(text) if text.galley.text()==label => Some(text.visual_bounding_rect().center()),
-                _=>None,
-            }).unwrap_or_else(||panic!("missing {label}"));
-            for pressed in [true,false] {
-                draw(vec![Event::PointerMoved(pos),Event::PointerButton{pos,button:PointerButton::Primary,pressed,modifiers}],modifiers);
-            }
-        };
-        click("Mod",Modifiers::NONE);
-        click("bravo",Modifiers::CTRL);
-        click("zulu",Modifiers::SHIFT);
+        page.accept(Ok(Snapshot {
+            catalogue: Default::default(),
+            rows: rows.to_vec(),
+        }));
+        let mut click = |label: &str, modifiers| click_row(&mut page, &context, label, modifiers);
+        click("Mod ↑", Modifiers::NONE);
+        click("bravo", Modifiers::CTRL);
+        click("zulu", Modifiers::SHIFT);
         for row in &rows {
-            assert_eq!(page.checked.get(&Id::new(&row.key))==Some(&true),row.id!="alpha","{}",row.id);
+            assert_eq!(
+                page.checked.get(&Id::new(&row.key)) == Some(&true),
+                row.id != "alpha",
+                "{}",
+                row.id
+            );
         }
-        let owner = ModManager::disabled_owner("Found `help`, but the shell mod is disabled. Open Mods").unwrap();
+        let owner =
+            ModManager::disabled_owner("Found `help`, but the shell mod is disabled. Open Mods")
+                .unwrap();
         page.focus(owner.to_owned());
         assert!(page.checked.is_empty());
-        assert_eq!(page.focus.as_deref(),Some("shell"));
+        assert_eq!(page.focus.as_deref(), Some("shell"));
     }
 }

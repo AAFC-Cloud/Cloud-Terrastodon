@@ -275,8 +275,8 @@ impl CloudTerrastodonExecutor {
                 return Ok(None);
             }
             let scoped = CloudTerrastodonAccountArgument::Id(scope.account_id());
-            let profile = self
-                .scoped_provider_result(self.authentication.lookup_account_metadata(&scoped))?;
+            let profile =
+                self.scoped_provider_result(self.authentication.lookup_account_metadata(&scoped))?;
             return Ok(profile.filter(|entry| entry.id == scope.account_id()));
         }
         self.authentication.lookup_account_metadata(selector)
@@ -507,15 +507,12 @@ impl CloudTerrastodonExecutor {
         let now = Timestamp::now();
         let mut pending_asks: Vec<OperationAuthorizationAskDetails> = Vec::new();
         for policy in &self.authorization_policies {
-            let decision = policy
-                .evaluate(decision_request)
-                .await
-                .map_err(|error| {
-                    InvocationDenied::new(format!(
-                        "Authorization policy evaluation failed for `{}`: {error:#}",
-                        decision_request.operation
-                    ))
-                })?;
+            let decision = policy.evaluate(decision_request).await.map_err(|error| {
+                InvocationDenied::new(format!(
+                    "Authorization policy evaluation failed for `{}`: {error:#}",
+                    decision_request.operation
+                ))
+            })?;
             match decision {
                 OperationAuthorizationDecision::Abstain => {}
                 OperationAuthorizationDecision::Deny(deny) => {
@@ -580,6 +577,36 @@ impl CloudTerrastodonExecutor {
         self.approved_invocation.is_some()
             || !self.active_permits.is_empty()
             || !self.authorization_policies.is_empty()
+    }
+
+    /// An external process boundary always needs a fresh affirmative decision.
+    /// A host-approved plan or an inherited parent permit alone is insufficient.
+    pub async fn admit_provider(
+        &self,
+        plan: InvocationPlan,
+        input: String,
+        arguments: crate::CanonicalOperationArguments,
+    ) -> Result<(Self, Option<Duration>), InvocationDenied> {
+        let operation = plan.operation().to_owned();
+        let (admitted, timeout) = self
+            .clone()
+            .admit_invocation_with_metadata(
+                operation.clone(),
+                vec![input],
+                Some(plan),
+                Some(CanonicalizedOperationArguments {
+                    canonical: arguments,
+                    presented: Default::default(),
+                }),
+                Some(&operation),
+            )
+            .await?;
+        if admitted.active_permits.len() <= self.active_permits.len() {
+            return Err(InvocationDenied::new(format!(
+                "Explicit permit required for {operation}"
+            )));
+        }
+        Ok((admitted, timeout))
     }
 
     pub(crate) async fn admit_invocation_with_metadata(
@@ -652,14 +679,11 @@ impl CloudTerrastodonExecutor {
             let mut pending_asks: Vec<OperationAuthorizationAskDetails> = Vec::new();
 
             for policy in &self.authorization_policies {
-                let decision = policy
-                    .evaluate(&decision_request)
-                    .await
-                    .map_err(|error| {
-                        InvocationDenied::new(format!(
-                            "Authorization policy evaluation failed for `{operation}`: {error:#}"
-                        ))
-                    })?;
+                let decision = policy.evaluate(&decision_request).await.map_err(|error| {
+                    InvocationDenied::new(format!(
+                        "Authorization policy evaluation failed for `{operation}`: {error:#}"
+                    ))
+                })?;
                 match decision {
                     OperationAuthorizationDecision::Abstain => {}
                     OperationAuthorizationDecision::Deny(deny) => {

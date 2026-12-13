@@ -107,6 +107,37 @@ impl MyApp {
                     }
                     ui.add_space(8.0);
                     ui.separator();
+                    let destinations = self
+                        .mods
+                        .inventory(ui)
+                        .map(cloud_terrastodon_shell::OperationAddress::destinations)
+                        .unwrap_or_default();
+                    for (key, icon, label, address) in destinations {
+                        let text = if expanded {
+                            format!("{icon}  {label}")
+                        } else {
+                            icon
+                        };
+                        let response = ui
+                            .push_id(&key, |ui| {
+                                ui.add_sized(
+                                    [ui.available_width(), 40.0],
+                                    Button::new(text).frame(false),
+                                )
+                            })
+                            .inner
+                            .on_hover_text(&label);
+                        if let Some(open) =
+                            PortalTabOpen::from_navigation_response(&response, || {
+                                PortalTabTarget::Operation {
+                                    owner: key,
+                                    address: Box::new(address),
+                                }
+                            })
+                        {
+                            open.apply(self);
+                        }
+                    }
                     let page = PortalPage::About;
                     let icon = Image::new(page_icon(page)).fit_to_exact_size(Vec2::splat(20.0));
                     let response = ui.add_sized(

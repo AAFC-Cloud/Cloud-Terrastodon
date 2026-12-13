@@ -22,6 +22,11 @@ pub struct Command {
     #[facet(recursive_type)]
     pub children: Vec<Command>,
     pub contract: Option<Contract>,
+    /// All capabilities must be present, including any required by ancestors.
+    #[facet(default, skip_serializing_if = Vec::is_empty)]
+    pub required_contexts: Vec<crate::ShellContextKind>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub navigation: Option<crate::Navigation>,
 }
 
 impl Command {
@@ -34,6 +39,8 @@ impl Command {
             arguments: Vec::new(),
             children: Vec::new(),
             contract: None,
+            required_contexts: Vec::new(),
+            navigation: None,
         }
     }
 

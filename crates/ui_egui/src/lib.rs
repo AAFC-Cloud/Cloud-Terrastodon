@@ -121,6 +121,7 @@ mod notebook_row;
 mod notebook_ui;
 pub mod notebook_view;
 mod notebook_workspace;
+mod operation_page;
 mod pim_activation;
 mod pim_activation_assignment;
 mod pim_assignment_status;

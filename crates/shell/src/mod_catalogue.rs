@@ -17,6 +17,10 @@ use std::sync::OnceLock;
 
 static HOST: OnceLock<()> = OnceLock::new();
 
+pub fn host_catalogue_enabled() -> bool {
+    HOST.get().is_some()
+}
+
 /// Enable the CT application profile at host startup. Standalone embedded
 /// shells retain their explicitly linked commands without touching user data.
 pub fn use_host_catalogue() {

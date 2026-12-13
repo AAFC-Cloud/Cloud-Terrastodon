@@ -291,6 +291,9 @@ impl MyApp {
             PortalTabTarget::Page(PortalPage::StartingPoints) => starting_points_ui(self, ui),
             PortalTabTarget::Page(PortalPage::SelectedItems) => selected_items_ui(self, ui),
             PortalTabTarget::Page(PortalPage::Mods) => self.mods.show(ui),
+            PortalTabTarget::Operation { owner, address } => {
+                self.show_operation_page(ui, owner, *address)
+            }
             PortalTabTarget::Page(PortalPage::WorkDirs) => {
                 let mut response = None;
                 work_dirs_ui(self, ui, &mut response);

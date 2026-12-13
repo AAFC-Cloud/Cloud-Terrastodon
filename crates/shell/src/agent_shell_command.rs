@@ -318,6 +318,12 @@ impl AgentShellCommand {
             Some(CanonicalOperationArguments::new(value))
         });
         AgentShellStage {
+            required_contexts: self
+                .context_requirement()
+                .ok()
+                .flatten()
+                .map(|r| r.required_contexts().to_vec())
+                .unwrap_or_default(),
             command: self.name.clone(),
             operation_name: canonical_operation_name(self.registration.shape),
             invocation,

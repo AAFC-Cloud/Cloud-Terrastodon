@@ -1,0 +1,26 @@
+[package]
+name = "cloud_terrastodon_ctmp_vox"
+description = "Typed CTMP provider protocol over Vox"
+version = "0.38.0" # CT_VERSION
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+cloud_terrastodon_ctmp.workspace = true
+eyre.workspace = true
+facet.workspace = true
+tokio.workspace = true
+vox = { package = "teamy-vox", path = "G:/Programming/Repos/vox/rust/vox", default-features = false, features = ["runtime", "transport-local"] }
+vox-stream = { package = "teamy-vox-stream", path = "G:/Programming/Repos/vox/rust/vox-stream" }
+
+[dev-dependencies]
+facet-json.workspace = true
+cloud_terrastodon_registry.workspace = true
+figue.workspace = true
+teamy-cancellation.workspace = true
+
+[lints]
+workspace = true

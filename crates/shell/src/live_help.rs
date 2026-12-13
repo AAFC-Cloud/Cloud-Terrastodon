@@ -15,19 +15,44 @@ use std::collections::BTreeSet;
 impl AgentShellCommand {
     /// Inventory for notebook and agent discovery. Keep context filtering
     /// independent of permission to invoke or disclose any result.
-    pub fn discover(context: &CloudTerrastodonShellContext, read_only: bool) -> Result<Vec<(String,String)>> {
+    pub fn discover(
+        context: &CloudTerrastodonShellContext,
+        read_only: bool,
+    ) -> Result<Vec<(String, String)>> {
         let snapshot = crate::mod_catalogue::live_catalogue()?;
-        let mut commands = Self::catalogue_for_context(context)?.into_iter()
-            .filter(|cmd| snapshot.as_ref().is_none_or(|s| s.has_builtin(cmd.mod_id())))
+        let mut commands = Self::catalogue_for_context(context)?
+            .into_iter()
+            .filter(|cmd| {
+                snapshot
+                    .as_ref()
+                    .is_none_or(|s| s.has_builtin(cmd.mod_id()))
+            })
             .filter(|cmd| !read_only || cmd.supports_read_only_invocation())
-            .map(|cmd| (cmd.display_name(),cmd.description.clone())).collect::<Vec<_>>();
-        if let Some(snapshot) = snapshot && !context.has(ShellContextKind::RuleEvaluation) {
-            for (_,descriptor) in snapshot.foreign() {
+            .map(|cmd| (cmd.display_name(), cmd.description.clone()))
+            .collect::<Vec<_>>();
+        if let Some(snapshot) = snapshot
+            && !context.has(ShellContextKind::RuleEvaluation)
+        {
+            for (_, descriptor) in snapshot.foreign() {
                 for root in &descriptor.commands {
-                    let tree = ShellHelpCommand::imported(root,"");
+                    let Some(tree) = ShellHelpCommand::imported(root, "", Some(context), true)
+                    else {
+                        continue;
+                    };
                     for leaf in tree.leaves() {
-                        if read_only && (leaf.effects.is_empty() || leaf.effects.iter().any(|e| *e != cloud_terrastodon_registry::Effect::Read)) {continue;}
-                        commands.push((leaf.path.clone(),leaf.description.clone().unwrap_or_default()));
+                        if read_only
+                            && (leaf.effects.is_empty()
+                                || leaf
+                                    .effects
+                                    .iter()
+                                    .any(|e| *e != cloud_terrastodon_registry::Effect::Read))
+                        {
+                            continue;
+                        }
+                        commands.push((
+                            leaf.path.clone(),
+                            leaf.description.clone().unwrap_or_default(),
+                        ));
                     }
                 }
             }
@@ -38,15 +63,33 @@ impl AgentShellCommand {
 }
 
 impl ShellHelpCommand {
-    fn imported(command: &Command, parent: &str) -> Self {
+    fn imported(
+        command: &Command,
+        parent: &str,
+        context: Option<&CloudTerrastodonShellContext>,
+        parent_agent: bool,
+    ) -> Option<Self> {
+        if context.is_some_and(|ctx| command.required_contexts.iter().any(|kind| !ctx.has(*kind))) {
+            return None;
+        }
         let path = format!("{parent} {}", command.name).trim_start().to_owned();
         let leaf = command.children.is_empty();
+        let agent = parent_agent
+            && command.required_contexts.iter().all(|kind| {
+                matches!(
+                    kind,
+                    ShellContextKind::AgentChatThread | ShellContextKind::RuleRefinement
+                )
+            });
         let subcommands = command
             .children
             .iter()
-            .map(|child| Self::imported(child, &path))
-            .collect();
-        Self {
+            .filter_map(|child| Self::imported(child, &path, context, agent))
+            .collect::<Vec<_>>();
+        if !leaf && subcommands.is_empty() {
+            return None;
+        }
+        Some(Self {
             name: command.name.clone(),
             path,
             aliases: command.aliases.clone(),
@@ -60,8 +103,8 @@ impl ShellHelpCommand {
                 .map(|op| op.effects.clone())
                 .unwrap_or_default(),
             ask_by_default: leaf.then_some(true),
-            available_to_agent: leaf.then_some(true),
-        }
+            available_to_agent: leaf.then_some(agent),
+        })
     }
 
     pub fn active_tree(
@@ -94,7 +137,7 @@ impl ShellHelpCommand {
                     descriptor
                         .commands
                         .iter()
-                        .map(|cmd| Self::imported(cmd, "")),
+                        .filter_map(|cmd| Self::imported(cmd, "", context, true)),
                 );
             }
         }
@@ -214,5 +257,26 @@ impl HelpCommand {
             writer.write_all(tree.render_live(false).as_bytes())?;
             Ok(())
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn help_inherits_provider_contexts() {
+        let mut command = Command::new("devices", &[]);
+        command
+            .required_contexts
+            .push(ShellContextKind::InteractiveTerminal);
+        command.children.push(Command::new("choose", &[]));
+        let terminal = CloudTerrastodonShellContext::terminal();
+        let agent = CloudTerrastodonShellContext::agent_chat(true, false);
+        let notebook = CloudTerrastodonShellContext::notebook();
+        assert!(ShellHelpCommand::imported(&command, "", Some(&agent), true).is_none());
+        assert!(ShellHelpCommand::imported(&command, "", Some(&notebook), true).is_none());
+        let tree = ShellHelpCommand::imported(&command, "", Some(&terminal), true).unwrap();
+        assert_eq!(tree.leaves()[0].available_to_agent, Some(false));
     }
 }

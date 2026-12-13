@@ -11,6 +11,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+cloud_terrastodon_ctmp_vox = { path = "../ctmp_vox" }
 cloud_terrastodon_ctmp.workspace = true
 cloud_terrastodon_mods.workspace = true
 cloud_terrastodon_app.workspace = true

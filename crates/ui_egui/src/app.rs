@@ -79,6 +79,7 @@ pub struct MyApp {
     pub(crate) agent_chat: AgentChat,
     pub(crate) notebooks: NotebookRegistry,
     pub(crate) mods: crate::mod_manager::ModManager,
+    pub(crate) operation_page: crate::operation_page::OperationPage,
     // The displayed content is attached while invoking its existing page widgets.
     azure_tab: PortalTabId,
     azure_tabs: HashMap<PortalTabId, PortalAzureContent>,
@@ -192,6 +193,7 @@ impl MyApp {
             agent_chat: AgentChat::default(),
             notebooks: NotebookRegistry::default(),
             mods: Default::default(),
+            operation_page: Default::default(),
             azure_tab: tabs.active_id(),
             azure_tabs: HashMap::new(),
             next_account_generation: 1,
@@ -334,6 +336,7 @@ impl MyApp {
             self.helix = workspace.helix;
         }
 
+        self.operation_page = Default::default();
         self.egui_config.set_demo_account(account);
         self.azure_tab = self.tabs.active_id();
         if account.is_none()

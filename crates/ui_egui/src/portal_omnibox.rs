@@ -59,6 +59,13 @@ pub(crate) fn portal_omnibox(
         .min_size(Vec2::new(0.0, OMNIBOX_CONTENT_HEIGHT));
     let mut output = edit.show(ui);
     let changed = output.response.changed();
+    let submitted = output.response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    let pasted = changed
+        && ui.input(|i| {
+            i.events
+                .iter()
+                .any(|event| matches!(event, eframe::egui::Event::Paste(_)))
+        });
     if changed {
         *search = text;
         ui.data_mut(|data| data.insert_temp(search_mode, true));
@@ -81,7 +88,11 @@ pub(crate) fn portal_omnibox(
             address_tooltip
         });
     }
-    changed
+    if search.contains('|') {
+        submitted || pasted
+    } else {
+        changed
+    }
 }
 
 #[cfg(test)]

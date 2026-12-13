@@ -271,11 +271,7 @@ impl ShellStageCommand {
         variables: &mut ShellVariableAccess<'_>,
     ) -> Result<CliOutput> {
         match self {
-            Self::Foreign(call) => Err(eyre!(
-                "{} requires authorized provider transport ({} arguments)",
-                call.key,
-                call.arguments.len()
-            )),
+            Self::Foreign(call) => call.invoke(executor).await,
             Self::Shell(args) => {
                 args.invoke(executor, input, tool_results, rule_store, variables)
                     .await

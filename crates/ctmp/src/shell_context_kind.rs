@@ -2,7 +2,7 @@ use facet::Facet;
 use std::fmt;
 
 /// A capability or session context that governs which Cloud Terrastodon shell
-/// commands are visible and permitted to execute.
+/// commands are visible and permitted to execute in a host session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Facet)]
 #[facet(rename_all = "kebab-case")]
 #[repr(u8)]

@@ -83,7 +83,28 @@ fn main() -> eyre::Result<()> {
         std::fs::File::create_new(marker)?;
     }
     if std::env::args().nth(1).as_deref() == Some("--ctmp-export") {
-        return Manifest::export_cli::<Cli>("rain-gauge", "1", "rain");
+        let mut descriptor =
+            cloud_terrastodon_ctmp::ModDescriptor::from_cli::<Cli>("rain-gauge", &["rain"])?;
+        let recent = descriptor.commands[0]
+            .children
+            .iter_mut()
+            .find(|c| c.name == "recent")
+            .unwrap();
+        recent.navigation = Some(cloud_terrastodon_ctmp::Navigation {
+            id: "readings".into(),
+            label: "Recent rainfall".into(),
+            icon: "☂".into(),
+            arguments: vec![],
+        });
+        let manifest = Manifest {
+            protocol: cloud_terrastodon_ctmp::PROTOCOL,
+            provider: "rain-gauge".into(),
+            version: "1".into(),
+            mods: vec![descriptor],
+            dependencies: Default::default(),
+        };
+        println!("{}", manifest.encode()?);
+        return Ok(());
     }
     Ok(())
 }

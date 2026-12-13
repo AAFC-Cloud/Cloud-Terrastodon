@@ -23,6 +23,8 @@ use std::collections::BTreeMap;
 /// The command and explicit arguments considered at a pipeline's approval boundary.
 #[derive(Debug, Clone, Eq, PartialEq, Facet)]
 pub struct AgentShellStage {
+    #[facet(default, skip_serializing_if = Vec::is_empty)]
+    pub required_contexts: Vec<crate::ShellContextKind>,
     pub command: String,
     /// Canonical Facet type name of the operation backing this stage.
     pub operation_name: String,
@@ -64,6 +66,19 @@ impl AgentShellStage {
         self.operation_name.starts_with("ctmp/") || self.command.starts_with("mod ")
     }
 
+    pub(crate) fn require_active(&self, snapshot: &cloud_terrastodon_mods::Snapshot) -> Result<()> {
+        if let Some(command) = self.built_in()? {
+            snapshot.require_builtin(command.mod_id(), &self.command)
+        } else {
+            let key = self
+                .operation_name
+                .split('/')
+                .nth(2)
+                .ok_or_else(|| eyre::eyre!("missing provider key"))?;
+            snapshot.require_active(key)
+        }
+    }
+
     pub fn built_in(&self) -> Result<Option<&'static AgentShellCommand>> {
         if self.operation_name.starts_with("ctmp/") {
             return Ok(None);
@@ -82,6 +97,13 @@ impl AgentShellStage {
             !context.has(crate::ShellContextKind::RuleEvaluation),
             "provider unavailable during rule evaluation"
         );
+        for required in &self.required_contexts {
+            ensure!(
+                context.has(*required),
+                "{} requires {required}",
+                self.command
+            );
+        }
         Ok(())
     }
 

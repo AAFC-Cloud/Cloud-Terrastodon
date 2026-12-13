@@ -88,6 +88,7 @@ arbitrary.workspace = true
 windows = { version = "0.62.2", features = ["Win32_System_Diagnostics_ToolHelp"] }
 
 [dev-dependencies]
+cloud_terrastodon_ctmp_vox = { path = "../ctmp_vox" }
 cloud_terrastodon_mods.workspace = true
 cloud_terrastodon_execution = { workspace = true, features = ["test-support"] }
 arbitrary.workspace = true

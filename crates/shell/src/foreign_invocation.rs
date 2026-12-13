@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 /// A resolved provider call. The build key pins the complete embedded contract
 /// through the executable digest, even if the selection changes during review.
 pub(crate) struct ForeignInvocation {
+    command: String,
     pub key: String,
     pub plan: InvocationPlan,
     pub output: Option<ForeignShape>,
@@ -26,6 +27,54 @@ pub(crate) struct ForeignInvocation {
 }
 
 impl ForeignInvocation {
+    pub(crate) async fn invoke(
+        self,
+        executor: &cloud_terrastodon_execution::CloudTerrastodonExecutor,
+    ) -> Result<cloud_terrastodon_app::CliOutput> {
+        use crate::provider_session::ProviderSession;
+        use cloud_terrastodon_app::CliOutput;
+        use cloud_terrastodon_registry::Effect;
+        use std::time::Duration;
+        let snapshot = crate::mod_store()?.snapshot()?;
+        snapshot.require_active(&self.key)?;
+        let (build, descriptor) = snapshot.catalogue.resolve(&self.key)?;
+        let mut path = self.command.split_whitespace();
+        let root = path.next().ok_or_else(|| eyre!("empty provider path"))?;
+        let mut node = descriptor
+            .commands
+            .iter()
+            .find(|c| c.name == root)
+            .ok_or_else(|| eyre!("unknown provider"))?;
+        for name in path {
+            node = node.child(name).ok_or_else(|| eyre!("unknown operation"))?;
+        }
+        let contract = node
+            .contract
+            .as_ref()
+            .ok_or_else(|| eyre!("missing contract"))?;
+        ensure!(
+            node.name == "status" && contract.effects == [Effect::Read],
+            "{} has no supported runtime codec",
+            self.command
+        );
+        cloud_terrastodon_ctmp_vox::check_status(descriptor, contract)?;
+        let arguments = facet_json::to_string(&self.arguments)?;
+        let canonical = CanonicalOperationArguments::new(facet_json::from_str(&arguments)?);
+        let (admitted, timeout) = executor
+            .admit_provider(self.plan, contract.input.clone(), canonical)
+            .await?;
+        let cap = Duration::from_secs(15);
+        let work =
+            ProviderSession::status(&admitted, &self.key, build.clone(), self.command, arguments);
+        tokio::select! {
+            biased;
+            _ = admitted.cancellation().cancelled() => Err(eyre!("Vox invocation cancelled")),
+            response = tokio::time::timeout(timeout.unwrap_or(cap).min(cap),work) => {
+                Ok(CliOutput::facet(response.map_err(|_|eyre!("Vox invocation timed out"))??))
+            }
+        }
+    }
+
     pub(crate) fn resolve(
         snapshot: &Snapshot,
         args: &[String],
@@ -42,9 +91,11 @@ impl ForeignInvocation {
                 continue;
             };
             let mut path = vec![node.name.clone()];
+            let mut required_contexts = node.required_contexts.clone();
             let mut rest = &args[1..];
             while let Some(child) = rest.first().and_then(|next| node.child(next)) {
                 path.push(child.name.clone());
+                required_contexts.extend_from_slice(&child.required_contexts);
                 node = child;
                 rest = &rest[1..];
             }
@@ -63,7 +114,9 @@ impl ForeignInvocation {
                 .as_ref()
                 .ok_or_else(|| eyre!("expected a registered subcommand of {command}"))?;
             let output = match &contract.output {
-                Output::Unavailable => { eyre::bail!("{command} has unavailable output metadata"); }
+                Output::Unavailable => {
+                    eyre::bail!("{command} has unavailable output metadata");
+                }
                 Output::Unit => None,
                 Output::Value(name) => {
                     Some(ForeignShape::new(name.clone(), descriptor.things.clone()))
@@ -82,6 +135,7 @@ impl ForeignInvocation {
             let mut notes = vec![format!("Provider {} · {key}", build.manifest.provider)];
             notes.extend(global_args.notes());
             let approval = AgentShellStage {
+                required_contexts,
                 command: command.clone(),
                 operation_name,
                 invocation: invocation.to_owned(),
@@ -103,6 +157,7 @@ impl ForeignInvocation {
             };
             return Ok(Some(ShellPipelineStage {
                 args: ShellStageCommand::Foreign(Box::new(Self {
+                    command: command.clone(),
                     key,
                     plan,
                     output,

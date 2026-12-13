@@ -219,6 +219,12 @@ impl CloudTerrastodonPreparedShellExpression {
         reviewer: Option<&'a dyn ShellInvocationApproval>,
     ) -> ExecutionFuture<'a, CliOutput> {
         Box::pin(async move {
+            // A prepared cell can outlive a catalogue change or a long review.
+            if let Some(snapshot) = crate::mod_catalogue::live_catalogue()? {
+                for stage in &self.stages {
+                    stage.require_active(&snapshot)?;
+                }
+            }
             if executor.origin() == ExecutionOrigin::Agent {
                 self.ensure_chat_thread_access(thread_id)?;
                 ensure!(
@@ -245,7 +251,14 @@ impl CloudTerrastodonPreparedShellExpression {
                         source,
                         admit,
                         following,
-                    } => (commands, stage_count, tool_results, source, admit, following),
+                    } => (
+                        commands,
+                        stage_count,
+                        tool_results,
+                        source,
+                        admit,
+                        following,
+                    ),
                 };
             let mut input = match source {
                 ShellPipelineSource::Input(input) => input,
@@ -296,12 +309,17 @@ impl CloudTerrastodonPreparedShellExpression {
                     .map(|plan| executor.with_approved_invocation(plan))
                     .transpose()?;
                 let stage_executor = match reviewer {
-                    Some(reviewer) if executor.origin() == ExecutionOrigin::Agent => Some(
-                        reviewer
-                            .stage_executor(&stage, invocation_executor.as_ref().unwrap_or(executor))?,
-                    ),
+                    Some(reviewer) if executor.origin() == ExecutionOrigin::Agent => {
+                        Some(reviewer.stage_executor(
+                            &stage,
+                            invocation_executor.as_ref().unwrap_or(executor),
+                        )?)
+                    }
                     _ => invocation_executor,
                 };
+                if let Some(snapshot) = crate::mod_catalogue::live_catalogue()? {
+                    stage.require_active(&snapshot)?;
+                }
                 let output = Self::invoke_stage_with_global_args(
                     stage_executor.as_ref().unwrap_or(executor),
                     &stage.command,
@@ -372,14 +390,13 @@ impl CloudTerrastodonPreparedShellExpression {
                 stage_executor.cancellation().bail_if_cancelled()?;
                 return eyre::Ok(output);
             };
-            let (token, work) =
-                stage_executor.cancellable_child_scope(move |child| async move {
-                    let output = command
-                        .invoke(&child, input, tool_results, rule_store, variables)
-                        .await?;
-                    child.cancellation().bail_if_cancelled()?;
-                    eyre::Ok(output)
-                });
+            let (token, work) = stage_executor.cancellable_child_scope(move |child| async move {
+                let output = command
+                    .invoke(&child, input, tool_results, rule_store, variables)
+                    .await?;
+                child.cancellation().bail_if_cancelled()?;
+                eyre::Ok(output)
+            });
             let guard = ScopedStopAfterGuard::new(
                 pattern,
                 Arc::new(move |reason| token.request_cancel(reason)),

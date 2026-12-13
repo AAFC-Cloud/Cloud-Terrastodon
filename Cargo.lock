@@ -529,7 +529,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "miniz_oxide 0.7.4",
- "object",
+ "object 0.32.2",
  "rustc-demangle",
 ]
 
@@ -1382,7 +1382,7 @@ version = "0.38.0"
 dependencies = [
  "cloud_terrastodon_registry",
  "eyre",
- "object",
+ "object 0.32.2",
  "sha2 0.10.9",
  "teamy-cancellation",
  "teamy-facet",
@@ -1390,6 +1390,22 @@ dependencies = [
  "teamy-figue",
  "tempfile",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "cloud_terrastodon_ctmp_vox"
+version = "0.38.0"
+dependencies = [
+ "cloud_terrastodon_ctmp",
+ "cloud_terrastodon_registry",
+ "eyre",
+ "teamy-cancellation",
+ "teamy-facet",
+ "teamy-facet-json",
+ "teamy-figue",
+ "teamy-vox",
+ "teamy-vox-stream",
+ "tokio",
 ]
 
 [[package]]
@@ -1414,6 +1430,7 @@ dependencies = [
  "cloud_terrastodon_cli_types",
  "cloud_terrastodon_command",
  "cloud_terrastodon_config",
+ "cloud_terrastodon_ctmp_vox",
  "cloud_terrastodon_excalidraw",
  "cloud_terrastodon_execution",
  "cloud_terrastodon_gitea",
@@ -1846,6 +1863,7 @@ dependencies = [
  "cloud_terrastodon_azure_devops_types",
  "cloud_terrastodon_cache",
  "cloud_terrastodon_ctmp",
+ "cloud_terrastodon_ctmp_vox",
  "cloud_terrastodon_execution",
  "cloud_terrastodon_mods",
  "cloud_terrastodon_pathing",
@@ -1955,6 +1973,7 @@ dependencies = [
  "cloud_terrastodon_cli_types",
  "cloud_terrastodon_command",
  "cloud_terrastodon_config",
+ "cloud_terrastodon_ctmp",
  "cloud_terrastodon_execution",
  "cloud_terrastodon_hcl",
  "cloud_terrastodon_iconography",
@@ -1984,6 +2003,7 @@ dependencies = [
  "teamy-facet-reflect",
  "teamy-figue",
  "teamy-tracing",
+ "tempfile",
  "tokio",
  "tracing",
  "windows-sys 0.61.2",
@@ -2179,6 +2199,16 @@ name = "coolor"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "980c2afde4af43d6a05c5be738f9eae595cff86dce1f38f88b95058a98c027f3"
+
+[[package]]
+name = "copypatch"
+version = "0.2.0-rc.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ffef70feaa3f41c7b1d2f80d628dd08e501e858b9957fba201dab4d88c812b9d"
+dependencies = [
+ "libc",
+ "object 0.39.1",
+]
 
 [[package]]
 name = "core-foundation"
@@ -5808,6 +5838,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "object"
+version = "0.39.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e5a6c098c7a3b6547378093f5cc30bc54fd361ce711e05293a5cc589562739b"
+dependencies = [
+ "flate2",
+ "memchr",
+ "ruzstd",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6001,6 +6042,15 @@ dependencies = [
  "redox_syscall 0.9.5",
  "smallvec 1.15.2",
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "passfd"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b332c50e4d07c0011fff51ea305374408319908908bc1dbed7a0ffaaf63a8151"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
@@ -6896,6 +6946,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b39cdef0fa800fc44525c84ccb54a029961a8215f9619753635a9c0d2538d46d"
 
 [[package]]
+name = "ruzstd"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7c1c839d570d835527c9a5e4db7cb2198683a988cb9d7293fc8674e6bd58fc8"
+dependencies = [
+ "twox-hash",
+]
+
+[[package]]
 name = "ryu"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7299,6 +7358,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
+name = "structstruck"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f318209842d04696a2c139cd3d5d4d75c4a9e2af435b077aa5cbd391a79c34b3"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "venial",
+]
+
+[[package]]
 name = "strum"
 version = "0.27.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7514,6 +7584,7 @@ dependencies = [
  "autocfg",
  "teamy-facet-core",
  "teamy-facet-macros",
+ "teamy-facet-reflect",
 ]
 
 [[package]]
@@ -7720,6 +7791,55 @@ dependencies = [
 ]
 
 [[package]]
+name = "teamy-phon"
+version = "0.2.0-rc.9"
+dependencies = [
+ "teamy-facet",
+ "teamy-facet-value",
+ "teamy-phon-engine",
+ "teamy-phon-ir",
+ "teamy-phon-jit",
+ "teamy-phon-schema",
+]
+
+[[package]]
+name = "teamy-phon-engine"
+version = "0.2.0-rc.9"
+dependencies = [
+ "teamy-facet-value",
+ "teamy-phon-ir",
+ "teamy-phon-schema",
+ "teamy-weavy",
+]
+
+[[package]]
+name = "teamy-phon-ir"
+version = "0.2.0-rc.9"
+dependencies = [
+ "teamy-phon-schema",
+ "teamy-weavy",
+]
+
+[[package]]
+name = "teamy-phon-jit"
+version = "0.2.0-rc.9"
+dependencies = [
+ "copypatch",
+ "teamy-phon-ir",
+ "teamy-phon-schema",
+ "teamy-weavy",
+]
+
+[[package]]
+name = "teamy-phon-schema"
+version = "0.2.0-rc.7"
+dependencies = [
+ "blake3",
+ "taxon",
+ "teamy-facet-value",
+]
+
+[[package]]
 name = "teamy-tracing"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7733,6 +7853,154 @@ dependencies = [
  "teamy-facet-json",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "teamy-vox"
+version = "0.10.0-rc.9"
+dependencies = [
+ "teamy-facet",
+ "teamy-facet-pretty",
+ "teamy-facet-reflect",
+ "teamy-vox-core",
+ "teamy-vox-phon",
+ "teamy-vox-rt",
+ "teamy-vox-service-macros",
+ "teamy-vox-stream",
+ "teamy-vox-types",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "teamy-vox-core"
+version = "0.10.0-rc.9"
+dependencies = [
+ "futures-util",
+ "teamy-facet",
+ "teamy-facet-core",
+ "teamy-vox-phon",
+ "teamy-vox-rt",
+ "teamy-vox-types",
+ "tokio",
+ "tracing",
+ "wasm-bindgen-futures",
+ "zerocopy",
+]
+
+[[package]]
+name = "teamy-vox-fdpass"
+version = "0.10.0-rc.8"
+dependencies = [
+ "libc",
+ "passfd",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "teamy-vox-macros-core"
+version = "0.10.0-rc.8"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "teamy-vox-macros-parse",
+]
+
+[[package]]
+name = "teamy-vox-macros-parse"
+version = "0.10.0-rc.8"
+dependencies = [
+ "proc-macro2",
+ "unsynn",
+]
+
+[[package]]
+name = "teamy-vox-phon"
+version = "0.10.0-rc.9"
+dependencies = [
+ "teamy-facet",
+ "teamy-phon",
+ "teamy-phon-engine",
+ "teamy-phon-ir",
+ "teamy-phon-jit",
+ "teamy-phon-schema",
+ "teamy-vox-rt",
+]
+
+[[package]]
+name = "teamy-vox-rt"
+version = "0.10.0-rc.8"
+dependencies = [
+ "futures-channel",
+ "futures-util",
+ "parking_lot 0.12.5",
+ "teamy-vox-rt-macros",
+ "tokio",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasmtimer",
+ "web-sys",
+]
+
+[[package]]
+name = "teamy-vox-rt-macros"
+version = "0.10.0-rc.8"
+
+[[package]]
+name = "teamy-vox-schema"
+version = "0.10.0-rc.8"
+dependencies = [
+ "blake3",
+ "teamy-facet",
+ "teamy-facet-core",
+]
+
+[[package]]
+name = "teamy-vox-service-macros"
+version = "0.10.0-rc.8"
+dependencies = [
+ "proc-macro2",
+ "teamy-vox-macros-core",
+]
+
+[[package]]
+name = "teamy-vox-stream"
+version = "0.10.0-rc.9"
+dependencies = [
+ "libc",
+ "teamy-vox-core",
+ "teamy-vox-fdpass",
+ "teamy-vox-rt",
+ "teamy-vox-types",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "teamy-vox-types"
+version = "0.10.0-rc.9"
+dependencies = [
+ "blake3",
+ "heck",
+ "indexmap",
+ "structstruck",
+ "teamy-facet",
+ "teamy-facet-core",
+ "teamy-facet-reflect",
+ "teamy-facet-value",
+ "teamy-vox-phon",
+ "teamy-vox-rt",
+ "teamy-vox-schema",
+ "tokio",
+]
+
+[[package]]
+name = "teamy-weavy"
+version = "0.2.3-rc.1"
+dependencies = [
+ "copypatch",
 ]
 
 [[package]]
@@ -8263,6 +8531,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
+name = "twox-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
+
+[[package]]
 name = "type-map"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8485,6 +8759,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "venial"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "61584a325b16f97b5b25fcc852eb9550843a251057a5e3e5992d2376f3df4bb2"
+dependencies = [
+ "proc-macro2",
+ "quote",
+]
+
+[[package]]
 name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8615,6 +8899,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "wasmtimer"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c598d6b99ea013e35844697fc4670d08339d5cda15588f193c6beedd12f644b"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
 ]
 
 [[package]]
