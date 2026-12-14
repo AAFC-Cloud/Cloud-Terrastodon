@@ -2,6 +2,7 @@
 
 mod ollama_chat_request;
 mod ollama_connection_refused;
+mod ollama_context;
 mod ollama_conversation;
 mod ollama_model_list_request;
 mod ollama_model_show_request;
@@ -15,6 +16,7 @@ pub use ollama_tool_outcome::OllamaToolOutcome;
 
 pub use ollama_chat_request::OllamaChatRequest;
 pub use ollama_connection_refused::ollama_connection_refused;
+pub use ollama_context::OllamaContext;
 pub use ollama_conversation::OllamaConversation;
 pub use ollama_model_list_request::OllamaModelListRequest;
 pub use ollama_model_show_request::OllamaModelShowRequest;

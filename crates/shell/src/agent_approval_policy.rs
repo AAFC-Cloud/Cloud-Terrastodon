@@ -37,6 +37,11 @@ pub struct AgentApprovalPolicy {
     /// Missing in a fresh policy; populated with shipped `built-in:` shell rules on reconciliation.
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub(crate) catalog: Option<AgentRuleCatalog>,
+    /// Turn-local settings. Never persist a chat's read grant to the global policy.
+    #[facet(skip)]
+    pub chat_profile: Option<crate::CommandProfileId>,
+    #[facet(skip)]
+    pub reads_until: Option<Timestamp>,
     // Cached active `ct` shell rules rebuilt from enabled catalog revisions.
     #[facet(skip)]
     active_shell_rules: Vec<ShellRuleEntry>,
@@ -209,6 +214,35 @@ impl AgentApprovalPolicy {
                 .with_async_scope(async |scope| engine.evaluate_at(&request, now, &scope).await),
         )?;
 
+        // A profile fills an implicit Ask only. An explicit Ask, a stale
+        // snapshot, an interactive command or a denial still needs review.
+        let mut profile_reason = None;
+        if matches!(decision, OperationAuthorizationDecision::Abstain)
+            && fallback_rule == AgentApprovalRule::Ask
+            && !self.settings.force_approval
+            && !self.rules.contains_key(&stage.command)
+            && command.is_some_and(|cmd| !cmd.requires_interactive_approval())
+            && let Some(id) = &self.chat_profile
+            && let Some(mut profile) = crate::CommandProfile::resolve_built_in(id)?
+        {
+            if id.as_str() == crate::CommandProfileId::BUILT_IN_MANUAL
+                && self.reads_until.is_some_and(|end| now < end)
+                && stage.subspace_snapshot().has_effects()
+            {
+                profile.read_only_subspaces_permitted = true;
+            }
+            let grant = futures::executor::block_on(CancellationToken::new().with_async_scope(
+                async |scope| {
+                    profile
+                        .evaluate_at(&request, &[], None, false, now, &scope)
+                        .await
+                },
+            ))?;
+            if let OperationAuthorizationDecision::Permit(permit) = grant {
+                profile_reason = permit.note.or(permit.rule_id);
+            }
+        }
+
         let mut last_granted_at = None;
         let mut stale_permit = None;
         let mut matched_permit = None;
@@ -269,6 +303,16 @@ impl AgentApprovalPolicy {
             }
         };
 
+        // Let the normal dispatch path issue a single-use permit bound to
+        // these arguments and this action tree. The profile isn't a saved rule.
+        let (configured_rule, decision_reason) = if configured_rule == AgentApprovalRule::Ask
+            && stale_permit.is_none()
+            && profile_reason.is_some()
+        {
+            (AgentApprovalRule::Allow, profile_reason)
+        } else {
+            (configured_rule, decision_reason)
+        };
         Ok(AgentCommandRuleEvaluation {
             fallback_rule,
             configured_rule,
@@ -330,6 +374,50 @@ mod tests {
     use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
     use cloud_terrastodon_execution::OperationAuthorizationScope;
     use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
+
+    #[test]
+    fn chat_profile_checks_effects_expiry_and_explicit_gates() -> Result<()> {
+        let read: CloudTerrastodonShellExpression =
+            "az rg list --tenant personal --account personal".parse()?;
+        let stage = read.single_stage()?;
+        let mut policy = AgentApprovalPolicy::default();
+        let now = Timestamp::now();
+        let evaluate = |p: &AgentApprovalPolicy, time| -> Result<_> {
+            Ok(stage
+                .evaluate_with_log(p, &Default::default(), None, time)?
+                .evaluation
+                .effective_rule)
+        };
+        assert_eq!(evaluate(&policy, now)?, AgentApprovalRule::Ask);
+        policy.chat_profile = Some(crate::CommandProfileId::built_in_read_only_core());
+        assert_eq!(evaluate(&policy, now)?, AgentApprovalRule::Allow);
+        policy.chat_profile = Some(crate::CommandProfileId::manual());
+        policy.reads_until = Some(now);
+        assert_eq!(evaluate(&policy, now)?, AgentApprovalRule::Ask);
+        let before = now - std::time::Duration::from_secs(1);
+        assert_eq!(evaluate(&policy, before)?, AgentApprovalRule::Allow);
+        let missing: CloudTerrastodonShellExpression = "azure resource-group list".parse()?;
+        assert_eq!(
+            missing
+                .single_stage()?
+                .evaluate_with_log(&policy, &Default::default(), None, before)?
+                .evaluation
+                .effective_rule,
+            AgentApprovalRule::Deny
+        );
+        let write: CloudTerrastodonShellExpression = "azure dev-ops rest --org example --tenant personal --account personal --method POST --url https://dev.azure.com/example/_apis/projects".parse()?;
+        assert_ne!(
+            write
+                .single_stage()?
+                .evaluate_with_log(&policy, &Default::default(), None, before)?
+                .evaluation
+                .effective_rule,
+            AgentApprovalRule::Allow
+        );
+        policy.set(&stage.command.parse()?, AgentApprovalRule::Deny);
+        assert_eq!(evaluate(&policy, before)?, AgentApprovalRule::Deny);
+        Ok(())
+    }
 
     #[test]
     fn account_sign_in_requires_confirmation_even_with_a_saved_permit() -> Result<()> {

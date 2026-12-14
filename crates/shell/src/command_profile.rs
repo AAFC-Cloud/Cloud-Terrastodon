@@ -183,7 +183,7 @@ impl CommandProfile {
                 id: CommandProfileId::built_in_read_only(),
                 name: "Read-only".to_owned(),
                 description:
-                    "Use saved rules for reads and transformations. Deny all write operations."
+                    "Allow read-only commands and transformations. Deny all write operations."
                         .to_owned(),
                 principal: ExecutionOrigin::Agent,
                 read_only_subspaces_permitted: true,
@@ -201,10 +201,21 @@ impl CommandProfile {
         })
     }
 
+    pub fn manual() -> Self {
+        Self {
+            id: CommandProfileId::manual(),
+            name: "Command defaults".to_owned(),
+            description: "Use command defaults and saved rules. Optionally permit reads for a limited time in this chat.".to_owned(),
+            force_ask: false,
+            ..Self::always_ask()
+        }
+    }
+
     /// Shipped selectable profiles for Agent execution.
     pub fn built_in_agent_profiles() -> Result<Vec<Self>> {
         Ok(vec![
             Self::read_only_core()?,
+            Self::manual(),
             Self::always_ask(),
             Self::read_only()?,
         ])
@@ -222,6 +233,7 @@ impl CommandProfile {
     /// Resolve a built-in profile by its identifier.
     pub fn resolve_built_in(id: &CommandProfileId) -> Result<Option<Self>> {
         match id.as_str() {
+            CommandProfileId::BUILT_IN_MANUAL => Ok(Some(Self::manual())),
             CommandProfileId::BUILT_IN_READ_ONLY_CORE => Ok(Some(Self::read_only_core()?)),
             CommandProfileId::BUILT_IN_STRICT_ASK => Ok(Some(Self::strict_ask()?)),
             CommandProfileId::BUILT_IN_ALWAYS_ASK => Ok(Some(Self::always_ask())),

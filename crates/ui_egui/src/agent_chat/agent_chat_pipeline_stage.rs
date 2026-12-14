@@ -139,6 +139,10 @@ impl AgentChatPipelineStage {
         offer_scoped_permits: bool,
         scope_context: &OperationAuthorizationScopeContext,
     ) {
+        let effects = self.stage.subspace_snapshot().transitive_effects();
+        ui.weak("Effects");
+        ui.label(format_effects(&effects)).on_hover_text("A permit covers this operation and its listed child operations. New effects or children require a fresh permit. Permanent rules are evaluated separately.");
+        ui.end_row();
         let allow_customization = self.allows_grant_customization();
         let has_canonical_arguments = self.stage.canonical_arguments.is_some();
         self.grant_draft.normalize_for_context(

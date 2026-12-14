@@ -1364,6 +1364,14 @@ impl CloudTerrastodonShellExpression {
                         .and_then(ShellPipelineShape::from_output),
                 },
                 ShellCommand::ToolResult(args) => match &args.command {
+                    ToolResultSubcommand::ContextList(_) => {
+                        Some(ShellPipelineShape::reflected(Vec::<String>::SHAPE))
+                    }
+                    ToolResultSubcommand::ContextShow(_)
+                    | ToolResultSubcommand::ContextAdd(_)
+                    | ToolResultSubcommand::ContextRemove(_) => {
+                        Some(ShellPipelineShape::reflected(String::SHAPE))
+                    }
                     ToolResultSubcommand::List(_) => Some(ShellPipelineShape::reflected(
                         Vec::<ShellToolResultInfo>::SHAPE,
                     )),

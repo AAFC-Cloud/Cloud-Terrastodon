@@ -75,7 +75,6 @@ pub(super) struct AgentChatThread {
     pub title_due: bool,
     pub title_error: Option<String>,
     pub pending_title: Option<oneshot::Receiver<Result<String>>>,
-    pub prune_invalid_attempts: bool,
     pub model_maximum: Option<u64>,
     title_id: AgentChatThreadId,
     title_owner: AgentChatThreadTitleOwner,
@@ -92,6 +91,7 @@ pub(super) struct AgentChatThread {
     last_generation_rate: Option<AgentChatTokenRate>,
     pub turn: Option<AgentChatTurn>,
     pub notebook_id: Option<NotebookId>,
+    pub reads_until: Option<jiff::Timestamp>,
     pub profile_id: CommandProfileId,
     pub show_turn_meter: bool,
     /// `None` inherits the selected model's default runner context window.
@@ -152,7 +152,6 @@ impl AgentChatThread {
             title_due: false,
             title_error: None,
             pending_title: None,
-            prune_invalid_attempts: true,
             model_maximum: model
                 .details
                 .as_ref()
@@ -173,6 +172,7 @@ impl AgentChatThread {
             last_generation_rate: None,
             turn: None,
             notebook_id: None,
+            reads_until: None,
             profile_id: CommandProfileId::built_in_read_only_core(),
             show_turn_meter: true,
             context_tokens_override: None,
@@ -572,11 +572,12 @@ impl AgentChatThread {
         let mut rules = rule_store
             .load()
             .wrap_err("loading agent approval preferences")?;
+        rules.chat_profile = Some(self.profile_id.clone());
+        rules.reads_until = self.reads_until;
         rules.settings = self.resolved_profile().apply_to_settings(rules.settings);
         self.refresh_title()
             .wrap_err("reading the current chat title")?;
         let can_choose_title = self.can_choose_title(&rules);
-        let prune = self.prune_invalid_attempts;
         let system_prompt = agent_chat_system_prompt::render(&self.base_system_prompt, self.id());
         let sent_system_prompt = system_prompt.clone();
         let mut user = OllamaMessage::new(OllamaMessageRole::User, self.draft.clone());
@@ -639,7 +640,6 @@ impl AgentChatThread {
                 let mut step_started: Option<Instant> = None;
                 let outcome = {
                     let mut conversation = conversation.lock().await;
-                    conversation.set_prune_invalid_attempts(prune);
                     conversation.set_system_prompt(system_prompt);
                     conversation.set_num_ctx(requested_num_ctx);
                     conversation

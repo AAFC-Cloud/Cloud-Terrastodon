@@ -9,6 +9,11 @@ use eyre::Result;
 /// The handler owns argument validation and operation approval. The conversation
 /// admits only advertised names and associates the result with the original call.
 pub trait OllamaToolHandler: Send + Sync {
+    /// A chat can expose the completed prefix during a tool batch.
+    fn context(&self) -> Option<&crate::OllamaContext> {
+        None
+    }
+
     /// A handler can classify a call without changing the text returned to the model.
     fn invoke_classified<'a>(
         &'a self,

@@ -13,6 +13,7 @@ use std::sync::MutexGuard;
 /// for the life of the conversation, including when sharing with the model is denied.
 #[derive(Clone, Default)]
 pub struct ShellToolResults {
+    pub context: Arc<cloud_terrastodon_ollama::OllamaContext>,
     outputs: Arc<Mutex<Vec<CliOutput>>>,
 }
 

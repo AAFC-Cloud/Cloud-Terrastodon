@@ -479,8 +479,13 @@ pub(super) fn show_profile(ui: &mut Ui, thread: &mut AgentChatThread) {
         .selected_text(format!("Profile · {}", current_profile.name))
         .show_ui(ui, |ui| {
             for profile in &available_profiles {
-                ui.selectable_value(&mut thread.profile_id, profile.id.clone(), &profile.name)
-                    .on_hover_text(&profile.description);
+                if ui
+                    .selectable_value(&mut thread.profile_id, profile.id.clone(), &profile.name)
+                    .on_hover_text(&profile.description)
+                    .changed()
+                {
+                    thread.reads_until = None;
+                }
             }
         })
         .response

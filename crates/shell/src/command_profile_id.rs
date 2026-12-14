@@ -31,6 +31,12 @@ impl CommandProfileId {
     /// all write operations.
     pub const BUILT_IN_READ_ONLY: &str = "built-in:read-only";
 
+    pub const BUILT_IN_MANUAL: &str = "built-in:manual";
+
+    pub fn manual() -> Self {
+        Self(Self::BUILT_IN_MANUAL.to_owned())
+    }
+
     /// Validate and construct a profile identifier.
     pub fn new(raw: impl Into<String>) -> Result<Self> {
         let value = raw.into();

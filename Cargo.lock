@@ -1867,6 +1867,7 @@ dependencies = [
  "cloud_terrastodon_ctmp_vox",
  "cloud_terrastodon_execution",
  "cloud_terrastodon_mods",
+ "cloud_terrastodon_ollama",
  "cloud_terrastodon_pathing",
  "cloud_terrastodon_registry",
  "eyre",

@@ -303,11 +303,7 @@ fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
                         &mut thread.show_turn_meter,
                         "Include turn, context and elapsed time in tool responses",
                     );
-                    ui.checkbox(
-                        &mut thread.prune_invalid_attempts,
-                        "Prune invalid tool attempts after a successful retry",
-                    );
-                    ui.weak("Removes failed preparation attempts from model history within a turn. The local transcript keeps the details.");
+                    ui.weak("The agent can request edits to working context through tool-result commands. The conversation retains the original tool calls and results.");
                     ui.separator();
                     ui.strong("Chat title");
                     let pending = thread.pending_title.is_some();
@@ -335,6 +331,36 @@ fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
                     ui.weak(&profile.description);
                     super::agent_chat_composer::show_profile(ui, thread);
                     ui.separator();
+                    ui.strong("Temporary read access");
+                    ui.weak("Under Command defaults, allow built-in commands whose entire action tree only reads. Saved denials, explicit prompts and output sharing limits still apply.");
+                    let now = jiff::Timestamp::now();
+                    if thread.profile_id == CommandProfileId::manual() {
+                        if let Some(end) = thread.reads_until.filter(|&end| end > now) {
+                            ui.label(format!("Reads permitted until {end}"));
+                            if ui
+                                .add_enabled(
+                                    thread.turn.is_none(),
+                                    Button::new("Revoke read access"),
+                                )
+                                .clicked()
+                            {
+                                thread.reads_until = None;
+                            }
+                        } else if ui
+                            .add_enabled(
+                                thread.turn.is_none(),
+                                Button::new("Permit reads for 15 minutes"),
+                            )
+                            .clicked()
+                        {
+                            thread.reads_until = Some(now + std::time::Duration::from_secs(900));
+                        }
+                    } else if profile.read_only_subspaces_permitted {
+                        ui.label("This profile already permits reads. Choose Command defaults for temporary access.");
+                    } else {
+                        ui.label("Choose Command defaults to enable temporary reads.");
+                    }
+                    ui.separator();
                     super::agent_chat_composer::show_active_permits(ui, thread, true);
                     if ui.button("All rules and profiles").clicked() {
                         open = Some(PortalTabTarget::Page(PortalPage::AgentChatTools));
@@ -347,6 +373,7 @@ fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
                         ui.weak("Send a message to see the Ollama conversation here.");
                         return;
                     };
+                    ui.weak("Inspect the messages, tools and settings in the model context. The conversation keeps local results even when they are shortened or removed here.");
                     let picker = ui.make_persistent_id(("chat-history", id));
                     let mut format = ui.data(|d| {
                         d.get_temp::<Preview>(picker)

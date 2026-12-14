@@ -291,6 +291,8 @@ impl AgentChatToolHandler {
             .load()
             .wrap_err("loading agent shell rules")?;
         policy.settings = self.rules.settings;
+        policy.chat_profile.clone_from(&self.rules.chat_profile);
+        policy.reads_until = self.rules.reads_until;
         let now = Timestamp::now();
         prepared
             .iter()
@@ -692,6 +694,10 @@ impl AgentChatToolHandler {
 }
 
 impl OllamaToolHandler for AgentChatToolHandler {
+    fn context(&self) -> Option<&cloud_terrastodon_ollama::OllamaContext> {
+        Some(&self.tool_results.context)
+    }
+
     fn definitions(&self) -> Result<Vec<OllamaToolDefinition>> {
         if !self.supports_tools
             || self.rules.rule(&AgentApprovalTarget::ShellTool) == AgentApprovalRule::Deny
@@ -715,6 +721,7 @@ impl OllamaToolHandler for AgentChatToolHandler {
                     concat!(
                         "Use {} as the only tool name. Pass the entire shell expression as its command string. ",
                         "Join commands with | inside that string to pass the previous result. ",
+                        "Manage your working context with tool-result context-list, context-show ID, context-add 'note', or context-remove ID (repeat tool-result before each subcommand). Context IDs differ from saved result indexes. Keep unresolved failures until the actual task succeeds. Remove redundant exchanges after saving useful facts. ",
                         "To inspect saved result 0, call the tool with {{\"command\":\"tool-result show 0 | shape\"}}. ",
                         "For a small projection of resource groups, pass {{\"command\":\"tool-result show 0 | select name, subscription_name | limit 5\"}}. ",
                         "Prefer targeted show commands over list when the target is known, omit --no-cache unless fresh data is needed, and filter saved results with tool-result show N | where ... instead of re-fetching. ",

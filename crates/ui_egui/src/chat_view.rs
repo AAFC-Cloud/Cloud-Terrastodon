@@ -14,7 +14,7 @@ impl ChatView {
     pub fn label(self) -> &'static str {
         match self {
             Self::Conversation => "Conversation",
-            Self::History => "Raw history",
+            Self::History => "Model context",
             Self::Permissions => "Permissions",
             Self::Settings => "Settings",
             Self::Limits => "Limits",

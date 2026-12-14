@@ -797,6 +797,7 @@ mod tests {
                 "set-diff",
                 "variable set",
                 "variable show",
+                "variable unset",
             ]
         );
         assert!(agent_normal.contains("agent thread rename"));
@@ -833,7 +834,13 @@ mod tests {
                 .difference(&agent_refinement)
                 .copied()
                 .collect::<Vec<_>>(),
-            ["for-each", "set-diff", "variable set", "variable show"]
+            [
+                "for-each",
+                "set-diff",
+                "variable set",
+                "variable show",
+                "variable unset"
+            ]
         );
 
         let all = AgentShellCommand::catalogue().unwrap();
