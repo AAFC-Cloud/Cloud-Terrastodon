@@ -403,65 +403,7 @@ fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
             if threads.is_empty() {
                 ui.weak("Create a chat to start a conversation in this session.");
             } else {
-                let mut destination = None;
-                show_inventory_table(ui, |table| {
-                    table
-                        .id_salt("standalone-chats")
-                        .sense(eframe::egui::Sense::click())
-                        .column(Column::initial(300.0).clip(true))
-                        .column(Column::initial(180.0).clip(true))
-                        .column(Column::initial(64.0))
-                        .column(Column::remainder())
-                        .header(28.0, |mut header| {
-                            for name in ["Title", "Model", "Turns", "Status"] {
-                                header.col(|ui| {
-                                    ui.strong(name);
-                                });
-                            }
-                        })
-                        .body(|body| {
-                            body.rows(30.0, threads.len(), |mut row| {
-                                let thread = threads[row.index()];
-                                row.col(|ui| {
-                                    ui.add(
-                                        Label::new(
-                                            RichText::new(&thread.title)
-                                                .color(ui.visuals().hyperlink_color),
-                                        )
-                                        .truncate(),
-                                    )
-                                    .on_hover_text(&thread.title);
-                                });
-                                row.col(|ui| {
-                                    ui.label(thread.model.name.as_str());
-                                });
-                                row.col(|ui| {
-                                    ui.label(thread.turn_count.to_string());
-                                });
-                                row.col(|ui| {
-                                    ui.label(if thread.needs_review() {
-                                        "Approval needed"
-                                    } else if thread.turn.is_some() {
-                                        "Running"
-                                    } else {
-                                        "Idle"
-                                    });
-                                });
-                                let response = row
-                                    .response()
-                                    .on_hover_cursor(eframe::egui::CursorIcon::PointingHand);
-                                destination =
-                                    PortalTabOpen::from_navigation_response(&response, || {
-                                        PortalTabTarget::Chat {
-                                            id: thread.id(),
-                                            view: ChatView::Conversation,
-                                        }
-                                    })
-                                    .or(destination.take());
-                            })
-                        });
-                });
-                if let Some(destination) = destination {
+                if let Some(destination) = show_chat_table(ui, &threads) {
                     destination.apply(app);
                 }
             }
@@ -470,6 +412,73 @@ fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
     if let Some(target) = open {
         app.navigate_current_tab(target);
     }
+}
+
+pub(super) fn show_chat_table(ui: &mut Ui, threads: &[&AgentChatThread]) -> Option<PortalTabOpen> {
+    // The entire row is a navigation target. Selectable labels intercept pointer presses.
+    ui.scope(|ui| {
+        ui.style_mut().interaction.selectable_labels = false;
+        let mut destination = None;
+        show_inventory_table(ui, |table| {
+            table
+                .id_salt("standalone-chats")
+                .sense(eframe::egui::Sense::click())
+                .column(Column::initial(300.0).clip(true))
+                .column(Column::initial(180.0).clip(true))
+                .column(Column::initial(64.0))
+                .column(Column::remainder())
+                .header(28.0, |mut header| {
+                    for name in ["Title", "Model", "Turns", "Status"] {
+                        header.col(|ui| {
+                            ui.strong(name);
+                        });
+                    }
+                })
+                .body(|body| {
+                    body.rows(30.0, threads.len(), |mut row| {
+                        let thread = threads[row.index()];
+                        row.col(|ui| {
+                            ui.add(
+                                Label::new(
+                                    RichText::new(&thread.title)
+                                        .color(ui.visuals().hyperlink_color),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(&thread.title);
+                        });
+                        row.col(|ui| {
+                            ui.label(thread.model.name.as_str());
+                        });
+                        row.col(|ui| {
+                            ui.label(thread.turn_count.to_string());
+                        });
+                        row.col(|ui| {
+                            ui.label(if thread.needs_review() {
+                                "Approval needed"
+                            } else if thread.turn.is_some() {
+                                "Running"
+                            } else {
+                                "Idle"
+                            });
+                        });
+                        let response = row
+                            .response()
+                            .on_hover_cursor(eframe::egui::CursorIcon::PointingHand);
+                        destination = PortalTabOpen::from_navigation_response(&response, || {
+                            PortalTabTarget::Chat {
+                                id: thread.id(),
+                                view: ChatView::Conversation,
+                            }
+                        })
+                        .or(destination.take());
+                    })
+                });
+        });
+
+        destination
+    })
+    .inner
 }
 
 pub(crate) fn show_agent_chat(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
@@ -487,15 +496,16 @@ pub(crate) fn show_agent_chat(app: &mut MyApp, ui: &mut Ui, target: PortalTabTar
         _ => None,
     };
     let maximum = active.as_ref().and_then(|thread| thread.model_maximum);
+    let pane = app.tabs.active_pane();
+    let mut sidebar = app.tabs.pane_resource_navigation(pane);
     show_agent_chat_header_bar(
         ui,
+        sidebar,
         active,
         app.agent_chat.rules.as_ref(),
         maximum,
         app.executor.cancellation(),
     );
-    let pane = app.tabs.active_pane();
-    let mut sidebar = app.tabs.pane_resource_navigation(pane);
     let destination = show_agent_chat_navigation(ui, page, &mut sidebar, awaiting_review, &target);
     app.tabs.set_pane_resource_navigation(pane, sidebar);
     match destination {
@@ -577,7 +587,11 @@ pub(crate) fn show_agent_chat(app: &mut MyApp, ui: &mut Ui, target: PortalTabTar
     }
 }
 
-fn show_agent_chat_navigation(
+fn chat_navigation_width(expanded: bool) -> f32 {
+    if expanded { 188.0 } else { 44.0 }
+}
+
+pub(super) fn show_agent_chat_navigation(
     ui: &mut Ui,
     page: PortalPage,
     sidebar: &mut SidebarState,
@@ -594,7 +608,7 @@ fn show_agent_chat_navigation(
         format!("Rules ({awaiting_review})")
     };
     Panel::left(ui.make_persistent_id("agent-chat-navigation"))
-        .exact_size(if show_labels { 174.0 } else { 44.0 })
+        .exact_size(chat_navigation_width(show_labels))
         .resizable(false)
         .frame(Frame::NONE)
         .show(ui, |ui| {
@@ -1064,6 +1078,7 @@ fn show_thread(
 
 pub(super) fn show_agent_chat_header_bar(
     ui: &mut Ui,
+    sidebar: SidebarState,
     thread: Option<&mut AgentChatThread>,
     rules: Option<&AgentApprovalPolicy>,
     model_maximum_context: Option<u64>,
@@ -1071,22 +1086,44 @@ pub(super) fn show_agent_chat_header_bar(
 ) {
     const HEADER_ROW_HEIGHT: f32 = 38.0;
 
+    let expanded = sidebar.expanded || sidebar.collapsed_vertically || thread.is_none();
     Frame::NONE
-        .inner_margin(Margin::symmetric(0, 4))
+        .inner_margin(Margin {
+            right: 12,
+            top: 4,
+            bottom: 4,
+            ..Margin::ZERO
+        })
         .show(ui, |ui| {
             ui.allocate_ui_with_layout(
                 Vec2::new(ui.available_width(), HEADER_ROW_HEIGHT),
                 Layout::left_to_right(Align::Center),
                 |ui| {
-                    ui.add(
-                        Image::new(page_icon(PortalPage::AgentChat))
-                            .fit_to_exact_size(Vec2::splat(30.0)),
-                    );
-                    ui.label(RichText::new("Agent Chat").strong().size(22.0));
+                    let title = |ui: &mut Ui| {
+                        ui.label(RichText::new("Agent Chat").strong().size(22.0));
+                    };
+                    Panel::left(ui.make_persistent_id("chat-brand"))
+                        .exact_size(chat_navigation_width(expanded))
+                        .resizable(false)
+                        .show_separator_line(thread.is_some())
+                        .frame(Frame::NONE)
+                        .show(ui, |ui| {
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                ui.add_space(if expanded { 12.0 } else { 7.0 });
+                                ui.add(
+                                    Image::new(page_icon(PortalPage::AgentChat))
+                                        .fit_to_exact_size(Vec2::splat(30.0)),
+                                );
+                                if expanded {
+                                    title(ui);
+                                }
+                            });
+                        });
                     if let Some(thread) = thread {
-                        ui.add_space(4.0);
-                        ui.separator();
-                        ui.add_space(4.0);
+                        ui.add_space(12.0);
+                        if !expanded {
+                            title(ui);
+                        }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             show_thread_copy_menu(ui, thread, rules, scope);
                             show_thread_limits(ui, thread, rules, model_maximum_context);

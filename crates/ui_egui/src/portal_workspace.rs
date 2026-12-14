@@ -151,6 +151,7 @@ impl MyApp {
                     && !page.is_about_section()
                     && !page.is_audit_section()
                     && !page.is_pim_section()
+                    && !page.is_chat_section()
                     && !page.is_notebooks_section() =>
             {
                 Margin::symmetric(16, 12)

@@ -971,6 +971,48 @@ fn assistant_and_tool_command_entries_display_token_counts() -> eyre::Result<()>
 }
 
 #[test]
+fn chat_table_opens_the_thread_from_title_text_and_empty_row_space() {
+    use crate::chat_view::ChatView;
+    use crate::portal_tab_open::PortalTabOpen;
+    use crate::portal_tab_target::PortalTabTarget;
+    let context = Context::default();
+    let (_cache, thread) = thread();
+    let frame = |events: Vec<Event>| {
+        let mut destination = None;
+        let mut output = context.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 500.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.style_mut().interaction.selectable_labels = true;
+                destination = super::agent_chat_ui::show_chat_table(ui, &[&thread]);
+            },
+        );
+        output.textures_delta.clear();
+        (destination, text_shape_rects(&output))
+    };
+    frame(vec![]);
+    let title = find_text_rect(&frame(vec![]).1, &thread.title).unwrap();
+    for pos in [
+        title.center(),
+        Pos2::new(title.right() + 50.0, title.center().y),
+    ] {
+        frame(vec![pointer_move(pos), pointer_press(pos)]);
+        let (open, _) = frame(vec![pointer_release(pos)]);
+        assert_eq!(
+            open,
+            Some(PortalTabOpen::Current(PortalTabTarget::Chat {
+                id: thread.id(),
+                view: ChatView::Conversation,
+            })),
+            "click at {pos:?}"
+        );
+    }
+}
+
+#[test]
 fn limits_popup_stays_open_while_changing_inheritance() {
     let context = Context::default();
     let (_cache, mut thread) = thread();
@@ -1012,6 +1054,64 @@ fn limits_popup_stays_open_while_changing_inheritance() {
 }
 
 #[test]
+fn chat_header_divider_aligns_with_navigation_in_both_widths() {
+    use crate::chat_view::ChatView;
+    use crate::portal_page::PortalPage;
+    use crate::portal_tab_target::PortalTabTarget;
+    use crate::sidebar_state::SidebarState;
+    let (_cache, mut thread) = thread();
+    for mut sidebar in [SidebarState::expanded(), SidebarState::icons_only()] {
+        let context = Context::default();
+        let mut output = context.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 600.0))),
+                ..Default::default()
+            },
+            |ui| {
+                CancellationToken::new()
+                    .with_scope(|scope| {
+                        show_agent_chat_header_bar(
+                            ui,
+                            sidebar,
+                            Some(&mut thread),
+                            None,
+                            None,
+                            &scope,
+                        );
+                        eyre::Ok(())
+                    })
+                    .unwrap();
+                super::agent_chat_ui::show_agent_chat_navigation(
+                    ui,
+                    PortalPage::AgentChat,
+                    &mut sidebar,
+                    0,
+                    &PortalTabTarget::Chat {
+                        id: thread.id(),
+                        view: ChatView::Conversation,
+                    },
+                );
+            },
+        );
+        output.textures_delta.clear();
+        let dividers = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::LineSegment { points: [a, b], .. }
+                    if a.x == b.x && a.x < 220.0 && (a.y - b.y).abs() > 30.0 =>
+                {
+                    Some(a.x)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(dividers.len(), 2, "{dividers:?}");
+        assert!((dividers[0] - dividers[1]).abs() < 0.5, "{dividers:?}");
+    }
+}
+
+#[test]
 fn header_bar_places_thread_metadata_and_controls_in_the_agent_chat_row() -> eyre::Result<()> {
     use eframe::egui::Pos2;
     use eframe::egui::Rect;
@@ -1031,7 +1131,14 @@ fn header_bar_places_thread_metadata_and_controls_in_the_agent_chat_row() -> eyr
             let start_y = ui.cursor().top();
             CancellationToken::new()
                 .with_scope(|scope| {
-                    show_agent_chat_header_bar(ui, Some(&mut thread), None, None, &scope);
+                    show_agent_chat_header_bar(
+                        ui,
+                        crate::sidebar_state::SidebarState::expanded(),
+                        Some(&mut thread),
+                        None,
+                        None,
+                        &scope,
+                    );
                     eyre::Ok(())
                 })
                 .unwrap();
