@@ -2,6 +2,7 @@ use super::agent_chat_attachment::AgentChatAttachment;
 use super::agent_chat_bubble_palette::AgentChatBubblePalette;
 use super::agent_chat_transcript::show_message;
 use super::durable_page::DurablePage;
+use super::transcript_copy::TranscriptCopy;
 use crate::app::MyApp;
 use crate::chat_view::ChatView;
 use crate::portal_tab_target::PortalTabTarget;
@@ -293,12 +294,13 @@ pub(super) fn render(
                     })
                     .inner?
             } else {
+                let mut copy = TranscriptCopy::toolbar(ui, app, &chat, false)?;
                 ScrollArea::vertical()
                     .stick_to_bottom(true)
                     .max_height((ui.available_height() - 102.).max(80.))
                     .auto_shrink([false, false])
                     .id_salt(("transcript", id))
-                    .show(ui, |ui| show_transcript(ui, &chat, Some(app)))
+                    .show(ui, |ui| show_transcript(ui, &chat, Some(app), &mut copy))
                     .inner?
             };
             if submitted {
@@ -412,6 +414,7 @@ pub(super) fn render(
                 ui.data_mut(|d| d.insert_temp(snapshot_key, saved.clone()));
                 saved
             };
+            let mut copy = TranscriptCopy::toolbar(ui, app, &snapshot, true)?;
             if json {
                 ui.weak("Full local snapshot · includes private results and excluded calls");
                 let text_key = key.with("json");
@@ -434,7 +437,7 @@ pub(super) fn render(
                     .id_salt(("rich", id))
                     .stick_to_bottom(true)
                     .auto_shrink([false, false])
-                    .show(ui, |ui| show_transcript(ui, &snapshot, None))
+                    .show(ui, |ui| show_transcript(ui, &snapshot, None, &mut copy))
                     .inner?;
             }
         }
@@ -596,10 +599,22 @@ fn show_transcript(
     ui: &mut Ui,
     chat: &ChatSnapshot,
     mut app: Option<&mut DurablePage<'_>>,
+    copy: &mut TranscriptCopy,
 ) -> Result<bool> {
     let palette = AgentChatBubblePalette::for_visuals(ui.visuals());
     let mut submitted = false;
     let live = app.is_some();
+    let key = egui::Id::new(("transcript-index", chat.status.chat_id, live));
+    let projection = if let Some((rev, index)) =
+        ui.data(|d| d.get_temp::<(u64, std::sync::Arc<ChatTranscript>)>(key))
+        && rev == chat.status.revision
+    {
+        index
+    } else {
+        let index = std::sync::Arc::new(ChatTranscript::new(chat));
+        ui.data_mut(|d| d.insert_temp(key, (chat.status.revision, index.clone())));
+        index
+    };
     if !live {
         super::agent_chat_transcript::show_system_prompt_bubble(
             ui,
@@ -609,7 +624,7 @@ fn show_transcript(
     }
     // A generated batch appends one record per proposal, in proposal order.
     // Historical commands may repeat the very same expression.
-    let batch = chat.batch.iter().map(|m| {
+    let batch = chat.batch.iter().filter(|_| live).map(|m| {
         (
             m,
             &chat.calls[chat.calls.len() - m.message.tool_calls.len()..],
@@ -623,18 +638,15 @@ fn show_transcript(
             _ => "System",
         };
         ui.push_id(m.id, |ui| -> Result<()> {
-            let pair = chat
-                .calls
-                .iter()
-                .filter(|_| live)
-                .find(|c| c.model_reply.as_ref().is_some_and(|r| r.id == m.id));
-            if let Some(call) = pair {
-                let local = match &call.outcome {
-                    ChatOutcome::Succeeded(s)
-                    | ChatOutcome::Rejected(s)
-                    | ChatOutcome::Failed(s) => s.as_str(),
-                    _ => m.message.content.as_str(),
-                };
+            if records.is_empty() {
+                copy.select(ui, chat, m.id, !live);
+            }
+            let pair = projection.reply(m.id).map(|i| &chat.calls[i]);
+            if m.message.role == OllamaMessageRole::Tool {
+                let local = pair
+                    .filter(|_| live)
+                    .and_then(ChatToolCall::local_text)
+                    .unwrap_or(&m.message.content);
                 super::agent_chat_transcript::show_message_with_pairing(
                     ui,
                     label,
@@ -645,7 +657,7 @@ fn show_transcript(
                     &[],
                     None,
                     None,
-                    call.expression().ok().as_deref(),
+                    pair.and_then(|c| c.expression().ok()).as_deref(),
                     None,
                     &palette,
                     false,
@@ -663,12 +675,7 @@ fn show_transcript(
                 );
             }
             for (index, c) in m.message.tool_calls.iter().enumerate() {
-                let text = c
-                    .function
-                    .arguments
-                    .get("command")
-                    .and_then(|raw| facet_json::from_str::<String>(raw.as_ref()).ok())
-                    .unwrap_or_else(|| facet_json::to_string(c).unwrap_or_default());
+                let text = ChatTranscript::expression(c);
                 ui.push_id(index, |ui| -> Result<()> {
                     if let Some(app) = app.as_deref_mut()
                         && let Some(record) = records.get(index)
@@ -677,7 +684,34 @@ fn show_transcript(
                         submitted = show_review(app, ui, chat, record, revision)?;
                         return Ok(());
                     }
-                    show_message(ui, "Tool command", &text, &[], None, None, &palette, false);
+                    let error = projection
+                        .command(m.id, index)
+                        .map(|i| &chat.calls[i])
+                        .filter(|c| {
+                            matches!(c.outcome, ChatOutcome::Failed(_) | ChatOutcome::Rejected(_))
+                        })
+                        .and_then(|c| {
+                            if live {
+                                c.local_text()
+                            } else {
+                                c.model_reply.as_ref().map(|r| r.message.content.as_str())
+                            }
+                        });
+                    super::agent_chat_transcript::show_message_with_pairing(
+                        ui,
+                        "Tool command",
+                        &text,
+                        None,
+                        None,
+                        None,
+                        &[],
+                        None,
+                        None,
+                        None,
+                        error,
+                        &palette,
+                        false,
+                    );
                     Ok(())
                 })
                 .inner?;

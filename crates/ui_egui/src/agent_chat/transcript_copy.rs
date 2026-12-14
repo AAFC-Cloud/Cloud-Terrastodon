@@ -1,0 +1,128 @@
+use super::durable_page::DurablePage;
+use cloud_terrastodon_shell::agent_chat::{
+    ChatMessageId, ChatSnapshot, ChatTranscriptMode as Mode,
+};
+use eframe::egui::{self, Ui};
+use eyre::Result;
+use std::collections::HashSet;
+
+#[derive(Clone, Default)]
+pub(super) struct TranscriptCopy {
+    selecting: bool,
+    selected: HashSet<ChatMessageId>,
+}
+
+impl TranscriptCopy {
+    fn key(chat: &ChatSnapshot, history: bool) -> egui::Id {
+        egui::Id::new(("transcript-selection", chat.status.chat_id, history))
+    }
+
+    pub fn toolbar(
+        ui: &mut Ui,
+        page: &DurablePage<'_>,
+        chat: &ChatSnapshot,
+        history: bool,
+    ) -> Result<Self> {
+        let key = Self::key(chat, history);
+        let mut state = ui.data(|d| d.get_temp::<Self>(key)).unwrap_or_default();
+        if state.selecting {
+            state
+                .selected
+                .retain(|id| chat.messages.iter().any(|m| m.id == *id));
+        }
+        let mut mode = None;
+        let mut request = None;
+        ui.horizontal_wrapped(|ui| {
+            let enabled = !state.selecting || !state.selected.is_empty();
+            ui.add_enabled_ui(enabled, |ui| {
+                if ui
+                    .button(if state.selecting {
+                        "Copy selected"
+                    } else {
+                        "Copy conversation"
+                    })
+                    .on_hover_text("Copy messages and model-visible tool replies")
+                    .clicked()
+                {
+                    mode = Some(Mode::Model);
+                }
+                ui.menu_button("Copy options", |ui| {
+                    for (label, value) in [
+                        ("Messages only", Mode::Messages),
+                        ("With model-visible tool replies", Mode::Model),
+                        ("With full local results (private)", Mode::Local),
+                        ("With tool summaries", Mode::Summaries),
+                        ("With live result shapes", Mode::Shapes),
+                    ] {
+                        if ui.button(label).clicked() {
+                            mode = Some(value);
+                            ui.close();
+                        }
+                    }
+                    if !state.selecting {
+                        ui.separator();
+                        for (label, tools) in [
+                            ("Last request JSON", true),
+                            ("Last request JSON without tools", false),
+                        ] {
+                            if ui.button(label).clicked() {
+                                request = Some(tools);
+                                ui.close();
+                            }
+                        }
+                    }
+                });
+            });
+            if ui
+                .toggle_value(&mut state.selecting, "Select messages")
+                .changed()
+            {
+                state.selected.clear();
+            }
+            if state.selecting {
+                ui.weak(format!("{} selected", state.selected.len()));
+            }
+        });
+        let store = page.rules.chats();
+        if let Some(mode) = mode {
+            let session = (mode == Mode::Shapes)
+                .then(|| store.session(chat.status.chat_id))
+                .transpose()?;
+            let text = chat.transcript(
+                mode,
+                state.selecting.then_some(&state.selected),
+                session.as_ref(),
+                page.scope,
+            )?;
+            if text.is_empty() {
+                ui.weak("No messages in this selection for that format.");
+            } else {
+                ui.ctx().copy_text(text);
+            }
+        }
+        if let Some(tools) = request {
+            match store.request_json(chat.status.chat_id, chat.status.revision, tools) {
+                Ok(json) => ui.ctx().copy_text(json),
+                Err(e) => {
+                    ui.colored_label(ui.visuals().error_fg_color, e.to_string());
+                }
+            }
+        }
+        ui.data_mut(|d| d.insert_temp(key, state.clone()));
+        Ok(state)
+    }
+    pub fn select(&mut self, ui: &mut Ui, chat: &ChatSnapshot, id: ChatMessageId, history: bool) {
+        if !self.selecting {
+            return;
+        }
+        let mut checked = self.selected.contains(&id);
+        if ui.checkbox(&mut checked, format!("{id}")).changed() {
+            if checked {
+                self.selected.insert(id);
+            } else {
+                self.selected.remove(&id);
+            }
+            ui.data_mut(|d| d.insert_temp(Self::key(chat, history), self.clone()));
+        }
+    }
+}

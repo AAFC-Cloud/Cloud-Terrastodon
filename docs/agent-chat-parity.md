@@ -54,7 +54,9 @@ Render the actual standalone route headlessly using egui AccessKit. Put identica
 
 **Verify with A and B below.** The route test must fail if the builder is removed, attached to the header or bound to the earlier call. Use semantic grouping or relative layout order, never fixed pixel coordinates or image baselines.
 
-### [ ] 2. Unify projection, transcript and copy
+### [x] 2. Unify projection, transcript and copy
+
+A and B passed on 2026-12-14. The page test from `e8243d8e` also clicks Copy conversation and checks the clipboard. The store test rewrites a context, reopens both revisions, verifies selection and edits, and tests a fresh live cache containing a different call at the same index. Use `ct agent chat transcript CHAT_ID --revision N --mode model` or `--mode messages|local|summaries|shapes`. Repeat `--message MSG_ID` for selection. Use `--request` and optionally `--omit-tools` for the recorded request. The CLI can only include live shapes in the process holding the values. Agents receive the redacted projection.
 
 Build one ordered projection of the requested context. Keep queue, live status and event history separate. Retain Rich/JSON, Follow latest, historical event copy, per-bubble and paired command/error copy, Sent to model, all Q1 copy modes for selected and whole contexts, and actual request JSON with and without tool definitions. Expose equivalent exports via the shared domain to the CLI. Label sensitive local content.
 

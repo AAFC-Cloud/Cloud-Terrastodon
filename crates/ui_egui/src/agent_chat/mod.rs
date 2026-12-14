@@ -24,6 +24,7 @@ mod agent_chat_permit_call_budget_choice;
 mod agent_chat_permit_draft;
 mod durable_chat;
 mod durable_page;
+mod transcript_copy;
 #[cfg(test)]
 mod durable_page_tests;
 mod durable_review;

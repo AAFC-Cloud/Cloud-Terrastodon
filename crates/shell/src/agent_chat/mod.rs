@@ -1,6 +1,12 @@
 mod edits;
 pub use edits::*;
 mod chat_review;
+mod chat_transcript;
+pub use chat_transcript::ChatTranscript;
+mod chat_transcript_mode;
+pub use chat_transcript_mode::ChatTranscriptMode;
+mod agent_chat_transcript_cli;
+pub use agent_chat_transcript_cli::AgentChatTranscriptArgs;
 mod chat_review_choice;
 pub use chat_review_choice::ChatReviewChoice;
 mod chat_review_stage;

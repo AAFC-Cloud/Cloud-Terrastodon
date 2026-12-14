@@ -58,6 +58,78 @@ fn propose_commands(
     Ok(ids)
 }
 
+#[test]
+fn chat_parity_copy_uses_the_selected_context_and_validates_rewritten_pairs() -> Result<()> {
+    use ChatProgress as P;
+    use ChatTranscriptMode as Mode;
+    let dir = tempfile::tempdir()?;
+    let store = ChatStore::new(dir.path().into());
+    let id = store
+        .create("local".parse()?, "Copy".into(), String::new(), User)?
+        .chat_id;
+    propose_commands(&store, id, &["echo original"])?;
+    let advance = |p| store.append(id, None, Agent, ChatChange::Progress(p));
+    advance(P::Validated(vec![]))?;
+    advance(P::Execution(ChatGate::Allowed))?;
+    advance(P::Dispatched)?;
+    advance(P::Finished(ChatOutcome::Succeeded("local-only".into())))?;
+    let snapshot = advance(P::Disclosure(ChatGate::Denied))?;
+    let old = advance(P::Replied(snapshot.calls[0].reply("model-notice")))?;
+    let selected = [old.messages[2].id].into();
+    store.append(
+        id,
+        None,
+        User,
+        ChatChange::ReplaceContext(old.messages[..1].to_vec()),
+    )?;
+    let reopened = ChatStore::new(dir.path().into());
+    let current = reopened.snapshot(id)?;
+    let mut original = reopened.at(id, Some(old.status.revision))?;
+    CancellationToken::new().with_scope(|scope| -> Result<()> {
+        let copy =
+            |chat: &ChatSnapshot, mode, selection| chat.transcript(mode, selection, None, &scope);
+        for mode in [
+            Mode::Messages,
+            Mode::Model,
+            Mode::Local,
+            Mode::Summaries,
+            Mode::Shapes,
+        ] {
+            assert_eq!(copy(&current, mode, None)?, "## You\n\ntest");
+            assert!(copy(&current, mode, Some(&selected))?.is_empty());
+        }
+        assert_eq!(
+            copy(&original, Mode::Local, Some(&selected))?,
+            "## Tool\n\nlocal-only"
+        );
+        assert_eq!(
+            copy(&original, Mode::Model, Some(&selected))?,
+            "## Tool\n\nmodel-notice"
+        );
+        assert!(copy(&original, Mode::Shapes, None)?.contains("Shape unavailable"));
+        let fresh = crate::ShellToolResults::default();
+        fresh.insert_call(ChatCallId::default(),0,cloud_terrastodon_app::CliOutput::facet(14u32))?;
+        assert!(original.transcript(Mode::Shapes,None,Some(&fresh),&scope)?.contains("Shape unavailable"));
+        let live = crate::ShellToolResults::default();
+        live.insert_call(original.calls[0].id,0,cloud_terrastodon_app::CliOutput::facet(9u32))?;
+        assert!(original.transcript(Mode::Shapes,None,Some(&live),&scope)?.contains("u32"));
+        assert!(
+            !copy(&original.clone().visible_to(Agent), Mode::Local, None)?.contains("local-only")
+        );
+        let request = reopened.request_json(id, old.status.revision, true)?;
+        assert!(!request.contains("model-notice"));
+        original.messages[1].message.tool_calls[0]
+            .function
+            .arguments
+            .insert("command".into(), ArbitraryJson::from_text("echo edited"));
+        assert!(!copy(&original, Mode::Local, None)?.contains("local-only"));
+        original.messages = old.messages;
+        original.messages[2].message.content = "edited".into();
+        assert!(!copy(&original, Mode::Local, None)?.contains("local-only"));
+        Ok(())
+    })
+}
+
 #[tokio::test]
 async fn shell_text_slicing_keeps_large_results_local_when_sharing_is_limited() -> Result<()> {
     let dir = tempfile::tempdir()?;

@@ -23,6 +23,8 @@ pub enum AgentChatCommand {
     Show(AgentChatShowArgs),
     /// Return the versioned audit history including model requests.
     Export(AgentChatExportArgs),
+    /// Copy the working context or last recorded request at a revision.
+    Transcript(AgentChatTranscriptArgs),
     /// Persist a message for the next turn or steer the active turn.
     Send(AgentChatSendArgs),
     /// Suspend new work without cancelling active work.
@@ -64,6 +66,7 @@ impl AgentChatArgs {
             AgentChatCommand::Status(a) => AgentShellCommand::for_args(a),
             AgentChatCommand::Show(a) => AgentShellCommand::for_args(a),
             AgentChatCommand::Export(a) => AgentShellCommand::for_args(a),
+            AgentChatCommand::Transcript(a) => AgentShellCommand::for_args(a),
             AgentChatCommand::Send(a) => AgentShellCommand::for_args(a),
             AgentChatCommand::Pause(a) => AgentShellCommand::for_args(a),
             AgentChatCommand::Resume(a) => AgentShellCommand::for_args(a),
@@ -89,6 +92,7 @@ impl AgentChatArgs {
             AgentChatCommand::Status(_a) => <ChatDriverStatus as Facet>::SHAPE,
             AgentChatCommand::Show(_a) => <ChatSnapshot as Facet>::SHAPE,
             AgentChatCommand::Export(_a) => <Vec<ChatEvent> as Facet>::SHAPE,
+            AgentChatCommand::Transcript(_) => <String as Facet>::SHAPE,
             AgentChatCommand::Send(_a) => <ChatMessageId as Facet>::SHAPE,
             AgentChatCommand::Pause(_a) => <ChatStatus as Facet>::SHAPE,
             AgentChatCommand::Resume(_a) => <ChatStatus as Facet>::SHAPE,
@@ -141,6 +145,13 @@ impl AgentChatArgs {
                 )?,
             )),
             AgentChatCommand::List(_) => Ok(CliOutput::facet(store.list()?)),
+            AgentChatCommand::Transcript(a) => a.invoke(
+                &store,
+                origin,
+                executor
+                    .ok_or_else(|| eyre::eyre!("Executor required"))?
+                    .cancellation(),
+            ),
             AgentChatCommand::Status(a) => Ok(CliOutput::facet(store.driver_status(a.chat_id)?)),
             AgentChatCommand::Show(a) => Ok(CliOutput::facet(
                 store.at(a.chat_id, a.revision)?.visible_to(origin),

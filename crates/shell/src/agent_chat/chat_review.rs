@@ -16,6 +16,7 @@ pub(super) struct ChatReview<'a> {
     pub log: OperationAuthorizationDecisionLog,
     pub call: &'a ChatToolCall,
     pub thread: crate::AgentChatThreadId,
+    result_index: usize,
 }
 
 impl<'a> ChatReview<'a> {
@@ -43,6 +44,12 @@ impl<'a> ChatReview<'a> {
             log,
             call,
             thread,
+            // Number by durable proposal order, even after a host restart.
+            result_index: chat
+                .calls
+                .iter()
+                .position(|c| c.id == call.id)
+                .ok_or_else(|| eyre!("Unknown call {}", call.id))?,
         })
     }
     fn evaluate(&self, stage: &AgentShellStage) -> Result<AgentShellStageEvaluation> {
@@ -191,7 +198,8 @@ impl<'a> ChatReview<'a> {
             .unwrap_or_default();
         ensure!(!output.is_failure(), "{rendered}");
         let cap = output.max_share_tokens();
-        let index = results.insert(output)?;
+        let index = self.result_index;
+        results.insert_call(self.call.id, index, output)?;
         Ok((format!("Saved result {index}\n{rendered}"), cap))
     }
 }

@@ -1,5 +1,7 @@
 use crate::ShellPipelineShape;
 use crate::ShellShapeType;
+use crate::agent_chat::ChatCallId;
+use crate::saved_tool_outputs::SavedToolOutputs;
 use crate::shell_tool_result_info::ShellToolResultInfo;
 use cloud_terrastodon_app::CliOutput;
 use eyre::Result;
@@ -16,7 +18,7 @@ pub struct ShellToolResults {
     pub context: Arc<cloud_terrastodon_ollama::OllamaContext>,
     /// Private to this live chat. No notebook or other thread receives these handles.
     pub(crate) variables: Arc<tokio::sync::Mutex<crate::ShellVariables>>,
-    outputs: Arc<Mutex<Vec<CliOutput>>>,
+    outputs: Arc<Mutex<SavedToolOutputs>>,
 }
 
 impl ShellToolResults {
@@ -26,15 +28,50 @@ impl ShellToolResults {
             "only successful tool output can be stored"
         );
         let mut outputs = self.outputs()?;
-        let index = outputs.len();
-        outputs.push(output.without_max_share_tokens());
+        let index = outputs
+            .values
+            .last_key_value()
+            .map_or(0, |(key, _)| key + 1);
+        outputs
+            .values
+            .insert(index, output.without_max_share_tokens());
         Ok(index)
+    }
+
+    pub(crate) fn insert_call(
+        &self,
+        id: ChatCallId,
+        index: usize,
+        output: CliOutput,
+    ) -> Result<()> {
+        ensure!(
+            !output.is_failure(),
+            "only successful tool output can be stored"
+        );
+        let mut outputs = self.outputs()?;
+        ensure!(
+            !outputs.calls.contains_key(&id) && !outputs.values.contains_key(&index),
+            "Duplicate saved result {index} for {id}"
+        );
+        outputs.calls.insert(id, index);
+        outputs
+            .values
+            .insert(index, output.without_max_share_tokens());
+        Ok(())
+    }
+
+    pub fn for_call(&self, id: ChatCallId) -> Result<Option<(usize, CliOutput)>> {
+        let outputs = self.outputs()?;
+        Ok(outputs
+            .calls
+            .get(&id)
+            .and_then(|i| Some((*i, outputs.values.get(i)?.clone_value()))))
     }
 
     pub fn get(&self, index: usize) -> Result<CliOutput> {
         let outputs = self.outputs()?;
-        let Some(output) = outputs.get(index) else {
-            eyre::bail!("no tool result at index {index} in this conversation");
+        let Some(output) = outputs.values.get(&index) else {
+            eyre::bail!("no tool result at index {index} in this conversation's live session");
         };
         Ok(output.clone_value())
     }
@@ -42,16 +79,17 @@ impl ShellToolResults {
     pub(crate) fn output_shape(&self, index: usize) -> Result<Option<ShellPipelineShape>> {
         Ok(self
             .outputs()?
-            .get(index)
+            .values
+            .get(&index)
             .and_then(ShellPipelineShape::from_output))
     }
 
     pub(crate) fn list(&self) -> Result<Vec<ShellToolResultInfo>> {
         Ok(self
             .outputs()?
+            .values
             .iter()
-            .enumerate()
-            .map(|(index, output)| ShellToolResultInfo {
+            .map(|(&index, output)| ShellToolResultInfo {
                 index,
                 type_name: output
                     .peek_facet()
@@ -60,7 +98,7 @@ impl ShellToolResults {
             .collect())
     }
 
-    fn outputs(&self) -> Result<MutexGuard<'_, Vec<CliOutput>>> {
+    fn outputs(&self) -> Result<MutexGuard<'_, SavedToolOutputs>> {
         self.outputs
             .lock()
             .map_err(|_| eyre!("the conversation's saved tool results are unavailable"))

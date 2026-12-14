@@ -279,6 +279,7 @@ mod shell_token;
 mod shell_token_stream;
 mod shell_tool_result_info;
 mod shell_tool_results;
+mod saved_tool_outputs;
 mod shell_variable_access;
 mod shell_variable_reference;
 mod shell_variables;

@@ -173,6 +173,12 @@ async fn chat_parity_standalone_review_and_read_only_history() -> Result<()> {
                     .collect::<Vec<_>>()
             };
             let submits = nodes("Submit");
+            let copy=nodes("Copy conversation")[0].0;
+            let copied=frame(ChatView::Conversation,vec![egui::Event::AccessKitActionRequest(ActionRequest{
+                action:Action::Click,target_tree:TreeId::ROOT,target_node:copy,data:None,
+            })]).0;
+            assert!(copied.commands.iter().any(|c| matches!(c,egui::OutputCommand::CopyText(text)
+                if text.contains("repeat this") && text.contains("batch 0") && !text.contains("batch 1"))));
             assert_eq!(
                 submits.len(),
                 1,
