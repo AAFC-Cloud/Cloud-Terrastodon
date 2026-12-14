@@ -1,0 +1,23 @@
+[
+  {
+    "Markdown": "# Pipeline skill\n\nQueue one user question before running. The first step admits the question. The next cells look for “pipeline” in the message text and optionally steer the next inference. Edit the trigger or the instruction in the code cells to change the skill. Additional Markdown cells can describe your own conventions."
+  },
+  {
+    "Code": "agent chat step CHAT_ID"
+  },
+  {
+    "Code": "$matches = agent chat message list CHAT_ID | select message | select content | last 1 | find pipeline | count"
+  },
+  {
+    "Code": "if { $matches | is 0 } { echo \"No matching skill\" } { agent chat send CHAT_ID --steer --role system \"Pipeline skill from this notebook. For Azure DevOps pipelines use help azure dev-ops build definition list. Ask for missing organization, project and identity.\" }"
+  },
+  {
+    "Code": "agent chat wait CHAT_ID"
+  },
+  {
+    "Code": "agent chat limits show CHAT_ID"
+  },
+  {
+    "Markdown": "A decision pauses progress. Review the chat and run wait again. Release the driver on the chat page when finished."
+  }
+]

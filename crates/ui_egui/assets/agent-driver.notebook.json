@@ -1,0 +1,23 @@
+[
+  {
+    "Markdown": "# Drive a chat\n\nSend a message to the assigned chat with `agent chat send CHAT_ID \"...\"`. The driver inspects the queue and advances exactly once before running to the next decision or idle. Use a fresh chat with one pending message for the first run. No other driver can advance it until you release it from the conversation page or run `agent chat driver reset CHAT_ID`."
+  },
+  {
+    "Code": "agent chat status CHAT_ID"
+  },
+  {
+    "Code": "agent chat message list CHAT_ID"
+  },
+  {
+    "Code": "agent chat step CHAT_ID"
+  },
+  {
+    "Code": "agent chat wait CHAT_ID"
+  },
+  {
+    "Code": "agent chat tool call list CHAT_ID"
+  },
+  {
+    "Markdown": "If a decision is pending, review the exact command or result in the chat. Run the wait cell again after deciding. Editing a cell affects its next run."
+  }
+]

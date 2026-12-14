@@ -176,6 +176,37 @@ fn show_notebook_examples(app: &mut MyApp, ui: &mut Ui) {
             });
         }
 
+        ui.add_space(16.0);
+        ui.heading("Chat drivers");
+        ui.weak("Choose a chat to assign to an editable notebook. The notebook advances it only when you run the cells.");
+        let store=app.agent_chat.approval_store().chats();
+        for (title,source) in [
+            ("Chat driver",include_str!("../assets/agent-driver.notebook.json")),
+            ("Pipeline skill",include_str!("../assets/agent-skill.notebook.json")),
+            ("Context monitor",include_str!("../assets/agent-monitor.notebook.json")),
+        ]{
+            ui.menu_button(format!("Create {title} and assign to…"), |ui|{
+                let result=(||->eyre::Result<()>{
+                    let chats=store.list()?;
+                    if chats.is_empty(){ui.weak("Create a chat in Agent Chat first.");}
+                    for status in chats{
+                        if ui.button(format!("{} · {}",status.title,status.chat_id)).clicked(){
+                            ui.close();
+                            let chat=store.snapshot(status.chat_id)?;
+                            eyre::ensure!(chat.driver.is_none(),"Release the current notebook driver first");
+                            let source=source.replace("CHAT_ID",&status.chat_id.to_string());
+                            let cells=facet_json::from_str::<Vec<ShellNotebookCell>>(&source)?;
+                            let id=app.notebooks.create_from_template(title,cells)?;
+                            open_created=Some(id);
+                            store.append(status.chat_id,Some(chat.status.revision),cloud_terrastodon_execution::ExecutionOrigin::User,cloud_terrastodon_shell::agent_chat::ChatChange::Driver(Some(id)))?;
+                            break;
+                        }
+                    }
+                    Ok(())
+                })();
+                if let Err(error)=result{app.notebooks.error=Some(capture_gui_failure(error,"Could not assign chat driver"));}
+            });
+        }
         if let Some(error) = &app.notebooks.error {
             DiagnosticReportView::new(error).show(ui);
         }
