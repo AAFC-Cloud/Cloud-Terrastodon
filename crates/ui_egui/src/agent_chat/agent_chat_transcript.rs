@@ -422,7 +422,7 @@ pub(super) fn show_message(
     clippy::too_many_arguments,
     reason = "Bubble rendering receives the explicit message fields and optional tool command/error pairing."
 )]
-fn show_message_with_pairing(
+pub(super) fn show_message_with_pairing(
     ui: &mut Ui,
     label: &str,
     text: &str,

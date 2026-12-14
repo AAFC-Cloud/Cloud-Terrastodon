@@ -22,6 +22,7 @@ mod agent_chat_output_sharing_choice;
 mod agent_chat_permit_argument_match_choice;
 mod agent_chat_permit_call_budget_choice;
 mod agent_chat_permit_draft;
+mod durable_chat;
 mod permit_argument_constraint;
 pub(crate) use agent_chat_permit_draft::AgentChatPermitDraft as PermitDraft;
 pub(crate) use agent_chat_permit_scope_choice::AgentChatPermitScopeChoice as PermitScope;

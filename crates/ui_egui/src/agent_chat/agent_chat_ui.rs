@@ -255,11 +255,47 @@ fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
             if let Some(mut thread) = show_chat_model_picker(ui, app, None, &mut images) {
                 attach_dropped_images(ui, &mut thread, images);
                 thread.model_maximum = app.agent_chat.models.model_maximum_context(&thread.model);
-                open = Some(PortalTabTarget::Chat {
-                    id: thread.id(),
-                    view: ChatView::Conversation,
+                let rules = app.agent_chat.approval_store();
+                let store = rules.chats();
+                let created = rules.prompt_store().load().and_then(|prompt| {
+                    store.create(
+                        thread.model.name.clone(),
+                        thread.title,
+                        prompt,
+                        cloud_terrastodon_execution::ExecutionOrigin::User,
+                    )
                 });
-                app.agent_chat.threads.push(thread);
+                match created {
+                    Ok(status) => {
+                        if !thread.attachments.is_empty() {
+                            use cloud_terrastodon_execution::ExecutionOrigin::User;
+                            use cloud_terrastodon_ollama_types::{
+                                OllamaMessage, OllamaMessageRole,
+                            };
+                            use cloud_terrastodon_shell::agent_chat::*;
+                            let mut message = OllamaMessage::new(OllamaMessageRole::User, "");
+                            message.images =
+                                thread.attachments.into_iter().map(|a| a.image).collect();
+                            if let Err(e) = store.append(
+                                status.chat_id,
+                                None,
+                                User,
+                                ChatChange::Edit(ChatEdit::DraftCreated(ChatDraft::new(
+                                    User, message,
+                                ))),
+                            ) {
+                                ui.label(format!("{e:#}"));
+                            }
+                        }
+                        open = Some(PortalTabTarget::Chat {
+                            id: status.chat_id,
+                            view: ChatView::Conversation,
+                        });
+                    }
+                    Err(e) => {
+                        ui.colored_label(ui.visuals().error_fg_color, format!("{e:#}"));
+                    }
+                }
             }
         }
         PortalTabTarget::Chat { id, view } => {
@@ -269,9 +305,8 @@ fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
                 .iter()
                 .position(|t| t.id() == id && t.notebook_id.is_none())
             else {
-                ui.weak("This chat is no longer available in this session.");
-                if ui.button("All chats").clicked() {
-                    app.navigate_current_tab(PortalTabTarget::Page(PortalPage::AgentChat));
+                if let Err(e) = super::durable_chat::show(app, ui, id, view) {
+                    ui.colored_label(ui.visuals().error_fg_color, format!("{e:#}"));
                 }
                 return;
             };
@@ -283,6 +318,9 @@ fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
                 ui.add_space(8.0);
             }
             match view {
+                ChatView::Drafts => {
+                    ui.label(&thread.draft);
+                }
                 ChatView::Conversation => {
                     let images = AgentChatAttachment::take_dropped_images(ui.ctx(), ui.max_rect());
                     if !images.is_empty() {
@@ -420,6 +458,10 @@ fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
                     open = Some(PortalTabTarget::ChatCreate);
                 }
             });
+            let stored = super::durable_chat::inventory(app, ui).unwrap_or_else(|e| {
+                ui.colored_label(ui.visuals().error_fg_color, format!("{e:#}"));
+                0
+            });
             let threads = app
                 .agent_chat
                 .threads
@@ -427,9 +469,9 @@ fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
                 .filter(|thread| thread.notebook_id.is_none())
                 .rev()
                 .collect::<Vec<_>>();
-            if threads.is_empty() {
+            if threads.is_empty() && stored == 0 {
                 ui.weak("Create a chat to start a conversation in this session.");
-            } else {
+            } else if !threads.is_empty() {
                 if let Some(destination) = show_chat_table(ui, &threads) {
                     destination.apply(app);
                 }
@@ -658,6 +700,7 @@ pub(super) fn show_agent_chat_navigation(
                 ui.separator();
                 for (tab, icon) in [
                     (ChatView::Conversation, PortalPage::AgentChat),
+                    (ChatView::Drafts, PortalPage::AgentChatPrompt),
                     (ChatView::History, PortalPage::History),
                     (ChatView::Permissions, PortalPage::AgentChatTools),
                     (ChatView::Settings, PortalPage::AgentChatPrompt),

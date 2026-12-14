@@ -4,6 +4,7 @@ use facet::Facet;
 #[repr(u8)]
 pub enum ChatView {
     Conversation,
+    Drafts,
     History,
     Permissions,
     Settings,
@@ -14,6 +15,7 @@ impl ChatView {
     pub fn label(self) -> &'static str {
         match self {
             Self::Conversation => "Conversation",
+            Self::Drafts => "Drafts",
             Self::History => "Model context",
             Self::Permissions => "Permissions",
             Self::Settings => "Settings",

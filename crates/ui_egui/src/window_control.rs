@@ -73,7 +73,16 @@ impl MyApp {
             WindowAction::Navigate { page, current } => {
                 let target = if let Some(id) = page.strip_prefix("chat/") {
                     let id = id.parse()?;
-                    ensure!(self.agent_chat.chat_title(id).is_some(), "Chat is not open");
+                    ensure!(
+                        self.agent_chat.chat_title(id).is_some()
+                            || self
+                                .agent_chat
+                                .approval_store()
+                                .chats()
+                                .snapshot(id)
+                                .is_ok(),
+                        "Unknown chat"
+                    );
                     PortalTabTarget::Chat {
                         id,
                         view: ChatView::Conversation,

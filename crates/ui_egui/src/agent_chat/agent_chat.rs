@@ -43,9 +43,11 @@ pub(crate) struct AgentChat {
 
 impl AgentChat {
     pub(crate) fn chat_list(&self) -> String {
+        let stored = self.approval_store().chats().list().unwrap_or_default();
         self.threads
             .iter()
             .map(|thread| format!("{}  {}", thread.id(), thread.title))
+            .chain(stored.iter().map(|s| format!("{}  {}", s.chat_id, s.title)))
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -56,6 +58,21 @@ impl AgentChat {
         context: bool,
         scope: &teamy_cancellation::CancellationScope,
     ) -> eyre::Result<String> {
+        if !self.threads.iter().any(|t| t.id() == id) {
+            let store = self.approval_store().chats();
+            if context {
+                use cloud_terrastodon_shell::agent_chat::{ChatChange, ChatProgress};
+                let history = store.history(id)?;
+                if let Some(request) = history.iter().rev().find_map(|event| match &event.change {
+                    ChatChange::Progress(ChatProgress::Requested(body)) => Some(body),
+                    _ => None,
+                }) {
+                    return Ok(facet_json::to_string_pretty(request)?);
+                }
+                return Ok(facet_json::to_string_pretty(&store.snapshot(id)?.messages)?);
+            }
+            return Ok(facet_json::to_string_pretty(&store.snapshot(id)?)?);
+        }
         let thread = self
             .threads
             .iter()
@@ -89,7 +106,7 @@ impl AgentChat {
         }
     }
 
-    pub(super) fn approval_store(&self) -> AgentApprovalStore {
+    pub(crate) fn approval_store(&self) -> AgentApprovalStore {
         AgentApprovalStore::for_demo_scope(self.demo_account)
     }
 
