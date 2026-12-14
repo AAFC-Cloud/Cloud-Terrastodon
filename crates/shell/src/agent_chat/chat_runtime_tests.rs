@@ -1,20 +1,22 @@
 use super::*;
+use crate::AgentApprovalStore;
+use crate::AgentChatThreadId;
+use cloud_terrastodon_azure::ArbitraryJson;
+use cloud_terrastodon_cache::WorkCache;
+use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin::{Agent, User};
 use cloud_terrastodon_ollama_types::*;
 use eyre::Result;
+use std::sync::Arc;
+use teamy_cancellation::CancellationToken;
 
-#[test]
-fn durable_review_replays_only_complete_batches_and_rejects_stale_or_agent_decisions() -> Result<()>
-{
+fn propose_commands(
+    store: &ChatStore,
+    id: AgentChatThreadId,
+    commands: &[&str],
+) -> Result<Vec<ChatCallId>> {
     use ChatProgress as P;
-    let dir = tempfile::tempdir()?;
-    let store = ChatStore::new(dir.path().into());
-    let id = store
-        .create("local".parse()?, "Chat".into(), String::new(), User)?
-        .chat_id;
-    let owner = store.claim(id)?;
-    assert!(store.claim(id).is_err());
-    assert!(store.try_claim(id)?.is_none());
     let user = ChatMessage::new(User, OllamaMessage::new(OllamaMessageRole::User, "test"));
     store.append(
         id,
@@ -35,19 +37,110 @@ fn durable_review_replays_only_complete_batches_and_rejects_stale_or_agent_decis
         options: None,
     }))?;
     let mut assistant = OllamaMessage::new(OllamaMessageRole::Assistant, "");
-    let ids: Vec<_> = (0..3).map(|_| ChatCallId::default()).collect();
-    for i in 0..3 {
-        let mut call: OllamaToolCall = facet_json::from_str(
-            r#"{"function":{"name":"shell_execute","arguments":{"command":"help list --short"}}}"#,
-        )?;
-        call.id = Some(format!("tool-{i}"));
-        assistant.tool_calls.push(call);
+    let mut ids = Vec::new();
+    for (i, command) in commands.iter().enumerate() {
+        ids.push(ChatCallId::default());
+        assistant.tool_calls.push(OllamaToolCall {
+            id: Some(format!("tool-{i}")),
+            kind: None,
+            function: OllamaToolCallFunction {
+                index: i,
+                name: "shell_execute".into(),
+                arguments: [("command".into(), ArbitraryJson::from_text(command))].into(),
+            },
+        });
     }
     advance(P::Generated {
         measurement: None,
         assistant: ChatMessage::new(Agent, assistant),
         ids: ids.clone(),
     })?;
+    Ok(ids)
+}
+
+#[tokio::test]
+async fn shell_text_slicing_keeps_large_results_local_when_sharing_is_limited() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(dir.path().into());
+    let store = rules.chats();
+    let id = store
+        .create("local".parse()?, "Chat".into(), String::new(), User)?
+        .chat_id;
+    let expression = format!(
+        "echo {}🌱end | as --max-tokens 30 | chars | limit 100",
+        "x".repeat(99)
+    );
+    let call = propose_commands(&store, id, &[&expression])?[0];
+    let results = store.session(id)?;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            // Stop at the next inference boundary. No model or network is needed.
+            for _ in 0..8 {
+                match store.snapshot(id)?.status.state {
+                    ChatState::AwaitingInference { .. } => break,
+                    ChatState::AwaitingApproval { revision, .. }
+                    | ChatState::AwaitingDisclosure { revision, .. } => {
+                        store.append(
+                            id,
+                            None,
+                            User,
+                            ChatChange::Progress(ChatProgress::Decision {
+                                call,
+                                revision,
+                                allow: true,
+                            }),
+                        )?;
+                    }
+                    _ => {
+                        store
+                            .drive(id, &rules, &executor, &results, ChatDriveMode::Step)
+                            .await?;
+                    }
+                }
+            }
+            let snapshot = store.snapshot(id)?;
+            let record = snapshot.call(call)?;
+            let ChatOutcome::Succeeded(local) = &record.outcome else {
+                panic!(
+                    "Expected a successful local tool call, got {:?}",
+                    record.outcome
+                );
+            };
+            assert_eq!(record.max_share_tokens, Some(30));
+            let saved = results.get(0)?;
+            assert_eq!(saved.peek_facet().unwrap().into_list_like()?.len(), 100);
+            let sent = &record.model_reply.as_ref().unwrap().message.content;
+            assert!(matches!(
+                record.disclosure,
+                ChatGate::Approved | ChatGate::Allowed
+            ));
+            assert!(sent.len() < local.len());
+            assert!(local.contains('🌱'));
+            assert!(!sent.contains('🌱'));
+            Ok(())
+        })
+        .await
+}
+
+#[test]
+fn durable_review_replays_only_complete_batches_and_rejects_stale_or_agent_decisions() -> Result<()>
+{
+    use ChatProgress as P;
+    let dir = tempfile::tempdir()?;
+    let store = ChatStore::new(dir.path().into());
+    let id = store
+        .create("local".parse()?, "Chat".into(), String::new(), User)?
+        .chat_id;
+    let owner = store.claim(id)?;
+    assert!(store.claim(id).is_err());
+    assert!(store.try_claim(id)?.is_none());
+    let ids = propose_commands(&store, id, &["help list --short"; 3])?;
+    let advance = |p| store.append(id, None, Agent, ChatChange::Progress(p));
     let replacement = P::Replaced {
         call: ids[0],
         expression: "help select".into(),

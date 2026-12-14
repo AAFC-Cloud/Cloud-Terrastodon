@@ -13,6 +13,7 @@ Discovering and calling commands:
 Working with large or saved results:
 - When a result is stored as `tool result #N` (especially if withheld for size), inspect and filter that saved result with `tool-result show N | ...` instead of re-running the remote command.
 - Use `tool-result show N | shape` (or `--depth 3`) to inspect field names, then narrow the output with `where`, `select`, and `limit`.
+- For saved text, use `tool-result show N | substring --start 0 --length 100` for one string, `| chars` for individual characters, or `| lines | limit 100` for nonblank lines. `limit` counts rows. `as json` only changes presentation.
 - `where` accepts field paths or `$_` with JSON literals and `==`, `!=`, `<`, `<=`, `>`, `>=`, joined with `,` or `&&`, for example: `tool-result show 5 | where $_.user.principalName == "user@example.com" | select id, accessLevel`.
 - Use `| as text` for a denser format, and `| as --max-tokens <N>` (or `| render --max-tokens <N>`) only when the user approves sharing a larger saved result.
 

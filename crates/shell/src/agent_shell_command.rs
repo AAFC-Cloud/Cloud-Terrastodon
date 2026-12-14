@@ -807,6 +807,11 @@ mod tests {
         assert!(agent_normal.contains("agent thread rename"));
         assert!(agent_normal.contains("account login azure"));
         assert!(agent_normal.contains("echo"));
+        for command in ["chars", "substring"] {
+            assert!(notebook.contains(command));
+            assert!(agent_normal.contains(command));
+            assert!(rule_evaluation.contains(command));
+        }
 
         assert_eq!(
             agent_normal

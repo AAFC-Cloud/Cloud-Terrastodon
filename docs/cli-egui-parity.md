@@ -105,6 +105,24 @@ since a permit was granted.
 producing a work-item URL string. Agent Chat reviews the preceding stages, then
 binds and reviews the concrete organization before looking up its registration.
 
+### Slice text and limit rows
+
+Use `substring` for a single string and `chars` for a list of characters.
+Both count Unicode scalar values, so a combining mark counts separately.
+Offsets start at zero. Omitting `--length` takes the rest of the string.
+Reading past the end returns only the available text.
+
+```powershell
+ct shell 'echo "A🌱B" | substring --start 1 --length 1'
+ct shell 'echo "A🌱B" | chars | limit 2'
+ct shell 'help list --short | limit 100 | as json'
+```
+
+`limit` and its aliases `top`, `first`, `take` and `head` accept positive row
+counts and default to one. The agent's sharing budget applies independently.
+Use `lines | limit 100` for the first 100 trimmed, nonempty lines of text.
+The pipeline stage `as json` changes the display format and preserves the input type.
+
 ## Recent additions
 
 Commands below use the same account and service scope as the matching desktop

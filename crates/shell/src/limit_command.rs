@@ -5,7 +5,6 @@ use cloud_terrastodon_azure::EntraGroup;
 use eyre::Result;
 use eyre::WrapErr;
 use eyre::bail;
-use eyre::ensure;
 use facet::Facet;
 use facet_reflect::Peek;
 use facet_value::Value;
@@ -23,22 +22,11 @@ pub struct LimitCommand {
 
 impl LimitCommand {
     pub(crate) fn prepare(&self) -> Result<(&'static AgentShellCommand, String, bool)> {
-        self.validate()?;
         let command = AgentShellCommand::for_args(self)?;
         Ok((command, format!("{} {}", command.name, self.count), false))
     }
 
-    pub(crate) fn validate(&self) -> Result<()> {
-        const MAX_ROW_LIMIT: usize = 25;
-        ensure!(
-            self.count.get() <= MAX_ROW_LIMIT,
-            "top and limit support at most {MAX_ROW_LIMIT} rows"
-        );
-        Ok(())
-    }
-
     pub fn invoke(self, input: Option<CliOutput>, scope: &CancellationScope) -> Result<CliOutput> {
-        self.validate()?;
         let Some(input) = input else {
             bail!("top and limit require input from a previous command");
         };

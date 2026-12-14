@@ -16,6 +16,7 @@ use crate::ShellToolResults;
 use crate::ShellVariables;
 use crate::TimeCommand;
 use crate::as_command::AsCommand;
+use crate::chars_command::CharsCommand;
 use crate::count_command::CountCommand;
 use crate::debug_command::DebugCommand;
 use crate::error_command::ErrorCommand;
@@ -40,6 +41,7 @@ use crate::shell_pipeline_shape::ShellPipelineShape;
 use crate::shell_row_operation::ShellRowOperation;
 use crate::shell_variable_access::ShellVariableAccess;
 use crate::sort_command::SortCommand;
+use crate::substring_command::SubstringCommand;
 use crate::tool_result_command::ToolResultCommand;
 use crate::trace_command::TraceCommand;
 use crate::try_command::TryCommand;
@@ -99,6 +101,8 @@ pub enum ShellCommand {
         figue::alias = "display"
     )]
     As(AsCommand),
+    /// Split text into rows of Unicode scalar values, including whitespace.
+    Chars(CharsCommand),
     /// Count the rows in the previous command's output.
     Count(CountCommand),
     /// Emit a debug log and keep the previous result.
@@ -170,6 +174,8 @@ pub enum ShellCommand {
     /// Sort scalar rows or order records by a field.
     #[facet(figue::alias = "by")]
     Sort(SortCommand),
+    /// Extract text by zero-based character offset and optional length.
+    Substring(SubstringCommand),
     /// Return the current date and time.
     #[facet(figue::alias = "date")]
     Time(TimeCommand),
@@ -309,6 +315,8 @@ impl ShellCommandArgs {
             ShellCommand::Limit(args) => args.prepare(),
             ShellCommand::Find(args) => args.prepare(),
             ShellCommand::Lines(args) => args.prepare(),
+            ShellCommand::Chars(args) => args.prepare(),
+            ShellCommand::Substring(args) => args.prepare(),
             ShellCommand::Map(args) => args.prepare(executor),
             ShellCommand::Mod(args) => {
                 let command = args.events().prepare()?;
@@ -438,6 +446,8 @@ impl ShellCommandArgs {
             ShellCommand::Limit(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Find(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Lines(args) => args.invoke(input, executor.cancellation()),
+            ShellCommand::Chars(args) => args.invoke(input, executor.cancellation()),
+            ShellCommand::Substring(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Map(args) => args.invoke(input, executor, variables).await,
             ShellCommand::Mod(args) => args.into_events().invoke(executor).await,
             ShellCommand::Notebook(args) => {
@@ -556,6 +566,8 @@ impl ShellCommandArgs {
                 ShellCommand::Limit(args) => args.clone().invoke(input, cancellation),
                 ShellCommand::Find(args) => args.clone().invoke(input, cancellation),
                 ShellCommand::Lines(args) => args.clone().invoke(input, cancellation),
+                ShellCommand::Chars(args) => args.invoke(input, cancellation),
+                ShellCommand::Substring(args) => args.invoke(input, cancellation),
                 ShellCommand::Map(args) => {
                     args.clone().invoke(input, executor, Some(variables)).await
                 }

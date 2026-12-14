@@ -1329,11 +1329,18 @@ impl CloudTerrastodonShellExpression {
                         }
                     })
                 }
-                ShellCommand::Limit(args) => {
-                    args.validate()?;
-                    input_shape.and_then(ShellPipelineShape::materialized_rows)
+                ShellCommand::Chars(_) => {
+                    ensure!(has_input, "chars requires text from a previous command");
+                    Some(ShellPipelineShape::reflected(Vec::<char>::SHAPE))
                 }
-                ShellCommand::Last(_) | ShellCommand::Reverse(_) | ShellCommand::Unique(_) => {
+                ShellCommand::Substring(_) => {
+                    ensure!(has_input, "substring requires text from a previous command");
+                    Some(ShellPipelineShape::reflected(String::SHAPE))
+                }
+                ShellCommand::Limit(_)
+                | ShellCommand::Last(_)
+                | ShellCommand::Reverse(_)
+                | ShellCommand::Unique(_) => {
                     ensure!(
                         has_input,
                         "{} requires input from a previous command",
@@ -2425,6 +2432,46 @@ mod tests {
                         "{command}: {error:#}"
                     );
                 }
+                Ok(())
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn shell_text_slicing_preserves_saved_results_and_sharing_limits() -> Result<()> {
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                let results = ShellToolResults::default();
+                let text = format!("a🌱é {}", "z".repeat(110));
+                results.insert(CliOutput::facet(text.clone()))?;
+                let run = async |source: &str| {
+                    source
+                        .parse::<CloudTerrastodonShellExpression>()?
+                        .prepare_read_only(&executor, Some(&results))
+                        .await?
+                        .invoke(&executor)
+                        .await
+                };
+                let slice = run("tool-result show 0 | substring --start 1 --length 3").await?;
+                assert_eq!(slice.peek_facet().unwrap().as_str(), Some("🌱é "));
+                let rows =
+                    run("tool-result show 0 | as --max-tokens 7 | chars | limit 100").await?;
+                assert_eq!(rows.max_share_tokens(), Some(7));
+                let rendered =
+                    rows.render(Some(OutputFormat::Json), false, executor.cancellation())?;
+                let chars: Vec<char> = facet_json::from_str(&rendered.unwrap())?;
+                assert_eq!(chars, text.chars().take(100).collect::<Vec<_>>());
+                let count = run("tool-result show 0 | chars | head 200 | count").await?;
+                assert_eq!(*count.peek_facet().unwrap().get::<usize>()?, 114);
+                assert_eq!(
+                    results.get(0)?.peek_facet().unwrap().as_str(),
+                    Some(text.as_str())
+                );
                 Ok(())
             })
             .await
