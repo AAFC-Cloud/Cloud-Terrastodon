@@ -225,7 +225,7 @@ fn show_log_records(
     let sort_id = ui.make_persistent_id(LOG_SORT_ID);
     let mut sort = ui
         .data(|data| data.get_temp::<ReflectedTableSort>(sort_id))
-        .unwrap_or(ReflectedTableSort::UNSORTED);
+        .unwrap_or(ReflectedTableSort::INITIAL);
     let initial_sort = sort;
     sort_log_records(visible, sort);
     let row_spacing = ui.spacing().item_spacing.y;
@@ -260,6 +260,7 @@ fn show_log_records(
                 .column(Column::initial(96.0).at_least(80.0).clip(true))
                 .column(Column::initial(56.0).at_least(48.0).clip(true))
                 .column(Column::initial(156.0).at_least(80.0).clip(true))
+                .column(Column::initial(146.0).at_least(60.0).clip(true))
                 .column(Column::remainder().at_least(60.0).clip(true));
             let table = if let Some(offset) = scroll_offset {
                 // Establish the offset before the table chooses which rows to draw.
@@ -294,7 +295,7 @@ fn show_log_records(
                             ui.ctx().request_repaint();
                         }
                     });
-                    for (column, title) in ["Time", "Level", "Target", "Message"]
+                    for (column, title) in ["Time", "Level", "Target", "Scopes", "Message"]
                         .into_iter()
                         .enumerate()
                     {
@@ -337,6 +338,10 @@ fn show_log_records(
                             ui.add(Label::new(&target).truncate()).on_hover_text(target);
                         });
                         row.col(|ui| {
+                            let scopes = log_scopes(record);
+                            ui.add(Label::new(&scopes).truncate()).on_hover_text(scopes);
+                        });
+                        row.col(|ui| {
                             let message = escape_display(&record.message);
                             ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
                             let label = RichText::new(&message);
@@ -355,7 +360,7 @@ fn show_log_records(
         });
     });
     if sort != initial_sort {
-        *follow_latest = false;
+        *follow_latest = sort == ReflectedTableSort::INITIAL;
     }
 }
 
@@ -363,16 +368,27 @@ fn sort_log_records(visible: &mut [(usize, &LogRecord)], sort: ReflectedTableSor
     match sort.column {
         0 if !sort.from_right => visible.sort_by_key(|&(_, record)| record.timestamp),
         0 => visible.sort_by_cached_key(|&(_, record)| sort.text_key(&log_time_text(record))),
+        1 if !sort.from_right => visible.sort_by_key(|&(_, record)| record.level as u8),
         1 => visible.sort_by_cached_key(|&(_, record)| sort.text_key(level_text(record.level))),
         2 => visible
             .sort_by_cached_key(|&(_, record)| sort.text_key(&escape_display(&record.target))),
-        3 => visible
+        3 => visible.sort_by_cached_key(|&(_, record)| sort.text_key(&log_scopes(record))),
+        4 => visible
             .sort_by_cached_key(|&(_, record)| sort.text_key(&escape_display(&record.message))),
         _ => return,
     }
     if sort.descending {
         visible.reverse();
     }
+}
+
+pub(crate) fn log_scopes(record: &LogRecord) -> String {
+    record
+        .spans
+        .iter()
+        .map(|span| escape_display(&span.name))
+        .collect::<Vec<_>>()
+        .join(" › ")
 }
 
 pub(crate) fn log_time_text(record: &LogRecord) -> String {
@@ -656,7 +672,7 @@ mod tests {
                 data.insert_temp(
                     sort_id,
                     ReflectedTableSort {
-                        column: 3,
+                        column: 4,
                         descending: false,
                         from_right: true,
                     },

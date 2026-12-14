@@ -55,7 +55,7 @@ impl NotebookCellLogs {
         if !self.view.is_empty() {
             ui.separator();
             CollapsingHeader::new("Logs")
-                .default_open(true)
+                .default_open(false)
                 .show(ui, |ui| {
                     ui.push_id(self.run_id, |ui| self.view.show(ui));
                 });
@@ -105,7 +105,7 @@ mod tests {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 500.0))),
                     ..Default::default()
                 },
-                |ui| logs.show(ui),
+                |ui| logs.view.show(ui),
             );
             output.textures_delta.clear();
             output
@@ -117,6 +117,7 @@ mod tests {
         }
         eprintln!("5 frames, 2000 trace records: {:?}", start.elapsed());
         let output = frame(vec![]);
+        assert!(output.shapes.iter().any(|clipped| matches!(&clipped.shape, Shape::Text(text) if text.galley.text() == "microphone frame 1999" && clipped.clip_rect.contains(text.visual_bounding_rect().center()))), "the log table should open at the newest message");
         for label in ["Copy", "Copy filtered"] {
             let pos = output
                 .shapes

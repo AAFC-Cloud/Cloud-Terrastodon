@@ -60,7 +60,7 @@ impl AgentChatToolLogs {
             ui.separator();
             CollapsingHeader::new("Logs")
                 .id_salt(("agent-tool-logs", self.run_id))
-                .default_open(true)
+                .default_open(false)
                 .show(ui, |ui| {
                     ui.push_id(self.run_id, |ui| self.view.show(ui));
                 });
