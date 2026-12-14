@@ -41,6 +41,51 @@ pub struct OperationAuthorizationDecisionLog {
 }
 
 impl OperationAuthorizationDecisionLog {
+    /// Share transient grants and their usage counters across reviews in this
+    /// process. Each open also incorporates decisions appended by other hosts.
+    /// Plain open remains an independent view of just the persistent entries.
+    pub fn open_shared(path: PathBuf) -> Result<Self> {
+        use std::collections::HashMap;
+        use std::sync::LazyLock;
+        static SESSIONS: LazyLock<Mutex<HashMap<PathBuf, OperationAuthorizationDecisionLog>>> =
+            LazyLock::new(Default::default);
+        let mut logs = SESSIONS
+            .lock()
+            .map_err(|_| eyre!("Decision log sessions unavailable"))?;
+        let Some(log) = logs.get(&path).cloned() else {
+            let log = Self::open(path.clone())?;
+            logs.insert(path, log.clone());
+            return Ok(log);
+        };
+        drop(logs);
+        let mut state = log.lock_state()?;
+        let disk = Self::open(path)?;
+        let fresh = disk.lock_state()?;
+        let mut events = fresh.entries.iter();
+        for entry in &state.entries {
+            let persisted = match entry {
+                OperationAuthorizationDecisionLogEntry::DecisionRecorded(response) => {
+                    response.is_persistent()
+                }
+                OperationAuthorizationDecisionLogEntry::PermitUsed { permit_id, .. }
+                | OperationAuthorizationDecisionLogEntry::PermitRevoked { permit_id, .. } => {
+                    state.is_permit_persistent(*permit_id)
+                }
+            };
+            if persisted {
+                eyre::ensure!(
+                    events.next() == Some(&Self::normalize_loaded_entry(entry.clone())),
+                    "Authorization history changed outside the append-only log. Reopen the host before reviewing another command."
+                );
+            }
+        }
+        for entry in events {
+            state.apply_entry(entry.clone());
+        }
+        drop(state);
+        Ok(log)
+    }
+
     /// Construct an empty, memory-only decision log.
     pub fn in_memory() -> Self {
         Self {
@@ -934,6 +979,62 @@ mod tests {
             let decoded: OperationAuthorizationDecisionLogEntry = facet_json::from_str(&encoded)?;
             assert_eq!(decoded, entry);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn chat_parity_shared_log_keeps_transient_uses_and_observes_external_revocation() -> Result<()>
+    {
+        let dir = tempdir()?;
+        let path = dir.path().join("decisions.ndjson");
+        let now = base_time()?;
+        let recorded = OperationAuthorizationDecisionLog::open_shared(path.clone())?;
+        let mut once = sample_permit(
+            "once",
+            now,
+            OperationAuthorizationScope::Turn("one".into()),
+            read_snapshot("once"),
+        );
+        once.max_uses = Some(1);
+        recorded.record_decision(OperationAuthorizationDecisionResponse::permit(once.clone()))?;
+        let persistent = sample_permit(
+            "saved",
+            now,
+            OperationAuthorizationScope::Global,
+            read_snapshot("saved"),
+        );
+        recorded.record_decision(OperationAuthorizationDecisionResponse::permit(
+            persistent.clone(),
+        ))?;
+        let other = OperationAuthorizationDecisionLog::open(path.clone())?;
+        assert!(other.history_for_operation("once")?.is_empty());
+        other.revoke_permit(persistent.permit_id, now, None)?;
+        let next = OperationAuthorizationDecisionLog::open_shared(path.clone())?;
+        let request = sample_request(
+            "once",
+            Some(read_snapshot("once")),
+            OperationAuthorizationScopeContext::default().with_turn_id("one"),
+        );
+        assert!(matches!(
+            next.inspect_at(&request, now)?,
+            OperationAuthorizationDecision::Permit(_)
+        ));
+        assert_eq!(recorded.usage_count(once.permit_id)?, 0);
+        assert!(matches!(
+            next.evaluate_at(&request, now)?,
+            OperationAuthorizationDecision::Permit(_)
+        ));
+        let again = OperationAuthorizationDecisionLog::open_shared(path)?;
+        assert_eq!(again.usage_count(once.permit_id)?, 1);
+        assert!(matches!(
+            again.evaluate_at(&request, now)?,
+            OperationAuthorizationDecision::Ask(_)
+        ));
+        let saved = sample_request("saved", Some(read_snapshot("saved")), Default::default());
+        assert!(matches!(
+            recorded.evaluate_at(&saved, now)?,
+            OperationAuthorizationDecision::Ask(_)
+        ));
         Ok(())
     }
 

@@ -119,7 +119,7 @@ impl AgentChat {
             return log.clone();
         }
         let path = self.approval_store().decision_log_path();
-        let log = match OperationAuthorizationDecisionLog::open(path) {
+        let log = match OperationAuthorizationDecisionLog::open_shared(path) {
             Ok(log) => log,
             Err(error) => {
                 self.rules_error = Some(capture_gui_failure(

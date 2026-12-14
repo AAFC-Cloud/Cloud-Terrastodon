@@ -197,7 +197,7 @@ impl DurableReview {
                 match permission {
                     AgentChatPipelinePermission::SaveRule(rule) => saved.push(rule),
                     AgentChatPipelinePermission::RecordPermit(permit) => {
-                        OperationAuthorizationDecisionLog::open(rules.decision_log_path())?
+                        OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?
                             .record_decision(OperationAuthorizationDecisionResponse::permit(
                                 *permit,
                             ))?;

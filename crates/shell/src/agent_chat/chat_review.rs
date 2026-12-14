@@ -28,7 +28,7 @@ impl<'a> ChatReview<'a> {
     ) -> Result<Self> {
         let thread = chat.status.chat_id;
         let policy = rules.load()?;
-        let log = OperationAuthorizationDecisionLog::open(rules.decision_log_path())?
+        let log = OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?
             .for_job(executor.cancellation());
         let scope = chat.review_scope(call.id);
         let mut executor = executor
