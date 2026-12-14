@@ -1,5 +1,7 @@
 # Agent context and window control
 
+See the [Agent Chat parity plan](agent-chat-parity.md) for differences between the earlier notebook pane and the standalone runtime, including which controls still need verification through the durable path.
+
 **Resume standalone Agent Chat** · 2026-12-14 · `feature/ctmp` · [Decisions](#standalone-agent-chat-design) · [Implementation checklist](#implementation-checklist). Design recorded through Q54. The implementation checklist records runtime verification. The status and commands below also document the earlier window controls.
 
 Work in progress on feature/ctmp. Keep a human-readable transcript and saved typed tool outputs separate from the model's working context. The Freehand paper (2612.02442v1, §3 and appendix B) motivates giving the model control over context between requests. Its results do not establish the best strategy for every local model.
@@ -93,7 +95,7 @@ Report a busy draft immediately by default. With `--wait`, wait for the lock and
 
 ### Request history and concurrent edits (Q22–Q23)
 
-Persist the exact context sent for each model request, including any shortened result or withholding notice. Keep the call's execution and disclosure metadata. Full local results beyond that payload live in the shell session by default. After host loss, a history viewer can still show exactly what the model received and indicate when the full result is unavailable.
+Persist the exact context sent for each model request, including any historical shortened result or withholding notice. Keep execution and disclosure metadata, local rendered text and the exact model-visible reply. Typed values and schemas live in the owning shell session. After host loss, retain both text views and mark live-only features unavailable. The [parity decisions](agent-chat-parity.md#confirmed-decisions-q1q4) specify notice-only handling for oversized results and revision-scoped conversation copy.
 
 Agents can author revisions including changes to user-role messages. Preserve the original request and the actor behind each revision. The role in the revised conversation and the identity of the editor serve different purposes. Keeping later replies does not imply that the model saw the revised text when it originally replied. Editing a transcript cannot manufacture a permit or erase a tool execution from the historical record.
 
