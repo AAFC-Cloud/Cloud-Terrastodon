@@ -12,11 +12,8 @@ impl ChatSnapshot {
             .with_thread_id(self.status.chat_id.to_string());
         scope.tool_call_id = Some(call.to_string());
         scope.turn_id = self
-            .messages
-            .iter()
-            .rev()
-            .find(|m| m.message.role == Role::User)
-            .map(|m| m.id.to_string());
+            .turn_started_at_revision
+            .map(|revision| format!("{}@{revision}", self.status.chat_id));
         scope
     }
     pub fn validate_context(messages: &[ChatMessage]) -> Result<()> {

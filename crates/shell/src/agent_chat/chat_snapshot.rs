@@ -6,6 +6,9 @@ use facet::Facet;
 /// Projection of the chat at a particular event revision.
 #[derive(Clone, Debug, Facet)]
 pub struct ChatSnapshot {
+    /// Delivery starts a new turn. Steers and rewrites cannot change its scope.
+    #[facet(default)]
+    pub turn_started_at_revision: Option<u64>,
     pub driver: Option<crate::NotebookId>,
     pub status: ChatStatus,
     pub system_prompt: String,
@@ -61,6 +64,7 @@ impl ChatSnapshot {
             "Invalid chat creation revision or schema"
         );
         let mut chat = Self {
+            turn_started_at_revision: None,
             driver: None,
             status: ChatStatus {
                 chat_id: first.chat_id,
@@ -119,6 +123,7 @@ impl ChatSnapshot {
                     "Message cannot be delivered"
                 );
                 self.messages.push(self.queue.remove(0).message);
+                self.turn_started_at_revision = Some(event.revision);
                 self.status.state = ChatState::AwaitingInference { message_id: *id };
             }
             ChatChange::Edit(edit) => self.apply_edit(event, edit)?,

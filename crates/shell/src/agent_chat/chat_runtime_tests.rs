@@ -59,6 +59,54 @@ fn propose_commands(
 }
 
 #[test]
+fn chat_parity_turn_identity_survives_steering_and_context_replacement() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = ChatStore::new(dir.path().into());
+    let id = store
+        .create("local".parse()?, "Scope".into(), String::new(), User)?
+        .chat_id;
+    let send = |delivery| {
+        let message = ChatMessage::new(
+            User,
+            OllamaMessage::new(OllamaMessageRole::User, "question"),
+        );
+        let mid = message.id;
+        store.append(
+            id,
+            None,
+            User,
+            ChatChange::Enqueued(QueuedMessage { delivery, message }),
+        )?;
+        Ok::<_, eyre::Report>(mid)
+    };
+    let first = send(ChatDelivery::Queue)?;
+    let chat = store.append(id, None, User, ChatChange::Delivered(first))?;
+    let turn = chat.review_scope(ChatCallId::default()).turn_id;
+    assert!(turn.is_some());
+    send(ChatDelivery::Steer)?;
+    let steered = store.append(id, None, Agent, ChatChange::Progress(ChatProgress::Steered))?;
+    assert_eq!(steered.review_scope(ChatCallId::default()).turn_id, turn);
+    store.append(id, None, User, ChatChange::ReplaceContext(vec![]))?;
+    assert_eq!(
+        store
+            .snapshot(id)?
+            .review_scope(ChatCallId::default())
+            .turn_id,
+        turn
+    );
+    store.append(
+        id,
+        None,
+        User,
+        ChatChange::Progress(ChatProgress::Cancelled),
+    )?;
+    let next = send(ChatDelivery::Queue)?;
+    let second = store.append(id, None, User, ChatChange::Delivered(next))?;
+    assert_ne!(second.review_scope(ChatCallId::default()).turn_id, turn);
+    Ok(())
+}
+
+#[test]
 fn chat_parity_copy_uses_the_selected_context_and_validates_rewritten_pairs() -> Result<()> {
     use ChatProgress as P;
     use ChatTranscriptMode as Mode;
