@@ -77,6 +77,7 @@ pub struct MyApp {
     pub(crate) azure: PortalAzureContent,
     pub(crate) helix: PortalHelixContent,
     pub(crate) agent_chat: AgentChat,
+    pub(crate) window_control: crate::window_control::WindowControl,
     pub(crate) notebooks: NotebookRegistry,
     pub(crate) mods: crate::mod_manager::ModManager,
     pub(crate) mod_tabs: std::collections::HashMap<
@@ -195,6 +196,7 @@ impl MyApp {
             },
             helix: PortalHelixContent::default(),
             agent_chat: AgentChat::default(),
+            window_control: crate::window_control::WindowControl::start(),
             notebooks: NotebookRegistry::default(),
             mods: Default::default(),
             mod_tabs: Default::default(),
@@ -687,10 +689,12 @@ impl App for MyApp {
     fn raw_input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
         #[cfg(windows)]
         self.windows_focus_sync.sync(ctx, input);
+        crate::window_capture::WindowCapture::on_input(input);
         AgentChatAttachment::note_paste_shortcut(ctx, input);
     }
 
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.poll_window_control(ctx);
         self.guard_work_item_window_close(ctx);
     }
 

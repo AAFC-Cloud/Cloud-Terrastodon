@@ -36,3 +36,18 @@ pub trait Provider {
     async fn describe(&self) -> String;
     async fn status(&self, command: String, arguments: String) -> Status;
 }
+mod window_action;
+mod window_reply;
+mod window_service;
+pub use vox::transport::local::LocalLink;
+pub use vox::transport::local::LocalLinkAcceptor;
+pub use vox::transport::local::path_to_pipe_name;
+pub use window_action::WindowAction;
+pub use window_reply::WindowReply;
+pub use window_service::WindowRequest;
+pub use window_service::WindowService;
+
+#[vox::service]
+pub trait WindowControl {
+    async fn request(&self, token: String, action: WindowAction) -> WindowReply;
+}

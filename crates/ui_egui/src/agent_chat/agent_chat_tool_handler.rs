@@ -721,6 +721,7 @@ impl OllamaToolHandler for AgentChatToolHandler {
                     concat!(
                         "Use {} as the only tool name. Pass the entire shell expression as its command string. ",
                         "Join commands with | inside that string to pass the previous result. ",
+                        "Use agent repo show and agent repo read crates/.../file.rs --line 1 --count 60 to inspect configured sources. Use agent window navigate resource-groups to show the user a new tab. ",
                         "Manage your working context with tool-result context-list, context-show ID, context-add 'note', or context-remove ID (repeat tool-result before each subcommand). Context IDs differ from saved result indexes. Keep unresolved failures until the actual task succeeds. Remove redundant exchanges after saving useful facts. ",
                         "To inspect saved result 0, call the tool with {{\"command\":\"tool-result show 0 | shape\"}}. ",
                         "For a small projection of resource groups, pass {{\"command\":\"tool-result show 0 | select name, subscription_name | limit 5\"}}. ",

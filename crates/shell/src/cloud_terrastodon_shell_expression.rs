@@ -1650,8 +1650,8 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn shell_rule_test_checks_a_proposed_edit_without_saving_it() -> Result<()> {
+    #[tokio::test]
+    async fn shell_rule_test_checks_a_proposed_edit_without_saving_it() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let store = AgentApprovalStore::new(directory.path().to_path_buf());
         let policy = store.set(&"agent rule add".parse()?, AgentApprovalRule::Deny)?;
@@ -1671,7 +1671,11 @@ mod tests {
             panic!("expected an agent shell command");
         };
         let output = CancellationToken::new()
-            .with_scope(|scope| args.invoke_with_store(&scope, &store, ExecutionOrigin::User))?;
+            .with_async_scope(async |scope| {
+                args.invoke_with_store(&scope, &store, ExecutionOrigin::User)
+                    .await
+            })
+            .await?;
         let value = output.peek_facet().unwrap();
         let [evaluation] = value.get::<Vec<AgentShellStageEvaluation>>()?.as_slice() else {
             panic!("expected one speculative review");

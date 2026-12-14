@@ -58,8 +58,8 @@ mod tests {
     use cloud_terrastodon_execution::ExecutionOrigin;
     use teamy_cancellation::CancellationToken;
 
-    #[test]
-    fn prompt_commands_use_the_supplied_store_and_default_rules() -> Result<()> {
+    #[tokio::test]
+    async fn prompt_commands_use_the_supplied_store_and_default_rules() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let store = AgentApprovalStore::new(directory.path().join("agent-chat"));
         assert_eq!(
@@ -75,19 +75,23 @@ mod tests {
             policy.rule(&"agent prompt show".parse::<AgentApprovalTarget>()?),
             AgentApprovalRule::Allow
         );
-        CancellationToken::new().with_scope(|scope| {
-            for tokens in [
-                &["prompt", "set", "Custom instructions"][..],
-                &["prompt", "show"][..],
-            ] {
-                let args: AgentArgs = figue::from_slice(tokens).into_result()?.get();
-                let output = args.invoke_with_store(&scope, &store, ExecutionOrigin::Agent)?;
-                assert_eq!(
-                    output.peek_facet().unwrap().get::<String>()?,
-                    "Custom instructions"
-                );
-            }
-            Ok(())
-        })
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                for tokens in [
+                    &["prompt", "set", "Custom instructions"][..],
+                    &["prompt", "show"][..],
+                ] {
+                    let args: AgentArgs = figue::from_slice(tokens).into_result()?.get();
+                    let output = args
+                        .invoke_with_store(&scope, &store, ExecutionOrigin::Agent)
+                        .await?;
+                    assert_eq!(
+                        output.peek_facet().unwrap().get::<String>()?,
+                        "Custom instructions"
+                    );
+                }
+                Ok(())
+            })
+            .await
     }
 }

@@ -55,6 +55,23 @@ impl AgentApprovalStore {
         Self { directory }
     }
 
+    pub(crate) fn checkout(&self) -> Result<PathBuf> {
+        let path = fs::read_to_string(self.directory.join("checkout.txt"))
+            .wrap_err("Configure the source checkout with ct agent repo set PATH")?;
+        crate::agent_repo::checkout(std::path::Path::new(&path))
+    }
+
+    pub(crate) fn set_checkout(&self, path: &std::path::Path) -> Result<()> {
+        let root = crate::agent_repo::checkout(path)?;
+        let _lock = self.lock_for_update()?;
+        self.replace(
+            "checkout.txt",
+            root.to_str()
+                .ok_or_else(|| eyre::eyre!("Checkout path is not UTF-8"))?
+                .as_bytes(),
+        )
+    }
+
     /// Derive the prompt store from the same local or demo configuration scope.
     pub fn prompt_store(&self) -> AgentPromptStore {
         AgentPromptStore::new(self.directory.clone())

@@ -24,6 +24,10 @@ pub struct AgentArgs {
 #[derive(Debug, Facet)]
 #[repr(u8)]
 pub enum AgentCommand {
+    /// Locate and inspect the user-configured Cloud Terrastodon checkout.
+    Repo(crate::AgentRepoArgs),
+    /// Control an open Cloud Terrastodon window via local Vox RPC.
+    Window(crate::AgentWindowArgs),
     /// Manage the instructions used by new Agent Chat threads.
     Prompt(AgentPromptArgs),
     /// Work with approval rules for commands in Agent Chat pipelines.
@@ -33,21 +37,25 @@ pub enum AgentCommand {
 }
 
 impl AgentArgs {
-    pub fn invoke(self, scope: &CancellationScope) -> Result<CliOutput> {
+    pub async fn invoke(self, scope: &CancellationScope) -> Result<CliOutput> {
         self.invoke_with_store(
             scope,
             &AgentApprovalStore::app_home(),
             ExecutionOrigin::User,
         )
+        .await
     }
 
-    pub(crate) fn invoke_with_store(
+    pub(crate) async fn invoke_with_store(
         self,
         scope: &CancellationScope,
         store: &AgentApprovalStore,
         origin: ExecutionOrigin,
     ) -> Result<CliOutput> {
+        scope.bail_if_cancelled()?;
         match self.command {
+            AgentCommand::Repo(args) => args.invoke(store, origin),
+            AgentCommand::Window(args) => args.invoke(origin).await,
             AgentCommand::Prompt(args) => args.invoke(scope, &store.prompt_store(), origin),
             AgentCommand::Rule(args) => {
                 ensure!(
@@ -66,6 +74,8 @@ impl AgentArgs {
         rule_change: &mut Option<ShellRuleExpression>,
     ) -> Result<&'static AgentShellCommand> {
         match &self.command {
+            AgentCommand::Repo(args) => args.prepare(),
+            AgentCommand::Window(args) => args.prepare(),
             AgentCommand::Prompt(args) => args.prepare(),
             AgentCommand::Rule(args) => args.prepare(rule_change),
             AgentCommand::Thread(args) => args.prepare(),
@@ -74,6 +84,9 @@ impl AgentArgs {
 
     pub(crate) fn static_source_shape(&self) -> Option<ShellPipelineShape> {
         match &self.command {
+            AgentCommand::Repo(_) | AgentCommand::Window(_) => {
+                Some(ShellPipelineShape::reflected(String::SHAPE))
+            }
             AgentCommand::Prompt(args) => args.static_source_shape(),
             AgentCommand::Rule(args) => Some(args.static_source_shape()),
             AgentCommand::Thread(args) => Some(args.static_source_shape()),
@@ -83,7 +96,10 @@ impl AgentArgs {
     pub(crate) fn rename_thread_id(&self) -> Option<AgentChatThreadId> {
         match &self.command {
             AgentCommand::Thread(args) => Some(args.rename_thread_id()),
-            AgentCommand::Prompt(_) | AgentCommand::Rule(_) => None,
+            AgentCommand::Prompt(_)
+            | AgentCommand::Rule(_)
+            | AgentCommand::Repo(_)
+            | AgentCommand::Window(_) => None,
         }
     }
 }

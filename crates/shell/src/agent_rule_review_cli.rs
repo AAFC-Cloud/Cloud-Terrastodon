@@ -62,65 +62,72 @@ mod tests {
     use cloud_terrastodon_execution::ExecutionOrigin;
     use teamy_cancellation::CancellationToken;
 
-    #[test]
-    fn cli_proposals_and_reviews_apply_only_after_a_human_decision() -> Result<()> {
+    #[tokio::test]
+    async fn cli_proposals_and_reviews_apply_only_after_a_human_decision() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let store = AgentApprovalStore::new(directory.path().to_path_buf());
-        CancellationToken::new().with_scope(|scope| {
-            let proposal = figue::from_slice::<AgentArgs>(&[
-                "rule",
-                "add",
-                "--id",
-                "limit-echo",
-                "--command",
-                "echo",
-                "--action",
-                "deny",
-            ])
-            .into_result()?
-            .get();
-            proposal.invoke_with_store(&scope, &store, ExecutionOrigin::User)?;
-            assert!(
-                !store
-                    .load()?
-                    .shell_rules()
-                    .iter()
-                    .any(|rule| rule.id.as_str() == "limit-echo")
-            );
-
-            let review = || {
-                figue::from_slice::<AgentArgs>(&[
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let proposal = figue::from_slice::<AgentArgs>(&[
                     "rule",
-                    "review",
+                    "add",
+                    "--id",
                     "limit-echo",
-                    "--revision",
-                    "1",
-                    "--decision",
-                    "enable",
+                    "--command",
+                    "echo",
+                    "--action",
+                    "deny",
                 ])
-                .into_result()
-                .map(|parsed| parsed.get())
-            };
-            let error = review()?
-                .invoke_with_store(&scope, &store, ExecutionOrigin::Agent)
-                .err()
-                .unwrap();
-            assert!(error.to_string().contains("requires the user"));
-            review()?.invoke_with_store(&scope, &store, ExecutionOrigin::User)?;
-            let policy = store.load()?;
-            assert!(
-                policy
-                    .shell_rules()
+                .into_result()?
+                .get();
+                proposal
+                    .invoke_with_store(&scope, &store, ExecutionOrigin::User)
+                    .await?;
+                assert!(
+                    !store
+                        .load()?
+                        .shell_rules()
+                        .iter()
+                        .any(|rule| rule.id.as_str() == "limit-echo")
+                );
+
+                let review = || {
+                    figue::from_slice::<AgentArgs>(&[
+                        "rule",
+                        "review",
+                        "limit-echo",
+                        "--revision",
+                        "1",
+                        "--decision",
+                        "enable",
+                    ])
+                    .into_result()
+                    .map(|parsed| parsed.get())
+                };
+                let error = review()?
+                    .invoke_with_store(&scope, &store, ExecutionOrigin::Agent)
+                    .await
+                    .err()
+                    .unwrap();
+                assert!(error.to_string().contains("requires the user"));
+                review()?
+                    .invoke_with_store(&scope, &store, ExecutionOrigin::User)
+                    .await?;
+                let policy = store.load()?;
+                assert!(
+                    policy
+                        .shell_rules()
+                        .iter()
+                        .any(|rule| rule.id.as_str() == "limit-echo")
+                );
+                let reviewed = policy
+                    .rule_records()
                     .iter()
-                    .any(|rule| rule.id.as_str() == "limit-echo")
-            );
-            let reviewed = policy
-                .rule_records()
-                .iter()
-                .find(|rule| rule.id.as_str() == "limit-echo")
-                .unwrap();
-            assert_eq!(reviewed.current.state, AgentRuleState::Enabled);
-            Ok(())
-        })
+                    .find(|rule| rule.id.as_str() == "limit-echo")
+                    .unwrap();
+                assert_eq!(reviewed.current.state, AgentRuleState::Enabled);
+                Ok(())
+            })
+            .await
     }
 }

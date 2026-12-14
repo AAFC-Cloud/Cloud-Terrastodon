@@ -199,7 +199,7 @@ impl CloudTerrastodonCommand {
                 return Box::pin(args.invoke(executor)).await;
             }
             CloudTerrastodonCommand::Agent(args) => {
-                return args.invoke(cancellation);
+                return Box::pin(args.invoke(cancellation)).await;
             }
             CloudTerrastodonCommand::Notebook(args) => {
                 return Box::pin(args.invoke(executor)).await;

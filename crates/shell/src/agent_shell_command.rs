@@ -764,7 +764,11 @@ mod tests {
         let rule_eval_context = CloudTerrastodonShellContext::rule_evaluation();
         let rule_evaluation = names_for(&rule_eval_context)?;
 
-        assert_eq!(notebook, terminal);
+        assert!(notebook.is_subset(&terminal));
+        assert!(terminal.contains("agent window capture"));
+        assert!(!agent_normal.contains("agent window capture"));
+        assert!(!agent_normal.contains("agent repo set"));
+        assert!(agent_normal.contains("agent window navigate"));
         for workspace_command in [
             "for-each",
             "set-diff",

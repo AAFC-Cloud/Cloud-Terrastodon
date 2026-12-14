@@ -38,20 +38,22 @@ fn rule_test_preserves_underlying_command_arguments() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn prompt_template_command_prints_the_unrendered_prompt() -> Result<()> {
+#[tokio::test]
+async fn prompt_template_command_prints_the_unrendered_prompt() -> Result<()> {
     let parsed: Cli = figue::from_slice(&["agent", "prompt", "template"])
         .into_result()?
         .get();
     let Some(CloudTerrastodonCommand::Agent(agent)) = parsed.command else {
         panic!("expected the agent command");
     };
-    CancellationToken::new().with_scope(|scope| {
-        let text = agent.invoke(&scope)?.render(None, false, &scope)?;
-        assert_eq!(
-            text.as_deref().map(str::trim_end),
-            Some(AGENT_CHAT_SYSTEM_PROMPT_TEMPLATE)
-        );
-        Ok(())
-    })
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let text = agent.invoke(&scope).await?.render(None, false, &scope)?;
+            assert_eq!(
+                text.as_deref().map(str::trim_end),
+                Some(AGENT_CHAT_SYSTEM_PROMPT_TEMPLATE)
+            );
+            Ok(())
+        })
+        .await
 }

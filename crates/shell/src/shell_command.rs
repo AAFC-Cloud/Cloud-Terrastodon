@@ -354,6 +354,7 @@ impl ShellCommandArgs {
         {
             ShellCommand::Agent(args) => {
                 args.invoke_with_store(executor.cancellation(), rule_store, executor.origin())
+                    .await
             }
             ShellCommand::As(args) => args.invoke(input),
             ShellCommand::Background(_) => {

@@ -42,6 +42,37 @@ pub(crate) struct AgentChat {
 }
 
 impl AgentChat {
+    pub(crate) fn chat_list(&self) -> String {
+        self.threads
+            .iter()
+            .map(|thread| format!("{}  {}", thread.id(), thread.title))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub(crate) fn export_chat(
+        &self,
+        id: cloud_terrastodon_shell::AgentChatThreadId,
+        context: bool,
+        scope: &teamy_cancellation::CancellationScope,
+    ) -> eyre::Result<String> {
+        let thread = self
+            .threads
+            .iter()
+            .find(|thread| thread.id() == id)
+            .ok_or_else(|| eyre::eyre!("No open chat with ID {id}"))?;
+        if context {
+            thread.raw_ollama_json(self.rules.as_ref(), true)
+        } else {
+            super::agent_chat_transcript::conversation_text(
+                thread,
+                super::agent_chat_transcript_mode::AgentChatTranscriptMode::Results,
+                None,
+                scope,
+            )
+        }
+    }
+
     pub(crate) fn chat_title(
         &self,
         id: cloud_terrastodon_shell::AgentChatThreadId,

@@ -294,6 +294,8 @@ mod table_filter;
 mod table_row_background;
 mod terminal_text_style;
 pub mod widgets;
+mod window_capture;
+mod window_control;
 pub mod windows;
 #[cfg(windows)]
 mod windows_focus_sync;
