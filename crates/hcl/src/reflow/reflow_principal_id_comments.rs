@@ -119,6 +119,7 @@ mod test {
 
     fn user(id: u128, principal_name: &str) -> eyre::Result<EntraUser> {
         Ok(EntraUser {
+            account_enabled: None,
             business_phones: Vec::new(),
             display_name: "Example User".to_owned(),
             external_user_state: None,

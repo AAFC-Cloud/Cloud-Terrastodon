@@ -75,6 +75,7 @@ async fn seed_category<R: HasCacheKey + 'static, T: Send + Sync + 'static>(
 
 fn user(name: &str) -> EntraUser {
     EntraUser {
+        account_enabled: Some(true),
         business_phones: Vec::new(),
         display_name: name.to_owned(),
         external_user_state: None,

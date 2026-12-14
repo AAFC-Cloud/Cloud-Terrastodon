@@ -13,6 +13,9 @@ use jiff::Timestamp;
 /// A Microsoft Graph v1.0 [Entra user](https://learn.microsoft.com/en-us/graph/api/resources/user?view=graph-rest-1.0).
 #[derive(Debug, PartialEq, Eq, Clone, Arbitrary, Facet)]
 pub struct EntraUser {
+    /// Whether sign-in is enabled, when returned by Graph.
+    #[facet(rename = "accountEnabled")]
+    pub account_enabled: Option<bool>,
     #[facet(rename = "businessPhones")]
     pub business_phones: Vec<String>,
     #[facet(rename = "displayName")]
@@ -44,7 +47,7 @@ pub struct EntraUser {
 }
 
 impl EntraUser {
-    pub const SELECT: &str = "businessPhones,displayName,externalUserState,externalUserStateChangeDateTime,givenName,id,jobTitle,mail,otherMails,mobilePhone,officeLocation,preferredLanguage,surname,userPrincipalName";
+    pub const SELECT: &str = "accountEnabled,businessPhones,displayName,externalUserState,externalUserStateChangeDateTime,givenName,id,jobTitle,mail,otherMails,mobilePhone,officeLocation,preferredLanguage,surname,userPrincipalName";
 }
 
 impl std::fmt::Display for EntraUser {

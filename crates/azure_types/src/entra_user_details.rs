@@ -27,7 +27,6 @@ pub struct EntraUserDetails {
     pub profile: EntraUser,
     pub user_type: Option<EntraUserType>,
     pub creation_type: Option<EntraUserCreationType>,
-    pub account_enabled: Option<bool>,
     pub created_date_time: Option<Timestamp>,
     pub identities: Vec<EntraUserIdentity>,
     /// Addresses such as `SMTP:person@example.test` or `X500:/o=example/...`.
@@ -58,7 +57,7 @@ pub struct EntraUserDetails {
 
 impl EntraUserDetails {
     /// Graph requires an explicit `$select` for these directory properties.
-    pub const ADDITIONAL_SELECT: &str = "userType,creationType,accountEnabled,createdDateTime,identities,proxyAddresses,mailNickname,companyName,department,employeeId,employeeType,employeeHireDate,city,state,country,postalCode,streetAddress,usageLocation,onPremisesSyncEnabled,onPremisesLastSyncDateTime,onPremisesImmutableId,onPremisesDistinguishedName,onPremisesDomainName,onPremisesExtensionAttributes,onPremisesSamAccountName,onPremisesSecurityIdentifier,onPremisesUserPrincipalName,securityIdentifier";
+    pub const ADDITIONAL_SELECT: &str = "userType,creationType,createdDateTime,identities,proxyAddresses,mailNickname,companyName,department,employeeId,employeeType,employeeHireDate,city,state,country,postalCode,streetAddress,usageLocation,onPremisesSyncEnabled,onPremisesLastSyncDateTime,onPremisesImmutableId,onPremisesDistinguishedName,onPremisesDomainName,onPremisesExtensionAttributes,onPremisesSamAccountName,onPremisesSecurityIdentifier,onPremisesUserPrincipalName,securityIdentifier";
 }
 
 cloud_terrastodon_registry::register_thing!(EntraUserDetails);
@@ -67,6 +66,16 @@ cloud_terrastodon_registry::register_arbitrary!(EntraUserDetails);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn list_includes_account_status_without_duplicating_detail_fields() {
+        let mut fields = EntraUser::SELECT.split(',').collect::<BTreeSet<_>>();
+        assert!(fields.contains("accountEnabled"));
+        for field in EntraUserDetails::ADDITIONAL_SELECT.split(',') {
+            assert!(fields.insert(field), "duplicate Graph selection: {field}");
+        }
+    }
 
     #[test]
     fn retains_guest_sign_in_and_mail_evidence_with_the_local_object_id() -> eyre::Result<()> {
@@ -91,6 +100,7 @@ mod tests {
             }"#,
         )?;
         assert_eq!(details.user_type, Some(EntraUserType::Guest));
+        assert_eq!(details.profile.account_enabled, None);
         assert_eq!(details.identities[0].issuer, "home.test");
         assert_eq!(details.identities[0].issuer_assigned_id, "guest@home.test");
         assert_eq!(details.profile.other_mails, ["alternate@example.test"]);

@@ -257,6 +257,7 @@ mod tests {
 
     fn user_batch(response_id: &str) -> eyre::Result<MicrosoftGraphBatchResponse<ArbitraryJson>> {
         let user = EntraUser {
+            account_enabled: None,
             business_phones: Vec::new(),
             display_name: "Synthetic principal".to_owned(),
             external_user_state: None,

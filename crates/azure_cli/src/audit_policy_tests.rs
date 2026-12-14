@@ -51,6 +51,7 @@ use std::sync::atomic::Ordering;
 
 fn user(id: u128, name: &str, other_mails: &[&str]) -> EntraPrincipal {
     EntraPrincipal::User(Arc::new(EntraUser {
+        account_enabled: None,
         business_phones: vec![],
         display_name: name.into(),
         external_user_state: None,

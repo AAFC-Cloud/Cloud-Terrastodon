@@ -212,6 +212,7 @@ mod tests {
     #[test]
     fn it_works() -> eyre::Result<()> {
         let user: EntraUser = EntraUser {
+            account_enabled: Some(false),
             business_phones: vec![],
             display_name: "User, Fake".to_string(),
             external_user_state: Some(EntraUserExternalUserState::Accepted),
