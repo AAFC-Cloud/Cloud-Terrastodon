@@ -343,6 +343,17 @@ impl CloudTerrastodonShellExpression {
     pub(crate) fn parse_command(args: Vec<String>, position: usize) -> Result<ShellPipelineStage> {
         let start = usize::from(args.first().is_some_and(|program| program == "ct"));
         let mut stage_args = args[start..].to_vec();
+        // A redundant help suffix must retain the requested route. Otherwise
+        // the native route resolver interprets this as help for "help" itself.
+        if stage_args.len() > 2
+            && stage_args[0] == "help"
+            && stage_args
+                .last()
+                .is_some_and(|arg| matches!(arg.as_str(), "--help" | "-h"))
+            && !stage_args.iter().any(|arg| arg == "--")
+        {
+            stage_args.pop();
+        }
         ensure!(
             !stage_args.is_empty(),
             "Shell stage {position} needs a command after ct"
@@ -1864,6 +1875,13 @@ mod tests {
             assert!(text.lines().eq(paths.iter().map(String::as_str)));
 
             let details = help("help az rg list")?;
+            for duplicate in ["help az rg list --help", "ct help az rg list -h"] {
+                let result = help(duplicate)?;
+                assert_eq!(
+                    result.peek_facet().unwrap().get::<ShellHelpCommand>()?.path,
+                    "azure resource-group list"
+                );
+            }
             let leaf = details.peek_facet().unwrap().get::<ShellHelpCommand>()?;
             assert_eq!(leaf.path, "azure resource-group list");
             assert!(leaf.subcommands.is_empty());
