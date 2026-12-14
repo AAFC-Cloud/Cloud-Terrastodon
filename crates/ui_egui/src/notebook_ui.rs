@@ -7,6 +7,7 @@ use crate::notebook_history_ui::show_notebook_history;
 use crate::notebook_permissions_row::NotebookPermissionsRow;
 use crate::notebook_permissions_ui::show_notebook_permissions;
 use crate::notebook_row::NotebookRow;
+use crate::notebook_run_all::NotebookRunAll;
 use crate::notebook_view::NotebookView;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
@@ -25,6 +26,7 @@ use cloud_terrastodon_shell::ShellVariables;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::CentralPanel;
+use eframe::egui::Context;
 use eframe::egui::FontId;
 use eframe::egui::Frame;
 use eframe::egui::Id;
@@ -48,6 +50,18 @@ use teamy_tracing::gui::DiagnosticReportView;
 
 pub(crate) const GROUP_ACCESS_REVIEW_NOTEBOOK: &str =
     include_str!("../assets/group-access-review.notebook.json");
+
+const QUICK_STARTS: [(&str, &str); 3] = [
+    ("Group access review", GROUP_ACCESS_REVIEW_NOTEBOOK),
+    (
+        "Voice reply",
+        include_str!("../assets/voice-reply.notebook.json"),
+    ),
+    (
+        "Live voice",
+        include_str!("../assets/live-voice.notebook.json"),
+    ),
+];
 
 /// Render the top-level Notebooks inventory (`PortalPage::Notebooks`) or global Commands reference.
 pub(crate) fn show_notebooks_section(app: &mut MyApp, ui: &mut Ui, page: PortalPage) {
@@ -145,31 +159,28 @@ fn show_notebooks_list(app: &mut MyApp, ui: &mut Ui) {
             }
         }
         ui.separator();
-        if ui
-            .button("Quick-start: Group access review")
-            .on_hover_text(
-                "Create a persisted Notebook seeded with the Group access review template",
-            )
-            .clicked()
-        {
-            match facet_json::from_str::<Vec<ShellNotebookCell>>(GROUP_ACCESS_REVIEW_NOTEBOOK) {
-                Ok(cells) => match app
-                    .notebooks
-                    .create_from_template("Group access review", cells)
-                {
-                    Ok(id) => open_created = Some(id),
+        for (title, source) in QUICK_STARTS {
+            if ui
+                .button(format!("Quick-start: {title}"))
+                .on_hover_text(format!("Create a notebook from the {title} template"))
+                .clicked()
+            {
+                match facet_json::from_str::<Vec<ShellNotebookCell>>(source) {
+                    Ok(cells) => match app.notebooks.create_from_template(title, cells) {
+                        Ok(id) => open_created = Some(id),
+                        Err(error) => {
+                            app.notebooks.error = Some(capture_gui_failure(
+                                error,
+                                "Could not create notebook from template",
+                            ))
+                        }
+                    },
                     Err(error) => {
                         app.notebooks.error = Some(capture_gui_failure(
-                            error,
-                            "Could not create Group access review notebook",
-                        ));
+                            error.into(),
+                            "Could not parse notebook template",
+                        ))
                     }
-                },
-                Err(error) => {
-                    app.notebooks.error = Some(capture_gui_failure(
-                        error.into(),
-                        "Could not parse Group access review template",
-                    ));
                 }
             }
         }
@@ -208,7 +219,7 @@ fn show_notebooks_list(app: &mut MyApp, ui: &mut Ui) {
         .collect();
 
     if rows.is_empty() {
-        ui.weak("No notebooks yet. Create a notebook above or start from the Group access review template.");
+        ui.weak("No notebooks yet. Create a notebook above or choose a quick-start template.");
         return;
     }
 
@@ -427,6 +438,68 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
         });
 }
 
+/// Keep executions progressing when a notebook is out of view. UI input and
+/// authorization requests remain attached to the originating cell.
+pub(crate) fn poll_notebook_runs(app: &mut MyApp, ctx: &Context) {
+    let store = app.notebooks.store().clone();
+    let mut changed = false;
+    for workspace in app.notebooks.open.values_mut() {
+        let mut completions = Vec::new();
+        for (index, cell) in workspace.cells.iter_mut().enumerate() {
+            if !cell.has_task() {
+                continue;
+            }
+            if let Some(completion) = cell.poll_run(&mut workspace.variables) {
+                completions.push((index, completion));
+            }
+            cell.poll_logs(&app.log_capture, app.log_toast_cursor);
+            if cell.has_task() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            }
+        }
+        for (index, completion) in completions {
+            workspace.record_cell_execution(&store, index, completion);
+            changed = true;
+        }
+        let Some(index) = workspace.run_all.poll(&mut workspace.cells) else {
+            continue;
+        };
+        workspace.commit_cell_source(&store, index);
+        let profile = workspace.resolved_human_profile();
+        let cell = &mut workspace.cells[index];
+        let started =
+            cell.prepare_scheduled_run(&workspace.variables)
+                .and_then(|(revision, review)| {
+                    if !review {
+                        cell.authorize_and_start(
+                            ctx,
+                            &workspace.variables,
+                            &app.executor,
+                            &app.work_cache,
+                            &app.work_tracker,
+                            &workspace.id.to_string(),
+                            &profile,
+                            &app.agent_chat.decision_log(),
+                            false,
+                        )?;
+                    }
+                    Ok(revision)
+                });
+        match started {
+            Ok(revision) => workspace.run_all.track(cell.cell_uuid, revision),
+            Err(error) => {
+                cell.error = Some(capture_gui_failure(error, "Run all could not start cell"));
+                workspace.run_all =
+                    NotebookRunAll::Stopped(format!("Could not start cell {}", index + 1));
+            }
+        }
+        ctx.request_repaint();
+    }
+    if changed {
+        app.notebooks.refresh_summaries();
+    }
+}
+
 fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
     let store = app.notebooks.store().clone();
     let document_status = ui.make_persistent_id(("notebook-document-status", id));
@@ -442,6 +515,43 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
     let mut mutated_store = false;
     if let Some(workspace) = app.notebooks.open.get_mut(&id) {
         ui.horizontal_wrapped(|ui| {
+            if workspace.run_all.running() {
+                if ui.button("Stop run all")
+                    .on_hover_text("Cancel the current foreground cell and skip queued cells. Background jobs keep running.")
+                    .clicked()
+                {
+                    workspace.run_all.stop(&mut workspace.cells, "Stopped by user".into(), true);
+                }
+            } else {
+                let has_code = workspace.cells.iter().any(|cell| !cell.markdown && !cell.source.trim().is_empty());
+                if ui.add_enabled(has_code, Button::new("Run all"))
+                    .on_hover_text("Run code cells in order. Use | background to continue after a job starts.")
+                    .clicked()
+                {
+                    workspace.run_all.start(&workspace.cells);
+                    ui.ctx().request_repaint();
+                }
+                match &workspace.run_all {
+                    NotebookRunAll::Stopped(reason) => { ui.weak(format!("Run all stopped · {reason}")); }
+                    NotebookRunAll::Complete => { ui.weak("All cells launched"); }
+                    _ => {}
+                }
+            }
+            // A background stage can independently suspend for authorization
+            // while the foreground cell is waiting at a pause.
+            for (index, cell) in workspace.cells.iter().enumerate() {
+                let label = if cell.needs_response() {
+                    "Waiting for input"
+                } else if workspace.run_all.waiting_for(cell) {
+                    "Running"
+                } else {
+                    continue;
+                };
+                if ui.link(format!("{label} · cell {}", index + 1)).clicked() {
+                    focus = Some(cell.id);
+                }
+            }
+            ui.separator();
             if ui
                 .add(Button::new("+ Code").frame_when_inactive(false))
                 .on_hover_text("Append a shell cell")
@@ -478,20 +588,20 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                 workspace.import = Some(String::new());
                 status = None;
             }
-            if ui
-                .add(Button::new("Group access review").frame_when_inactive(false))
-                .on_hover_text(
-                    "Append a notebook for comparing a work item's expected users with direct group access",
-                )
-                .clicked()
-            {
-                match facet_json::from_str(GROUP_ACCESS_REVIEW_NOTEBOOK) {
-                    Ok(cells) => {
-                        workspace.append_notebook_persisted(&store, cells);
-                        mutated_store = true;
-                        status = None;
+            for (title, source) in QUICK_STARTS {
+                if ui
+                    .add(Button::new(title).frame_when_inactive(false))
+                    .on_hover_text(format!("Append the {title} template to this notebook"))
+                    .clicked()
+                {
+                    match facet_json::from_str(source) {
+                        Ok(cells) => {
+                            workspace.append_notebook_persisted(&store, cells);
+                            mutated_store = true;
+                            status = None;
+                        }
+                        Err(error) => status = Some(error.to_string()),
                     }
-                    Err(error) => status = Some(error.to_string()),
                 }
             }
             ui.separator();
@@ -568,7 +678,6 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
     let notebook_id_str = id.to_string();
     let mut action = None;
     let mut insertion = None;
-    let mut completions = Vec::new();
     let human_profile = app
         .notebooks
         .open
@@ -602,9 +711,6 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                     insertion = Some((index, markdown));
                 }
                 ui.push_id(cell.id, |ui| {
-                    if let Some(completion) = cell.poll_run(&mut workspace.variables) {
-                        completions.push((index, completion));
-                    }
                     cell.poll_logs(&app.log_capture, app.log_toast_cursor);
                     let cell_top = ui.next_widget_position().y - content_origin_y;
                     let editor_id = ui.make_persistent_id("shell-cell-editor");
@@ -649,15 +755,6 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
             ui.add_space((viewport.height() - 64.0).max(0.0));
         });
 
-    if !completions.is_empty()
-        && let Some(workspace) = app.notebooks.open.get_mut(&id)
-    {
-        for (index, completion) in completions {
-            workspace.record_cell_execution(&store, index, completion);
-        }
-        mutated_store = true;
-    }
-
     let next_focus = if let Some((index, markdown)) = insertion {
         mutated_store = true;
         app.notebooks
@@ -695,11 +792,12 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                 None
             }
             Some((_, NotebookCellAction::OpenMods(owner))) => {
-                app.mods.focus(owner);
                 crate::portal_tab_open::PortalTabOpen::Current(PortalTabTarget::Page(
                     PortalPage::Mods,
                 ))
-                .apply(app);
+                .open_with(app, move |app, tab| {
+                    app.mod_tabs.entry(tab).or_default().focus(owner)
+                });
                 None
             }
             Some((_, NotebookCellAction::OpenDirectory(open))) => {
@@ -851,12 +949,12 @@ fn show_commands(app: &mut MyApp, ui: &mut Ui) {
     if ui.link("Rules & Profiles").clicked() {
         PortalTabOpen::Current(PortalTabTarget::Page(PortalPage::AgentChatTools)).apply(app);
     }
-    match AgentShellCommand::discover(&CloudTerrastodonShellContext::notebook(),false) {
+    match AgentShellCommand::discover(&CloudTerrastodonShellContext::notebook(), false) {
         Ok(commands) => {
             ScrollArea::vertical().show(ui, |ui| {
-                for (name,description) in commands
+                for (name, description) in commands
                     .into_iter()
-                    .filter(|(name,_)| !name.starts_with("tool-result "))
+                    .filter(|(name, _)| !name.starts_with("tool-result "))
                 {
                     ui.monospace(name);
                     ui.label(description);

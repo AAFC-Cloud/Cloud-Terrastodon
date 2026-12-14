@@ -25,6 +25,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
+use teamy_cancellation::CancellationScope;
 use uuid::Uuid;
 
 /// Event-sourced, append-only authorization decision log with in-memory indexes
@@ -36,6 +37,7 @@ pub struct OperationAuthorizationDecisionLog {
     // serialized behind a single lock so disk order matches memory state.
     state: Arc<Mutex<OperationAuthorizationDecisionLogState>>,
     path: Option<PathBuf>,
+    job: Option<Arc<CancellationScope>>,
 }
 
 impl OperationAuthorizationDecisionLog {
@@ -44,6 +46,7 @@ impl OperationAuthorizationDecisionLog {
         Self {
             state: Arc::new(Mutex::new(OperationAuthorizationDecisionLogState::default())),
             path: None,
+            job: None,
         }
     }
 
@@ -93,7 +96,17 @@ impl OperationAuthorizationDecisionLog {
         Ok(Self {
             state: Arc::new(Mutex::new(state)),
             path: Some(path),
+            job: None,
         })
+    }
+
+    /// Attach the cancellation scope of one job to its policy. The index only
+    /// keeps weak references, so completed work cannot be kept alive by grants.
+    pub fn for_job(&self, scope: &CancellationScope) -> Self {
+        Self {
+            job: Some(Arc::new(scope.clone())),
+            ..self.clone()
+        }
     }
 
     /// Record a new permit or denial decision.
@@ -144,6 +157,19 @@ impl OperationAuthorizationDecisionLog {
         revoked_at: Timestamp,
         reason: Option<String>,
     ) -> Result<()> {
+        self.revoke_with_cancellation(permit_id, revoked_at, reason, false)
+    }
+
+    /// Optionally cancel jobs admitted by this permit. Revocation and the
+    /// capture of affected jobs share the dispatch lock. Signal afterwards so
+    /// callbacks cannot deadlock against this log.
+    pub fn revoke_with_cancellation(
+        &self,
+        permit_id: Uuid,
+        revoked_at: Timestamp,
+        reason: Option<String>,
+        cancel_jobs: bool,
+    ) -> Result<()> {
         let mut state = self.lock_state()?;
         let persist = state.is_permit_persistent(permit_id);
         self.append_entry_locked(
@@ -154,7 +180,15 @@ impl OperationAuthorizationDecisionLog {
                 reason,
             },
             persist,
-        )
+        )?;
+        if cancel_jobs {
+            let jobs = state.running.remove(&permit_id).unwrap_or_default();
+            drop(state);
+            for scope in jobs.into_iter().filter_map(|job| job.upgrade()) {
+                scope.request_cancel(format!("Permission {permit_id} revoked"));
+            }
+        }
+        Ok(())
     }
 
     /// Return a monotonically advancing revision for the append-only log.
@@ -177,12 +211,11 @@ impl OperationAuthorizationDecisionLog {
         notebook_id: &str,
         now: Timestamp,
     ) -> Result<Option<Timestamp>> {
-        let scope_context = OperationAuthorizationScopeContext::default()
-            .with_notebook_id(notebook_id)
-            .with_thread_id(notebook_id);
         let mut earliest: Option<Timestamp> = None;
-        for (permit, _) in self.active_permits_filtered(None, &scope_context, now)? {
-            if let Some(expiry) = permit.expires_at()? {
+        for (decision, _) in self.active_decisions_for_notebook(notebook_id, now)? {
+            if let OperationAuthorizationDecisionResponse::Permit(permit) = decision
+                && let Some(expiry) = permit.expires_at()?
+            {
                 earliest = Some(earliest.map_or(expiry, |current| current.min(expiry)));
             }
         }
@@ -229,7 +262,7 @@ impl OperationAuthorizationDecisionLog {
         now: Timestamp,
     ) -> Result<OperationAuthorizationDecision> {
         let state = self.lock_state()?;
-        Self::evaluate_locked(&state, request, now)
+        Self::evaluate_locked(&state, request, now, false)
     }
 
     /// Return all active (unrevoked, unexpired, non-exhausted) permits whose
@@ -273,7 +306,19 @@ impl OperationAuthorizationDecisionLog {
             };
             match response {
                 OperationAuthorizationDecisionResponse::Permit(permit) => {
-                    if !permit.scope.matches(&scope_context) {
+                    if !permit.scope.visible_in_notebook(&scope_context) {
+                        continue;
+                    }
+                    // The permit may still be recorded after a job completes,
+                    // but its run ID cannot match any subsequent play.
+                    if matches!(
+                        permit.scope,
+                        crate::OperationAuthorizationScope::CellRun { .. }
+                    ) && state
+                        .running
+                        .get(&permit.permit_id)
+                        .is_some_and(|jobs| jobs.iter().all(|job| job.strong_count() == 0))
+                    {
                         continue;
                     }
                     if state.revoked_permits.contains(&permit.permit_id) {
@@ -293,7 +338,7 @@ impl OperationAuthorizationDecisionLog {
                     active.push((response.clone(), uses));
                 }
                 OperationAuthorizationDecisionResponse::Deny(deny) => {
-                    if !deny.scope.matches(&scope_context) {
+                    if !deny.scope.visible_in_notebook(&scope_context) {
                         continue;
                     }
                     active.push((response.clone(), 0));
@@ -301,6 +346,28 @@ impl OperationAuthorizationDecisionLog {
             }
         }
         Ok(active)
+    }
+
+    /// Include jobs already admitted by an expired, revoked or exhausted
+    /// permission. They can still be cancelled from the permissions blade.
+    pub fn running_permits_for_notebook(
+        &self,
+        notebook_id: &str,
+    ) -> Result<Vec<OperationAuthorizationPermitDetails>> {
+        let scope = OperationAuthorizationScopeContext::default()
+            .with_notebook_id(notebook_id)
+            .with_thread_id(notebook_id);
+        let state = self.lock_state()?;
+        let mut permits = state
+            .running
+            .iter()
+            .filter(|(_, jobs)| jobs.iter().any(|job| job.strong_count() > 0))
+            .filter_map(|(id, _)| state.permits_by_id.get(id))
+            .filter(|permit| permit.scope.visible_in_notebook(&scope))
+            .cloned()
+            .collect::<Vec<_>>();
+        permits.sort_by_key(|permit| permit.granted_at);
+        Ok(permits)
     }
 
     fn active_permits_filtered(
@@ -380,8 +447,32 @@ impl OperationAuthorizationDecisionLog {
         request: &OperationAuthorizationDecisionRequest,
         now: Timestamp,
     ) -> Result<OperationAuthorizationDecision> {
+        self.resolve_at(request, now, true, false)
+    }
+
+    /// Always-ask profiles can use a fresh single-call confirmation issued
+    /// for this manual play. Existing saved grants still cannot bypass review.
+    pub fn cell_confirmation_at(
+        &self,
+        request: &OperationAuthorizationDecisionRequest,
+        now: Timestamp,
+        consume: bool,
+    ) -> Result<OperationAuthorizationDecision> {
+        self.resolve_at(request, now, consume, true)
+    }
+
+    fn resolve_at(
+        &self,
+        request: &OperationAuthorizationDecisionRequest,
+        now: Timestamp,
+        consume: bool,
+        confirmation_only: bool,
+    ) -> Result<OperationAuthorizationDecision> {
         let mut state = self.lock_state()?;
-        let decision = Self::evaluate_locked(&state, request, now)?;
+        let decision = Self::evaluate_locked(&state, request, now, confirmation_only)?;
+        if !consume {
+            return Ok(decision);
+        }
         if let OperationAuthorizationDecision::Permit(permit) = &decision {
             let persist = permit.scope.is_persistent();
             self.append_entry_locked(
@@ -393,6 +484,14 @@ impl OperationAuthorizationDecisionLog {
                 },
                 persist,
             )?;
+            if let Some(job) = &self.job {
+                let jobs = state.running.entry(permit.permit_id).or_default();
+                jobs.retain(|job| job.strong_count() > 0);
+                let weak = Arc::downgrade(job);
+                if !jobs.iter().any(|active| active.ptr_eq(&weak)) {
+                    jobs.push(weak);
+                }
+            }
         }
         Ok(decision)
     }
@@ -401,6 +500,7 @@ impl OperationAuthorizationDecisionLog {
         state: &OperationAuthorizationDecisionLogState,
         request: &OperationAuthorizationDecisionRequest,
         now: Timestamp,
+        confirmation_only: bool,
     ) -> Result<OperationAuthorizationDecision> {
         if let Some(decisions) = state.decisions_by_operation.get(&request.operation) {
             for decision in decisions.iter().rev() {
@@ -427,13 +527,23 @@ impl OperationAuthorizationDecisionLog {
                 let OperationAuthorizationDecisionResponse::Permit(permit) = decision else {
                     continue;
                 };
+                if confirmation_only
+                    && !(matches!(
+                        permit.scope,
+                        crate::OperationAuthorizationScope::CellRun { .. }
+                    ) && permit.max_uses == Some(1))
+                {
+                    continue;
+                }
                 if !permit.matches_identity(request) {
                     continue;
                 }
                 if state.revoked_permits.contains(&permit.permit_id) {
                     if inactive_reason.is_none() {
-                        inactive_reason =
-                            Some(format!("Previous permit `{}` was revoked", permit.permit_id));
+                        inactive_reason = Some(format!(
+                            "Previous permit `{}` was revoked",
+                            permit.permit_id
+                        ));
                     }
                     continue;
                 }
@@ -592,6 +702,13 @@ impl OperationAuthorizationDecisionLog {
 }
 
 impl OperationAuthorizationPolicy for OperationAuthorizationDecisionLog {
+    fn inspect<'a>(
+        &'a self,
+        request: &'a OperationAuthorizationDecisionRequest,
+    ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
+        Box::pin(async move { self.inspect_at(request, Timestamp::now()) })
+    }
+
     fn evaluate<'a>(
         &'a self,
         request: &'a OperationAuthorizationDecisionRequest,
@@ -679,6 +796,93 @@ mod tests {
             scope_context,
             parent_permit: None,
         }
+    }
+
+    #[test]
+    fn revocation_can_cancel_only_jobs_using_the_grant() -> Result<()> {
+        let now = base_time()?;
+        let op = "example::Speak";
+        let snapshot = read_snapshot(op);
+        let request = sample_request(
+            op,
+            Some(snapshot.clone()),
+            OperationAuthorizationScopeContext::default(),
+        );
+        for cancel in [false, true] {
+            let log = OperationAuthorizationDecisionLog::in_memory();
+            let permit = sample_permit(
+                op,
+                now,
+                OperationAuthorizationScope::Session(ExecutionOrigin::Agent),
+                snapshot.clone(),
+            );
+            let id = permit.permit_id;
+            log.record_decision(OperationAuthorizationDecisionResponse::permit(permit))?;
+            teamy_cancellation::CancellationToken::new()
+                .with_scope(|scope| {
+                    let job = log.for_job(&scope);
+                    assert!(matches!(
+                        job.evaluate_at(&request, now)?,
+                        OperationAuthorizationDecision::Permit(_)
+                    ));
+                    log.revoke_with_cancellation(id, now, None, cancel)?;
+                    assert_eq!(scope.is_cancelled(), cancel);
+                    assert!(matches!(
+                        job.evaluate_at(&request, now)?,
+                        OperationAuthorizationDecision::Ask(_)
+                    ));
+                    eyre::Ok(())
+                })
+                .or_else(|e| {
+                    if cancel
+                        && e.downcast_ref::<teamy_cancellation::CancellationError>()
+                            .is_some()
+                    {
+                        Ok(())
+                    } else {
+                        Err(e)
+                    }
+                })?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_dispatch_consumes_only_the_last_available_use() -> Result<()> {
+        let log = OperationAuthorizationDecisionLog::in_memory();
+        let now = base_time()?;
+        let op = "example::Speak";
+        let snapshot = read_snapshot(op);
+        let mut permit = sample_permit(
+            op,
+            now,
+            OperationAuthorizationScope::Session(ExecutionOrigin::Agent),
+            snapshot.clone(),
+        );
+        permit.max_uses = Some(1);
+        let id = permit.permit_id;
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(permit))?;
+        let request = sample_request(
+            op,
+            Some(snapshot),
+            OperationAuthorizationScopeContext::default(),
+        );
+        let barrier = std::sync::Barrier::new(2);
+        let admitted = std::thread::scope(|scope| {
+            let dispatch = || {
+                barrier.wait();
+                matches!(
+                    log.evaluate_at(&request, now).unwrap(),
+                    OperationAuthorizationDecision::Permit(_)
+                )
+            };
+            let first = scope.spawn(dispatch);
+            let second = scope.spawn(dispatch);
+            usize::from(first.join().unwrap()) + usize::from(second.join().unwrap())
+        });
+        assert_eq!(admitted, 1);
+        assert_eq!(log.usage_count(id)?, 1);
+        Ok(())
     }
 
     #[test]
@@ -824,9 +1028,19 @@ mod tests {
 
         // Reload from disk: Global and Thread survive, Turn and ToolCall do not.
         let reloaded = OperationAuthorizationDecisionLog::open(path)?;
-        assert_eq!(reloaded.history_for_operation("example::GlobalOp")?.len(), 1);
-        assert_eq!(reloaded.history_for_operation("example::ThreadOp")?.len(), 1);
-        assert!(reloaded.history_for_operation("example::TurnOp")?.is_empty());
+        assert_eq!(
+            reloaded.history_for_operation("example::GlobalOp")?.len(),
+            1
+        );
+        assert_eq!(
+            reloaded.history_for_operation("example::ThreadOp")?.len(),
+            1
+        );
+        assert!(
+            reloaded
+                .history_for_operation("example::TurnOp")?
+                .is_empty()
+        );
         assert!(
             reloaded
                 .history_for_operation("example::ToolCallOp")?
@@ -894,7 +1108,10 @@ mod tests {
         );
 
         let first = log.evaluate_at(&request, now)?;
-        assert_eq!(first, OperationAuthorizationDecision::permit(permit.clone()));
+        assert_eq!(
+            first,
+            OperationAuthorizationDecision::permit(permit.clone())
+        );
         assert_eq!(log.usage_count(permit.permit_id)?, 1);
 
         match log.evaluate_at(&request, now)? {
@@ -1067,7 +1284,8 @@ mod tests {
         };
         log.record_decision(OperationAuthorizationDecisionResponse::Deny(deny.clone()))?;
 
-        let thread_context = OperationAuthorizationScopeContext::default().with_thread_id("thread-9");
+        let thread_context =
+            OperationAuthorizationScopeContext::default().with_thread_id("thread-9");
         let request = sample_request(
             "example::SensitiveOp",
             Some(snapshot.clone()),
@@ -1079,11 +1297,8 @@ mod tests {
         );
 
         // Even with a parent_permit, an explicit Deny still wins.
-        let mut child_request = sample_request(
-            "example::SensitiveOp",
-            Some(snapshot),
-            thread_context,
-        );
+        let mut child_request =
+            sample_request("example::SensitiveOp", Some(snapshot), thread_context);
         child_request.parent_permit = Some(Box::new(permit));
         assert_eq!(
             log.evaluate_at(&child_request, now)?,
@@ -1295,11 +1510,13 @@ mod tests {
             OperationAuthorizationScope::Thread("nb-a".to_owned()),
             read_snapshot("example::LegacyAgentOp"),
         );
-        // Ephemeral Cell permit stays memory-only and principal-bound.
+        // Ephemeral cell run permit stays memory-only and principal-bound.
         let human_cell = sample_permit(
             "example::OneShotWrite",
             now,
-            OperationAuthorizationScope::Cell {
+            OperationAuthorizationScope::CellRun {
+                notebook_id: "nb-a".to_owned(),
+                run_id: "play-1".to_owned(),
                 cell_id: "cell-9".to_owned(),
                 origin: ExecutionOrigin::User,
             },
@@ -1308,12 +1525,15 @@ mod tests {
 
         log.record_decision(OperationAuthorizationDecisionResponse::permit(human_nb_a))?;
         log.record_decision(OperationAuthorizationDecisionResponse::permit(agent_all_nb))?;
-        log.record_decision(OperationAuthorizationDecisionResponse::permit(legacy_thread))?;
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(
+            legacy_thread,
+        ))?;
         log.record_decision(OperationAuthorizationDecisionResponse::permit(human_cell))?;
 
-        let nb_a_ctx = OperationAuthorizationScopeContext::default()
+        let mut nb_a_ctx = OperationAuthorizationScopeContext::default()
             .with_notebook_id("nb-a")
             .with_cell_id("cell-9");
+        nb_a_ctx.cell_run_id = Some("play-1".to_owned());
         let nb_b_ctx = OperationAuthorizationScopeContext::default().with_notebook_id("nb-b");
 
         let mut user_write = sample_request(
@@ -1366,7 +1586,11 @@ mod tests {
                 origin: ExecutionOrigin::Agent,
             }
         );
-        assert!(reloaded.history_for_operation("example::OneShotWrite")?.is_empty());
+        assert!(
+            reloaded
+                .history_for_operation("example::OneShotWrite")?
+                .is_empty()
+        );
 
         // AllNotebooks(Agent) matches Notebook B for Agent, but asks for Human.
         let agent_nb_b = sample_request(

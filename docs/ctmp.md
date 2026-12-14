@@ -4,11 +4,15 @@ CT reads a packaged Windows executable's registration without starting it. Nativ
 
 ## Add a build from the Mods page
 
+Use the resource navigation to switch between **Mod list** and **Add mod**. Each tab keeps its own draft, checked rows and navigation history. The registered builds belong to the whole profile.
+
 Choose **Add mod**. Click an executable in the searchable PATH table, enter its name or path, or use **Browse**. A bare name uses the first match on PATH. When several directories contain the same filename, click the exact path you want.
 
 **Review build** reads the registration and verifies the declared runtime files. Check the provider, version and commands. Choose **Keep a managed copy** to isolate the files in a versioned directory, or **Track in place** to follow the original location. **Add build** checks the reviewed executable again and records it without granting permission.
 
-Expand a row with its arrow to inspect the build and registration. The checkboxes mark rows for bulk actions. The four status columns describe the build itself.
+During a managed add, the progress panel shows which file CT is checking or copying. Rates and remaining times restart for each phase. The file estimate counts completed files and can differ substantially from the byte estimate when one DLL is much larger than the others.
+
+Click a mod name to search that build's operations, Things and CLI. Expand a row with its arrow to scroll through its registration in place. Use **Group by** on **Present** and check the group you want for a bulk action, or use **Add filter** and choose **Present** and **is true**. Multiple filters must all match. Filtering or collapsing a group clears hidden checks. The four status columns describe the build itself.
 
 | Column | Meaning |
 | --- | --- |
@@ -18,6 +22,10 @@ Expand a row with its arrow to inspect the build and registration. The checkboxe
 | Active | The selected version is present, permitted and free of conflicts. Its commands are available in the shell, subject to operation permissions. |
 
 For example, replacing a tracked executable can leave the old build selected but inactive. Restoring the exact files can make it active again. **Check for updates** looks for new builds at known locations and on PATH.
+
+Sort by **Added on** to compare builds with the same version number. The UTC timestamp records when CT first registered that exact mod build in this profile. Refreshing or adding the same registration again preserves it. Removing and adding it again starts a new registration.
+
+On upgrade, CT discards undated registrations and their version permits and selections. It registers the current built-ins again without permission. Add any undated external builds again from their executables, then review and activate the versions you want. The migration leaves executable files in place.
 
 ## Try it in an isolated profile
 
@@ -43,13 +51,43 @@ Review the exact version keys in **Mods**, or use `mod inspect` with a key from 
 
 The last two cells describe a Boolean and an unsigned 32-bit integer. Swapping the field names fails static validation. Each companion exports its CLI inventory. During migration, leaves with unavailable output metadata still appear in help and cannot produce a valid typed pipeline.
 
+## Speech and microphone calls
+
+Run `teamy-transcriber help` or `transcriber microphone help` to inspect the registered commands locally. With the corresponding versions active, `teamy-tts say "hello"` returns the spoken text in an `Ok` result after successful playback. `teamy-transcriber microphone transcribe words` streams finalized utterances until cancellation. Supply `--duration-ms` for a timed capture.
+
+Review the operation and arguments before approving a call. Configure TTS credentials with the provider. CT rejects inline key and token arguments for this build. If the shell reports unavailable output metadata for either command, check for updates and select the newly packaged build.
+
+The timer beside **Cancel** measures the entire run, including model setup, microphone capture and final processing. An eight-second audio window can take longer than eight seconds to return.
+
+Notebook approval defaults to one call in this cell. Choose the scope, call count, validity period and timeout before approving. Each operation gets its own budget. Reviewing or preparing a command does not spend a use. A dispatched operation spends a use even if it fails. Agent approval is a separate opt-in.
+
+### Voice reply notebook
+
+Open **Notebooks** and choose **Quick-start: Voice reply**. Activate Shell, Ollama, Teamy Transcriber and Teamy TTS. Use an installation with a working speech model. Start a local server with `ollama server start` if needed. Pick an installed model from `ollama model list` and substitute its name in the draft cell.
+
+Run each line in a separate cell. Speak a short question when you start the first one. Inspect the saved text before drafting and read the reply before approving playback.
+
+```text
+$heard = transcriber microphone transcribe words --duration-ms 8000
+$heard
+$reply = $heard | try | map --stable { $_ | ollama run ornith-1.5:9b --system "Answer in one short spoken sentence." }
+$reply
+$reply | select value | try | map --no-parallel { $_ | tts say }
+```
+
+The timed capture starts a separate microphone session. It leaves open Transcriber documents untouched. The draft cell sends each successful utterance to Ollama and preserves input order. Playback runs serially with the configured TTS backend. Each `try` halts processing on the first error in its input. Choose [Live voice](../crates/ui_egui/assets/live-voice.notebook.json) for continuous capture, concurrent replies and a pause before shutdown.
+
+In a notebook, `ollama run` accepts a text pipeline or `--prompt` and returns the assistant's reply. In a terminal it also reads redirected standard input. An interactive terminal with no prompt opens chat.
+
+Use `help list --short | rg ollama` to search the available commands. `rg` is an alias for `find`. Both filter lines or rows by literal text, ignoring case unless you use `--case-sensitive`. Use `select` to project fields.
+
 ## Versions and approvals
 
 - `mod add --in-place` tracks a supplied location. The default copies the executable and its declared dependencies into a directory named by the executable digest. `mod discover` checks known sources and matching executable names on PATH. Discovered updates need separate approval.
 - More than one version can be permitted. At most one version per mod ID can be selected. Missing or changed files suspend use. Restoring the exact files restores an existing selection unless revoked, removed or replaced.
-- `mod deactivate` clears a selection. `mod revoke` also forgets the permit. `mod remove` forgets an external registration without deleting files. CT updates create new built-in identities that need fresh permits.
+- `mod deactivate` clears a selection. `mod revoke` also forgets the permit. `mod remove` forgets an external registration or an absent built-in version without deleting files. Deactivate built-ins from the running host instead. CT updates create new built-in identities that need fresh permits.
 - A collision rejects the whole change. To replace an active owner, permit the replacement, then run `mod activate --replace OLD_KEY NEW_KEY`. In the UI, mark the existing selection for replacement and choose the permitted replacement.
-- A version permit lets the shell resolve that provider. A composed mutation and a Vox call each require their own affirmative operation approval. Review the canonical operation, target build and arguments. A composed `mod add` also requires the reviewed `--digest`. Direct native administration remains available for recovery.
+- A version permit lets the shell resolve that provider. A composed mutation and a provider call each require their own affirmative operation approval. Review the canonical operation, target build and arguments. A composed `mod add` also requires the reviewed `--digest`. Direct native administration remains available for recovery.
 
 ## Navigate without executing
 
@@ -67,4 +105,8 @@ The [verification script](../tools/test-ctmp.ps1) uses staged companion director
 ./tools/test-ctmp.ps1 -Companions $companions -Scratch $scratch
 ```
 
-The [rain gauge](../crates/ctmp/examples/rain_gauge.rs) tests offline discovery, custom Things and navigation. The [status provider](../crates/ctmp_vox/examples/status_provider.rs) tests the first supported runtime operation, `probe status`. It runs over private child-process pipes. The transport checks an exact registration, accepts the read-only status contract, and returns a typed value. Other companion calls, arbitrary remote computation and streaming are outside this runtime proof. See the [implementation plan](ctmp-implementation-plan.md) for evidence and scope.
+The [rain gauge](../crates/ctmp/examples/rain_gauge.rs) tests offline discovery, custom Things and navigation. The [status provider](../crates/ctmp_vox/examples/status_provider.rs) tests the first supported runtime operation, `probe status`. It runs over private child-process pipes. The transport checks an exact registration, accepts the read-only status contract, and returns a typed value. CTMP v2 uses Vox for the audio operations too. Each invocation owns a fresh process and a private event channel. The host verifies the linked registration before disclosing arguments. Transcriber advertises a stream of `Result<String, String>` items. TTS advertises one `Result<String, String>`. Diagnostics travel separately on stderr. Cancelling requests cooperative shutdown, and the host reads accepted items through the terminal event. A disconnect without that event fails the invocation.
+
+Packaged v1 executables require rebuilding. Add the new build and explicitly permit and activate it in Mods. The old digest cannot grant permission to a new binary. The TTS local SDK patch expects a sibling `teamy-broker` checkout whose `sdk` sources match revision `80fc469`. It uses the same Facet dependencies as Vox to avoid linking incompatible Weavy releases.
+
+The [live voice notebook](../crates/ui_egui/assets/live-voice.notebook.json) runs the microphone, drafting and playback as separate jobs. Choose an installed model and use headphones. Continue at the pause to request microphone cancellation. Already accepted utterances can still produce replies and playback. Check `job list` before assuming the whole chain has finished. Use Cancel on individual downstream cells to stop that work as well.

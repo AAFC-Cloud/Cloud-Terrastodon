@@ -21,12 +21,46 @@ use std::collections::BTreeMap;
 pub(crate) struct ForeignInvocation {
     command: String,
     pub key: String,
+    pub pipeline_text: Option<String>,
     pub plan: InvocationPlan,
+    pub(crate) streaming: bool,
     pub output: Option<ForeignShape>,
     pub arguments: BTreeMap<String, Vec<String>>,
 }
 
 impl ForeignInvocation {
+    /// Resolve the text as data. No reparsing of generated speech as shell syntax.
+    pub(crate) fn bind_text(
+        &mut self,
+        input: &cloud_terrastodon_app::CliOutput,
+        stage: &AgentShellStage,
+    ) -> Result<AgentShellStage> {
+        let field = self
+            .pipeline_text
+            .take()
+            .ok_or_else(|| eyre!("missing pipeline field"))?;
+        let text = input
+            .peek_facet()
+            .and_then(|v| v.innermost_peek().as_str())
+            .ok_or_else(|| eyre!("expected text for {field}"))?;
+        ensure!(
+            !text.trim().is_empty(),
+            "no text to pass to {}",
+            self.command
+        );
+        self.arguments.insert(field.clone(), vec![text.to_owned()]);
+        let mut bound = stage.clone();
+        bound
+            .arguments
+            .insert(field.clone(), format!("{:?}", [text]));
+        bound.canonical_arguments = Some(CanonicalOperationArguments::new(facet_json::from_str(
+            &facet_json::to_string(&self.arguments)?,
+        )?));
+        bound.invocation = format!("{} -- {:?}", stage.invocation, text);
+        bound.needs_pipeline_input = false;
+        Ok(bound)
+    }
+
     pub(crate) async fn invoke(
         self,
         executor: &cloud_terrastodon_execution::CloudTerrastodonExecutor,
@@ -52,17 +86,55 @@ impl ForeignInvocation {
             .contract
             .as_ref()
             .ok_or_else(|| eyre!("missing contract"))?;
-        ensure!(
-            node.name == "status" && contract.effects == [Effect::Read],
-            "{} has no supported runtime codec",
-            self.command
-        );
-        cloud_terrastodon_ctmp_vox::check_status(descriptor, contract)?;
+        let audio = node.transport.as_deref() == Some(cloud_terrastodon_ctmp::StdioCall::TRANSPORT);
+        if audio {
+            ensure!(
+                self.output
+                    .as_ref()
+                    .is_some_and(ForeignShape::is_text_result),
+                "unsupported CTMP result type"
+            );
+        } else {
+            ensure!(
+                node.name == "status" && contract.effects == [Effect::Read],
+                "{} has no supported runtime codec",
+                self.command
+            );
+            cloud_terrastodon_ctmp_vox::check_status(descriptor, contract)?;
+        }
         let arguments = facet_json::to_string(&self.arguments)?;
         let canonical = CanonicalOperationArguments::new(facet_json::from_str(&arguments)?);
         let (admitted, timeout) = executor
             .admit_provider(self.plan, contract.input.clone(), canonical)
             .await?;
+        if audio {
+            let work = ProviderSession::call(
+                &admitted,
+                &self.key,
+                build.clone(),
+                cloud_terrastodon_ctmp::StdioCall {
+                    command: self.command,
+                    arguments: self.arguments,
+                },
+                self.streaming,
+            );
+            let work = crate::shell_stream::supervise_provider(work);
+            let mut results = if let Some(limit) = timeout {
+                tokio::time::timeout(limit, work)
+                    .await
+                    .map_err(|_| eyre!("CTMP invocation timed out"))??
+            } else {
+                work.await?
+            };
+            if self.streaming {
+                return Ok(CliOutput::facet(results));
+            }
+            return Ok(CliOutput::facet(
+                results
+                    .pop()
+                    .ok_or_else(|| eyre!("missing scalar result"))?,
+            ));
+        }
         let cap = Duration::from_secs(15);
         let work =
             ProviderSession::status(&admitted, &self.key, build.clone(), self.command, arguments);
@@ -99,12 +171,24 @@ impl ForeignInvocation {
                 node = child;
                 rest = &rest[1..];
             }
-            if rest
-                .last()
-                .is_some_and(|arg| matches!(arg.as_str(), "--help" | "-h"))
-                && !rest.iter().any(|arg| arg == "--")
+            // An explicitly registered child wins. Preserve literal text such as
+            // 'say help' and the end-of-options separator.
+            let bare_help = rest.first().is_some_and(|s| s == "help")
+                && !node.arguments.iter().any(|arg| {
+                    arg.flags.is_empty()
+                        && (arg.accepted_values.is_empty()
+                            || arg.accepted_values.iter().any(|v| v == "help"))
+                });
+            if bare_help
+                || rest
+                    .last()
+                    .is_some_and(|arg| matches!(arg.as_str(), "--help" | "-h"))
+                    && !rest.iter().any(|arg| arg == "--")
             {
                 ensure!(args[0] != "help", "help is reserved for shell discovery");
+                if bare_help {
+                    path.extend_from_slice(&rest[1..]);
+                }
                 path.insert(0, "help".to_owned());
                 return CloudTerrastodonShellExpression::parse_command(path, position).map(Some);
             }
@@ -115,14 +199,33 @@ impl ForeignInvocation {
                 .ok_or_else(|| eyre!("expected a registered subcommand of {command}"))?;
             let output = match &contract.output {
                 Output::Unavailable => {
-                    eyre::bail!("{command} has unavailable output metadata");
+                    eyre::bail!(
+                        "{command} has unavailable output metadata in this build. Check for an updated provider in Mods."
+                    );
                 }
                 Output::Unit => None,
-                Output::Value(name) => {
+                Output::Value(name) | Output::Stream(name) => {
                     Some(ForeignShape::new(name.clone(), descriptor.things.clone()))
                 }
             };
-            let arguments = Self::bind(&node.arguments, rest)?;
+            let mut arguments = Self::bind(&node.arguments, rest, node.pipeline_text.as_deref())?;
+            let pipeline_text = node
+                .pipeline_text
+                .clone()
+                .filter(|name| !arguments.contains_key(name));
+            let mut defaults = Vec::new();
+            for arg in &node.arguments {
+                ensure!(
+                    !arg.sensitive || !arguments.contains_key(&arg.name),
+                    "configure credentials in the provider instead of passing secrets through shell history"
+                );
+                if let Some(value) = &arg.shell_default
+                    && !arguments.contains_key(&arg.name)
+                {
+                    arguments.insert(arg.name.clone(), vec![value.clone()]);
+                    defaults.push(format!("Shell default {} = {value}", arg.name));
+                }
+            }
             let canonical = facet_json::from_str(&facet_json::to_string(&arguments)?)?;
             let key = build.key(&descriptor.id);
             let operation_name = format!("ctmp/{}/{key}/{command}", build.manifest.provider);
@@ -133,6 +236,7 @@ impl ForeignInvocation {
                 children: vec![],
             });
             let mut notes = vec![format!("Provider {} · {key}", build.manifest.provider)];
+            notes.extend(defaults);
             notes.extend(global_args.notes());
             let approval = AgentShellStage {
                 required_contexts,
@@ -158,6 +262,8 @@ impl ForeignInvocation {
             return Ok(Some(ShellPipelineStage {
                 args: ShellStageCommand::Foreign(Box::new(Self {
                     command: command.clone(),
+                    streaming: matches!(contract.output, Output::Stream(_)),
+                    pipeline_text,
                     key,
                     plan,
                     output,
@@ -172,7 +278,11 @@ impl ForeignInvocation {
         Ok(None)
     }
 
-    fn bind(spec: &[Argument], tokens: &[String]) -> Result<BTreeMap<String, Vec<String>>> {
+    fn bind(
+        spec: &[Argument],
+        tokens: &[String],
+        pipeline_text: Option<&str>,
+    ) -> Result<BTreeMap<String, Vec<String>>> {
         let mut values = BTreeMap::<String, Vec<String>>::new();
         let mut positional = spec.iter().filter(|a| a.flags.is_empty()).peekable();
         let mut tokens = tokens.iter();
@@ -225,7 +335,10 @@ impl ForeignInvocation {
         }
         for arg in spec {
             ensure!(
-                !arg.required || arg.has_default || values.contains_key(&arg.name),
+                !arg.required
+                    || arg.has_default
+                    || values.contains_key(&arg.name)
+                    || pipeline_text == Some(arg.name.as_str()),
                 "missing required argument {}",
                 arg.name
             );
@@ -234,6 +347,19 @@ impl ForeignInvocation {
     }
 
     pub fn shape(&self) -> Option<ShellPipelineShape> {
-        self.output.clone().map(ShellPipelineShape::Foreign)
+        use facet::Facet;
+        self.output.clone().map(|shape| {
+            if shape.is_text_result() {
+                if self.streaming {
+                    ShellPipelineShape::List(<Result<String, String>>::SHAPE)
+                } else {
+                    ShellPipelineShape::reflected(<Result<String, String>>::SHAPE)
+                }
+            } else if shape.is_string() {
+                ShellPipelineShape::reflected(String::SHAPE)
+            } else {
+                ShellPipelineShape::Foreign(shape)
+            }
+        })
     }
 }

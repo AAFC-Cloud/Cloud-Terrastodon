@@ -18,6 +18,15 @@ use facet::Shape;
 pub trait CliCommand: CliCommandArguments + SharedFacetValue {
     fn output_shape(&self) -> &'static Shape;
 
+    fn streams_rows(&self) -> bool {
+        false
+    }
+
+    /// Whether invoking this leaf goes through the executor's operation admission.
+    fn admits_operation_at_dispatch(&self) -> bool {
+        false
+    }
+
     fn pipeline_input(&self) -> CliPipelineInput {
         CliPipelineInput::Ignored
     }
@@ -75,6 +84,14 @@ where
 {
     fn output_shape(&self) -> &'static Shape {
         T::Output::SHAPE
+    }
+
+    fn streams_rows(&self) -> bool {
+        T::STREAMS_ROWS
+    }
+
+    fn admits_operation_at_dispatch(&self) -> bool {
+        true
     }
 
     fn invocation_plan(&self) -> Option<InvocationPlan> {

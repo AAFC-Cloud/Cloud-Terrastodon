@@ -14,10 +14,13 @@ use std::collections::BTreeSet;
 #[derive(Debug, Default, Clone, PartialEq, Eq, Facet)]
 pub struct Catalogue {
     pub(crate) builds: BTreeMap<String, Build>,
+    /// The keys are the registered mod versions. A manifest alone only advertises
+    /// capabilities. Legacy files without this index have no dated registrations.
+    #[facet(default)]
+    pub(crate) added_on: BTreeMap<String, jiff::Timestamp>,
     pub(crate) permits: BTreeSet<String>,
     pub(crate) selections: BTreeMap<String, String>,
     pub(crate) order: Vec<String>,
-    pub(crate) removed: BTreeSet<String>,
 }
 
 impl Catalogue {
@@ -33,19 +36,38 @@ impl Catalogue {
             .manifest
             .mods
             .iter()
-            .find(|m| m.id == owner && !self.removed.contains(key))
+            .find(|m| m.id == owner && self.added_on.contains_key(key))
             .ok_or_else(|| eyre!("unknown mod version {key}"))?;
         Ok((build, descriptor))
     }
 
+    /// Drop legacy approvals before re-registering the current host, even if
+    /// its digest has not changed. One provider can still have dated siblings.
+    pub(crate) fn prune_unregistered(&mut self) {
+        self.builds.retain(|_, build| {
+            build
+                .manifest
+                .mods
+                .iter()
+                .any(|m| self.added_on.contains_key(&build.key(&m.id)))
+        });
+        self.permits.retain(|key| self.added_on.contains_key(key));
+        self.selections.retain(|_, key| self.permits.contains(key));
+        self.order
+            .retain(|owner| self.selections.contains_key(owner));
+    }
+
     pub(crate) fn remember(&mut self, build: Build) {
+        let added = jiff::Timestamp::now();
         for descriptor in &build.manifest.mods {
-            self.removed.remove(&build.key(&descriptor.id));
+            self.added_on
+                .entry(build.key(&descriptor.id))
+                .or_insert(added);
         }
         self.builds.insert(build.digest.clone(), build);
     }
 
-    pub(crate) fn apply(&mut self, changes: &[Change]) -> Result<()> {
+    pub(crate) fn apply(&mut self, changes: &[Change], host_digest: &str) -> Result<()> {
         let mut activating = BTreeSet::new();
         for change in changes {
             let key = match change {
@@ -73,8 +95,9 @@ impl Catalogue {
                 Change::Revoke(_) | Change::Deactivate(_) | Change::Remove(_) => {
                     if matches!(change, Change::Remove(_))
                         && matches!(build.origin, Origin::BuiltIn)
+                        && build.digest == host_digest
                     {
-                        bail!("deactivate built-in mods instead of removing them");
+                        bail!("deactivate current built-in mods instead of removing them");
                     }
                     if self.selections.get(&owner) == Some(key) {
                         self.selections.remove(&owner);
@@ -86,7 +109,7 @@ impl Catalogue {
                         self.permits.remove(key);
                     }
                     if matches!(change, Change::Remove(_)) {
-                        self.removed.insert(key.clone());
+                        self.added_on.remove(key);
                     }
                 }
             }
@@ -94,6 +117,7 @@ impl Catalogue {
         for key in self.selections.values() {
             ensure!(self.permits.contains(key), "unpermitted version {key}");
         }
+        self.prune_unregistered();
         Ok(())
     }
 }

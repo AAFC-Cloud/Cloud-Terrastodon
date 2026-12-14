@@ -14,6 +14,7 @@ use std::fmt::Display;
 use teamy_cancellation::CancellationScope;
 
 /// The logical type flowing through a pipeline that is only inspecting a schema.
+#[derive(Clone)]
 pub enum ShellPipelineShape {
     Foreign(crate::foreign_shape::ForeignShape),
     Reflected {
@@ -41,6 +42,9 @@ impl ShellPipelineShape {
     }
 
     pub(crate) fn from_output(output: &CliOutput) -> Option<Self> {
+        if let Some(stream) = crate::shell_stream::handle(output) {
+            return stream.shape.clone();
+        }
         Some(Self::Reflected {
             value: output.peek_facet()?.shape(),
             pipeline_rows: output.peek_facet_rows().map(|rows| rows.shape()),

@@ -45,6 +45,7 @@ use eframe::egui::Ui;
 impl MyApp {
     pub fn draw_app(&mut self, ui: &mut Ui) {
         self.poll_agent_chat(ui.ctx());
+        crate::notebook_ui::poll_notebook_runs(self, ui.ctx());
         if self.work_item_leave.is_none() {
             self.handle_history_input(ui);
             self.handle_portal_tab_shortcuts(ui);
@@ -290,7 +291,11 @@ impl MyApp {
             }
             PortalTabTarget::Page(PortalPage::StartingPoints) => starting_points_ui(self, ui),
             PortalTabTarget::Page(PortalPage::SelectedItems) => selected_items_ui(self, ui),
-            PortalTabTarget::Page(PortalPage::Mods) => self.mods.show(ui),
+            PortalTabTarget::Page(PortalPage::Mods)
+            | PortalTabTarget::ModAdd
+            | PortalTabTarget::ModVersion(_) => {
+                crate::mod_navigation::show_mod_section(self, ui, &target);
+            }
             PortalTabTarget::Operation { owner, address } => {
                 self.show_operation_page(ui, owner, *address)
             }
@@ -324,7 +329,8 @@ impl MyApp {
 pub(crate) fn target_has_resource_navigation(target: &PortalTabTarget) -> bool {
     match target {
         PortalTabTarget::Page(page) => {
-            page.is_entra()
+            *page == PortalPage::Mods
+                || page.is_entra()
                 || page.is_about_section()
                 || page.is_audit_section()
                 || page.is_pim_section()
@@ -347,6 +353,8 @@ pub(crate) fn target_has_resource_navigation(target: &PortalTabTarget) -> bool {
         | PortalTabTarget::AzureDevOpsProject { .. }
         | PortalTabTarget::AzureDevOpsPipeline { .. }
         | PortalTabTarget::HelixServer { .. }
+        | PortalTabTarget::ModAdd
+        | PortalTabTarget::ModVersion(_)
         | PortalTabTarget::Notebook { .. } => true,
         _ => false,
     }

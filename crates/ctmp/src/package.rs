@@ -18,8 +18,22 @@ pub fn digest(data: &[u8]) -> String {
 }
 
 pub fn file_digest(path: &Path) -> Result<String> {
+    hash_file(path, |_| {})
+}
+
+fn hash_file(path: &Path, mut progress: impl FnMut(u64)) -> Result<String> {
+    use std::io::Read;
     let mut hasher = Sha256::new();
-    std::io::copy(&mut fs::File::open(path)?, &mut hasher)?;
+    let mut file = fs::File::open(path)?;
+    let mut buffer = vec![0; 1024 * 1024];
+    loop {
+        let size = file.read(&mut buffer)?;
+        if size == 0 {
+            break;
+        }
+        hasher.update(&buffer[..size]);
+        progress(size as u64);
+    }
     Ok(format!("{:x}", hasher.finalize()))
 }
 
@@ -66,12 +80,21 @@ impl Manifest {
     }
 
     pub fn verify_dependencies(&self, directory: &Path) -> Result<()> {
+        self.verify_dependencies_with_progress(directory, |_, _, _| {})
+    }
+
+    pub fn verify_dependencies_with_progress(
+        &self,
+        directory: &Path,
+        mut report: impl FnMut(&str, u64, bool),
+    ) -> Result<()> {
         self.validate()?;
         for (file, expected) in &self.dependencies {
             let path = directory.join(file);
-            let hash =
-                file_digest(&path).wrap_err_with(|| format!("checking {}", path.display()))?;
+            let hash = hash_file(&path, |count| report(file, count, false))
+                .wrap_err_with(|| format!("checking {}", path.display()))?;
             ensure!(&hash == expected, "changed dependency {file}");
+            report(file, 0, true);
         }
         Ok(())
     }

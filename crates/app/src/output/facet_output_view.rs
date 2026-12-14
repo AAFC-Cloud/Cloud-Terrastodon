@@ -14,7 +14,7 @@ pub(super) struct FacetOutputView<F> {
     pub pipeline_rows: bool,
 }
 
-impl<F> CliOutputValue for FacetOutputView<F>
+impl<F: 'static> CliOutputValue for FacetOutputView<F>
 where
     F: for<'a> Fn(Peek<'a, 'static>) -> Option<Peek<'a, 'static>> + Send + Sync,
 {

@@ -6,14 +6,16 @@ use std::fmt;
 /// Lifetime, hierarchy tier, and principal boundary over which an authorization
 /// decision applies.
 ///
-/// Three persistent tiers govern notebooks and agents with strict Human-vs-Agent
+/// Four persistent tiers govern notebooks and agents with strict Human-vs-Agent
 /// separation:
 /// - [`Self::Global`] / [`Self::GlobalForOrigin`]
 /// - [`Self::AllNotebooks`]
 /// - [`Self::Notebook`] (with legacy [`Self::Thread`] normalized to
 ///   `Notebook { notebook_id, origin: ExecutionOrigin::Agent }`)
 ///
-/// Ephemeral scopes ([`Self::Cell`], [`Self::Turn`], [`Self::ToolCall`]) stay in
+/// - [`Self::Cell`] including the owning notebook and optional expression digest
+///
+/// Ephemeral scopes ([`Self::CellRun`], [`Self::Session`], [`Self::Turn`], [`Self::ToolCall`]) stay in
 /// memory for the active execution only.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Facet)]
 #[facet(rename_all = "kebab-case")]
@@ -27,8 +29,18 @@ pub enum OperationAuthorizationScope {
         origin: ExecutionOrigin,
     },
     Thread(String),
-    Cell {
+    Session(ExecutionOrigin),
+    CellRun {
+        notebook_id: String,
         cell_id: String,
+        run_id: String,
+        origin: ExecutionOrigin,
+    },
+    Cell {
+        notebook_id: String,
+        cell_id: String,
+        #[facet(default)]
+        expression_digest: Option<String>,
         origin: ExecutionOrigin,
     },
     Turn(String),
@@ -36,6 +48,70 @@ pub enum OperationAuthorizationScope {
 }
 
 impl OperationAuthorizationScope {
+    /// Bind to both IDs since a fork can reuse the source notebook's cell IDs.
+    pub fn cell(
+        context: &OperationAuthorizationScopeContext,
+        origin: ExecutionOrigin,
+        bind_expression: bool,
+    ) -> eyre::Result<Self> {
+        let (notebook_id, cell_id) = Self::cell_identity(context)?;
+        Ok(Self::Cell {
+            notebook_id,
+            cell_id,
+            origin,
+            expression_digest: if bind_expression {
+                Some(
+                    context
+                        .expression_digest
+                        .clone()
+                        .ok_or_else(|| eyre::eyre!("no expression available for review"))?,
+                )
+            } else {
+                None
+            },
+        })
+    }
+
+    /// Limit a grant to a single play and its descendants.
+    pub fn cell_run(
+        context: &OperationAuthorizationScopeContext,
+        origin: ExecutionOrigin,
+    ) -> eyre::Result<Self> {
+        let (notebook_id, cell_id) = Self::cell_identity(context)?;
+        Ok(Self::CellRun {
+            notebook_id,
+            cell_id,
+            origin,
+            run_id: context
+                .cell_run_id
+                .clone()
+                .ok_or_else(|| eyre::eyre!("no cell run in this scope"))?,
+        })
+    }
+
+    fn cell_identity(
+        context: &OperationAuthorizationScopeContext,
+    ) -> eyre::Result<(String, String)> {
+        let notebook = context
+            .effective_notebook_id()
+            .ok_or_else(|| eyre::eyre!("cell scope requires a notebook ID"))?;
+        let cell = context
+            .cell_id
+            .clone()
+            .ok_or_else(|| eyre::eyre!("cell scope requires a cell ID"))?;
+        Ok((notebook.to_owned(), cell))
+    }
+
+    /// Report cell grants alongside their owning notebook in the permission manager.
+    pub fn visible_in_notebook(&self, context: &OperationAuthorizationScopeContext) -> bool {
+        match self {
+            Self::Cell { notebook_id, .. } | Self::CellRun { notebook_id, .. } => {
+                context.effective_notebook_id() == Some(notebook_id.as_str())
+            }
+            _ => self.matches(context),
+        }
+    }
+
     /// Return whether decisions at this scope should be persisted to disk.
     pub fn is_persistent(&self) -> bool {
         matches!(
@@ -44,6 +120,7 @@ impl OperationAuthorizationScope {
                 | Self::GlobalForOrigin(_)
                 | Self::AllNotebooks(_)
                 | Self::Notebook { .. }
+                | Self::Cell { .. }
                 | Self::Thread(_)
         )
     }
@@ -54,6 +131,8 @@ impl OperationAuthorizationScope {
     pub fn principal(&self) -> Option<ExecutionOrigin> {
         match self {
             Self::GlobalForOrigin(origin)
+            | Self::Session(origin)
+            | Self::CellRun { origin, .. }
             | Self::AllNotebooks(origin)
             | Self::Notebook { origin, .. }
             | Self::Cell { origin, .. } => Some(*origin),
@@ -80,6 +159,8 @@ impl OperationAuthorizationScope {
             Self::Global | Self::GlobalForOrigin(_) => "Global",
             Self::AllNotebooks(_) => "All notebooks",
             Self::Notebook { .. } | Self::Thread(_) => "This notebook",
+            Self::Session(_) => "This session",
+            Self::CellRun { .. } => "This cell run",
             Self::Cell { .. } => "This cell",
             Self::Turn(_) => "This turn",
             Self::ToolCall(_) => "Single tool call",
@@ -90,12 +171,33 @@ impl OperationAuthorizationScope {
     /// independent of principal filtering.
     pub fn matches(&self, context: &OperationAuthorizationScopeContext) -> bool {
         match self {
-            Self::Global | Self::GlobalForOrigin(_) => true,
+            Self::Global | Self::GlobalForOrigin(_) | Self::Session(_) => true,
             Self::AllNotebooks(_) => context.effective_notebook_id().is_some(),
             Self::Notebook { notebook_id, .. } | Self::Thread(notebook_id) => {
                 context.effective_notebook_id() == Some(notebook_id.as_str())
             }
-            Self::Cell { cell_id, .. } => context.cell_id.as_deref() == Some(cell_id.as_str()),
+            Self::Cell {
+                notebook_id,
+                cell_id,
+                expression_digest,
+                ..
+            } => {
+                context.effective_notebook_id() == Some(notebook_id.as_str())
+                    && context.cell_id.as_ref() == Some(cell_id)
+                    && expression_digest
+                        .as_ref()
+                        .is_none_or(|digest| context.expression_digest.as_ref() == Some(digest))
+            }
+            Self::CellRun {
+                notebook_id,
+                cell_id,
+                run_id,
+                ..
+            } => {
+                context.effective_notebook_id() == Some(notebook_id.as_str())
+                    && context.cell_id.as_ref() == Some(cell_id)
+                    && context.cell_run_id.as_ref() == Some(run_id)
+            }
             Self::Turn(id) => context.turn_id.as_deref() == Some(id.as_str()),
             Self::ToolCall(id) => context.tool_call_id.as_deref() == Some(id.as_str()),
         }
@@ -128,7 +230,25 @@ impl fmt::Display for OperationAuthorizationScope {
                 origin,
             } => write!(f, "notebook:{notebook_id}:{origin}"),
             Self::Thread(id) => write!(f, "thread:{id}"),
-            Self::Cell { cell_id, origin } => write!(f, "cell:{cell_id}:{origin}"),
+            Self::Cell {
+                notebook_id,
+                cell_id,
+                origin,
+                expression_digest,
+            } => {
+                write!(f, "cell:{notebook_id}:{cell_id}:{origin}")?;
+                if let Some(digest) = expression_digest {
+                    write!(f, ":{digest}")?;
+                }
+                Ok(())
+            }
+            Self::Session(origin) => write!(f, "session:{origin}"),
+            Self::CellRun {
+                notebook_id,
+                cell_id,
+                run_id,
+                origin,
+            } => write!(f, "cell-run:{notebook_id}:{cell_id}:{run_id}:{origin}"),
             Self::Turn(id) => write!(f, "turn:{id}"),
             Self::ToolCall(id) => write!(f, "tool-call:{id}"),
         }
@@ -146,7 +266,9 @@ mod tests {
     #[test]
     fn distinguishes_persistent_and_ephemeral_scopes() {
         assert!(OperationAuthorizationScope::Global.is_persistent());
-        assert!(OperationAuthorizationScope::GlobalForOrigin(ExecutionOrigin::User).is_persistent());
+        assert!(
+            OperationAuthorizationScope::GlobalForOrigin(ExecutionOrigin::User).is_persistent()
+        );
         assert!(OperationAuthorizationScope::AllNotebooks(ExecutionOrigin::Agent).is_persistent());
         assert!(
             OperationAuthorizationScope::Notebook {
@@ -157,7 +279,9 @@ mod tests {
         );
         assert!(OperationAuthorizationScope::Thread("thread-1".to_owned()).is_persistent());
         assert!(
-            !OperationAuthorizationScope::Cell {
+            OperationAuthorizationScope::Cell {
+                notebook_id: "nb-1".to_owned(),
+                expression_digest: None,
                 cell_id: "cell-1".to_owned(),
                 origin: ExecutionOrigin::User,
             }
@@ -176,8 +300,13 @@ mod tests {
             .with_turn_id("turn-2")
             .with_tool_call_id("call-3");
 
-        assert!(OperationAuthorizationScope::Global.matches_for_origin(ExecutionOrigin::User, &context));
-        assert!(OperationAuthorizationScope::Global.matches_for_origin(ExecutionOrigin::Agent, &context));
+        assert!(
+            OperationAuthorizationScope::Global.matches_for_origin(ExecutionOrigin::User, &context)
+        );
+        assert!(
+            OperationAuthorizationScope::Global
+                .matches_for_origin(ExecutionOrigin::Agent, &context)
+        );
 
         let user_global = OperationAuthorizationScope::GlobalForOrigin(ExecutionOrigin::User);
         assert!(user_global.matches_for_origin(ExecutionOrigin::User, &context));
@@ -206,6 +335,8 @@ mod tests {
         );
 
         let user_cell = OperationAuthorizationScope::Cell {
+            notebook_id: "nb-1".to_owned(),
+            expression_digest: None,
             cell_id: "cell-7".to_owned(),
             origin: ExecutionOrigin::User,
         };
@@ -222,6 +353,43 @@ mod tests {
         assert!(!all_agent.matches_for_origin(ExecutionOrigin::Agent, &empty));
         assert!(!user_nb.matches_for_origin(ExecutionOrigin::User, &empty));
         assert!(!user_cell.matches_for_origin(ExecutionOrigin::User, &empty));
+    }
+
+    #[test]
+    fn cell_run_does_not_authorize_a_replay_or_fork() -> eyre::Result<()> {
+        let context = OperationAuthorizationScopeContext::default()
+            .with_notebook_id("original")
+            .with_cell_id("cell")
+            .with_new_cell_run("abc".into());
+        let grant = OperationAuthorizationScope::CellRun {
+            notebook_id: "original".into(),
+            cell_id: "cell".into(),
+            run_id: context.cell_run_id.clone().unwrap(),
+            origin: ExecutionOrigin::User,
+        };
+        assert!(!grant.is_persistent());
+        assert!(grant.matches(&context));
+        assert!(!grant.matches(&context.clone().with_new_cell_run("abc".into())));
+        assert!(!grant.matches(&context.clone().with_notebook_id("fork")));
+        let mut cell = OperationAuthorizationScope::Cell {
+            notebook_id: "original".into(),
+            cell_id: "cell".into(),
+            origin: ExecutionOrigin::User,
+            expression_digest: None,
+        };
+        assert!(cell.matches(&context.clone().with_new_cell_run("changed".into())));
+        assert!(!cell.matches(&context.clone().with_notebook_id("fork")));
+        if let OperationAuthorizationScope::Cell {
+            expression_digest, ..
+        } = &mut cell
+        {
+            *expression_digest = Some("abc".into());
+        }
+        let encoded = facet_json::to_string(&cell)?;
+        let restored: OperationAuthorizationScope = facet_json::from_str(&encoded)?;
+        assert!(restored.matches(&context));
+        assert!(!restored.matches(&context.clone().with_new_cell_run("changed".into())));
+        Ok(())
     }
 
     #[test]
@@ -249,11 +417,13 @@ mod tests {
         );
         assert_eq!(
             OperationAuthorizationScope::Cell {
+                notebook_id: "nb-1".to_owned(),
+                expression_digest: None,
                 cell_id: "c1".to_owned(),
                 origin: ExecutionOrigin::User,
             }
             .to_string(),
-            "cell:c1:user"
+            "cell:nb-1:c1:user"
         );
         assert_eq!(
             OperationAuthorizationScope::Turn("def".to_owned()).to_string(),

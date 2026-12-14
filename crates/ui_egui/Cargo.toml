@@ -14,6 +14,7 @@ categories.workspace = true
 teamy-tracing = { workspace = true, features = ["egui"] }
 arboard = { version = "3.6.1", default-features = false, features = ["image-data"] }
 cloud_terrastodon_shell.workspace = true
+cloud_terrastodon_ctmp.workspace = true
 cloud_terrastodon_mods.workspace = true
 cloud_terrastodon_app.workspace = true
 cloud_terrastodon_auth.workspace = true
@@ -70,7 +71,6 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [dev-dependencies]
-cloud_terrastodon_ctmp.workspace = true
 tempfile.workspace = true
 async-trait.workspace = true
 

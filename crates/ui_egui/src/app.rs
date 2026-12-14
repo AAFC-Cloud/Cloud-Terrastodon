@@ -79,6 +79,10 @@ pub struct MyApp {
     pub(crate) agent_chat: AgentChat,
     pub(crate) notebooks: NotebookRegistry,
     pub(crate) mods: crate::mod_manager::ModManager,
+    pub(crate) mod_tabs: std::collections::HashMap<
+        crate::portal_tab_id::PortalTabId,
+        crate::mod_manager::ModManager,
+    >,
     pub(crate) operation_page: crate::operation_page::OperationPage,
     // The displayed content is attached while invoking its existing page widgets.
     azure_tab: PortalTabId,
@@ -193,6 +197,7 @@ impl MyApp {
             agent_chat: AgentChat::default(),
             notebooks: NotebookRegistry::default(),
             mods: Default::default(),
+            mod_tabs: Default::default(),
             operation_page: Default::default(),
             azure_tab: tabs.active_id(),
             azure_tabs: HashMap::new(),

@@ -11,6 +11,7 @@ use crate::reflected_table_row_details::ReflectedTableRowDetails;
 use crate::reflected_table_rows::ReflectedTableRows;
 use crate::reflected_table_sort::ReflectedTableSort;
 use crate::reflected_value::ReflectedValue;
+use crate::table_filter::TableFilter;
 use crate::table_row_background::TableRowBackground;
 use eframe::egui::Align;
 use eframe::egui::AsId;
@@ -37,7 +38,13 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-type InlineTableOrder = (String, Option<&'static str>, Arc<ReflectedTableRows>);
+type InlineTableOrder = (
+    usize,
+    Vec<TableFilter>,
+    String,
+    Option<&'static str>,
+    Arc<ReflectedTableRows>,
+);
 
 /// A table whose columns look up display values and typed links with Facet.
 pub(crate) struct ReflectedTable<'a> {
@@ -139,19 +146,28 @@ impl<'a> ReflectedTable<'a> {
             return None;
         }
         self.inline_height = Some(height);
-        let (search, grouping) = self.show_exploration_controls(ui);
+        let (search, grouping, filters) = self.show_exploration_controls(ui);
         let sort = self.sort(ui);
         let order_id = ui.id().with(self.id).with("inline-order");
         let order = ui
             .data(|data| data.get_temp::<InlineTableOrder>(order_id))
-            .filter(|(previous_search, previous_grouping, order)| {
-                previous_search == &search && *previous_grouping == grouping && order.sort == sort
-            })
-            .map(|(_, _, order)| order)
+            .filter(
+                |(previous_total, previous_filters, previous_search, previous_grouping, order)| {
+                    *previous_total == total
+                        && previous_filters == &filters
+                        && previous_search == &search
+                        && *previous_grouping == grouping
+                        && order.sort == sort
+                },
+            )
+            .map(|(_, _, _, _, order)| order)
             .unwrap_or_else(|| {
                 let mut visible: Vec<_> = (0..total)
                     .filter_map(|index| value_at(index).map(|row| (index, row)))
-                    .filter(|(_, row)| self.matches_reflected_search(*row, &search))
+                    .filter(|(_, row)| {
+                        self.matches_reflected_search(*row, &search)
+                            && filters.iter().all(|filter| filter.matches(*row))
+                    })
                     .map(|(index, row)| (Id::new(index), (index, row)))
                     .collect();
                 let shown = visible.len();
@@ -175,7 +191,10 @@ impl<'a> ReflectedTable<'a> {
                     shown,
                 });
                 ui.data_mut(|data| {
-                    data.insert_temp(order_id, (search, grouping, Arc::clone(&order)))
+                    data.insert_temp(
+                        order_id,
+                        (total, filters, search, grouping, Arc::clone(&order)),
+                    )
                 });
                 order
             });
@@ -401,12 +420,13 @@ impl<'a> ReflectedTable<'a> {
         activate: Option<&mut dyn FnMut(&'row T)>,
         details: Option<&mut dyn ReflectedTableRowDetails<'row>>,
     ) -> Option<PortalTabOpen> {
-        let (search, grouping) = self.show_exploration_controls(ui);
+        let (search, grouping, filters) = self.show_exploration_controls(ui);
         let mut total = 0;
         let rows: Vec<_> = rows
             .into_iter()
             .inspect(|_| total += 1)
             .filter(|row| self.matches_search(*row, &search) || extra_match(*row, &search))
+            .filter(|row| filters.iter().all(|filter| filter.matches((*row).into())))
             .map(|row| (row_id(row), row))
             .collect();
         if self.result_count {
@@ -433,7 +453,10 @@ impl<'a> ReflectedTable<'a> {
         navigation
     }
 
-    fn show_exploration_controls(&self, ui: &mut Ui) -> (String, Option<&'static str>) {
+    fn show_exploration_controls(
+        &self,
+        ui: &mut Ui,
+    ) -> (String, Option<&'static str>, Vec<TableFilter>) {
         let table_id = ui.id().with(self.id);
         let search_id = table_id.with("search");
         let grouping_id = table_id.with("grouping");
@@ -441,12 +464,9 @@ impl<'a> ReflectedTable<'a> {
         let previous_grouping = ui
             .data(|data| data.get_temp::<Option<&'static str>>(grouping_id))
             .unwrap_or(self.initial_grouping);
-        let mut grouping = previous_grouping.filter(|field| {
-            self.columns
-                .iter()
-                .any(|column| column.field == *field && column.can_group)
-        });
-        let search_changed = ui
+        let mut grouping = previous_grouping
+            .filter(|field| self.columns.iter().any(|column| column.field == *field));
+        let (search_changed, filters, filters_changed) = ui
             .horizontal_wrapped(|ui| {
                 let changed = portal_search_with_id(
                     ui,
@@ -456,7 +476,7 @@ impl<'a> ReflectedTable<'a> {
                     270.0,
                 )
                 .changed();
-                if self.columns.iter().any(|column| column.can_group) {
+                if !self.columns.is_empty() {
                     let label = grouping
                         .and_then(|field| self.columns.iter().find(|column| column.field == field))
                         .map_or("None", |column| column.label.as_ref());
@@ -465,7 +485,12 @@ impl<'a> ReflectedTable<'a> {
                             if ui.selectable_value(&mut grouping, None, "None").clicked() {
                                 ui.close();
                             }
-                            for column in self.columns.iter().filter(|column| column.can_group) {
+                            for column in self
+                                .columns
+                                .iter()
+                                .filter(|column| column.can_group)
+                                .chain(self.columns.iter().filter(|column| !column.can_group))
+                            {
                                 if ui
                                     .selectable_value(
                                         &mut grouping,
@@ -480,10 +505,12 @@ impl<'a> ReflectedTable<'a> {
                         });
                     });
                 }
-                changed
+                let (filters, filters_changed) =
+                    TableFilter::controls(ui, table_id.with("filters"), self.columns);
+                (changed, filters, filters_changed)
             })
             .inner;
-        if search_changed || grouping != previous_grouping {
+        if search_changed || filters_changed || grouping != previous_grouping {
             self.reset_selection_anchor(ui);
             ui.data_mut(|data| {
                 if search_changed {
@@ -492,7 +519,7 @@ impl<'a> ReflectedTable<'a> {
                 data.insert_temp(grouping_id, grouping);
             });
         }
-        (search.trim().to_lowercase(), grouping)
+        (search.trim().to_lowercase(), grouping, filters)
     }
 
     /// Match a lowercase substring in a row's visible values and linked identifiers.
@@ -540,6 +567,11 @@ impl<'a> ReflectedTable<'a> {
             return None;
         }
         let headings = self.prepare_rows(ui, &mut rows, self.sort(ui), group, |row| *row);
+        // Prevent bulk edits to hidden builds after filtering or collapsing a group.
+        if details.is_some() && !checked_rows.is_empty() {
+            let visible = rows.iter().map(|(id, _)| *id).collect::<HashSet<_>>();
+            checked_rows.retain(|id, _| visible.contains(id));
+        }
         self.draw_rows(
             ui,
             rows.len(),
@@ -784,6 +816,33 @@ impl<'a> ReflectedTable<'a> {
                                     &background,
                                     table_id,
                                     self.selection_enabled,
+                                    expandable,
+                                    |ui| {
+                                        let count = heading
+                                            .visible_rows
+                                            .clone()
+                                            .filter(|&i| {
+                                                checked_rows.get(&row_at(i).0) == Some(&true)
+                                            })
+                                            .count();
+                                        let mut all = heading.expanded && count == heading.count;
+                                        let partial = count > 0 && !all;
+                                        if ui
+                                            .add_enabled(
+                                                heading.expanded,
+                                                Checkbox::without_text(&mut all)
+                                                    .indeterminate(partial),
+                                            )
+                                            .on_hover_text("Check all rows in this group")
+                                            .changed()
+                                        {
+                                            for index in heading.visible_rows.clone() {
+                                                checked_rows.insert(row_at(index).0, all);
+                                            }
+                                            ui.data_mut(|data| data.remove::<Id>(anchor_id));
+                                        }
+                                        all
+                                    },
                                 );
                                 return;
                             }

@@ -11,17 +11,16 @@ use cloud_terrastodon_cache::CacheKey;
 use cloud_terrastodon_cache::CacheOperationOwner;
 use cloud_terrastodon_command::FromCommandOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::CollectionProgress;
 use cloud_terrastodon_relative_location::RelativeLocation;
 use cloud_terrastodon_rest::RestHttpError;
 use cloud_terrastodon_rest::RestRequest;
 use cloud_terrastodon_rest::RestResponseHeaders;
 use eyre::Context;
 use eyre::Result;
-#[cfg(debug_assertions)]
 use eyre::bail;
 use http::StatusCode;
 use std::collections::BTreeMap;
-#[cfg(debug_assertions)]
 use std::collections::HashSet;
 use std::future::Future;
 use std::panic::Location;
@@ -50,7 +49,6 @@ pub struct ResourceGraphHelper {
     authentication: AzureBearerAuthenticationSelection,
     skip: Option<(u64, String)>,
     index: usize,
-    #[cfg(debug_assertions)]
     seen_skip_tokens: HashSet<String>,
 }
 impl ResourceGraphHelper {
@@ -65,7 +63,6 @@ impl ResourceGraphHelper {
             authentication,
             skip: None,
             index: 0,
-            #[cfg(debug_assertions)]
             seen_skip_tokens: Default::default(),
         }
     }
@@ -93,13 +90,9 @@ impl ResourceGraphHelper {
         executor: &CloudTerrastodonExecutor,
     ) -> Result<Option<Arc<ResourceGraphQueryResponse<Arc<T>>>>> {
         async {
-            #[cfg(debug_assertions)]
-            if let Some((_, token)) = &self.skip
-                && !self.seen_skip_tokens.insert(token.to_owned())
-            {
-                bail!("Saw the same skip token twice, infinite loop detected");
+            if self.index > 0 && self.skip.is_none() {
+                return Ok(None);
             }
-
             // Previously tried using `az graph query` but hit issues with scopes.
             // We use the REST endpoint so we can pass authorizationScopeFilter.
             let (skip, skip_token) = match &self.skip {
@@ -142,21 +135,8 @@ impl ResourceGraphHelper {
             );
 
             let results = receive_resource_graph_response(request, executor).await?;
-
-            // Increment index for the next potential query
-            self.index += 1;
-
-            // Update skip token
-            if let Some(skip_token) = &results.skip_token {
-                self.skip
-                    .replace((skip + results.count, skip_token.to_owned()));
-            } else {
-                self.skip.clone_from(&None);
-            }
-
-            // // Transform results
-            // let results: QueryResponse<T> = results.try_into()?;
-
+            executor.cancellation().bail_if_cancelled()?;
+            self.accept_page(results.count, results.skip_token.as_deref())?;
             eyre::Ok(Some(results))
         }
         .await
@@ -164,6 +144,29 @@ impl ResourceGraphHelper {
             "ResourceGraphHelper::fetch failed, called from {}",
             RelativeLocation::from(caller)
         ))
+    }
+
+    // Only accepted pages advance the cursor. Throttling retries happen
+    // before this point and therefore never publish a second batch.
+    fn accept_page(&mut self, count: u64, next: Option<&str>) -> Result<()> {
+        if self.index > 0 && self.skip.is_none() {
+            bail!("Resource Graph collection has already finished");
+        }
+        self.skip = match next {
+            Some(token) => {
+                let offset = self.skip.as_ref().map_or(0, |(offset, _)| *offset);
+                let next_offset = offset
+                    .checked_add(count)
+                    .ok_or_else(|| eyre::eyre!("Resource Graph offset overflow"))?;
+                if !self.seen_skip_tokens.insert(token.to_owned()) {
+                    bail!("Resource Graph returned a repeated continuation token");
+                }
+                Some((next_offset, token.to_owned()))
+            }
+            None => None,
+        };
+        self.index += 1;
+        Ok(())
     }
 
     #[track_caller]
@@ -181,8 +184,29 @@ impl ResourceGraphHelper {
     ) -> Result<Vec<Arc<T>>> {
         let result: Result<Vec<Arc<T>>> = async {
             let mut all_data = Vec::new();
+            let started = Instant::now();
             while let Some(response) = self.fetch_from(caller, executor).await? {
+                executor.report_collection_page(self.index - 1, &response);
                 all_data.extend(response.data.iter().cloned());
+                let total = usize::try_from(response.total_records)
+                    .ok()
+                    .filter(|&count| count >= all_data.len());
+                let time_remaining = total
+                    .and_then(|count| count.checked_sub(all_data.len()))
+                    .filter(|_| !all_data.is_empty())
+                    .and_then(|left| {
+                        Duration::try_from_secs_f64(
+                            started.elapsed().as_secs_f64() * left as f64 / all_data.len() as f64,
+                        )
+                        .ok()
+                    })
+                    .unwrap_or_default();
+                executor.report_progress(CollectionProgress {
+                    total,
+                    accumulated: all_data.len(),
+                    received_this_page: response.data.len(),
+                    time_remaining,
+                });
 
                 if self.skip.is_none() {
                     break;
@@ -349,6 +373,24 @@ mod tests {
     use http::HeaderValue;
     use http::StatusCode;
     use std::path::PathBuf;
+
+    #[test]
+    fn stream_pages_reject_duplicate_continuations_before_advancing() -> Result<()> {
+        let mut query = ResourceGraphHelper::new(
+            "resources",
+            None,
+            crate::test_authentication::test_authentication(),
+        );
+        query.accept_page(5, Some("a"))?;
+        query.accept_page(3, Some("b"))?;
+        assert!(query.accept_page(5, Some("a")).is_err());
+        assert_eq!(query.index, 2);
+        assert_eq!(query.skip, Some((8, "b".to_owned())));
+        query.accept_page(1, None)?;
+        assert_eq!(query.index, 3);
+        assert!(query.accept_page(1, None).is_err());
+        Ok(())
+    }
 
     #[test]
     fn reads_resource_graph_quota_headers() {

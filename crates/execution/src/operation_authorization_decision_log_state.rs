@@ -3,6 +3,8 @@ use crate::OperationAuthorizationDecisionResponse;
 use crate::OperationAuthorizationPermitDetails;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::sync::Weak;
+use teamy_cancellation::CancellationScope;
 use uuid::Uuid;
 
 /// Indexed in-memory state materialized from an append-only
@@ -14,6 +16,7 @@ pub(crate) struct OperationAuthorizationDecisionLogState {
     pub permits_by_id: HashMap<Uuid, OperationAuthorizationPermitDetails>,
     pub permit_uses: HashMap<Uuid, u64>,
     pub revoked_permits: HashSet<Uuid>,
+    pub running: HashMap<Uuid, Vec<Weak<CancellationScope>>>,
 }
 
 impl OperationAuthorizationDecisionLogState {

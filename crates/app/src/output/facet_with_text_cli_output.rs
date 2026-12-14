@@ -11,7 +11,7 @@ pub(super) struct FacetWithTextCliOutput<T, F> {
     pub write_text: F,
 }
 
-impl<T, F> CliOutputValue for FacetWithTextCliOutput<T, F>
+impl<T, F: 'static> CliOutputValue for FacetWithTextCliOutput<T, F>
 where
     T: Facet<'static> + Send + Sync + 'static,
     F: Fn(&T, &mut dyn Write, &CancellationScope) -> eyre::Result<()> + Send + Sync,

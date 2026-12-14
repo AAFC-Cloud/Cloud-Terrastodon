@@ -2,7 +2,6 @@ use arbitrary::Arbitrary;
 use cloud_terrastodon_auth_cli::AzureAuthenticationArgs;
 use cloud_terrastodon_azure::AzureResourceGroupListRequest;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutableRequest;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::Peek;
@@ -30,6 +29,7 @@ impl Operation for AzureResourceGroupListArgs {
     type Output = <AzureResourceGroupListRequest as Operation>::Output;
     type Error = eyre::Report;
 
+    const STREAMS_ROWS: bool = true;
     const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
 
     fn inspect_arguments<F, R>(&self, inspect: F) -> R
@@ -60,7 +60,7 @@ impl Operation for AzureResourceGroupListArgs {
             let authentication = self.authentication.resolve(&executor).await?;
             info!(tenant_id = %authentication.tenant_id, "Fetching all Azure resource groups");
             let groups = AzureResourceGroupListRequest { authentication }
-                .execute(&executor)
+                .execute_paged(&executor)
                 .await?;
             info!(count = groups.len(), "Fetched resource groups");
             Ok(groups)

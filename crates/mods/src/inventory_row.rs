@@ -6,6 +6,7 @@ pub struct InventoryRow {
     pub id: String,
     pub provider: String,
     pub version: String,
+    pub added_on: jiff::Timestamp,
     pub origin: String,
     pub present: bool,
     pub permitted: bool,

@@ -100,13 +100,14 @@ impl Snapshot {
             };
             for descriptor in &build.manifest.mods {
                 let key = build.key(&descriptor.id);
-                if catalogue.removed.contains(&key) {
+                let Some(&added_on) = catalogue.added_on.get(&key) else {
                     continue;
-                }
+                };
                 rows.push(InventoryRow {
                     id: descriptor.id.clone(),
                     provider: build.manifest.provider.clone(),
                     version: build.manifest.version.clone(),
+                    added_on,
                     origin: origin.clone(),
                     present: issue.is_none(),
                     issue: issue.clone(),

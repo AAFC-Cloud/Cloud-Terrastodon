@@ -14,6 +14,7 @@ pub(crate) enum ShellExecutionPlan {
     Pipeline {
         /// Corresponds to the last `commands.len()` entries in the first `stage_count` approval stages.
         commands: Vec<ShellStageCommand>,
+        output_shape: Option<crate::ShellPipelineShape>,
         /// Number of stages belonging to this first statement in the parent's `stages` slice.
         stage_count: usize,
         tool_results: Option<ShellToolResults>,

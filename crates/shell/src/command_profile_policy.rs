@@ -33,12 +33,11 @@ impl CommandProfilePolicy {
     pub fn profile(&self) -> &CommandProfile {
         &self.profile
     }
-}
 
-impl OperationAuthorizationPolicy for CommandProfilePolicy {
-    fn evaluate<'a>(
+    fn decide<'a>(
         &'a self,
         request: &'a OperationAuthorizationDecisionRequest,
+        consume: bool,
     ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
         Box::pin(async move {
             CancellationToken::new()
@@ -48,7 +47,7 @@ impl OperationAuthorizationPolicy for CommandProfilePolicy {
                             request,
                             &self.base_rules,
                             Some(&self.decision_log),
-                            true,
+                            consume,
                             Timestamp::now(),
                             &cancellation,
                         )
@@ -56,5 +55,21 @@ impl OperationAuthorizationPolicy for CommandProfilePolicy {
                 })
                 .await
         })
+    }
+}
+
+impl OperationAuthorizationPolicy for CommandProfilePolicy {
+    fn inspect<'a>(
+        &'a self,
+        request: &'a OperationAuthorizationDecisionRequest,
+    ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
+        self.decide(request, false)
+    }
+
+    fn evaluate<'a>(
+        &'a self,
+        request: &'a OperationAuthorizationDecisionRequest,
+    ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
+        self.decide(request, true)
     }
 }

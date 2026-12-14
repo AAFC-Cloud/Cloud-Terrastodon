@@ -4,7 +4,7 @@ use facet::Facet;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Facet)]
 #[facet(rename_all = "kebab-case")]
 #[repr(u8)]
-pub(super) enum AgentChatPermitCallBudgetChoice {
+pub(crate) enum AgentChatPermitCallBudgetChoice {
     /// Allow at most 1 invocation.
     Tries1,
     /// Allow at most 3 invocations.
@@ -19,7 +19,7 @@ pub(super) enum AgentChatPermitCallBudgetChoice {
 }
 
 impl AgentChatPermitCallBudgetChoice {
-    pub(super) const fn from_variant_index(index: usize) -> Option<Self> {
+    pub(crate) const fn from_variant_index(index: usize) -> Option<Self> {
         match index {
             0 => Some(Self::Tries1),
             1 => Some(Self::Tries3),
@@ -30,7 +30,7 @@ impl AgentChatPermitCallBudgetChoice {
         }
     }
 
-    pub(super) const fn label(self) -> &'static str {
+    pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Tries1 => "1 try",
             Self::Tries3 => "3 tries",
@@ -40,7 +40,7 @@ impl AgentChatPermitCallBudgetChoice {
         }
     }
 
-    pub(super) const fn max_uses(self) -> Option<u64> {
+    pub(crate) const fn max_uses(self) -> Option<u64> {
         match self {
             Self::Tries1 => Some(1),
             Self::Tries3 => Some(3),

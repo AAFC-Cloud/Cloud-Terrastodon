@@ -15,7 +15,7 @@ use teamy_cancellation::CancellationScope;
 /// cancellation between bounded writes; producers should also check the scope
 /// during computation that does not write. Already-written bytes remain written
 /// when cancelled. Do not buffer an unbounded producer before writing it.
-pub trait CliOutputValue: Send + Sync {
+pub trait CliOutputValue: Send + Sync + std::any::Any {
     /// Borrow the underlying Facet value when this renderer exposes one.
     fn peek_facet(&self) -> Option<Peek<'_, 'static>> {
         None

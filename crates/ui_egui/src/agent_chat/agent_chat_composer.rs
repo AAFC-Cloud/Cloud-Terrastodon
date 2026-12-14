@@ -525,7 +525,10 @@ fn show_active_permits(ui: &mut Ui, thread: &mut AgentChatThread) {
                         ui.label(escape_display(&summary))
                             .on_hover_text(escape_display(&permit.operation));
                         if ui.button("Revoke").clicked() {
-                            revoke = Some(permit.permit_id);
+                            revoke = Some((permit.permit_id, false));
+                        }
+                        if ui.button("Revoke and cancel").clicked() {
+                            revoke = Some((permit.permit_id, true));
                         }
                     });
                 });
@@ -534,11 +537,12 @@ fn show_active_permits(ui: &mut Ui, thread: &mut AgentChatThread) {
     })
     .response
     .on_hover_text("Inspect or revoke active permits covering this thread");
-    if let Some(permit_id) = revoke
-        && let Err(error) = thread.decision_log.revoke_permit(
+    if let Some((permit_id, cancel)) = revoke
+        && let Err(error) = thread.decision_log.revoke_with_cancellation(
             permit_id,
             Timestamp::now(),
             Some("Revoked from Agent Chat composer".to_owned()),
+            cancel,
         )
     {
         thread.record_error(capture_gui_failure(

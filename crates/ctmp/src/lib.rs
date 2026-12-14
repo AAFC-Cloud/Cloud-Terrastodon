@@ -9,6 +9,8 @@ mod navigation;
 mod output;
 mod package;
 mod shell_context_kind;
+mod stdio_call;
+pub use stdio_call::StdioCall;
 mod thing;
 mod type_graph;
 
@@ -25,4 +27,4 @@ pub use shell_context_kind::ShellContextKind;
 pub use thing::Thing;
 pub use type_graph::TypeGraph;
 
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;

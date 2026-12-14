@@ -5,7 +5,7 @@ use std::time::Duration;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Facet)]
 #[facet(rename_all = "kebab-case")]
 #[repr(u8)]
-pub(super) enum AgentChatExecutionTimeoutChoice {
+pub(crate) enum AgentChatExecutionTimeoutChoice {
     /// Use the operation's default execution timeout.
     #[default]
     Default,
@@ -22,7 +22,7 @@ pub(super) enum AgentChatExecutionTimeoutChoice {
 }
 
 impl AgentChatExecutionTimeoutChoice {
-    pub(super) const fn from_variant_index(index: usize) -> Option<Self> {
+    pub(crate) const fn from_variant_index(index: usize) -> Option<Self> {
         match index {
             0 => Some(Self::Default),
             1 => Some(Self::Seconds15),
@@ -34,7 +34,7 @@ impl AgentChatExecutionTimeoutChoice {
         }
     }
 
-    pub(super) const fn label(self) -> &'static str {
+    pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Default => "Default",
             Self::Seconds15 => "15s",
@@ -45,7 +45,7 @@ impl AgentChatExecutionTimeoutChoice {
         }
     }
 
-    pub(super) const fn duration(self) -> Option<Duration> {
+    pub(crate) const fn duration(self) -> Option<Duration> {
         match self {
             Self::Default => None,
             Self::Seconds15 => Some(Duration::from_secs(15)),

@@ -20,6 +20,10 @@ pub struct MapCommand {
     /// Evaluate an expression over each mapped value while retaining the original keys.
     #[facet(figue::named, default)]
     pub values: bool,
+
+    /// Publish in input order. By default, concurrent results follow completion order.
+    #[facet(figue::named, default)]
+    pub stable: bool,
 }
 
 impl PipelinePlanner for MapCommand {
@@ -38,9 +42,13 @@ impl MapCommand {
                 self.selection.each.is_some(),
                 "map --values requires a row expression in braces"
             );
-            Ok(ShellRowOperation::MapValues)
+            Ok(ShellRowOperation::MapValues {
+                stable: self.stable,
+            })
         } else {
-            Ok(ShellRowOperation::Associate)
+            Ok(ShellRowOperation::Associate {
+                stable: self.stable,
+            })
         }
     }
 

@@ -9,6 +9,7 @@ use std::collections::btree_map::Entry;
 pub struct ShellVariables {
     values: BTreeMap<String, CliOutput>,
     next_temporary: u64,
+    pub(crate) streams: crate::shell_stream::StreamIndex,
 }
 
 impl Clone for ShellVariables {
@@ -20,11 +21,63 @@ impl Clone for ShellVariables {
                 .map(|(name, value)| (name.clone(), value.clone_value()))
                 .collect(),
             next_temporary: self.next_temporary,
+            streams: self.streams.clone(),
         }
     }
 }
 
 impl ShellVariables {
+    /// Release unrelated stream owners from the per-invocation workspace copy.
+    /// The plan is already prepared, so assignment targets can be distinguished
+    /// from sources, including reads of the previous value on the right hand side.
+    pub fn retain_stream_inputs(&mut self, plan: &crate::CloudTerrastodonPreparedShellExpression) {
+        fn reads(plan: &crate::CloudTerrastodonPreparedShellExpression, name: &str) -> bool {
+            use crate::ShellCommand;
+            use crate::shell_execution_plan::ShellExecutionPlan;
+            use crate::variable_command::VariableSubcommand;
+            let ShellExecutionPlan::Pipeline {
+                commands,
+                following,
+                ..
+            } = &plan.execution
+            else {
+                return false;
+            };
+            // A nested 'var show' or 'set-diff' can receive a variable name from
+            // row data, so keep its snapshot even when the name is dynamic.
+            let nested = |text: &str| {
+                text.contains("var")
+                    || text.contains("set-diff")
+                    || text.contains(&format!("${name}"))
+            };
+            commands
+                .iter()
+                .any(|command| match command.shell_command() {
+                    Some(ShellCommand::Variable(args)) => match &args.command {
+                        VariableSubcommand::Show(show) => show.name == name,
+                        VariableSubcommand::Unset(unset) => unset.name == name,
+                        VariableSubcommand::Set(_) => false,
+                    },
+                    Some(ShellCommand::SetDiff(args)) => args.against == name,
+                    Some(ShellCommand::Map(args)) => {
+                        args.selection.each.as_deref().is_some_and(nested)
+                    }
+                    Some(ShellCommand::Select(args)) => args.each.as_deref().is_some_and(nested),
+                    Some(ShellCommand::Where(args)) => {
+                        args.expression.iter().any(|expr| nested(expr))
+                    }
+                    Some(ShellCommand::Extend(args)) => args.fields.iter().any(|expr| nested(expr)),
+                    Some(ShellCommand::ForEach(args)) => nested(&args.expression),
+                    Some(ShellCommand::If(_) | ShellCommand::Notebook(_)) => true,
+                    _ => false,
+                })
+                || following.iter().any(|stmt| reads(stmt, name))
+        }
+        self.values.retain(|name, value| {
+            crate::shell_stream::handle(value).is_none() || reads(plan, name)
+        });
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&str, &CliOutput)> {
         self.values
             .iter()
@@ -75,6 +128,10 @@ impl ShellVariables {
         Ok(())
     }
 
+    pub fn unset(&mut self, name: &str) -> bool {
+        self.values.remove(name).is_some()
+    }
+
     pub fn remove(&mut self, name: &str) {
         self.values.remove(name);
     }
@@ -83,6 +140,57 @@ impl ShellVariables {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stream_cell_rerun_keeps_only_input_handles() -> Result<()> {
+        use crate::CloudTerrastodonShellExpression;
+        use crate::shell_stream::ShellStream;
+        use crate::shell_stream_handle::ShellStreamHandle;
+        use cloud_terrastodon_cache::WorkCache;
+        use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+        use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+        use cloud_terrastodon_execution::ExecutionOrigin;
+        use cloud_terrastodon_execution::StreamHistory;
+        use facet::Facet;
+        use std::sync::Arc;
+        use teamy_cancellation::CancellationToken;
+
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                )
+                .with_origin(ExecutionOrigin::User);
+                let (_writer, history) = StreamHistory::open(CancellationToken::new());
+                let old = Arc::new(ShellStream {
+                    provider: Default::default(),
+                    run_id: None,
+                    job: uuid::Uuid::new_v4(),
+                    history,
+                    command: "fixture".to_owned(),
+                    shape: Some(crate::ShellPipelineShape::List(String::SHAPE)),
+                    started: std::time::Instant::now(),
+                    scalar: Default::default(),
+                });
+                let mut workspace = ShellVariables::default();
+                for name in ["heard", "other"] {
+                    workspace.set(name, CliOutput::new(ShellStreamHandle(old.clone())))?;
+                }
+                let plan = "$heard = $other | snapshot | background"
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .prepare_notebook_with_variables(&executor, Some(&workspace), false)
+                    .await?;
+                let mut task = workspace.clone();
+                task.retain_stream_inputs(&plan);
+                assert!(workspace.get("heard").is_some());
+                assert!(task.get("heard").is_none());
+                assert!(task.get("other").is_some());
+                eyre::Ok(())
+            })
+            .await
+    }
 
     #[test]
     fn notebook_variable_snapshot_preserves_type_and_owns_the_value() -> Result<()> {

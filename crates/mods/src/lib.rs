@@ -1,4 +1,6 @@
 //! Host-owned storage and admission of immutable provider contracts.
+mod add_progress;
+pub use add_progress::AddProgress;
 mod build;
 mod catalogue;
 mod change;

@@ -59,21 +59,19 @@ impl NotebookCellRunArgs {
                     .scope_context()
                     .clone()
                     .with_notebook_id(id.to_string())
-                    .with_cell_id(cell_id.to_string()),
+                    .with_cell_id(cell_id.to_string())
+                    .with_new_cell_run(cloud_terrastodon_ctmp::digest(source.as_bytes())),
             );
 
             let run_result = async {
                 let prepared = expression
-                    .prepare_with_tool_results(&cell_executor, tool_results.unwrap_or(&ShellToolResults::default()))
+                    .prepare_with_tool_results(
+                        &cell_executor,
+                        tool_results.unwrap_or(&ShellToolResults::default()),
+                    )
                     .await?;
                 prepared
-                    .invoke_in(
-                        &cell_executor,
-                        rule_store,
-                        workspace.reborrow(),
-                        None,
-                        None,
-                    )
+                    .invoke_in(&cell_executor, rule_store, workspace.reborrow(), None, None)
                     .await
             }
             .await;
@@ -81,7 +79,11 @@ impl NotebookCellRunArgs {
             match run_result {
                 Ok(output) => {
                     let preview = output
-                        .render(Some(OutputFormat::Text), false, cell_executor.cancellation())
+                        .render(
+                            Some(OutputFormat::Text),
+                            false,
+                            cell_executor.cancellation(),
+                        )
                         .ok()
                         .flatten()
                         .map(|text| NotebookCellExecutionSummary::bounded_preview(&text));

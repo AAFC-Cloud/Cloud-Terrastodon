@@ -1,11 +1,18 @@
+mod audio;
+mod audio_event;
+mod audio_service;
+#[cfg(test)]
+mod audio_tests;
+pub use audio::{Audio, AudioClient, dispatch};
+pub use audio_event::AudioEvent;
+pub use vox::channel;
 mod status;
 use cloud_terrastodon_ctmp::{Contract, ModDescriptor, Output, TypeGraph};
 use eyre::{Result, ensure};
 use facet::Facet;
 pub use status::Status;
 
-/// Only the v1 status result has a registered runtime codec. Unrelated
-/// commands can be planned without being accidentally dispatched as status.
+/// Ensure the advertised status graph matches the registered codec.
 pub fn check_status(descriptor: &ModDescriptor, contract: &Contract) -> Result<()> {
     let mut graph = TypeGraph::new(&descriptor.id);
     let output = graph.export(Status::SHAPE)?;

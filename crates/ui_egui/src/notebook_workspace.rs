@@ -5,6 +5,7 @@ use crate::notebook_cell::NotebookCellRunCompletion;
 use crate::notebook_cell::NotebookCellTrust;
 use crate::notebook_permissions_cache::NotebookPermissionsCache;
 use crate::notebook_permissions_sort::NotebookPermissionsSort;
+use crate::notebook_run_all::NotebookRunAll;
 use crate::portal_tab_id::PortalTabId;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
@@ -37,6 +38,7 @@ pub(crate) struct NotebookWorkspace {
     pub agent_profile_id: CommandProfileId,
     pub variables: ShellVariables,
     pub cells: Vec<NotebookCell>,
+    pub run_all: NotebookRunAll,
     pub session_outputs: NotebookSessionOutputs,
     pub history_selected_revision: Option<NotebookRevision>,
     pub permissions_sort: NotebookPermissionsSort,
@@ -61,6 +63,7 @@ impl Default for NotebookWorkspace {
             agent_profile_id: CommandProfileId::built_in_read_only_core(),
             variables: ShellVariables::default(),
             cells: Vec::new(),
+            run_all: NotebookRunAll::default(),
             session_outputs: NotebookSessionOutputs::default(),
             history_selected_revision: None,
             permissions_sort: NotebookPermissionsSort::default(),
@@ -90,6 +93,7 @@ impl NotebookWorkspace {
             agent_profile_id: snapshot.agent_profile_id,
             variables: ShellVariables::default(),
             cells: Vec::with_capacity(snapshot.cells.len()),
+            run_all: NotebookRunAll::default(),
             session_outputs: NotebookSessionOutputs::default(),
             history_selected_revision: None,
             permissions_sort: NotebookPermissionsSort::default(),

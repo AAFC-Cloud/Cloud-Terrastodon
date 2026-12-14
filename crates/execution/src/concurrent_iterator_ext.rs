@@ -9,7 +9,8 @@ use teamy_cancellation::CancellationScope;
 /// Bounded asynchronous collection of a finite iterator under linked child scopes.
 ///
 /// These are terminal operations returning futures, rather than lazy iterator or
-/// stream adapters. Work starts when polled and results retain input order. Each
+/// stream adapters. Work starts when polled. Results retain input order unless
+/// completion order is explicitly requested. Each
 /// factory receives its own child scope or executor and must use it for the work.
 /// Futures run inline and may borrow inputs; no task spawning or additional
 /// `Clone`/`Send`/`'static` requirements are imposed.
@@ -82,7 +83,30 @@ pub trait ConcurrentIteratorExt: Iterator + Sized {
         F: IntoFuture<Output = Result<T, E>>,
         E: From<CancellationError>,
     {
-        map_concurrent(cancellation, self, limit, factory)
+        map_concurrent(cancellation, self, limit, true, factory)
+    }
+
+    /// Collect linked child operations in completion order, skipping the final permutation.
+    #[track_caller]
+    fn map_concurrent_unordered<C, F, T, E>(
+        self,
+        executor: &CloudTerrastodonExecutor,
+        limit: NonZeroUsize,
+        mut factory: C,
+    ) -> impl Future<Output = Result<Vec<T>, E>> + use<Self, C, F, T, E>
+    where
+        C: FnMut(CloudTerrastodonExecutor, Self::Item) -> F,
+        F: IntoFuture<Output = Result<T, E>>,
+        E: From<CancellationError>,
+    {
+        let parent = executor.clone();
+        map_concurrent(
+            executor.cancellation(),
+            self,
+            limit,
+            false,
+            move |scope, item| factory(parent.with_cancellation_scope(scope), item),
+        )
     }
 }
 

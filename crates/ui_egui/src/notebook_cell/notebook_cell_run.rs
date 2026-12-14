@@ -6,4 +6,5 @@ pub(super) struct NotebookCellRun {
     pub command: String,
     pub output: NotebookCellOutput,
     pub assignments: Vec<(String, CliOutput)>,
+    pub removals: Vec<String>,
 }

@@ -12,13 +12,59 @@ pub enum OperationAuthorizationArgumentMatch {
     /// Permit applies only when the invocation's canonicalized arguments are
     /// structurally equal to the recorded arguments.
     StructurallyEquivalent(CanonicalOperationArguments),
+    /// All fields except one reviewed text field must match exactly. CTMP
+    /// uses singleton arrays for scalar CLI arguments, preserving repeats.
+    StringField {
+        reviewed: CanonicalOperationArguments,
+        field: String,
+        prefix: String,
+    },
 }
 
 impl OperationAuthorizationArgumentMatch {
+    fn scalar_text(value: &facet_value::Value) -> Option<&str> {
+        let text = match value.as_array() {
+            Some(values) if values.len() == 1 => values.get(0)?,
+            Some(_) => return None,
+            None => value,
+        };
+        Some(text.as_string()?.as_str())
+    }
+
     /// Return whether `actual` canonicalized arguments satisfy this matching rule.
     pub fn matches(&self, actual: Option<&CanonicalOperationArguments>) -> bool {
         match self {
             Self::AnyArguments => true,
+            Self::StringField {
+                reviewed,
+                field,
+                prefix,
+            } => {
+                let Some(expected) = reviewed.value.as_object() else {
+                    return false;
+                };
+                let Some(actual) = actual.and_then(|args| args.value.as_object()) else {
+                    return false;
+                };
+                let Some(previous) = expected.get(field.as_str()) else {
+                    return false;
+                };
+                let Some(candidate) = actual.get(field.as_str()) else {
+                    return false;
+                };
+                if expected.len() != actual.len()
+                    || field.is_empty()
+                    || previous.as_array().is_some() != candidate.as_array().is_some()
+                    || Self::scalar_text(previous).is_none()
+                    || !Self::scalar_text(candidate)
+                        .is_some_and(|text| text.starts_with(prefix.as_str()))
+                {
+                    return false;
+                }
+                expected.iter().all(|(key, value)| {
+                    key.as_str() == field.as_str() || actual.get(key.as_str()) == Some(value)
+                })
+            }
             Self::StructurallyEquivalent(expected) => {
                 actual.is_some_and(|candidate| candidate == expected)
             }
@@ -33,6 +79,28 @@ mod tests {
     use super::OperationAuthorizationArgumentMatch;
     use crate::CanonicalOperationArguments;
     use facet_value::value;
+
+    #[test]
+    fn varying_a_single_text_argument_preserves_the_rest_of_the_contract() {
+        let args = |value| CanonicalOperationArguments::new(value);
+        let guard = OperationAuthorizationArgumentMatch::StringField {
+            reviewed: args(value!({"text":["hello"],"backend":["windows"]})),
+            field: "text".into(),
+            prefix: "hello".into(),
+        };
+        assert!(guard.matches(Some(&args(
+            value!({"text":["hello again"],"backend":["windows"]})
+        ))));
+        for bad in [
+            value!({"text":["goodbye"],"backend":["windows"]}),
+            value!({"text":["hello"],"backend":["different"]}),
+            value!({"text":["hello","goodbye"],"backend":["windows"]}),
+            value!({"text":["hello"],"backend":["windows"],"file":["file"]}),
+            value!({"text":"hello","backend":["windows"]}),
+        ] {
+            assert!(!guard.matches(Some(&args(bad))));
+        }
+    }
 
     #[test]
     fn matches_any_or_structurally_equivalent_arguments() {

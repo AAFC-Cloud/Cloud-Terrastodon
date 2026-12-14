@@ -1,4 +1,5 @@
 use crate::AgentShellCommand;
+use crate::ShellVariables;
 use crate::shell_variable_access::ShellVariableAccess;
 use crate::variable_set_command::VariableSetCommand;
 use crate::variable_show_command::VariableShowCommand;
@@ -21,13 +22,15 @@ pub enum VariableSubcommand {
     Set(VariableSetCommand),
     /// Return a saved variable's typed value.
     Show(VariableShowCommand),
+    /// Release a binding, leaving other references alive.
+    Unset(crate::variable_unset_command::VariableUnsetCommand),
 }
 
 impl VariableCommand {
     pub(crate) fn assignment_name(&self) -> Option<&str> {
         match &self.command {
             VariableSubcommand::Set(args) => Some(args.name.trim()),
-            VariableSubcommand::Show(_) => None,
+            VariableSubcommand::Show(_) | VariableSubcommand::Unset(_) => None,
         }
     }
 
@@ -37,6 +40,15 @@ impl VariableCommand {
     ) -> Result<(&'static AgentShellCommand, String, bool)> {
         match &self.command {
             VariableSubcommand::Set(args) => args.prepare(executor),
+            VariableSubcommand::Unset(args) => {
+                eyre::ensure!(
+                    executor.origin() == cloud_terrastodon_execution::ExecutionOrigin::User,
+                    "var unset requires a human workspace"
+                );
+                ShellVariables::validate_name(&args.name)?;
+                let command = AgentShellCommand::for_args(args)?;
+                Ok((command, command.name.clone(), false))
+            }
             VariableSubcommand::Show(args) => {
                 let command = AgentShellCommand::for_args(args)?;
                 Ok((command, command.name.clone(), false))
@@ -52,6 +64,12 @@ impl VariableCommand {
         match self.command {
             VariableSubcommand::Set(args) => args.invoke(input, variables.write()),
             VariableSubcommand::Show(args) => args.invoke(variables.read()),
+            VariableSubcommand::Unset(args) => {
+                let vars = variables
+                    .write()
+                    .ok_or_else(|| eyre::eyre!("var unset requires a writable workspace"))?;
+                Ok(CliOutput::facet(vars.unset(&args.name)))
+            }
         }
     }
 }

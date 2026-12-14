@@ -1,3 +1,4 @@
+use crate::AddProgress;
 use crate::Build;
 use crate::Catalogue;
 use crate::Change;
@@ -73,6 +74,7 @@ impl Store {
             Err(e) => return Err(e.into()),
         };
         let before = catalogue.clone();
+        catalogue.prune_unregistered();
         catalogue.remember(self.host.clone());
         edit(&mut catalogue)?;
         let changed = catalogue != before;
@@ -129,23 +131,40 @@ impl Store {
     /// Inspect before displaying an authorization prompt. The same digest
     /// must still be present when adding the reviewed executable.
     pub fn add(&self, path: &Path, in_place: bool, expected: Option<&str>) -> Result<Snapshot> {
-        let mut build = Build::inspect(path)?;
+        self.add_with_progress(path, in_place, expected, |_| {})
+    }
+
+    pub fn add_with_progress(
+        &self,
+        path: &Path,
+        in_place: bool,
+        expected: Option<&str>,
+        mut report: impl FnMut(&AddProgress),
+    ) -> Result<Snapshot> {
+        let mut build = Build::inspect_with_progress(path, "Checking source files", &mut report)?;
         ensure!(
             expected.is_none_or(|id| id == build.digest),
             "candidate changed since review"
         );
         let source = path.canonicalize()?;
         if !in_place {
-            build.origin = self.stage(&source, &build)?;
+            build.origin = self.stage(&source, &build, &mut report)?;
         }
+        report(&AddProgress::new("Waiting for catalogue"));
         self.transaction(|catalogue| {
-            build.verify(&self.host.digest)?;
+            build.verify_with_progress(&self.host.digest, &mut report)?;
+            report(&AddProgress::new("Updating catalogue"));
             catalogue.remember(build);
             Ok(())
         })
     }
 
-    fn stage(&self, source: &Path, build: &Build) -> Result<Origin> {
+    fn stage(
+        &self,
+        source: &Path,
+        build: &Build,
+        report: &mut dyn FnMut(&AddProgress),
+    ) -> Result<Origin> {
         let versions = self.directory.join("versions");
         fs::create_dir_all(&versions)?;
         let directory = versions.join(&build.digest);
@@ -158,11 +177,38 @@ impl Store {
         let executable = directory.join(name);
         if !directory.exists() {
             let temp = tempfile::tempdir_in(&versions)?;
-            fs::copy(source, temp.path().join(name))?;
-            for file in build.manifest.dependencies.keys() {
-                fs::copy(parent.join(file), temp.path().join(file))?;
+            use std::io::Read;
+            let files = std::iter::once(name)
+                .chain(build.manifest.dependencies.keys().map(std::ffi::OsStr::new));
+            let mut progress = AddProgress::new("Copying files");
+            for file in files.clone() {
+                progress.include(&parent.join(file))?;
             }
-            let staged = Build::inspect(&temp.path().join(name))?;
+            let mut buffer = vec![0; 1024 * 1024];
+            for file in files {
+                let mut input = fs::File::open(parent.join(file))?;
+                let mut output = fs::File::create_new(temp.path().join(file))?;
+                let label = file.to_string_lossy();
+                progress.update(&label, 0, false);
+                report(&progress);
+                loop {
+                    let size = input.read(&mut buffer)?;
+                    if size == 0 {
+                        break;
+                    }
+                    output.write_all(&buffer[..size])?;
+                    progress.update(&label, size as u64, false);
+                    report(&progress);
+                }
+                output.flush()?;
+                progress.update(&label, 0, true);
+                report(&progress);
+            }
+            let staged = Build::inspect_with_progress(
+                &temp.path().join(name),
+                "Verifying staged files",
+                report,
+            )?;
             ensure!(
                 staged.digest == build.digest,
                 "candidate changed during staging"
@@ -190,14 +236,6 @@ impl Store {
         self.transaction(|catalogue| {
             let mut sources = BTreeSet::new();
             for build in catalogue.builds.values() {
-                if build
-                    .manifest
-                    .mods
-                    .iter()
-                    .all(|m| catalogue.removed.contains(&build.key(&m.id)))
-                {
-                    continue;
-                }
                 let source = match &build.origin {
                     Origin::BuiltIn => continue,
                     Origin::InPlace(path) | Origin::Managed { source: path, .. } => path,
@@ -226,7 +264,7 @@ impl Store {
     pub fn change(&self, changes: &[Change]) -> Result<Snapshot> {
         self.transaction(|catalogue| {
             let current = self.observe(catalogue.clone())?;
-            catalogue.apply(changes)?;
+            catalogue.apply(changes, &self.host.digest)?;
             let proposed = self.observe(catalogue.clone())?;
             let mut verified = BTreeSet::new();
             for edit in changes {

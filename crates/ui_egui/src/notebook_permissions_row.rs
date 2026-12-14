@@ -64,6 +64,7 @@ impl NotebookPermissionsRow {
             (String, ExecutionOrigin),
             (OperationAuthorizationDecisionResponse, u64),
         > = HashMap::new();
+        let mut additional = Vec::new();
         for (response, uses) in active_decisions {
             let (operation, principal) = match &response {
                 OperationAuthorizationDecisionResponse::Permit(permit) => (
@@ -75,9 +76,14 @@ impl NotebookPermissionsRow {
                     deny.scope.principal().unwrap_or(ExecutionOrigin::Agent),
                 ),
             };
-            active_by_key
-                .entry((operation, principal))
-                .or_insert((response, uses));
+            match active_by_key.entry((operation, principal)) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert((response, uses));
+                }
+                std::collections::hash_map::Entry::Occupied(entry) => {
+                    additional.push((entry.key().clone(), (response, uses)));
+                }
+            }
         }
 
         let scope_context = OperationAuthorizationScopeContext::default()
@@ -153,10 +159,8 @@ impl NotebookPermissionsRow {
                     } else {
                         match evaluated {
                             Ok(OperationAuthorizationDecision::Permit(permit)) => {
-                                let detail = permit
-                                    .rule_id
-                                    .as_deref()
-                                    .unwrap_or("read-only subspace");
+                                let detail =
+                                    permit.rule_id.as_deref().unwrap_or("read-only subspace");
                                 (
                                     true,
                                     false,
@@ -209,8 +213,11 @@ impl NotebookPermissionsRow {
             }
         }
 
-        // Surface any active decision targeting an operation not in the standard notebook catalogue.
-        for ((operation, principal), (response, uses)) in active_by_key {
+        // Keep every grant independently revocable, including those issued to
+        // different cells or arguments of the same operation.
+        for ((operation, principal), (response, uses)) in
+            active_by_key.into_iter().chain(additional)
+        {
             match response {
                 OperationAuthorizationDecisionResponse::Permit(permit) => {
                     let is_write = !permit.approved_subspace_snapshot.is_read_only();

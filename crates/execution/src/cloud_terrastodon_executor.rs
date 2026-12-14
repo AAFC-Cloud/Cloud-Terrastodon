@@ -494,12 +494,27 @@ impl CloudTerrastodonExecutor {
         result
     }
 
-    /// Evaluate all attached authorization policy layers for `decision_request`
-    /// without mutating executor state. Useful at pre-approval preparation
-    /// boundaries before identity selectors resolve configured defaults.
+    /// Check the proposal before resolving identity selectors. Never spend a use.
+    pub async fn inspect_authorization_request(
+        &self,
+        request: &OperationAuthorizationDecisionRequest,
+    ) -> Result<(), InvocationDenied> {
+        self.check_authorization_request(request, false).await
+    }
+
+    /// Admit a shell command that has no separate operation dispatch.
     pub async fn evaluate_authorization_request(
         &self,
         decision_request: &OperationAuthorizationDecisionRequest,
+    ) -> Result<(), InvocationDenied> {
+        self.check_authorization_request(decision_request, true)
+            .await
+    }
+
+    async fn check_authorization_request(
+        &self,
+        decision_request: &OperationAuthorizationDecisionRequest,
+        consume: bool,
     ) -> Result<(), InvocationDenied> {
         if self.authorization_policies.is_empty() {
             return Ok(());
@@ -507,7 +522,13 @@ impl CloudTerrastodonExecutor {
         let now = Timestamp::now();
         let mut pending_asks: Vec<OperationAuthorizationAskDetails> = Vec::new();
         for policy in &self.authorization_policies {
-            let decision = policy.evaluate(decision_request).await.map_err(|error| {
+            let decision = if consume {
+                policy.evaluate(decision_request)
+            } else {
+                policy.inspect(decision_request)
+            }
+            .await
+            .map_err(|error| {
                 InvocationDenied::new(format!(
                     "Authorization policy evaluation failed for `{}`: {error:#}",
                     decision_request.operation

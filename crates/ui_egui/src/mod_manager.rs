@@ -1,5 +1,7 @@
 use crate::add_mod::AddMod;
 use crate::mod_details::ModDetails;
+use crate::portal_page::PortalPage;
+use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use cloud_terrastodon_mods::Change;
@@ -26,6 +28,7 @@ pub(crate) struct ModManager {
     checked: HashMap<Id, bool>,
     focus: Option<String>,
     wizard: Option<AddMod>,
+    adding: bool,
     background: Option<mpsc::Receiver<Result<Snapshot>>>,
     error: Option<String>,
     pending: Option<mpsc::Receiver<Result<Snapshot>>>,
@@ -94,7 +97,8 @@ impl ModManager {
     }
 
     fn finish_action(&mut self, result: Result<Snapshot>) {
-        if result.is_ok() && self.wizard.take().is_some() {
+        if std::mem::take(&mut self.adding) && result.is_ok() {
+            self.wizard = None;
             self.focus = None;
             self.checked.clear();
         }
@@ -121,9 +125,33 @@ impl ModManager {
         self.snapshot.as_ref()
     }
 
-    pub fn show(&mut self, ui: &mut Ui) {
+    pub fn show_version(&mut self, ui: &mut Ui, key: &str) {
         self.poll();
         self.refresh(ui);
+        if let Some(snapshot) = &self.snapshot {
+            ModDetails(snapshot).page(ui, key);
+        } else if let Some(error) = &self.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        } else {
+            ui.spinner();
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, target: &PortalTabTarget) -> Option<PortalTabTarget> {
+        if let PortalTabTarget::ModVersion(key) = target {
+            self.show_version(ui, key);
+            return None;
+        }
+        let was_adding = self.adding;
+        self.poll();
+        if matches!(target, PortalTabTarget::ModAdd) {
+            if was_adding && !self.adding && self.error.is_none() {
+                return Some(PortalTabTarget::Page(PortalPage::Mods));
+            }
+            self.wizard.get_or_insert_with(|| AddMod::open(ui));
+        } else {
+            self.refresh(ui);
+        }
         let busy = self.pending.is_some();
         if let Some(error) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
@@ -131,22 +159,29 @@ impl ModManager {
                 self.error = None;
             }
         }
-        if let Some(wizard) = &mut self.wizard {
+        if matches!(target, PortalTabTarget::ModAdd)
+            && let Some(wizard) = &mut self.wizard
+        {
             let request = ui.push_id("add-mod", |ui| wizard.show(ui, busy)).inner;
             if wizard.cancelled {
                 self.wizard = None;
                 self.error = None;
+                return Some(PortalTabTarget::Page(PortalPage::Mods));
             } else if let Some((path, in_place, digest)) = request {
-                self.submit(ui, move |store| store.add(&path, in_place, Some(&digest)));
+                self.adding = true;
+                let progress = wizard.progress.clone();
+                self.submit(ui, move |store| {
+                    store.add_with_progress(&path, in_place, Some(&digest), |p| progress.update(p))
+                });
             }
-            return;
+            return None;
         }
+        let mut add = false;
         let mut discover = false;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().button_padding = Vec2::new(12.0, 6.0);
             if ui.add_enabled(!busy, primary("Add mod")).clicked() {
-                self.wizard = Some(AddMod::open(ui));
-                self.error = None;
+                add = true;
             }
             if ui
                 .add_enabled(!busy, Button::new("Refresh").corner_radius(6))
@@ -168,6 +203,9 @@ impl ModManager {
                 ));
             }
         });
+        if add {
+            return Some(PortalTabTarget::ModAdd);
+        }
         ui.add_space(5.0);
         legend(ui);
         ui.add_space(4.0);
@@ -261,6 +299,9 @@ impl ModManager {
                     .with_width(170.0)
                     .groupable(),
                 ReflectedTableColumn::new("Version", "version").with_width(100.0),
+                ReflectedTableColumn::new("Added on", "added_on")
+                    .with_header_hint("When this build was registered, in UTC.")
+                    .with_width(235.0),
                 ReflectedTableColumn::new("Present", "present")
                     .with_header_hint(PRESENT_HINT)
                     .with_cell_renderer(status_badge)
@@ -291,12 +332,11 @@ impl ModManager {
                     visible,
                     |r| Id::new(&r.key),
                     &mut self.checked,
-                    |r| activated = Some(Id::new(&r.key)),
+                    |r| activated = Some(r.key.clone()),
                     &mut ModDetails(snapshot),
                 );
-            if let Some(id) = activated {
-                self.checked.clear();
-                self.checked.insert(id, true);
+            if activated.is_some() {
+                return activated.map(PortalTabTarget::ModVersion);
             }
         }
         if discover {
@@ -304,6 +344,7 @@ impl ModManager {
         } else if !edits.is_empty() {
             self.submit(ui, move |store| store.change(&edits));
         }
+        None
     }
 }
 
@@ -431,7 +472,18 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1660., 800.))),
                 ..Default::default()
             },
-            |ui| page.show(ui),
+            |ui| {
+                let route = Id::new("test-route");
+                let target = ui
+                    .data(|d| d.get_temp::<PortalTabTarget>(route))
+                    .unwrap_or(PortalTabTarget::Page(PortalPage::Mods));
+                if let Some(next) = page.show(ui, &target) {
+                    if let PortalTabTarget::ModVersion(key) = &next {
+                        ui.data_mut(|d| d.insert_temp(Id::new("opened-build"), key.clone()));
+                    }
+                    ui.data_mut(|d| d.insert_temp(route, next));
+                }
+            },
         );
         frame.textures_delta.clear();
         frame
@@ -478,6 +530,33 @@ mod tests {
     }
 
     #[test]
+    fn mods_page_add_is_a_local_tab_visit() {
+        use crate::portal_tabs::PortalTabs;
+        let mut tabs = PortalTabs::default();
+        let list = PortalTabTarget::Page(PortalPage::Mods);
+        tabs.navigate_current(list.clone());
+        let other = tabs.open_background(list.clone());
+        let mut page = ModManager::default();
+        let context = Context::default();
+        click_row(&mut page, &context, "Add mod", Modifiers::NONE);
+        let next = context
+            .data(|d| d.get_temp::<PortalTabTarget>(Id::new("test-route")))
+            .unwrap();
+        assert!(tabs.navigate_current(next));
+        assert_eq!(tabs.active(), &PortalTabTarget::ModAdd);
+        assert_eq!(tabs.tab(other).unwrap().target(), &list);
+        assert!(tabs.back());
+        assert_eq!(tabs.active(), &list);
+        assert!(tabs.forward());
+        assert_eq!(tabs.active(), &PortalTabTarget::ModAdd);
+        // A saved add draft must never override the current route.
+        page.wizard = Some(AddMod::default());
+        context.data_mut(|d| d.insert_temp(Id::new("test-route"), list));
+        let frame = draw_page(&mut page, &context, vec![], Modifiers::NONE);
+        text_pos(&frame, "Check for updates");
+    }
+
+    #[test]
     fn mods_page_background_refresh_keeps_add_input_focused() {
         let context = Context::default();
         let (tx, rx) = mpsc::channel();
@@ -486,7 +565,10 @@ mod tests {
             ..Default::default()
         };
         click_row(&mut page, &context, "Add mod", Modifiers::NONE);
-        assert!(page.wizard.is_some());
+        assert_eq!(
+            context.data(|d| d.get_temp::<PortalTabTarget>(Id::new("test-route"))),
+            Some(PortalTabTarget::ModAdd)
+        );
         // Avoid depending on the machine's PATH in the headless test.
         page.wizard = Some(AddMod::default());
         click_row(
@@ -563,6 +645,7 @@ mod tests {
             ..Default::default()
         };
         let context = Context::default();
+        context.data_mut(|d| d.insert_temp(Id::new("test-route"), PortalTabTarget::ModAdd));
         let click = |page: &mut ModManager, text| click_row(page, &context, text, Modifiers::NONE);
         click(&mut page, "teamy-tts or a full path to an .exe");
         draw_page(
@@ -669,6 +752,41 @@ mod tests {
     }
 
     #[test]
+    fn mods_page_opens_the_clicked_build_and_groups_by_presence() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let host = fixture_host();
+        let store = Store::new(root.path().into(), host.clone())?;
+        let mut page = ModManager::default();
+        page.accept(store.snapshot());
+        let ctx = Context::default();
+        click_row(&mut page, &ctx, "alternate", Modifiers::NONE);
+        let key = ctx
+            .data(|d| d.get_temp::<String>(Id::new("opened-build")))
+            .unwrap();
+        assert_eq!(key, host.key("alternate"));
+        let mut version = ctx.run_ui(RawInput::default(), |ui| page.show_version(ui, &key));
+        version.textures_delta.clear();
+        text_pos(&version, "CLI commands (1)");
+        text_pos(&version, "Operations (0)");
+        text_pos(&version, "Things (0)");
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                Id::new("test-route"),
+                PortalTabTarget::Page(PortalPage::Mods),
+            )
+        });
+        let mut setup = ctx.run_ui(RawInput::default(), |ui| {
+            let grouping = ui.id().with(Id::new("mod-versions")).with("grouping");
+            ui.data_mut(|d| d.insert_temp(grouping, Some("present")));
+        });
+        setup.textures_delta.clear();
+        let frame = draw_page(&mut page, &ctx, vec![], Modifiers::NONE);
+        text_pos(&frame, "▾ true (2)");
+        text_pos(&frame, "+ Add filter");
+        Ok(())
+    }
+
+    #[test]
     fn mods_page_uses_version_keys_for_sorted_shift_ranges() {
         let mut page = ModManager::default();
         let context = Context::default();
@@ -676,6 +794,7 @@ mod tests {
             id: name.into(),
             key: format!("{name}@1"),
             version: "1".into(),
+            added_on: jiff::Timestamp::now(),
             provider: "test".into(),
             origin: "test".into(),
             present: true,

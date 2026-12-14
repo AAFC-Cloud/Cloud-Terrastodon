@@ -7,10 +7,10 @@ use facet::Facet;
 use facet_value::Value;
 use teamy_cancellation::CancellationScope;
 
-/// One ordered association between a map input item and its evaluated result.
+/// One association between a map input item and its evaluated result.
 ///
-/// Both sides retain their structured values. A list of entries preserves row
-/// order and allows repeated keys and keys that are themselves records or lists.
+/// Both sides retain their structured values. Entries allow repeated keys
+/// and keys that are themselves records or lists.
 #[derive(Debug, Facet)]
 pub struct ShellMappedEntry {
     pub key: Value,
@@ -25,7 +25,14 @@ impl ShellMappedEntry {
         output: CliOutput,
         scope: &CancellationScope,
     ) -> Result<Value> {
-        let value = if let Some(value) = output
+        let value = if let Some(result) = output.peek_facet().filter(|peek| {
+            matches!(
+                peek.shape().def,
+                facet::Def::Result(_) | facet::Def::Option(_)
+            )
+        }) {
+            crate::result_projection::ResultProjection::materialize(result)?
+        } else if let Some(value) = output
             .peek_facet()
             .and_then(|peek| peek.get::<Value>().ok())
         {

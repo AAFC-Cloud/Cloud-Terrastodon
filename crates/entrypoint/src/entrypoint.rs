@@ -79,6 +79,17 @@ pub fn entrypoint(
             }
             match cli {
                 Cli {
+                    command: Some(CloudTerrastodonCommand::Shell(args)),
+                    global_args,
+                } => {
+                    Box::pin(crate::terminal_stream::invoke(
+                        args.invoke(&executor),
+                        global_args.output_format,
+                        &context.cancellation,
+                    ))
+                    .await
+                }
+                Cli {
                     command: Some(CloudTerrastodonCommand::Egui(args)),
                     ..
                 } if args.launches_window() => {
@@ -549,6 +560,7 @@ mod tests {
             "nslookup",
             "ollama approvals settings",
             "ollama model list",
+            "ollama run",
             "outage investigate",
             "registry entry list",
             "rest",
@@ -578,7 +590,6 @@ mod tests {
             "dump-everything",
             "egui",
             "excalidraw interactive",
-            "ollama run",
             "ollama shell",
             "pick",
             "ratatui",

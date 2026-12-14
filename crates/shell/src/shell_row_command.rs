@@ -16,6 +16,9 @@ pub(crate) struct ShellRowCommand {
     pub splats: Vec<ShellRowReference>,
     pub explicit_flags: BTreeSet<String>,
     pub command: Option<&'static AgentShellCommand>,
+    /// Includes the provider build key. Recheck it after binding every row.
+    pub provider_operation: Option<String>,
+    pub needs_text: bool,
 }
 
 impl ShellRowCommand {

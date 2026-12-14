@@ -189,6 +189,40 @@ and display its overview. `map groups[0]` also selects that group from the
 preceding record. An assignment stores the result of the entire
 expression on its right. `$a = 4` and `var set a 4` both store the number 4.
 
+**Run all** starts nonempty code cells in notebook order. It waits for each
+cell to finish, including any review or approval. Append `| background` to
+let the next cell start once the live output handle is available. Assigned
+handles are available immediately at that point, even before the first row
+arrives. A failure, denied approval, or edit to queued code stops subsequent
+launches. This includes a background job failing while Run all is still in
+progress. **Stop run all** cancels the foreground cell and skips queued work.
+Previously launched background jobs keep running.
+
+Choose **Live voice** for a [continuous microphone example](../crates/ui_egui/assets/live-voice.notebook.json).
+The `pause "Continue to stop listening"` cell waits for a click on **Continue**
+while the microphone and reply pipeline keep working. In an interactive
+terminal, press Enter. A noninteractive invocation without a responder fails.
+Cancelling the pause skips the remaining cells. In that case, run
+`$heard | cancel` manually to stop recording. Consumers can finish processing
+the rows already received. Use `$heard | snapshot | ? | last 5` to see the
+latest five successful items without waiting for the stream to close.
+
+Rich results show successful and error payloads in separate tables. Text and
+tree views preserve their original order. Use **Cancel** on a running cell
+to request cancellation. Right-click **Cancel** and choose **Detach from cell**
+to stop waiting without assuming the job has stopped. If the run has its own
+provider process and cancellation stalls, **Force terminate** in the same
+menu kills just that process. Unfinished work may be lost.
+
+Redirecting a live `ct shell` stream writes one compact JSON value per line.
+For example, in PowerShell, use
+`ct shell 'transcriber microphone transcribe words' | ForEach-Object { $_ | ConvertFrom-Json }`.
+Use `ct --output json shell '<expression>'` to write a single JSON array as
+rows arrive. An open array needs its closing bracket before a document parser
+can consume it. Diagnostics stay on stderr. If the final item type is
+`Result`, even one top-level `Err` causes a failing exit status after the
+last item. Use `| ?` to keep successful payloads or `| try` to fail immediately.
+
 Each notebook code cell has **Auto-evaluate** enabled by default. It runs
 read-only expressions after a short pause in typing. Assignments use **Run**
 and pasted or imported code uses **Run (Review)**. **Run once** approves that
@@ -211,13 +245,15 @@ the result of the enclosing command.
 
 `get` and `project` are aliases for `select`. Use `select { ... }` to return
 the calculated values, or `map { ... }` (also spelled `% { ... }`) to keep
-each source item with its result. A list mapped this way yields ordered
+each source item with its result. A list mapped this way yields
 `{ "key": ..., "value": ... }` entries, including duplicate keys. For a
 single record, either block returns the result of evaluating it once.
 `map FIELD` and `% FIELD` remain shorthands for `select FIELD`.
 
 Row pipelines in `map`, `map --values`, and `select` run concurrently by
-default with no per-map limit. Results keep their input order. Use
+default with no per-map limit. Concurrent maps publish completed results as
+they arrive. Use `map --stable { ... }` to preserve input order while work
+overlaps. Projection with `select` keeps input order. Use
 `map --throttle-limit 4 { ... }` to let at most four rows run at once, or
 `map --no-parallel { ... }` to process one row at a time. Each nested map
 can set its own limit.
@@ -277,7 +313,22 @@ var show checked-groups
 
 `where` (or `?`) keeps rows with a true predicate. `extend` adds or replaces
 fields on record rows. A field expression can use `as json` to store JSON text.
-Nested commands in row expressions use the read-only human shell.
+For `Result` rows, `| ?` or `| where` without a predicate extracts the
+`Ok` values. The same commands keep `Some` payloads or true Booleans.
+Strings and numbers require an explicit predicate. Use `| match Err`
+to inspect error payloads or `| try` to extract one layer and fail the
+reader on the first `Err` or `None`. The original stream keeps its data.
+
+A manual notebook run can pass row text to a provider. Cloud Terrastodon
+checks each bound request against the run's permissions before dispatch.
+Automatic evaluation and agent row expressions cannot invoke the provider.
+For example, these stages take successful transcripts, ask for a reply to
+each one and submit successful replies to speech synthesis in order.
+
+```text
+$heard | ? | map --stable { $_ | ollama run MODEL }
+| select value | ? | map --no-parallel { $_ | tts say }
+```
 
 ```text
 [1, 2, 3]

@@ -61,7 +61,10 @@ impl CommandProfile {
             return Ok(cached.clone());
         }
         let core_shapes: [(&str, &'static Shape); 7] = [
-            ("built-in:profile-core-variable-set", VariableSetCommand::SHAPE),
+            (
+                "built-in:profile-core-variable-set",
+                VariableSetCommand::SHAPE,
+            ),
             ("built-in:profile-core-trace", TraceCommand::SHAPE),
             ("built-in:profile-core-debug", DebugCommand::SHAPE),
             ("built-in:profile-core-info", InfoCommand::SHAPE),
@@ -112,7 +115,10 @@ impl CommandProfile {
             return Ok(cached.clone());
         }
         let workspace_core_shapes: [(&str, &'static Shape); 6] = [
-            ("built-in:strict-ask-variable-set", VariableSetCommand::SHAPE),
+            (
+                "built-in:strict-ask-variable-set",
+                VariableSetCommand::SHAPE,
+            ),
             ("built-in:strict-ask-trace", TraceCommand::SHAPE),
             ("built-in:strict-ask-debug", DebugCommand::SHAPE),
             ("built-in:strict-ask-info", InfoCommand::SHAPE),
@@ -152,7 +158,9 @@ impl CommandProfile {
         Self {
             id: CommandProfileId::built_in_always_ask(),
             name: "Always ask".to_owned(),
-            description: "Ask before actions even when saved rules allow them. Denied actions stay blocked.".to_owned(),
+            description:
+                "Ask before actions even when saved rules allow them. Denied actions stay blocked."
+                    .to_owned(),
             principal: ExecutionOrigin::Agent,
             read_only_subspaces_permitted: false,
             force_ask: true,
@@ -174,7 +182,9 @@ impl CommandProfile {
             .get_or_init(|| Self {
                 id: CommandProfileId::built_in_read_only(),
                 name: "Read-only".to_owned(),
-                description: "Use saved rules for reads and transformations. Deny all write operations.".to_owned(),
+                description:
+                    "Use saved rules for reads and transformations. Deny all write operations."
+                        .to_owned(),
                 principal: ExecutionOrigin::Agent,
                 read_only_subspaces_permitted: true,
                 force_ask: false,
@@ -293,23 +303,35 @@ impl CommandProfile {
                 OperationAuthorizationDenyDetails {
                     decided_at: now,
                     operation: request.operation.clone(),
-                    reason: format!(
-                        "Profile `{}` denies non-read-only operations",
-                        self.id
-                    ),
+                    reason: format!("Profile `{}` denies non-read-only operations", self.id),
                     scope: OperationAuthorizationScope::GlobalForOrigin(request.origin),
                     rule_id: Some(self.id.as_str().to_owned()),
                 },
             ));
         }
 
+        // A manual Always Ask confirmation is valid only for this play. Never
+        // let existing persistent grants or profile allow rules satisfy it.
+        if self.force_ask
+            && request.origin == ExecutionOrigin::User
+            && request.scope_context.cell_run_id.is_some()
+            && let Some(log) = decision_log
+        {
+            return log.cell_confirmation_at(request, now, consume_log_use);
+        }
+
         // Check decision log denials first so explicit denials always override profile permits.
         let log_decision = match decision_log {
-            Some(log) => Some(if consume_log_use {
-                log.evaluate_at(request, now)?
-            } else {
-                log.inspect_at(request, now)?
-            }),
+            Some(log) => Some(
+                if consume_log_use
+                    && !self.force_ask
+                    && !matches!(&rule_decision, OperationAuthorizationDecision::Permit(_))
+                {
+                    log.evaluate_at(request, now)?
+                } else {
+                    log.inspect_at(request, now)?
+                },
+            ),
             None => None,
         };
         if let Some(OperationAuthorizationDecision::Deny(deny)) = &log_decision {
@@ -423,10 +445,9 @@ mod tests {
     use crate::AsFormat;
     use crate::CommandProfileId;
     use crate::as_command::AsCommand;
-    use cloud_terrastodon_execution::CanonicalOperationArguments;
-    use std::num::NonZeroU64;
     use crate::info_command::InfoCommand;
     use crate::variable_set_command::VariableSetCommand;
+    use cloud_terrastodon_execution::CanonicalOperationArguments;
     use cloud_terrastodon_execution::ExecutionOrigin;
     use cloud_terrastodon_execution::OperationAuthorizationArgumentMatch;
     use cloud_terrastodon_execution::OperationAuthorizationDecision;
@@ -442,6 +463,7 @@ mod tests {
     use eyre::Result;
     use facet::Facet;
     use jiff::Timestamp;
+    use std::num::NonZeroU64;
     use teamy_cancellation::CancellationToken;
 
     fn snapshot(operation: &str, effects: Vec<Effect>) -> TransitiveActionSubspaceSnapshot {
@@ -544,9 +566,8 @@ mod tests {
             format: Some(AsFormat::Text),
             max_tokens: max_tokens.and_then(NonZeroU64::new),
         };
-        let canonical = CanonicalOperationArguments::from_json_str(&facet_json::to_string(
-            &command,
-        )?)?;
+        let canonical =
+            CanonicalOperationArguments::from_json_str(&facet_json::to_string(&command)?)?;
         Ok(OperationAuthorizationDecisionRequest {
             operation: operation.clone(),
             argument_shapes: Vec::new(),
@@ -560,8 +581,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn as_without_max_tokens_is_permitted_and_a_ceiling_asks_until_permitted()
-    -> Result<()> {
+    async fn as_without_max_tokens_is_permitted_and_a_ceiling_asks_until_permitted() -> Result<()> {
         let core = CommandProfile::read_only_core()?;
         let read_only = CommandProfile::read_only()?;
         let log = OperationAuthorizationDecisionLog::in_memory();
@@ -605,9 +625,7 @@ mod tests {
                         grant_timespan: None,
                         execution_timeout: None,
                         max_uses: None,
-                        scope: OperationAuthorizationScope::GlobalForOrigin(
-                            ExecutionOrigin::Agent,
-                        ),
+                        scope: OperationAuthorizationScope::GlobalForOrigin(ExecutionOrigin::Agent),
                         argument_match: OperationAuthorizationArgumentMatch::AnyArguments,
                         approved_subspace_snapshot: snapshot(&operation, Vec::new()),
                         rule_id: None,

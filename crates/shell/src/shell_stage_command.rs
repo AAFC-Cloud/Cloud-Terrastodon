@@ -37,15 +37,38 @@ pub(crate) enum ShellStageCommand {
 }
 
 impl ShellStageCommand {
+    pub(crate) fn streams_rows(&self) -> bool {
+        match self {
+            Self::Foreign(call) => call.streaming,
+            Self::Registered(leaf) => leaf.streams_rows(),
+            Self::Shell(_) => false,
+        }
+    }
+
+    pub(crate) fn admits_operation_at_dispatch(&self) -> bool {
+        match self {
+            Self::Foreign(_) => true,
+            Self::Registered(leaf) => leaf.admits_operation_at_dispatch(),
+            Self::Shell(_) => false,
+        }
+    }
+
     pub(crate) fn needs_pipeline_input(&self) -> bool {
         matches!(self, Self::Registered(leaf) if matches!(leaf.pipeline_input(), CliPipelineInput::Required(_)))
+            || matches!(self, Self::Foreign(call) if call.pipeline_text.is_some())
     }
 
     pub(crate) fn validate_pipeline_input(&self, input: &PipelineInput) -> Result<()> {
-        let Self::Registered(leaf) = self else {
-            return Ok(());
+        use facet::Facet;
+        let requirement = match self {
+            Self::Registered(leaf) => leaf.pipeline_input(),
+            Self::Foreign(call) if call.pipeline_text.is_some() => {
+                CliPipelineInput::Required(String::SHAPE)
+            }
+            Self::Foreign(_) => CliPipelineInput::Forbidden,
+            Self::Shell(_) => return Ok(()),
         };
-        match leaf.pipeline_input() {
+        match requirement {
             CliPipelineInput::Ignored => (),
             CliPipelineInput::Forbidden => ensure!(
                 !input.is_present(),
@@ -79,6 +102,9 @@ impl ShellStageCommand {
         stage: &AgentShellStage,
         position: usize,
     ) -> Result<AgentShellStage> {
+        if let Self::Foreign(call) = self {
+            return call.bind_text(input, stage);
+        }
         let Self::Registered(leaf) = self else {
             return Err(eyre!("the command has no pipeline binding"));
         };
@@ -150,7 +176,7 @@ impl ShellStageCommand {
             // preparation. Consume any single-use grant only at dispatch.
         } else if executor.has_authorization_policies() {
             executor
-                .evaluate_authorization_request(&decision_request)
+                .inspect_authorization_request(&decision_request)
                 .await?;
         } else if executor.origin() == ExecutionOrigin::Agent {
             let built_in_engine = ShellRuleEngine::with_shipped_built_ins()?;

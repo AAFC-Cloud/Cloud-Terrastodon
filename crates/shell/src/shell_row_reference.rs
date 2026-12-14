@@ -119,6 +119,13 @@ impl ShellRowReference {
 
     pub(crate) fn view(&self, scope: ShellRowScope<'_>) -> Result<Option<CliOutput>> {
         let source = self.scoped_value(scope)?;
+        if self.path.is_empty()
+            && let crate::shell_row_value::ShellRowValue::Stream { source, .. } = source
+        {
+            return Ok(Some(CliOutput::new(
+                crate::shell_stream_handle::ShellStreamHandle(source.clone()),
+            )));
+        }
         if source
             .peek()
             .and_then(|value| Self::reflect_path(value, &self.path))
@@ -183,8 +190,7 @@ impl ShellRowReference {
                 );
                 shape = item;
             } else if matches!(container.ty, Type::User(UserType::Struct(_))) {
-                if SelectCommand::selectable_fields(container).any(Field::is_flattened)
-                {
+                if SelectCommand::selectable_fields(container).any(Field::is_flattened) {
                     return Ok(None);
                 }
                 let field = SelectCommand::selectable_fields(container)

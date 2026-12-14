@@ -6,6 +6,7 @@ mod interactive;
 mod menu;
 mod menu_action;
 mod noninteractive;
+mod terminal_stream;
 mod version;
 #[cfg(windows)]
 mod windows_shell_launch;

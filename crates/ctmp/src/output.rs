@@ -8,4 +8,5 @@ pub enum Output {
     Unavailable,
     Unit,
     Value(String),
+    Stream(String),
 }

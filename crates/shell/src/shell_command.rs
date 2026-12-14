@@ -21,6 +21,7 @@ use crate::debug_command::DebugCommand;
 use crate::error_command::ErrorCommand;
 use crate::extend_command::ExtendCommand;
 use crate::field_command::FieldCommand;
+use crate::find_command::FindCommand;
 use crate::flatten_command::FlattenCommand;
 use crate::for_each_command::ForEachCommand;
 use crate::from_command::FromCommand;
@@ -30,6 +31,7 @@ use crate::last_command::LastCommand;
 use crate::limit_command::LimitCommand;
 use crate::lines_command::LinesCommand;
 use crate::map_command::MapCommand;
+use crate::result_projection::ResultProjection;
 use crate::reverse_command::ReverseCommand;
 use crate::select_command::SelectCommand;
 use crate::set_diff_command::SetDiffCommand;
@@ -40,6 +42,7 @@ use crate::shell_variable_access::ShellVariableAccess;
 use crate::sort_command::SortCommand;
 use crate::tool_result_command::ToolResultCommand;
 use crate::trace_command::TraceCommand;
+use crate::try_command::TryCommand;
 use crate::unique_command::UniqueCommand;
 use crate::value_command::ValueCommand;
 use crate::variable_command::VariableCommand;
@@ -68,6 +71,21 @@ pub struct ShellCommandArgs {
 #[derive(Facet)]
 #[repr(u8)]
 pub enum ShellCommand {
+    /// Schedule this pipeline in the background of its session.
+    Background(crate::background_command::BackgroundCommand),
+    /// Cancel the producer while preserving already accepted items.
+    #[facet(figue::alias = "stop")]
+    Cancel(crate::cancel_command::CancelCommand),
+    /// Read the items currently present without waiting for completion.
+    Snapshot(crate::snapshot_command::SnapshotCommand),
+    /// Subscribe to items arriving after this stage starts.
+    New(crate::new_command::NewCommand),
+    /// Wait for an explicit response before continuing.
+    Pause(crate::pause_command::PauseCommand),
+    /// List or inspect jobs in this shell session.
+    Job(crate::job_command::JobCommand),
+    /// List or inspect streams in this shell session.
+    Stream(crate::stream_command::StreamCommand),
     /// Inspect and sign in to Cloud Terrastodon accounts.
     Account(AccountCommand),
     /// Manage Agent Chat threads and command approval rules.
@@ -95,6 +113,9 @@ pub enum ShellCommand {
     Extend(ExtendCommand),
     /// Extract a field by its reference name.
     Field(FieldCommand),
+    /// Keep matching lines or rows using a case-insensitive literal search.
+    #[facet(figue::alias = "rg")]
+    Find(FindCommand),
     /// Flatten a nested list or unwrap its only element.
     #[facet(figue::alias = "flat")]
     Flatten(FlattenCommand),
@@ -154,6 +175,9 @@ pub enum ShellCommand {
     ToolResult(ToolResultCommand),
     /// Emit a trace log and keep the previous result.
     Trace(TraceCommand),
+    /// Pass through Ok or Some payloads, stopping at the first Err or None.
+    #[facet(figue::alias = "unwrap")]
+    Try(TryCommand),
     /// Keep the first occurrence of each distinct row.
     #[facet(figue::alias = "distinct")]
     Unique(UniqueCommand),
@@ -164,13 +188,23 @@ pub enum ShellCommand {
     Variable(VariableCommand),
     /// Emit a warning log and keep the previous result.
     Warn(WarnCommand),
-    /// Keep rows that satisfy a boolean expression.
+    /// Keep rows matching a predicate. Without a predicate, extract Ok, Some or true.
     Where(WhereCommand),
     /// Extract the payload of matching enum variants in an input list.
+    #[facet(figue::alias = "match")]
     WhereVariant(WhereVariantCommand),
 }
 
 impl ShellCommand {
+    pub(crate) fn result_projection(&self) -> Option<ResultProjection<'_>> {
+        match self {
+            Self::Try(_) => Some(ResultProjection::Try),
+            Self::Where(args) if args.expression.is_empty() => Some(ResultProjection::Healthy),
+            Self::WhereVariant(args) => Some(ResultProjection::Match(&args.variant)),
+            _ => None,
+        }
+    }
+
     // Figue normalizes punctuation-only names to empty strings.
     pub(crate) const SYMBOL_ALIASES: [(&str, &str); 2] = [("%", "map"), ("?", "where")];
 
@@ -193,6 +227,8 @@ impl ShellCommandArgs {
             )),
             ShellCommand::Echo(args) => Some(args.static_source_shape()),
             ShellCommand::Help(args) => args.static_output_shape(),
+            ShellCommand::Job(args) => Some(args.query().shape()),
+            ShellCommand::Stream(args) => Some(args.query().shape()),
             ShellCommand::Notebook(args) => args.static_source_shape(),
             ShellCommand::Permit(_) => Some(ShellPipelineShape::reflected(
                 OperationAuthorizationPermitDetails::SHAPE,
@@ -223,6 +259,28 @@ impl ShellCommandArgs {
                 Ok((command, command.name.clone(), false))
             }
             ShellCommand::As(args) => args.prepare(),
+            ShellCommand::Background(args) => {
+                let cmd = AgentShellCommand::for_args(args)?;
+                Ok((cmd, cmd.name.clone(), false))
+            }
+            ShellCommand::Cancel(args) => {
+                let cmd = AgentShellCommand::for_args(args)?;
+                Ok((cmd, cmd.name.clone(), false))
+            }
+            ShellCommand::Snapshot(args) => {
+                let cmd = AgentShellCommand::for_args(args)?;
+                Ok((cmd, cmd.name.clone(), false))
+            }
+            ShellCommand::New(args) => {
+                let cmd = AgentShellCommand::for_args(args)?;
+                Ok((cmd, cmd.name.clone(), false))
+            }
+            ShellCommand::Pause(args) => {
+                let cmd = AgentShellCommand::for_args(args)?;
+                Ok((cmd, cmd.name.clone(), false))
+            }
+            ShellCommand::Job(args) => args.prepare(),
+            ShellCommand::Stream(args) => args.prepare(),
             ShellCommand::Count(args) => args.prepare(),
             ShellCommand::Debug(args) => args.log.prepare(args),
             ShellCommand::Deny(args) => args.prepare(),
@@ -244,6 +302,7 @@ impl ShellCommandArgs {
             ShellCommand::Is(args) => args.prepare(),
             ShellCommand::Last(args) => args.prepare(),
             ShellCommand::Limit(args) => args.prepare(),
+            ShellCommand::Find(args) => args.prepare(),
             ShellCommand::Lines(args) => args.prepare(),
             ShellCommand::Map(args) => args.prepare(executor),
             ShellCommand::Notebook(args) => {
@@ -262,6 +321,7 @@ impl ShellCommandArgs {
             ShellCommand::Time(args) => args.prepare(),
             ShellCommand::ToolResult(args) => args.prepare(tool_results),
             ShellCommand::Trace(args) => args.log.prepare(args),
+            ShellCommand::Try(args) => args.prepare(),
             ShellCommand::Unique(args) => args.prepare(),
             ShellCommand::Value(args) => args.prepare(),
             ShellCommand::Variable(args) => args.prepare(executor),
@@ -271,7 +331,7 @@ impl ShellCommandArgs {
                 Ok((
                     command,
                     command.name.clone(),
-                    args.program()?.admit(executor)?,
+                    !args.expression.is_empty() && args.program()?.admit(executor)?,
                 ))
             }
             ShellCommand::WhereVariant(args) => args.prepare(),
@@ -296,6 +356,17 @@ impl ShellCommandArgs {
                 args.invoke_with_store(executor.cancellation(), rule_store, executor.origin())
             }
             ShellCommand::As(args) => args.invoke(input),
+            ShellCommand::Background(_) => {
+                input.ok_or_else(|| eyre::eyre!("background requires input"))
+            }
+            ShellCommand::Cancel(_) => crate::shell_stream::cancel(input),
+            ShellCommand::Snapshot(_) => crate::shell_stream::snapshot(input),
+            ShellCommand::New(_) => crate::shell_stream::new_items(input),
+            ShellCommand::Pause(args) => {
+                crate::pause_command::pause(args.message, executor, input).await
+            }
+            ShellCommand::Job(args) => args.query().inspect(variables, true),
+            ShellCommand::Stream(args) => args.query().inspect(variables, false),
             ShellCommand::Count(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Debug(args) => {
                 args.log
@@ -356,6 +427,7 @@ impl ShellCommandArgs {
             ShellCommand::Is(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Last(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Limit(args) => args.invoke(input, executor.cancellation()),
+            ShellCommand::Find(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Lines(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Map(args) => args.invoke(input, executor, variables).await,
             ShellCommand::Notebook(args) => {
@@ -385,12 +457,16 @@ impl ShellCommandArgs {
                     .invoke(input, Level::TRACE, executor.cancellation())
             }
             ShellCommand::Unique(args) => args.invoke(input, executor.cancellation()),
+            ShellCommand::Try(_) => ResultProjection::Try.invoke(input, executor.cancellation()),
             ShellCommand::Value(args) => args.invoke(),
             ShellCommand::Variable(args) => args.invoke(input, workspace),
             ShellCommand::Warn(args) => {
                 args.log.invoke(input, Level::WARN, executor.cancellation())
             }
             ShellCommand::Account(args) => args.invoke(executor).await,
+            ShellCommand::Where(args) if args.expression.is_empty() => {
+                ResultProjection::Healthy.invoke(input, executor.cancellation())
+            }
             ShellCommand::Where(args) => {
                 ShellRowOperation::Filter
                     .invoke(input, args.program()?, executor, variables, None)
@@ -447,10 +523,9 @@ impl ShellCommandArgs {
                         None => Ok(input.unwrap_or_else(CliOutput::none)),
                     }
                 }
-                ShellCommand::Variable(args) => {
-                    args.clone()
-                        .invoke(input, &mut ShellVariableAccess::Writable(variables))
-                }
+                ShellCommand::Variable(args) => args
+                    .clone()
+                    .invoke(input, &mut ShellVariableAccess::Writable(variables)),
                 ShellCommand::As(args) => args.clone().invoke(input),
                 ShellCommand::Count(args) => args.clone().invoke(input, cancellation),
                 ShellCommand::Echo(args) => args.clone().invoke(input),
@@ -469,8 +544,11 @@ impl ShellCommandArgs {
                 ShellCommand::Is(args) => args.clone().invoke(input, cancellation),
                 ShellCommand::Last(args) => args.clone().invoke(input, cancellation),
                 ShellCommand::Limit(args) => args.clone().invoke(input, cancellation),
+                ShellCommand::Find(args) => args.clone().invoke(input, cancellation),
                 ShellCommand::Lines(args) => args.clone().invoke(input, cancellation),
-                ShellCommand::Map(args) => args.clone().invoke(input, executor, Some(variables)).await,
+                ShellCommand::Map(args) => {
+                    args.clone().invoke(input, executor, Some(variables)).await
+                }
                 ShellCommand::Reverse(args) => args.clone().invoke(input, cancellation),
                 ShellCommand::Select(args) => {
                     args.clone()
@@ -479,7 +557,11 @@ impl ShellCommandArgs {
                 }
                 ShellCommand::Sort(args) => args.clone().invoke(input, cancellation),
                 ShellCommand::Unique(args) => args.clone().invoke(input, cancellation),
+                ShellCommand::Try(_) => ResultProjection::Try.invoke(input, cancellation),
                 ShellCommand::Value(args) => args.clone().invoke(),
+                ShellCommand::Where(args) if args.expression.is_empty() => {
+                    ResultProjection::Healthy.invoke(input, cancellation)
+                }
                 ShellCommand::Where(args) => {
                     ShellRowOperation::Filter
                         .invoke(input, args.program()?, executor, Some(variables), None)
@@ -490,6 +572,13 @@ impl ShellCommandArgs {
                     bail!("shape must be resolved during pipeline planning");
                 }
                 ShellCommand::Account(_)
+                | ShellCommand::Background(_)
+                | ShellCommand::Cancel(_)
+                | ShellCommand::Snapshot(_)
+                | ShellCommand::New(_)
+                | ShellCommand::Pause(_)
+                | ShellCommand::Job(_)
+                | ShellCommand::Stream(_)
                 | ShellCommand::Agent(_)
                 | ShellCommand::Debug(_)
                 | ShellCommand::Error(_)

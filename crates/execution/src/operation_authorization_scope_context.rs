@@ -10,6 +10,10 @@ pub struct OperationAuthorizationScopeContext {
     #[facet(default)]
     pub cell_id: Option<String>,
     #[facet(default)]
+    pub cell_run_id: Option<String>,
+    #[facet(default)]
+    pub expression_digest: Option<String>,
+    #[facet(default)]
     pub thread_id: Option<String>,
     #[facet(default)]
     pub turn_id: Option<String>,
@@ -27,6 +31,16 @@ impl OperationAuthorizationScopeContext {
     /// Attach the active notebook cell identifier to this scope context.
     pub fn with_cell_id(mut self, cell_id: impl Into<String>) -> Self {
         self.cell_id = Some(cell_id.into());
+        self.cell_run_id = None;
+        self.expression_digest = None;
+        self
+    }
+
+    /// Allocate an identity before review. The same context travels through dispatch
+    /// and all continuation work for this play of the cell.
+    pub fn with_new_cell_run(mut self, expression_digest: String) -> Self {
+        self.cell_run_id = Some(Uuid::new_v4().to_string());
+        self.expression_digest = Some(expression_digest);
         self
     }
 

@@ -59,6 +59,69 @@ fn provider(path: &Path, command: &str) -> Result<Build> {
 }
 
 #[test]
+fn added_on_is_required_and_legacy_permits_are_purged() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let store = host(root, "A")?;
+    let file = root.join("example.exe");
+    let a = provider(&file, "weather")?;
+    let key = a.key("weather");
+    let first = store.add(&file, true, None)?.row(&key)?.added_on;
+    let store = host(root, "A")?;
+    assert_eq!(store.add(&file, true, None)?.row(&key)?.added_on, first);
+    let b = provider(&file, "forecast")?;
+    let discovered = store.discover_in(vec![])?;
+    let newer = discovered.row(&b.key("weather"))?;
+    assert_eq!(newer.version, discovered.row(&key)?.version);
+    assert!(newer.added_on > first);
+    assert_eq!(discovered.row(&key)?.added_on, first);
+
+    let shell = format!("shell@{}", digest(b"A"));
+    let weather = b.key("weather");
+    store.change(&[
+        Change::Permit(shell.clone()),
+        Change::Activate(shell.clone()),
+        Change::Permit(weather.clone()),
+        Change::Activate(weather.clone()),
+    ])?;
+    let path = root.join("mods/catalogue.json");
+    let data = fs::read_to_string(&path)?;
+    // Remove only the host shell date, leaving other dated registrations intact.
+    let start = data.find(&format!("\"{shell}\":\"")).unwrap();
+    let end = start + shell.len() + 4;
+    let end = end + data[end..].find('"').unwrap() + 1;
+    let partial = if data[end..].starts_with(',') {
+        format!("{}{}", &data[..start], &data[end + 1..])
+    } else {
+        format!("{}{}", &data[..start - 1], &data[end..])
+    };
+    fs::write(&path, partial)?;
+    let snapshot = store.snapshot()?;
+    assert!(!snapshot.row(&shell)?.permitted);
+    assert!(!snapshot.row(&shell)?.selected);
+    assert!(snapshot.row(&weather)?.active);
+    assert_eq!(snapshot.row(&weather)?.added_on, newer.added_on);
+    assert_eq!(snapshot.row(&key)?.added_on, first);
+
+    // The original catalogue format had removed keys and no date index.
+    let start = data.find("\"added_on\":{").unwrap();
+    let end = start + data[start..].find("},").unwrap() + 2;
+    fs::write(
+        &path,
+        format!("{}\"removed\":[],{}", &data[..start], &data[end..]),
+    )?;
+    let snapshot = store.snapshot()?;
+    assert_eq!(snapshot.rows.len(), 2);
+    assert!(snapshot.rows.iter().all(|r| !r.permitted && !r.selected));
+    assert!(!fs::read_to_string(&path)?.contains(&b.digest));
+    assert!(file.exists());
+    let again = store.add(&file, true, None)?;
+    assert!(!again.row(&weather)?.permitted);
+    assert!(!again.row(&weather)?.selected);
+    Ok(())
+}
+
+#[test]
 fn atomic_selection_replacement_and_racing_writers() -> Result<()> {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path();
@@ -160,5 +223,48 @@ fn managed_version_survives_changes_and_never_falls_back() -> Result<()> {
     assert!(store.snapshot()?.active().next().is_none());
     store.change(&[Change::Deactivate(other.clone())])?;
     assert!(!store.snapshot()?.row(&other)?.selected);
+    Ok(())
+}
+
+#[test]
+fn remove_only_absent_builtins_and_report_copy_progress() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let old = host(root.path(), "before")?;
+    let key = format!("shell@{}", digest(b"before"));
+    old.change(&[Change::Permit(key.clone()), Change::Activate(key.clone())])?;
+    let current = host(root.path(), "after")?;
+    let live = format!("shell@{}", digest(b"after"));
+    assert!(
+        current
+            .change(&[Change::Remove(key.clone()), Change::Remove(live.clone())])
+            .is_err()
+    );
+    assert!(!current.snapshot()?.row(&key)?.present);
+    current.change(&[Change::Remove(key.clone())])?;
+    let snapshot = current.snapshot()?;
+    assert!(snapshot.row(&key).is_err() && snapshot.row(&live)?.present);
+    assert!(
+        snapshot
+            .row(&format!("azure@{}", digest(b"before")))
+            .is_ok()
+    );
+    let exe = root.path().join("provider.exe");
+    let build = provider(&exe, "weather")?;
+    let mut copies = vec![];
+    current.add_with_progress(&exe, false, Some(&build.digest), |progress| {
+        if progress.phase == "Copying files" {
+            copies.push(progress.clone());
+        }
+    })?;
+    let last = copies.last().unwrap();
+    assert_eq!((last.files, last.total_files), (2, 2));
+    assert_eq!(last.bytes, exe.metadata()?.len() + 2);
+    assert_eq!(last.bytes, last.total_bytes);
+    assert!(
+        copies
+            .windows(2)
+            .all(|p| p[0].bytes <= p[1].bytes && p[0].files <= p[1].files)
+    );
+    assert!(copies.iter().any(|p| p.files == 0 && p.bytes > 0));
     Ok(())
 }

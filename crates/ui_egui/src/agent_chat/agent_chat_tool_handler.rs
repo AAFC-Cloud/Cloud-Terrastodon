@@ -4,6 +4,7 @@ use super::agent_chat_deferred_permit_stage::AgentChatDeferredPermitStage;
 use super::agent_chat_message_body::plain_message_text;
 use super::agent_chat_output_buffer::AgentChatOutputBuffer;
 use super::agent_chat_output_sharing_choice::AgentChatOutputSharingChoice;
+use super::agent_chat_permit_draft::AgentChatPermitDraft;
 use super::agent_chat_pipeline_permission::AgentChatPipelinePermission;
 use super::agent_chat_pipeline_review::AgentChatPipelineReview;
 use super::agent_chat_pipeline_review_action::AgentChatPipelineReviewAction;
@@ -28,10 +29,8 @@ use cloud_terrastodon_auth_cli::AgentAccountSignIn;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::ExecutionOrigin;
-use cloud_terrastodon_execution::OperationAuthorizationArgumentMatch;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
-use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
 use cloud_terrastodon_execution::OperationAuthorizationScope;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_ollama::OllamaToolHandler;
@@ -183,11 +182,11 @@ impl AgentChatToolHandler {
                 .ok_or_else(|| eyre::eyre!("agent pipeline approval was dismissed"))?;
             executor.cancellation().bail_if_cancelled()?;
             match action {
-                AgentChatPipelineReviewAction::Retry => self.publish(
-                    AgentChatTurnEvent::PipelineReviewRefreshed(
+                AgentChatPipelineReviewAction::Retry => {
+                    self.publish(AgentChatTurnEvent::PipelineReviewRefreshed(
                         self.evaluate_pipeline(prepared, scope_context)?,
-                    ),
-                )?,
+                    ))?
+                }
                 AgentChatPipelineReviewAction::Decide(decision) => break decision,
             }
         };
@@ -210,7 +209,8 @@ impl AgentChatToolHandler {
                 AgentChatPipelinePermission::SaveRule(rule) => rules.push(rule),
                 AgentChatPipelinePermission::RecordPermit(permit) => {
                     ensure!(
-                        offer_scoped_permits || matches!(permit.scope, OperationAuthorizationScope::ToolCall(_)),
+                        offer_scoped_permits
+                            || matches!(permit.scope, OperationAuthorizationScope::ToolCall(_)),
                         "scoped permits are unavailable during forced review"
                     );
                     permits.push(*permit);
@@ -261,52 +261,16 @@ impl AgentChatToolHandler {
             let covered_by_rule = !evaluated.evaluation.matched_rule_ids.is_empty();
             let covered_by_log = evaluated.evaluation.matched_permit.is_some()
                 && evaluated.evaluation.matched_permit_uses.is_some();
-            if covered_by_log
-                && !evaluated.stage.requires_mod_admission()
-                && evaluated.stage.subspace_snapshot().children.is_empty()
-                && evaluated.stage.read_scope()?.is_none()
-                && let Some(permit) = &evaluated.evaluation.matched_permit
-            {
-                // Non-Operation shell commands do not pass through executor.execute(),
-                // so record their permit use here to enforce call budgets uniformly.
-                self.decision_log.record_use(
-                    permit.permit_id,
-                    evaluated.stage.operation_name.clone(),
-                    now,
-                )?;
-                continue;
-            }
+            // Dispatch spends the permit once after binding, including direct shell leaves.
             if covered_by_rule || covered_by_log || explicit_stage_indexes.contains(&index) {
                 continue;
             }
-            let scope = if let Some(tool_call_id) = &scope_context.tool_call_id {
-                OperationAuthorizationScope::ToolCall(tool_call_id.clone())
-            } else if let Some(turn_id) = &scope_context.turn_id {
-                OperationAuthorizationScope::Turn(turn_id.clone())
-            } else if let Some(thread_id) = &scope_context.thread_id {
-                OperationAuthorizationScope::Thread(thread_id.clone())
-            } else {
-                OperationAuthorizationScope::Global
-            };
-            let argument_match = match &evaluated.stage.canonical_arguments {
-                Some(canonical) => {
-                    OperationAuthorizationArgumentMatch::StructurallyEquivalent(canonical.clone())
-                }
-                None => OperationAuthorizationArgumentMatch::AnyArguments,
-            };
-            let ephemeral = OperationAuthorizationPermitDetails {
-                permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
-                operation: evaluated.stage.operation_name.clone(),
-                granted_at: now,
-                grant_timespan: None,
-                execution_timeout: None,
-                max_uses: Some(1),
-                scope,
-                argument_match,
-                approved_subspace_snapshot: evaluated.stage.subspace_snapshot(),
-                rule_id: None,
-                note: Some("Ephemeral approval for this tool call".to_owned()),
-            };
+            let ephemeral = AgentChatPermitDraft::build_once_permit(
+                Default::default(),
+                &evaluated.stage,
+                scope_context,
+                now,
+            )?;
             self.decision_log
                 .record_decision(OperationAuthorizationDecisionResponse::permit(ephemeral))
                 .wrap_err("recording ephemeral tool-call authorization permit")?;
@@ -339,7 +303,9 @@ impl AgentChatToolHandler {
     pub(super) fn check_rule_access(&self, prepared: &[AgentShellStage]) -> Result<bool> {
         let mut changes_rules = false;
         for stage in prepared.iter().filter(|stage| stage.will_execute) {
-            let Some(command) = stage.built_in()? else {continue};
+            let Some(command) = stage.built_in()? else {
+                continue;
+            };
             if !command.is_rule_command() {
                 continue;
             }
@@ -469,9 +435,7 @@ impl AgentChatToolHandler {
         };
         let requested_max_tokens = output.max_share_tokens();
         let runner_headroom_tokens = self.result_budget.runner_headroom_tokens();
-        let allowance_tokens = self
-            .result_budget
-            .available_tokens(requested_max_tokens);
+        let allowance_tokens = self.result_budget.available_tokens(requested_max_tokens);
         let serialized = if rule == AgentApprovalRule::Deny {
             None
         } else {
@@ -560,9 +524,7 @@ impl AgentChatToolHandler {
             index,
             output,
             status,
-            estimated_response_tokens: immediate_model_text
-                .as_deref()
-                .map(estimate_text_tokens),
+            estimated_response_tokens: immediate_model_text.as_deref().map(estimate_text_tokens),
             model_text: immediate_model_text,
             execution_duration: Some(execution_duration),
         }))?;
@@ -739,7 +701,7 @@ impl OllamaToolHandler for AgentChatToolHandler {
             self.thread_id.is_some(),
             self.rule_refinement.is_some(),
         );
-        let commands = AgentShellCommand::discover(&shell_context,self.rules.settings.read_only)?
+        let commands = AgentShellCommand::discover(&shell_context, self.rules.settings.read_only)?
             .into_iter()
             .map(|(name, description)| format!("{name}: {description}"))
             .collect::<Vec<_>>()
@@ -880,7 +842,8 @@ impl OllamaToolHandler for AgentChatToolHandler {
                     executor.cancellation().bail_if_cancelled()?;
                     let report =
                         capture_gui_failure(error, "Agent shell pipeline preparation failed");
-                    let model_message = format!("Command could not be prepared: {:#}", report.report);
+                    let model_message =
+                        format!("Command could not be prepared: {:#}", report.report);
                     let local_message = format!("Command could not be prepared\n\n{report}");
                     return self.reject_with_diagnostic(
                         local_message,
@@ -1006,7 +969,7 @@ impl AgentChatToolHandler {
             .wrap_err("loading agent shell rules for stage execution")?;
         let engine = policy
             .shell_rule_engine()?
-            .with_decision_log(self.decision_log.clone());
+            .with_decision_log(self.decision_log.for_job(executor.cancellation()));
         Ok(executor.with_authorization_policy(Arc::new(engine)))
     }
 }
@@ -1021,16 +984,12 @@ fn render_shell_tool_output(
         Some(OutputFormat::FacetPretty) => OutputFormat::FacetPretty,
         Some(OutputFormat::Json) | Some(OutputFormat::Auto) | None => OutputFormat::Json,
     };
-    let budget_bytes = allowance_tokens
-        .saturating_mul(4)
-        .min(usize::MAX as u64) as usize;
+    let budget_bytes = allowance_tokens.saturating_mul(4).min(usize::MAX as u64) as usize;
     let mut writer = AgentChatOutputBuffer::new(budget_bytes).with_count_cap(16 * 1024 * 1024);
-    let result = output.clone_value().write_to(
-        Some(format),
-        false,
-        &mut writer,
-        executor.cancellation(),
-    );
+    let result =
+        output
+            .clone_value()
+            .write_to(Some(format), false, &mut writer, executor.cancellation());
     if writer.exceeded() {
         return Ok(RenderedShellToolOutput::TooLarge {
             format,
@@ -1044,7 +1003,8 @@ fn render_shell_tool_output(
             output_format_name(format)
         )
     })?;
-    let mut text = String::from_utf8(writer.into_bytes()).wrap_err("decoding agent shell output")?;
+    let mut text =
+        String::from_utf8(writer.into_bytes()).wrap_err("decoding agent shell output")?;
     if format != OutputFormat::Json {
         text = plain_message_text(&text);
     }

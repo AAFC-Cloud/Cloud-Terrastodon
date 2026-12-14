@@ -6,7 +6,7 @@ use jiff::ToSpan;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Facet)]
 #[facet(rename_all = "kebab-case")]
 #[repr(u8)]
-pub(super) enum AgentChatPermitDurationChoice {
+pub(crate) enum AgentChatPermitDurationChoice {
     /// Expire 15 minutes after granting.
     Minutes15,
     /// Expire 1 hour after granting.
@@ -25,9 +25,9 @@ pub(super) enum AgentChatPermitDurationChoice {
 }
 
 impl AgentChatPermitDurationChoice {
-    pub(super) const MAX_STEP: usize = 6;
+    pub(crate) const MAX_STEP: usize = 6;
 
-    pub(super) const fn step_index(self) -> usize {
+    pub(crate) const fn step_index(self) -> usize {
         match self {
             Self::Minutes15 => 0,
             Self::Hours1 => 1,
@@ -39,7 +39,7 @@ impl AgentChatPermitDurationChoice {
         }
     }
 
-    pub(super) const fn from_step_index(step: usize) -> Self {
+    pub(crate) const fn from_step_index(step: usize) -> Self {
         match step {
             0 => Self::Minutes15,
             1 => Self::Hours1,
@@ -51,7 +51,7 @@ impl AgentChatPermitDurationChoice {
         }
     }
 
-    pub(super) const fn label(self) -> &'static str {
+    pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Minutes15 => "15 minutes",
             Self::Hours1 => "1 hour",
@@ -63,7 +63,7 @@ impl AgentChatPermitDurationChoice {
         }
     }
 
-    pub(super) fn grant_timespan(self) -> Option<Span> {
+    pub(crate) fn grant_timespan(self) -> Option<Span> {
         match self {
             Self::Minutes15 => Some(15.minutes()),
             Self::Hours1 => Some(1.hour()),

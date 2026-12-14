@@ -442,6 +442,12 @@ async fn max_uses_and_nested_child_snapshot_reuse_enforce_budgets_and_block_unde
             )
             .with_authorization_policy(Arc::new(log.clone()));
 
+            // Legacy thread grants are agent-only. A human attempt must leave the budget intact.
+            let rejected = op.clone().execute(&executor).await.unwrap_err();
+            assert!(rejected.downcast_ref::<InvocationDenied>().is_some());
+            assert_eq!(log.usage_count(permit_id)?, 0);
+            let executor = executor.with_origin(cloud_terrastodon_execution::ExecutionOrigin::Agent);
+
             // Single top-level execution reuses the parent permit across ChildReadOp -> GrandchildReadOp.
             let output = op.clone().execute(&executor).await?;
             assert_eq!(output, "grandchild:once");

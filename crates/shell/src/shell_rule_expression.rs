@@ -233,12 +233,7 @@ pub(crate) fn validate_stage_for_rule_evaluation(stage: &ShellPipelineStage) -> 
     let command = AgentShellCommand::for_shape(args.shape())?;
     command
         .require_context(&CloudTerrastodonShellContext::rule_evaluation())
-        .wrap_err_with(|| {
-            format!(
-                "shell stage {} (`{}`)",
-                stage.position, stage.command_path
-            )
-        })?;
+        .wrap_err_with(|| format!("shell stage {} (`{}`)", stage.position, stage.command_path))?;
 
     if let Ok(permit) = args.get::<PermitCommand>() {
         permit.validate_flags().wrap_err_with(|| {
@@ -288,7 +283,9 @@ pub(crate) fn validate_stage_for_rule_evaluation(stage: &ShellPipelineStage) -> 
         }
     } else if let Ok(is_command) = args.get::<IsCommand>() {
         is_command.prepare()?;
-    } else if let Ok(where_command) = args.get::<WhereCommand>() {
+    } else if let Ok(where_command) = args.get::<WhereCommand>()
+        && !where_command.expression.is_empty()
+    {
         let program = where_command.program()?;
         ShellRowOperation::Filter.validate(&program)?;
         require_pure_row_program(&program, &command.name)?;

@@ -9,7 +9,7 @@ use tokio::sync::Mutex;
 
 /// Map a finite input collection with bounded concurrency and linked child scopes.
 ///
-/// Results retain input order. Each factory receives its own scope and must use
+/// Ordered collection restores input order. Each factory receives its own scope and must use
 /// it for the operation. Futures run inline and may borrow inputs; neither task
 /// spawning nor `Clone`/`Send`/`'static` bounds are imposed by this function.
 ///
@@ -18,7 +18,7 @@ use tokio::sync::Mutex;
 /// propagates through linked scopes; inherited deferrals remain effective.
 /// To collect operation failures as data, return `Ok(operation_result)` from the
 /// factory and inspect the inner results after the map has drained. These data
-/// results are returned in input order; cancellation of the batch returns an
+/// results are returned in the selected order; cancellation of the batch returns an
 /// error instead of partial results, including any collected operation errors.
 ///
 /// This owns coordination, not arbitrary caller drops: explicit drop, panic,
@@ -28,6 +28,7 @@ pub(crate) fn map_concurrent<I, C, F, T, E>(
     cancellation: &CancellationScope,
     items: I,
     limit: NonZeroUsize,
+    ordered: bool,
     factory: C,
 ) -> impl Future<Output = Result<Vec<T>, E>> + use<I, C, F, T, E>
 where
@@ -46,7 +47,7 @@ where
         // and allows Send futures when the factory is Send but not Sync.
         let factory = Mutex::new(factory);
         let mut active = FuturesUnordered::new();
-        let mut completed_indices = Vec::with_capacity(minimum_len);
+        let mut completed_indices = Vec::with_capacity(if ordered { minimum_len } else { 0 });
         let mut completed = Vec::with_capacity(minimum_len);
         let mut first_error = None;
         let mut exhausted = false;
@@ -75,7 +76,9 @@ where
             };
             match result {
                 Ok(value) => {
-                    completed_indices.push(index);
+                    if ordered {
+                        completed_indices.push(index);
+                    }
                     completed.push(value);
                 }
                 Err(error) if first_error.is_none() => {
@@ -104,4 +107,40 @@ where
         Ok(completed)
     });
     future
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use teamy_cancellation::CancellationToken;
+    use tokio::sync::Notify;
+
+    #[tokio::test]
+    async fn stream_mapping_uses_completion_order_unless_stable() -> Result<(), CancellationError> {
+        CancellationToken::new()
+            .with_async_scope(|scope| async move {
+                for (ordered, expected) in [(false, [1, 0]), (true, [0, 1])] {
+                    let gate = Notify::new();
+                    let gate = &gate;
+                    let results = map_concurrent(
+                        &scope,
+                        [0, 1],
+                        NonZeroUsize::MAX,
+                        ordered,
+                        |_, item| async move {
+                            if item == 0 {
+                                gate.notified().await;
+                            } else {
+                                gate.notify_one();
+                            }
+                            Ok::<_, CancellationError>(item)
+                        },
+                    )
+                    .await?;
+                    assert_eq!(results, expected);
+                }
+                Ok(())
+            })
+            .await
+    }
 }

@@ -13,6 +13,7 @@ cloud_terrastodon_pathing.workspace = true
 eyre.workspace = true
 facet.workspace = true
 facet-json.workspace = true
+jiff.workspace = true
 tempfile.workspace = true
 
 [lints]

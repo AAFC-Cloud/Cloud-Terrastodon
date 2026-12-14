@@ -27,6 +27,12 @@ pub struct Command {
     pub required_contexts: Vec<crate::ShellContextKind>,
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub navigation: Option<crate::Navigation>,
+    /// Opt in to a specific operation transport.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub transport: Option<String>,
+    /// A required text argument that may instead come from a pipeline.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub pipeline_text: Option<String>,
 }
 
 impl Command {
@@ -41,6 +47,8 @@ impl Command {
             contract: None,
             required_contexts: Vec::new(),
             navigation: None,
+            transport: None,
+            pipeline_text: None,
         }
     }
 
@@ -85,6 +93,8 @@ impl Command {
                         repeatable: arg.multiple(),
                         counted: arg.kind().is_counted(),
                         has_default: arg.default().is_some(),
+                        shell_default: None,
+                        sensitive: false,
                         description: arg.docs().summary().map(str::to_owned),
                         details: arg.docs().details().map(str::to_owned),
                     }

@@ -11,6 +11,7 @@ use std::sync::mpsc::Receiver;
 #[derive(Default)]
 pub(crate) struct AddMod {
     pub cancelled: bool,
+    pub progress: crate::mod_progress::ModProgress,
     path: String,
     paths: Vec<PathExecutable>,
     scan: Option<Receiver<Result<Vec<PathExecutable>>>>,
@@ -54,7 +55,6 @@ impl AddMod {
         }
 
         ui.horizontal(|ui| {
-            ui.heading("Add mod");
             ui.weak(if self.review.is_some() {
                 "2 of 2   /   Review build"
             } else {
@@ -65,6 +65,12 @@ impl AddMod {
                 .clicked();
         });
         ui.add_space(6.0);
+        if saving || self.inspection.is_some() {
+            self.progress.show(ui);
+            if saving {
+                return None;
+            }
+        }
         if let Some(build) = &self.review {
             let path = build.origin.executable()?;
             let manifest = &build.manifest;
@@ -99,11 +105,12 @@ impl AddMod {
                     ui.label("Adding a build grants no permissions. You can permit and activate it in the list.");
                     ui.horizontal(|ui| {
                         back = ui.button("Back").clicked();
-                        add = ui.add(primary(if saving { "Adding…" } else { "Add build" })).clicked();
+                        add = ui.add(primary("Add build")).clicked();
                     });
                 });
             });
             if add {
+                self.progress = Default::default();
                 return Some((path.to_owned(), self.in_place, build.digest.clone()));
             }
             if back {
@@ -146,9 +153,7 @@ impl AddMod {
                     .with_row_link(),
                 ReflectedTableColumn::new("Full path", "path").with_row_link(),
             ];
-            let status = if self.inspection.is_some() {
-                Some("Inspecting build and runtime files…")
-            } else if self.scan.is_some() {
+            let status = if self.scan.is_some() {
                 Some("Reading PATH…")
             } else {
                 None
@@ -171,10 +176,14 @@ impl AddMod {
         if inspect {
             self.error = None;
             let input = self.path.clone();
+            self.progress = Default::default();
+            let progress = self.progress.clone();
             self.inspection = Some(launch(ui, move || {
                 let path = PathExecutable::resolve(&input)?;
-                Build::inspect(&path)
-                    .wrap_err_with(|| format!("Could not inspect {}", path.display()))
+                Build::inspect_with_progress(&path, "Checking source files", &mut |p| {
+                    progress.update(p)
+                })
+                .wrap_err_with(|| format!("Could not inspect {}", path.display()))
             }));
         }
         None

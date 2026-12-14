@@ -1,0 +1,41 @@
+[
+  {
+    "Markdown": "# Voice reply\n\nRun one cell at a time. In Mods, permit and activate Shell, Ollama, Teamy Transcriber and Teamy TTS. Use a Transcriber installation with a working microphone and a prepared speech model."
+  },
+  {
+    "Code": "help list --short | rg ollama"
+  },
+  {
+    "Markdown": "## Prepare Ollama\n\nSkip the start cell if your local server is already running. Check the list for the model you want to use and edit the draft cell if needed."
+  },
+  {
+    "Code": "ollama server start"
+  },
+  {
+    "Code": "ollama model list"
+  },
+  {
+    "Markdown": "## Listen\n\nAsk one short question. This starts a separate eight-second microphone capture. Each finalized utterance appears as a result. Model setup and final processing can take longer. This does not read your open Transcriber documents."
+  },
+  {
+    "Code": "$heard = transcriber microphone transcribe words --duration-ms 8000"
+  },
+  {
+    "Code": "$heard"
+  },
+  {
+    "Markdown": "## Draft\n\nCheck what the microphone heard. Ollama drafts one reply per recognized utterance, displayed in microphone order. You can rerun this cell with different instructions and the same saved input."
+  },
+  {
+    "Code": "$reply = $heard | try | map --stable { $_ | ollama run ornith-1.5:9b --system \"Answer in one short spoken sentence.\" }"
+  },
+  {
+    "Code": "$reply"
+  },
+  {
+    "Markdown": "## Speak\n\nRead the replies above. Run the last cell to play them one at a time with your configured TTS backend. Review each requested permission. The cell shows each playback result."
+  },
+  {
+    "Code": "$reply | select value | try | map --no-parallel { $_ | tts say }"
+  }
+]

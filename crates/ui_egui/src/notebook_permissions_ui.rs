@@ -158,6 +158,28 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
 
     let mut grant_row_index = None;
     let mut revoke_id = None;
+    ui.menu_button("Running jobs by permit", |ui| {
+        match decision_log.running_permits_for_notebook(&notebook_id.to_string()) {
+            Ok(permits) if permits.is_empty() => {
+                ui.weak("No running jobs using grants");
+            }
+            Ok(permits) => {
+                for permit in permits {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("{} · {}", permit.operation, permit.scope))
+                            .on_hover_text(permit.permit_id.to_string());
+                        if ui.button("Revoke and cancel").clicked() {
+                            revoke_id = Some((permit.permit_id, true));
+                            ui.close();
+                        }
+                    });
+                }
+            }
+            Err(error) => {
+                ui.label(format!("{error:#}"));
+            }
+        }
+    });
     show_inventory_table(ui, |table| {
         table
             .id_salt(("notebook-permissions-table", notebook_id))
@@ -169,7 +191,12 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
             .column(Column::initial(132.0).at_least(110.0))
             .header(28.0, |mut header| {
                 header.col(|ui| {
-                    sort_header(ui, &mut sort, NotebookPermissionsSortColumn::Effect, "Effect");
+                    sort_header(
+                        ui,
+                        &mut sort,
+                        NotebookPermissionsSortColumn::Effect,
+                        "Effect",
+                    );
                 });
                 header.col(|ui| {
                     sort_header(
@@ -188,7 +215,12 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
                     );
                 });
                 header.col(|ui| {
-                    sort_header(ui, &mut sort, NotebookPermissionsSortColumn::Source, "Source");
+                    sort_header(
+                        ui,
+                        &mut sort,
+                        NotebookPermissionsSortColumn::Source,
+                        "Source",
+                    );
                 });
                 header.col(|ui| {
                     sort_header(
@@ -257,12 +289,16 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
                     });
                     row_ui.col(|ui| {
                         if let Some(permit_id) = row.permit_id {
-                            if ui
-                                .add(Button::new("Revoke").frame_when_inactive(false))
-                                .clicked()
-                            {
-                                revoke_id = Some(permit_id);
-                            }
+                            ui.menu_button("Revoke", |ui| {
+                                if ui.button("Revoke for future calls").clicked() {
+                                    revoke_id = Some((permit_id, false));
+                                    ui.close();
+                                }
+                                if ui.button("Revoke and cancel running jobs").clicked() {
+                                    revoke_id = Some((permit_id, true));
+                                    ui.close();
+                                }
+                            });
                         } else if !row.granted {
                             if ui
                                 .add(
@@ -300,11 +336,12 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
             }
         }
     }
-    if let Some(permit_id) = revoke_id {
-        match decision_log.revoke_permit(
+    if let Some((permit_id, cancel)) = revoke_id {
+        match decision_log.revoke_with_cancellation(
             permit_id,
             Timestamp::now(),
             Some("Revoked from Notebook Permissions blade".to_owned()),
+            cancel,
         ) {
             Ok(()) => ui.ctx().request_repaint(),
             Err(error) => {

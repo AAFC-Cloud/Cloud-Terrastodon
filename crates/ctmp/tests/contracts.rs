@@ -110,3 +110,18 @@ fn reads_a_copy_of_the_test_executable_as_bytes() -> Result<()> {
     assert!(Manifest::inspect(&corrupt).is_err());
     Ok(())
 }
+
+#[test]
+fn single_call_preserves_unit_text_and_provider_errors() -> Result<()> {
+    for response in [
+        Ok(None),
+        Ok(Some(String::new())),
+        Ok(Some("hello\nworld".to_owned())),
+        Err("provider failed".to_owned()),
+    ] {
+        let frame = facet_json::to_string(&response)?;
+        let parsed: Result<Option<String>, String> = facet_json::from_str(&frame)?;
+        assert_eq!(parsed, response);
+    }
+    Ok(())
+}

@@ -2,14 +2,19 @@ use crate::ResourceGraphHelper;
 use arbitrary::Arbitrary;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_azure_types::AzureResourceGroup;
+use cloud_terrastodon_azure_types::ResourceGraphQueryResponse;
 use cloud_terrastodon_cache::CacheKey;
 use cloud_terrastodon_cache::HasCacheKey;
 use cloud_terrastodon_cache::InvalidatesOwnCacheKey;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutableRequest;
+use cloud_terrastodon_execution::ExecutionEvent;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::Operation;
 use cloud_terrastodon_execution::OperationAuthentication;
 use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::has_page_handler;
+use cloud_terrastodon_execution::publish_page;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_registry::SingleActionSubspace;
@@ -28,6 +33,34 @@ pub struct AzureResourceGroupListRequest {
 }
 
 impl InvalidatesOwnCacheKey for AzureResourceGroupListRequest {}
+
+impl AzureResourceGroupListRequest {
+    /// Publish only the pages of the command's primary request. Nested
+    /// resource group lookups for other commands remain private to them.
+    pub async fn execute_paged(
+        self,
+        executor: &CloudTerrastodonExecutor,
+    ) -> eyre::Result<Vec<Arc<AzureResourceGroup>>> {
+        let request = self.execute(executor);
+        if !has_page_handler() {
+            return request.await;
+        }
+        let mut delivered = Ok(());
+        let output = request
+            .observe(|event| {
+                if delivered.is_ok()
+                    && let ExecutionEvent::CollectionPage { payload, .. } = event
+                    && let Some(page) = payload
+                        .downcast_ref::<ResourceGraphQueryResponse<Arc<AzureResourceGroup>>>()
+                {
+                    delivered = publish_page(&page.data);
+                }
+            })
+            .await;
+        delivered?;
+        output
+    }
+}
 
 impl HasCacheKey for AzureResourceGroupListRequest {
     fn cache_key(&self) -> eyre::Result<CacheKey> {

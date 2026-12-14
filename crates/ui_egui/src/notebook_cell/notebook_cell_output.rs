@@ -1,6 +1,7 @@
 use super::NotebookCellAction;
 use super::notebook_cell_preview::show_cell_preview;
 use super::notebook_mapped_table::NotebookMappedTable;
+use super::notebook_result_tables::NotebookResultTables;
 use super::rendered_cell_text::RenderedCellText;
 use crate::azure_account_picker::ACCOUNT_CONTROL_HEIGHT;
 use crate::azure_account_picker::AzureAccountPicker;
@@ -42,11 +43,20 @@ use teamy_cancellation::CancellationScope;
 /// A cell's structured output and an explicitly requested text representation.
 pub(super) struct NotebookCellOutput {
     pub value: CliOutput,
+    pub(super) result_items: bool,
     rendered: Option<(OutputFormat, Arc<RenderedCellText>)>,
 }
 
 impl NotebookCellOutput {
     const DEFAULT_PREVIEW_HEIGHT: f32 = 400.0;
+
+    pub(super) fn preview(value: CliOutput, result_items: bool) -> Self {
+        Self {
+            value,
+            result_items,
+            rendered: None,
+        }
+    }
 
     pub fn new(output: CliOutput, scope: &CancellationScope) -> Result<Self> {
         let value = output.clone_value();
@@ -58,7 +68,11 @@ impl NotebookCellOutput {
             }
             _ => None,
         };
-        Ok(Self { value, rendered })
+        Ok(Self {
+            value,
+            rendered,
+            result_items: false,
+        })
     }
 
     pub fn is_visible(&self) -> bool {
@@ -175,8 +189,18 @@ impl NotebookCellOutput {
             Self::show_rendered_text(ui, height, format, rendered);
             return;
         }
+        let row_count = self
+            .value
+            .peek_facet()
+            .and_then(|value| value.into_list_like().ok())
+            .map(|rows| rows.len());
         let id = ui.make_persistent_id(("rendered-result", format));
-        let cached = ui.data(|data| data.get_temp::<Arc<Result<Option<RenderedCellText>, String>>>(id));
+        let cached = ui
+            .data(|data| {
+                data.get_temp::<(Option<usize>, Arc<Result<Option<RenderedCellText>, String>>)>(id)
+            })
+            .filter(|(count, _)| *count == row_count)
+            .map(|(_, rendered)| rendered);
         let preview = cached.unwrap_or_else(|| {
             let preview = Arc::new(
                 Self::render_text(&self.value, format, scope)
@@ -184,7 +208,7 @@ impl NotebookCellOutput {
                     .map_err(|error| format!("{error:#}")),
             );
             if !scope.is_cancelled() {
-                ui.data_mut(|data| data.insert_temp(id, Arc::clone(&preview)));
+                ui.data_mut(|data| data.insert_temp(id, (row_count, Arc::clone(&preview))));
             }
             preview
         });
@@ -197,7 +221,12 @@ impl NotebookCellOutput {
         }
     }
 
-    fn show_rendered_text(ui: &mut Ui, height: f32, format: OutputFormat, rendered: &RenderedCellText) {
+    fn show_rendered_text(
+        ui: &mut Ui,
+        height: f32,
+        format: OutputFormat,
+        rendered: &RenderedCellText,
+    ) {
         let label = format_label(format);
         if ui
             .add(Button::new(format!("Copy {label}")).frame_when_inactive(false))
@@ -276,6 +305,13 @@ impl NotebookCellOutput {
                 return navigation.map(NotebookCellAction::OpenDirectory);
             }
             if let Ok(rows) = inner.into_list_like() {
+                if (self.result_items || matches!(rows.def().t().def, Def::Result(_)))
+                    && let Some(results) = NotebookResultTables::split(rows, demo_mode)
+                {
+                    return results
+                        .show(ui, height)
+                        .map(NotebookCellAction::OpenDirectory);
+                }
                 if rows.def().t().is_type::<ShellMappedEntry>() {
                     return NotebookMappedTable { demo_mode }
                         .show(ui, height, rows)
@@ -996,13 +1032,16 @@ mod tests {
                 (frame, action)
             };
             let visible_label = |frame: &FullOutput, label| {
-                frame.shapes.iter().find_map(|clipped| match &clipped.shape {
-                    Shape::Text(text) if text.galley.text() == label => {
-                        let center = text.visual_bounding_rect().center();
-                        clipped.clip_rect.contains(center).then_some(center)
-                    }
-                    _ => None,
-                })
+                frame
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        Shape::Text(text) if text.galley.text() == label => {
+                            let center = text.visual_bounding_rect().center();
+                            clipped.clip_rect.contains(center).then_some(center)
+                        }
+                        _ => None,
+                    })
             };
             let click = |position, button| {
                 draw(vec![

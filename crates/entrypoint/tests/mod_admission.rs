@@ -222,7 +222,7 @@ async fn exact_management_grants() -> Result<()> {
         panic!("shell must be disabled")
     };
     assert!(format!("{error:#}").contains("shell mod is disabled"));
-    for id in ["shell", "cloud-terrastodon"] {
+    for id in ["shell", "cloud-terrastodon", "ollama"] {
         store.change(&[Change::Permit(key(id)), Change::Activate(key(id))])?;
     }
     CancellationToken::new()
@@ -233,6 +233,76 @@ async fn exact_management_grants() -> Result<()> {
                 scope,
             );
             let variables = ShellVariables::default();
+            // Preparing this real write must leave its one use for execution.
+            let start = "ollama server start";
+            let approved = base.with_origin(ExecutionOrigin::User);
+            let stage = start
+                .parse::<CloudTerrastodonShellExpression>()?
+                .review_notebook_with_variables(&variables)?
+                .unwrap()
+                .remove(0);
+            let log = OperationAuthorizationDecisionLog::in_memory();
+            let id = OperationAuthorizationPermitDetails::new_permit_id();
+            log.record_decision(OperationAuthorizationDecisionResponse::permit(
+                OperationAuthorizationPermitDetails {
+                    permit_id: id,
+                    operation: stage.operation_name.clone(),
+                    granted_at: Timestamp::now(),
+                    grant_timespan: None,
+                    execution_timeout: None,
+                    max_uses: Some(1),
+                    scope: OperationAuthorizationScope::GlobalForOrigin(ExecutionOrigin::User),
+                    argument_match: OperationAuthorizationArgumentMatch::AnyArguments,
+                    approved_subspace_snapshot: stage.subspace_snapshot(),
+                    rule_id: None,
+                    note: None,
+                },
+            ))?;
+            let approved = approved.with_authorization_policy(Arc::new(CommandProfilePolicy::new(
+                CommandProfile::strict_ask()?,
+                vec![],
+                log.clone(),
+            )));
+            for _ in 0..2 {
+                start
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .prepare_notebook_with_variables(&approved, Some(&variables), false)
+                    .await?;
+                assert_eq!(log.usage_count(id)?, 0);
+            }
+            let request = stage.to_decision_request(ExecutionOrigin::User, Default::default());
+            // Dispatch the real CLI root. Deny its nested request before it
+            // touches any local server or starts a daemon on the test machine.
+            let child = stage.subspace_snapshot().children.remove(0);
+            assert!(child.operation.ends_with("OllamaServerStartRequest"));
+            log.record_decision(OperationAuthorizationDecisionResponse::Deny(
+                OperationAuthorizationDenyDetails {
+                    decided_at: Timestamp::now(),
+                    operation: child.operation,
+                    reason: "stop before server startup".into(),
+                    scope: OperationAuthorizationScope::GlobalForOrigin(ExecutionOrigin::User),
+                    rule_id: None,
+                },
+            ))?;
+            let error = start
+                .parse::<CloudTerrastodonShellExpression>()?
+                .prepare_notebook_with_variables(&approved, Some(&variables), false)
+                .await?
+                .invoke_with_variables(&approved, &variables)
+                .await
+                .err()
+                .unwrap();
+            assert!(
+                format!("{error:#}").contains("stop before server startup"),
+                "{error:#}"
+            );
+            assert_eq!(log.usage_count(id)?, 1);
+            assert!(
+                approved
+                    .evaluate_authorization_request(&request)
+                    .await
+                    .is_err()
+            );
             for (origin, id) in [
                 (ExecutionOrigin::User, "azure"),
                 (ExecutionOrigin::Agent, "source"),
@@ -346,33 +416,363 @@ async fn exact_management_grants() -> Result<()> {
         .await
 }
 
+use cloud_terrastodon_execution::{
+    ExecutionFuture, OperationAuthorizationDecision as Decision,
+    OperationAuthorizationDecisionRequest, OperationAuthorizationDenyDetails,
+    OperationAuthorizationPolicy,
+};
+struct Policy(Decision);
+impl OperationAuthorizationPolicy for Policy {
+    fn evaluate<'a>(
+        &'a self,
+        request: &'a OperationAuthorizationDecisionRequest,
+    ) -> ExecutionFuture<'a, Decision> {
+        Box::pin(async {
+            Ok(if request.operation.starts_with("ctmp/") {
+                self.0.clone()
+            } else {
+                Decision::Abstain
+            })
+        })
+    }
+}
+
+async fn serve_ollama_reply(
+    listener: tokio::net::TcpListener,
+    transcript: &'static str,
+) -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    for endpoint in ["GET /api/tags", "POST /api/chat"] {
+        let (mut socket, _) = listener.accept().await?;
+        let mut reader = BufReader::new(&mut socket);
+        let mut line = String::new();
+        reader.read_line(&mut line).await?;
+        assert!(line.starts_with(endpoint), "{line}");
+        let mut size = 0_usize;
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).await? == 0 || line.trim().is_empty() {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                size = value.trim().parse()?;
+            }
+        }
+        let reply = if endpoint.starts_with("GET") {
+            r#"{"models":[{"model":"demo:latest","name":"demo:latest","digest":"demo","modified_at":"2026-12-13T00:00:00Z","size":42}]}"#
+        } else {
+            let mut body = vec![0; size];
+            reader.read_exact(&mut body).await?;
+            let request = String::from_utf8(body)?;
+            assert!(
+                request.contains(transcript) && request.contains("One sentence"),
+                "{request}"
+            );
+            r#"{"model":"demo:latest","created_at":"2026-12-13T00:00:00Z","message":{"role":"assistant","content":"Hi | echo still-text"},"done":true}"#
+        };
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+            reply.len()
+        );
+        socket.write_all(response.as_bytes()).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires freshly packaged CTMP audio providers"]
+async fn admitted_companion_calls() -> Result<()> {
+    if std::env::var_os("CTMP_CHILD_TEST").is_none() {
+        let root = tempfile::tempdir()?;
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "admitted_companion_calls",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("CTMP_CHILD_TEST", root.path())
+            .env("CLOUD_TERRASTODON_PROFILE", root.path())
+            .env("CTMP_HOME", root.path().join("mods"))
+            .status()?;
+        assert!(status.success());
+        return Ok(());
+    }
+    assert_isolated()?;
+    use_host_catalogue();
+
+    let root = std::path::PathBuf::from(std::env::var("CTMP_COMPANIONS")?);
+    let store = mod_store()?;
+    for name in ["teamy-tts", "teamy-transcriber"] {
+        store.add(&root.join(name).join(format!("{name}.exe")), true, None)?;
+    }
+    let mut edits = vec![];
+    for row in store.snapshot()?.rows {
+        if matches!(
+            row.id.as_str(),
+            "shell" | "ollama" | "teamy-tts" | "teamy-transcriber"
+        ) {
+            edits.extend([Change::Permit(row.key.clone()), Change::Activate(row.key)]);
+        }
+    }
+    store.change(&edits)?;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let base = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            )
+            .with_origin(ExecutionOrigin::User);
+            let parse = |source: &str| source.parse::<CloudTerrastodonShellExpression>();
+            for source in [
+                "teamy-transcriber help",
+                "transcriber microphone help",
+                "tts --help",
+            ] {
+                parse(source)?.prepare(&base).await?.invoke(&base).await?;
+            }
+            assert!(parse("tts say hello --api-key placeholder")
+                .and_then(|expr| expr.review_notebook_with_variables(&ShellVariables::default()))
+                .is_err());
+            for source in [
+                "teamy-tts say \"hello\"",
+                "teamy-transcriber microphone transcribe words",
+                "tts say help",
+            ] {
+                let stages = parse(source)?
+                    .review_notebook_with_variables(&ShellVariables::default())?
+                    .unwrap();
+                assert!(stages[0].operation_name.starts_with("ctmp/"));
+                if source.contains("microphone") {
+                    assert!(!stages[0].arguments.contains_key("duration_ms"));
+                }
+                assert!(
+                    parse(source)?
+                        .prepare(&base)
+                        .await?
+                        .invoke(&base)
+                        .await
+                        .is_err()
+                );
+            }
+            for search in ["find", "rg"] {
+                let results = parse(&format!("help list --short | {search} OLLAMA"))?
+                    .prepare(&base)
+                    .await?
+                    .invoke(&base)
+                    .await?;
+                let names = results.peek_facet().unwrap().get::<Vec<String>>()?;
+                assert!(names.iter().any(|name| name == "ollama run"));
+                assert!(names.iter().all(|name| name.contains("ollama")));
+            }
+            let mut variables = ShellVariables::default();
+            let capture = "$heard = transcriber microphone transcribe words --duration-ms 8000";
+            let stages = parse(capture)?.review_notebook_with_variables(&variables)?.unwrap();
+            assert!(stages[0].arguments["duration_ms"].contains("8000"));
+            type TextResult = std::result::Result<String, String>;
+            let stream_type = "Vec<Result<String, String>>";
+            for (source, expected) in [
+                ("transcriber microphone transcribe words", stream_type),
+                ("transcriber microphone transcribe words --duration-ms 8000", stream_type),
+                ("transcriber microphone transcribe phonemes", stream_type),
+                ("transcriber microphone transcribe words | ?", "Vec<String>"),
+                ("tts say hello", "Result<String, String>"),
+                ("tts say hello | try", "String"),
+            ] {
+                let plan = parse(&format!("{source} | shape"))?
+                    .prepare_notebook_with_variables(&base, Some(&variables), false)
+                    .await?;
+                assert!(!plan.stages()[0].will_execute);
+                let output = plan.invoke_with_variables_mut(&base, &mut variables).await?;
+                let types = output.peek_facet().unwrap().get::<Vec<cloud_terrastodon_shell::ShellShapeType>>()?;
+                assert_eq!(types[0].type_name, expected, "{source}");
+            }
+            let transcript = "Hello | echo not-a-command";
+            variables.set("prompts", cloud_terrastodon_app::CliOutput::facet(vec![transcript.to_owned()]))?;
+            for stage in ["$_ | ollama run demo", "ollama run demo", "$_ | tts say", "tts say"] {
+                let source = format!("$prompts | map {{ {stage} }} | select value | ? | shape");
+                parse(&source)?.review_notebook_with_variables(&variables)?;
+            }
+            variables.set("numbers", cloud_terrastodon_app::CliOutput::facet(vec![1u32]))?;
+            for stage in ["$_ | ollama run demo", "$_ | tts say"] {
+                let source = format!("$numbers | map {{ {stage} }} | shape");
+                assert!(parse(&source)?.review_notebook_with_variables(&variables).is_err(), "{source}");
+            }
+            let nested = parse("$prompts | map { $_ | tts say }")?
+                .prepare_notebook_with_variables(&base, Some(&variables), false)
+                .await?;
+            let denied = nested.invoke_with_variables(&base, &variables).await.err().unwrap();
+            assert!(format!("{denied:#}").contains("manual notebook run"), "{denied:#}");
+
+            // Bind a dynamic text row as data even if it contains a shell operator.
+            variables.set("dynamic", cloud_terrastodon_app::CliOutput::facet(vec![facet_value::Value::from(transcript)]))?;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let host = listener.local_addr()?;
+            let server = tokio::spawn(serve_ollama_reply(listener, transcript));
+            let source = format!(r#"$dynamic | map {{ $_ | ollama run demo --host http://{host} --system "One sentence" }} | select value | ?"#);
+            let output = parse(&source)?
+                .prepare_notebook_with_variables(&base, Some(&variables), false).await?
+                .invoke_with_variables(&base, &variables).await?;
+            tokio::time::timeout(std::time::Duration::from_secs(10), server).await???;
+            assert_eq!(output.peek_facet().unwrap().get::<Vec<facet_value::Value>>()?,
+                &[facet_value::Value::from("Hi | echo still-text")]);
+            variables.set(
+                "heard",
+                cloud_terrastodon_app::CliOutput::facet(transcript.to_owned()),
+            )?;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let host = listener.local_addr()?;
+            let server = tokio::spawn(serve_ollama_reply(listener, transcript));
+            let draft = format!(
+                r#"$reply = $heard | ollama run demo --host http://{host} --system "One sentence""#
+            );
+            parse(&draft)?.review_notebook_with_variables(&variables)?;
+            let planned = parse(&draft)?
+                .prepare_notebook_with_variables(&base, Some(&variables), false)
+                .await?;
+            planned
+                .invoke_with_variables_mut(&base, &mut variables)
+                .await?;
+            tokio::time::timeout(std::time::Duration::from_secs(10), server).await???;
+            assert_eq!(
+                variables
+                    .get("reply")
+                    .unwrap()
+                    .peek_facet()
+                    .unwrap()
+                    .get::<String>()?,
+                "Hi | echo still-text"
+            );
+            let mut demo_variables = ShellVariables::default();
+            demo_variables.set(
+                "heard",
+                cloud_terrastodon_app::CliOutput::facet(vec![TextResult::Ok(transcript.to_owned())]),
+            )?;
+            for key in ["reply", "replies"] {
+                let entry = cloud_terrastodon_shell::ShellMappedEntry {
+                    key: facet_value::Value::from(transcript),
+                    value: facet_json::from_str(r#"{"Ok":"hello"}"#)?,
+                    key_account: None,
+                };
+                demo_variables.set(key, cloud_terrastodon_app::CliOutput::facet(vec![entry]))?;
+            }
+            for json in [
+                include_str!("../../ui_egui/assets/voice-reply.notebook.json"),
+                include_str!("../../ui_egui/assets/live-voice.notebook.json"),
+            ] {
+                let demo: Vec<cloud_terrastodon_shell::ShellNotebookCell> = facet_json::from_str(json)?;
+                for cell in demo {
+                    if let cloud_terrastodon_shell::ShellNotebookCell::Code(code) = cell {
+                        parse(&code)?.review_notebook_with_variables(&demo_variables)?;
+                    }
+                }
+            }
+            let speak = "$reply | tts say --speed 0";
+            let stages = parse(speak)?
+                .review_notebook_with_variables(&variables)?
+                .unwrap();
+            assert_eq!(stages.len(), 2);
+            assert!(stages[1].arguments["text"].contains("Hi | echo still-text"));
+            assert!(
+                parse("echo hello | tts say")?
+                    .review_notebook_with_variables(&variables)
+                    .is_err()
+            );
+            // Opt into a real muted Windows voice when available on the host.
+            // Keep headless CI independent of installed voices and playback devices.
+            for (source, reason) in [
+                (speak, "finite positive"),
+                ("tts say hello --speed 0", "finite positive"),
+                (
+                    "transcriber microphone transcribe words --phone-model-dir unused",
+                    "requires phonemes",
+                ),
+            ]
+            .into_iter()
+            .chain(
+                std::env::var_os("CTMP_TEST_WINDOWS_VOICE")
+                    .map(|_| ("$reply | tts say --backend windows --volume 0", "")),
+            ) {
+                let stages = parse(source)?
+                    .review_notebook_with_variables(&variables)?
+                    .unwrap();
+                let stage = stages.last().unwrap();
+                let permit = OperationAuthorizationPermitDetails {
+                    permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
+                    operation: stage.operation_name.clone(),
+                    granted_at: Timestamp::now(),
+                    grant_timespan: None,
+                    execution_timeout: None,
+                    max_uses: None,
+                    scope: OperationAuthorizationScope::GlobalForOrigin(ExecutionOrigin::User),
+                    argument_match: OperationAuthorizationArgumentMatch::StructurallyEquivalent(
+                        stage.canonical_arguments.clone().unwrap(),
+                    ),
+                    approved_subspace_snapshot: stage.subspace_snapshot(),
+                    rule_id: None,
+                    note: None,
+                };
+                let approved =
+                    base.with_authorization_policy(Arc::new(Policy(Decision::permit(permit))));
+                let output = parse(source)?
+                    .prepare_notebook_with_variables(&approved, Some(&variables), false)
+                    .await?
+                    .invoke_with_variables_mut(&approved, &mut variables)
+                    .await?;
+                let peek = output.peek_facet().unwrap();
+                let outcome = if source.starts_with("transcriber") {
+                    let rows = peek.get::<Vec<TextResult>>()?;
+                    assert_eq!(rows.len(), 1);
+                    &rows[0]
+                } else {
+                    peek.get::<TextResult>()?
+                };
+                if reason.is_empty() {
+                    assert_eq!(outcome.as_deref(), Ok("Hi | echo still-text"));
+                } else {
+                    let error = outcome.as_ref().expect_err("invalid provider inputs must fail");
+                    assert!(error.contains(reason), "{source} returned {error}");
+                }
+                if source == speak {
+                    // A row must consume the same concrete text permit as a direct call.
+                    let manual = approved.with_scope_context(
+                        approved.scope_context().clone()
+                            .with_notebook_id("voice")
+                            .with_cell_id("speak")
+                            .with_new_cell_run("fixture".to_owned()),
+                    );
+                    let mapped = "$phrases | map { $_ | tts say --speed 0 } | select value | match Err";
+                    for (phrase, allowed) in [("Hi | echo still-text", true), ("changed", false)] {
+                        variables.set("phrases", cloud_terrastodon_app::CliOutput::facet(vec![phrase.to_owned()]))?;
+                        let result = parse(mapped)?
+                            .prepare_notebook_with_variables(&manual, Some(&variables), false)
+                            .await?
+                            .invoke_with_variables(&manual, &variables).await;
+                        if allowed {
+                            let output = result?;
+                            let errors = output.peek_facet().unwrap().get::<Vec<facet_value::Value>>()?;
+                            assert_eq!(errors.len(), 1);
+                            assert!(errors[0].as_string().unwrap().as_str().contains(reason));
+                        } else {
+                            let denied = result.err().expect("changed argument must be denied");
+                            assert!(format!("{denied:#}").contains("does not match"), "{denied:#}");
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })
+        .await
+}
+
 #[tokio::test]
 #[ignore = "requires the packaged status-provider example"]
 async fn authorized_vox() -> Result<()> {
     use cloud_terrastodon_ctmp_vox::Status;
-    use cloud_terrastodon_execution::{
-        ExecutionFuture, OperationAuthorizationDecision as Decision,
-        OperationAuthorizationDecisionRequest, OperationAuthorizationDenyDetails,
-        OperationAuthorizationPolicy,
-    };
     use std::fs;
     use std::path::PathBuf;
     use std::time::Duration;
-    struct Policy(Decision);
-    impl OperationAuthorizationPolicy for Policy {
-        fn evaluate<'a>(
-            &'a self,
-            request: &'a OperationAuthorizationDecisionRequest,
-        ) -> ExecutionFuture<'a, Decision> {
-            Box::pin(async {
-                Ok(if request.operation.starts_with("ctmp/") {
-                    self.0.clone()
-                } else {
-                    Decision::Abstain
-                })
-            })
-        }
-    }
     if std::env::var_os("CTMP_CHILD_TEST").is_none() {
         let root = tempfile::tempdir()?;
         let status = std::process::Command::new(std::env::current_exe()?)

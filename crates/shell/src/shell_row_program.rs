@@ -102,7 +102,7 @@ impl ShellRowProgram {
         let Self::Expression(expression) = self else {
             return Ok(None);
         };
-        if matches!(operation, ShellRowOperation::MapValues) {
+        if matches!(operation, ShellRowOperation::MapValues { .. }) {
             if !list || !current.is_type::<ShellMappedEntry>() {
                 return Ok(None);
             }
@@ -113,7 +113,7 @@ impl ShellRowProgram {
         }
         let shape =
             expression.static_shape(ShellRowScope::new(input_shape, Some(current), parent))?;
-        if matches!(operation, ShellRowOperation::Associate) && list {
+        if matches!(operation, ShellRowOperation::Associate { .. }) && list {
             return Ok(shape.and_then(|shape| {
                 Some(ShellPipelineShape::Projection {
                     fields: vec![
@@ -203,13 +203,21 @@ mod tests {
 
         let bad_binding: ShellRowProgram = "$0.groups | % { az ad group member list --group-id $_.wrong_field --tenant $0.tenant_id }".parse()?;
         let error = bad_binding
-            .static_mapped_shape(&selection, None, ShellRowOperation::Associate)
+            .static_mapped_shape(
+                &selection,
+                None,
+                ShellRowOperation::Associate { stable: false },
+            )
             .err()
             .unwrap();
         assert!(error.to_string().contains("$_.wrong_field"));
         let unavailable: ShellRowProgram = "$4.tenant_id".parse()?;
         let error = unavailable
-            .static_mapped_shape(&selection, None, ShellRowOperation::Associate)
+            .static_mapped_shape(
+                &selection,
+                None,
+                ShellRowOperation::Associate { stable: false },
+            )
             .err()
             .unwrap();
         assert!(error.to_string().contains("row binding $4 is unavailable"));
@@ -220,7 +228,11 @@ mod tests {
     fn map_values_of_typed_entries_remains_keyed_during_shape_inspection() -> Result<()> {
         let entries = ShellPipelineShape::reflected(Vec::<ShellMappedEntry>::SHAPE);
         let values: ShellRowProgram = "$_".parse()?;
-        let output = values.static_mapped_shape(&entries, None, ShellRowOperation::MapValues)?;
+        let output = values.static_mapped_shape(
+            &entries,
+            None,
+            ShellRowOperation::MapValues { stable: false },
+        )?;
         assert!(
             output
                 .and_then(|output| output.source_shape())

@@ -5,6 +5,21 @@
 //! Credential implementations and production transport adapters live above this
 //! crate; neither they nor registry invocation are dependencies here.
 
+mod stream_batch;
+mod stream_cursor;
+mod stream_end;
+mod stream_history;
+mod stream_log;
+mod stream_writer;
+pub use stream_batch::StreamBatch;
+pub use stream_cursor::StreamCursor;
+pub use stream_end::StreamEnd;
+pub use stream_history::StreamHistory;
+pub use stream_writer::StreamWriter;
+mod page_handler;
+pub use page_handler::has_page_handler;
+pub use page_handler::publish_page;
+pub use page_handler::with_page_handler;
 mod anonymous_authentication_provider;
 mod approved_invocation;
 mod argument_canonicalizer;

@@ -44,7 +44,7 @@ impl<'a> ReflectedOutputTable<'a> {
             .show_inline(ui, height, self.rows)
     }
 
-    fn columns(mut row: &'static Shape) -> Vec<ReflectedTableColumn> {
+    pub(crate) fn columns(mut row: &'static Shape) -> Vec<ReflectedTableColumn> {
         loop {
             row = match row.def {
                 Def::Pointer(pointer) if let Some(pointee) = pointer.pointee => pointee,

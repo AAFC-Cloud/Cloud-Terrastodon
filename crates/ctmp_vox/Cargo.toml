@@ -16,11 +16,12 @@ tokio.workspace = true
 vox = { package = "teamy-vox", path = "G:/Programming/Repos/vox/rust/vox", default-features = false, features = ["runtime", "transport-local"] }
 vox-stream = { package = "teamy-vox-stream", path = "G:/Programming/Repos/vox/rust/vox-stream" }
 
-[dev-dependencies]
 facet-json.workspace = true
+teamy-cancellation.workspace = true
+
+[dev-dependencies]
 cloud_terrastodon_registry.workspace = true
 figue.workspace = true
-teamy-cancellation.workspace = true
 
 [lints]
 workspace = true

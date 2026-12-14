@@ -778,11 +778,30 @@ impl CloudTerrastodonShellExpression {
 
     /// Review a notebook cell. Schema inspection followed only by presentation needs no review.
     pub fn review_notebook_with_variables(
-        self,
+        mut self,
         variables: &ShellVariables,
     ) -> Result<Option<Vec<AgentShellStage>>> {
         let rewrite = self.preflight(Some(variables), None)?;
-        let stages = self.planned_stages(rewrite.as_ref())?;
+        let mut stages = self.planned_stages(rewrite.as_ref())?;
+        // A human approves concrete provider arguments before a notebook cell runs.
+        // Only a saved value can be reviewed without executing upstream operations.
+        for (index, stage) in stages.iter_mut().enumerate() {
+            if !stage.will_execute || !stage.needs_pipeline_input {
+                continue;
+            }
+            let saved = match self.commands.first().and_then(|s| s.args.shell_command()) {
+                Some(ShellCommand::Variable(args)) if index == 1 => match &args.command {
+                    VariableSubcommand::Show(show) => variables.get(&show.name),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let ShellStageCommand::Foreign(call) = &mut self.commands[index].args else {
+                continue;
+            };
+            let value = saved.ok_or_else(|| eyre::eyre!("Save the text in a separate cell, then run $reply | {} to approve the exact text", stage.command))?;
+            *stage = call.bind_text(value, stage)?;
+        }
         if rewrite.as_ref().is_some_and(|inspection| {
             self.commands[inspection.position..]
                 .iter()
@@ -1055,7 +1074,7 @@ impl CloudTerrastodonShellExpression {
         shell_context: CloudTerrastodonShellContext,
     ) -> ExecutionFuture<'a, CloudTerrastodonPreparedShellExpression> {
         Box::pin(async move {
-            let rewrite = self.preflight(variables, tool_results)?;
+            let (rewrite, output_shape) = self.planned_output(variables, tool_results)?;
             let mut stages = self.planned_stages(rewrite.as_ref())?;
             if let Some(admit) = admit {
                 for stage in stages.iter().filter(|stage| stage.will_execute) {
@@ -1160,6 +1179,7 @@ impl CloudTerrastodonShellExpression {
             Ok(CloudTerrastodonPreparedShellExpression {
                 execution: ShellExecutionPlan::Pipeline {
                     commands,
+                    output_shape,
                     stage_count,
                     tool_results: tool_results.cloned(),
                     admit,
@@ -1180,6 +1200,14 @@ impl CloudTerrastodonShellExpression {
         variables: Option<&ShellVariables>,
         tool_results: Option<&ShellToolResults>,
     ) -> Result<Option<PipelineRewrite>> {
+        Ok(self.planned_output(variables, tool_results)?.0)
+    }
+
+    fn planned_output(
+        &self,
+        variables: Option<&ShellVariables>,
+        tool_results: Option<&ShellToolResults>,
+    ) -> Result<(Option<PipelineRewrite>, Option<ShellPipelineShape>)> {
         if let Some(snapshot) = crate::mod_catalogue::live_catalogue()? {
             for command in &self.commands {
                 if let ShellStageCommand::Foreign(call) = &command.args {
@@ -1191,7 +1219,7 @@ impl CloudTerrastodonShellExpression {
                 snapshot.require_builtin(owner, name)?;
             }
         }
-        self.preflight_with_input(self.input.as_ref(), variables, tool_results)
+        self.plan_with_input(self.input.as_ref(), variables, tool_results)
     }
 
     fn preflight_with_input(
@@ -1200,6 +1228,17 @@ impl CloudTerrastodonShellExpression {
         variables: Option<&ShellVariables>,
         tool_results: Option<&ShellToolResults>,
     ) -> Result<Option<PipelineRewrite>> {
+        Ok(self
+            .plan_with_input(initial_input, variables, tool_results)?
+            .0)
+    }
+
+    fn plan_with_input(
+        &self,
+        initial_input: Option<&CliOutput>,
+        variables: Option<&ShellVariables>,
+        tool_results: Option<&ShellToolResults>,
+    ) -> Result<(Option<PipelineRewrite>, Option<ShellPipelineShape>)> {
         let mut input = match initial_input {
             Some(input) => PipelineInput::from_output_shape(ShellPipelineShape::from_output(input)),
             None => PipelineInput::Absent,
@@ -1243,6 +1282,14 @@ impl CloudTerrastodonShellExpression {
             let has_input = input.is_present();
             let input_shape = input.into_known_shape();
             let output_shape = match shell_command {
+                ShellCommand::Background(_)
+                | ShellCommand::New(_)
+                | ShellCommand::Snapshot(_)
+                | ShellCommand::Cancel(_) => {
+                    ensure!(has_input, "stream command requires pipeline input");
+                    input_shape
+                }
+                ShellCommand::Pause(_) => input_shape,
                 ShellCommand::As(_) => {
                     ensure!(
                         has_input,
@@ -1258,6 +1305,18 @@ impl CloudTerrastodonShellExpression {
                         stage.command_path
                     );
                     args.static_output_shape()?
+                }
+                ShellCommand::Find(_) => {
+                    ensure!(has_input, "find requires pipeline input");
+                    input_shape.and_then(|shape| {
+                        if shape.source_shape().is_some_and(|s| {
+                            s.is_shape(String::SHAPE) || s.is_shape(Vec::<String>::SHAPE)
+                        }) {
+                            Some(ShellPipelineShape::reflected(Vec::<String>::SHAPE))
+                        } else {
+                            shape.materialized_rows()
+                        }
+                    })
                 }
                 ShellCommand::Limit(args) => {
                     args.validate()?;
@@ -1291,6 +1350,7 @@ impl CloudTerrastodonShellExpression {
                     Some(ShellPipelineShape::reflected(bool::SHAPE))
                 }
                 ShellCommand::Variable(args) => match &args.command {
+                    VariableSubcommand::Unset(_) => None,
                     VariableSubcommand::Set(args) => {
                         args.validate_input(has_input)?;
                         if args.json.is_some() {
@@ -1328,7 +1388,7 @@ impl CloudTerrastodonShellExpression {
             };
             input = PipelineInput::from_output_shape(output_shape);
         }
-        Ok(rewrite)
+        Ok((rewrite, input.into_known_shape()))
     }
 }
 
@@ -1434,6 +1494,7 @@ mod tests {
         let prepared = CloudTerrastodonPreparedShellExpression {
             execution: ShellExecutionPlan::Pipeline {
                 commands: vec![stage.args],
+                output_shape: None,
                 stage_count: 1,
                 tool_results: None,
                 admit: None,

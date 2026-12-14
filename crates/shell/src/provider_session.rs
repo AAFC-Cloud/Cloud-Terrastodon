@@ -61,12 +61,130 @@ impl ProviderSession {
         Ok(files)
     }
 
-    async fn connect(
+    pub(crate) async fn call(
         executor: &CloudTerrastodonExecutor,
         key: &str,
-        build: &Build,
-        files: Vec<File>,
-    ) -> Result<Self> {
+        build: Build,
+        call: cloud_terrastodon_ctmp::StdioCall,
+        many: bool,
+    ) -> Result<Vec<Result<String, String>>> {
+        use cloud_terrastodon_ctmp_vox::{AudioClient, AudioEvent, channel};
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        ensure!(
+            build.manifest.protocol == cloud_terrastodon_ctmp::PROTOCOL,
+            "unsupported CTMP version"
+        );
+        let (_files, build) =
+            tokio::task::spawn_blocking(move || Self::lock_bundle(&build).map(|f| (f, build)))
+                .await??;
+        let mut command = Self::command(&build, "--ctmp-call")?;
+        for name in [
+            // The Windows speech engine resolves its installed voices through WINDIR.
+            "WINDIR",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "TEMP",
+            "TMP",
+            "ProgramData",
+            "HOME",
+        ] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+        Self::authorize(executor, key)?;
+        let mut child = command.stderr(Stdio::piped()).spawn()?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| eyre!("missing provider diagnostics"))?;
+        let link = StreamLink::new(
+            child
+                .stdout
+                .take()
+                .ok_or_else(|| eyre!("missing CTMP stdout"))?,
+            child
+                .stdin
+                .take()
+                .ok_or_else(|| eyre!("missing CTMP stdin"))?,
+        )
+        .max_receive_frame_bytes(9 * 1024 * 1024);
+        let client = initiator_on(link)
+            .establish::<AudioClient>()
+            .await
+            .map_err(|e| eyre!("Vox connect: {e:?}"))?;
+        let described = client
+            .describe()
+            .await
+            .map_err(|e| eyre!("Vox describe: {e:?}"))?;
+        ensure!(
+            Manifest::decode(described.as_bytes())? == build.manifest,
+            "CTMP registration mismatch"
+        );
+        Self::authorize(executor, key)?;
+        let (events, mut receiver) = channel::<AudioEvent>();
+        let (cancel, cancel_rx) = channel::<bool>();
+        let request = facet_json::to_string(&call)?;
+        ensure!(request.len() <= 8 * 1024 * 1024, "oversized CTMP request");
+        let invoke = async {
+            ensure!(
+                client
+                    .invoke(request, events, cancel_rx)
+                    .await
+                    .map_err(|e| eyre!("Vox invoke: {e:?}"))?,
+                "provider failed to deliver results"
+            );
+            eyre::Ok(())
+        };
+        let drain = async {
+            let mut cancelling = false;
+            let mut lines = BufReader::new(stderr).lines();
+            let mut logging = true;
+            let mut results = Vec::new();
+            loop {
+                tokio::select! {
+                    _=executor.cancellation().cancelled(),if !cancelling=>{
+                        cancelling=true;
+                        cancel.send(true).await.map_err(|e|eyre!("Vox cancellation: {e:?}"))?;
+                    }
+                    line=lines.next_line(),if logging=>match line?{
+                        Some(message)=>tracing::info!(provider=%build.manifest.provider,"{message}"),
+                        None=>logging=false,
+                    },
+                    frame=receiver.recv()=>{
+                        let frame=frame.map_err(|e|eyre!("Vox receive: {e:?}"))?.ok_or_else(||eyre!("provider disconnected before terminal event"))?;
+                        let mut event=None;
+                        frame.map(|owned|event=Some(owned));
+                        match event.ok_or_else(||eyre!("missing audio event"))?{
+                            AudioEvent::Batch(batch)=>{
+                                ensure!(many||results.len()+batch.len()<=1,"extra scalar result");
+                                if many{
+                                    let rows=batch.iter().map(|v|crate::result_projection::ResultProjection::materialize(facet_reflect::Peek::new(v))).collect::<Result<Vec<_>,_>>()?;
+                                    crate::shell_stream::emit(rows)?;
+                                }
+                                results.extend(batch);
+                            }
+                            AudioEvent::Diagnostic(message)=>tracing::info!(provider=%build.manifest.provider,"{message}"),
+                            AudioEvent::Progress{items,bytes}=>crate::shell_stream::progress(items,bytes),
+                            AudioEvent::Completed=>break,
+                            AudioEvent::Cancelled if executor.cancellation().is_cancelled()=>break,
+                            AudioEvent::Cancelled=>return Err(eyre!("unexpected provider cancellation")),
+                            AudioEvent::Failed(reason)=>return Err(eyre!("provider failed: {reason}")),
+                        }
+                    }
+                }
+            }
+            eyre::Ok(results)
+        };
+        let (_, results) = tokio::try_join!(invoke, drain)?;
+        if !executor.cancellation().is_cancelled() {
+            Self::authorize(executor, key)?;
+        }
+        Ok(results)
+    }
+
+    fn command(build: &Build, mode: &str) -> Result<Command> {
         let exe = build
             .origin
             .executable()
@@ -75,7 +193,7 @@ impl ProviderSession {
             .parent()
             .ok_or_else(|| eyre!("missing executable parent"))?;
         let mut cmd = Command::new(exe);
-        cmd.arg("--ctmp-serve")
+        cmd.arg(mode)
             .current_dir(directory)
             .env_clear()
             .env("PATH", directory)
@@ -88,6 +206,16 @@ impl ProviderSession {
             "SystemRoot",
             std::env::var_os("SystemRoot").ok_or_else(|| eyre!("missing SystemRoot"))?,
         );
+        Ok(cmd)
+    }
+
+    async fn connect(
+        executor: &CloudTerrastodonExecutor,
+        key: &str,
+        build: &Build,
+        files: Vec<File>,
+    ) -> Result<Self> {
+        let mut cmd = Self::command(build, "--ctmp-serve")?;
         Self::authorize(executor, key)?;
         let mut child = cmd.spawn()?;
         let link = StreamLink::new(

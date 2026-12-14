@@ -154,6 +154,8 @@ impl ShellHelpCommand {
                         repeatable: argument.multiple(),
                         counted: argument.kind().is_counted(),
                         has_default: argument.default().is_some(),
+                        shell_default: None,
+                        sensitive: false,
                         description: argument.docs().summary().map(str::to_owned),
                         details: argument.docs().details().map(str::to_owned),
                     }

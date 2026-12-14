@@ -25,8 +25,8 @@ use teamy_cancellation::CancellationScope;
 #[derive(Clone, Copy)]
 pub(crate) enum ShellRowOperation {
     Map,
-    Associate,
-    MapValues,
+    Associate { stable: bool },
+    MapValues { stable: bool },
     Filter,
     Extend,
 }
@@ -34,7 +34,7 @@ pub(crate) enum ShellRowOperation {
 impl ShellRowOperation {
     pub fn validate(&self, program: &ShellRowProgram) -> Result<()> {
         match self {
-            Self::Map | Self::Associate | Self::MapValues => (),
+            Self::Map | Self::Associate { .. } | Self::MapValues { .. } => (),
             Self::Extend => ensure!(
                 matches!(program, ShellRowProgram::Record(_)),
                 "extend requires named fields such as label = $_.name"
@@ -74,7 +74,7 @@ impl ShellRowOperation {
         let uses_pipeline = program.admit(executor)?;
         let input =
             input.ok_or_else(|| eyre!("row operations require input from a previous command"))?;
-        if matches!(self, Self::Map | Self::Associate)
+        if matches!(self, Self::Map | Self::Associate { .. })
             && let Some(row) = Self::map_record(&input, executor.cancellation())?
         {
             // A single record often supplies both the list being mapped and
@@ -91,7 +91,7 @@ impl ShellRowOperation {
         let input_rows = input
             .peek_facet_rows()
             .ok_or_else(|| eyre!("row operations require structured input"))?;
-        if matches!(self, Self::MapValues) {
+        if matches!(self, Self::MapValues { .. }) {
             ensure!(
                 input_rows
                     .innermost_peek()
@@ -113,7 +113,7 @@ impl ShellRowOperation {
         };
         let evaluate = async |executor: &CloudTerrastodonExecutor,
                               (index, row): (usize, &Value)| {
-            let (key, row) = if matches!(self, Self::MapValues) {
+            let (key, row) = if matches!(self, Self::MapValues { .. }) {
                 let entry = row
                     .as_object()
                     .ok_or_else(|| eyre!("expected a mapped entry"))?;
@@ -133,7 +133,7 @@ impl ShellRowOperation {
                 source: &input,
                 index: None,
             };
-            let current = if matches!(self, Self::MapValues) {
+            let current = if matches!(self, Self::MapValues { .. }) {
                 ShellRowValue::Dynamic(row)
             } else {
                 ShellRowValue::Reflected {
@@ -144,8 +144,8 @@ impl ShellRowOperation {
             };
             let scope = ShellRowScope::new(source, current, parent);
             let key_account = match self {
-                Self::Associate => scope.group_key_account(),
-                Self::MapValues => input
+                Self::Associate { .. } => scope.group_key_account(),
+                Self::MapValues { .. } => input
                     .peek_facet_rows()
                     .and_then(ShellListView::new)
                     .and_then(|rows| rows.get(index))
@@ -159,7 +159,7 @@ impl ShellRowOperation {
                     "extend requires record rows. Use select {{ item = $_ }} to wrap scalar rows."
                 );
             }
-            let value = if matches!(self, Self::Associate | Self::MapValues) {
+            let value = if matches!(self, Self::Associate { .. } | Self::MapValues { .. }) {
                 program
                     .evaluate_output(scope, executor, variables)
                     .await
@@ -172,11 +172,13 @@ impl ShellRowOperation {
             .wrap_err_with(|| format!("processing row {}", index + 1))?;
             match self {
                 Self::Map => eyre::Ok(ShellRowOutput::Value(value)),
-                Self::Associate | Self::MapValues => Ok(ShellRowOutput::Entry(ShellMappedEntry {
-                    key: key.clone(),
-                    value,
-                    key_account,
-                })),
+                Self::Associate { .. } | Self::MapValues { .. } => {
+                    Ok(ShellRowOutput::Entry(ShellMappedEntry {
+                        key: key.clone(),
+                        value,
+                        key_account,
+                    }))
+                }
                 Self::Filter => {
                     if ShellRowValueExpression::truthy(&value) {
                         Ok(ShellRowOutput::Value(row.clone()))
@@ -212,12 +214,15 @@ impl ShellRowOperation {
         // Scalar expressions never yield. Keep that path inline and schedule
         // row pipelines on linked child executors so their reads can overlap.
         if let Some(limit) = parallelism.filter(|_| uses_pipeline) {
-            for row in rows
-                .map_concurrent(executor, limit, |child, row| async move {
-                    evaluate(&child, row).await
-                })
-                .await?
-            {
+            let execute = |child, row| async move { evaluate(&child, row).await };
+            let completed = match self {
+                Self::Associate { stable: false } | Self::MapValues { stable: false } => {
+                    rows.map_concurrent_unordered(executor, limit, execute)
+                        .await?
+                }
+                _ => rows.map_concurrent(executor, limit, execute).await?,
+            };
+            for row in completed {
                 push(row);
             }
         } else {
@@ -226,7 +231,7 @@ impl ShellRowOperation {
                 push(evaluate(executor, row).await?);
             }
         }
-        if matches!(self, Self::Associate | Self::MapValues) {
+        if matches!(self, Self::Associate { .. } | Self::MapValues { .. }) {
             input.project_facet(|_| Ok(entries))
         } else {
             input.project_facet(|_| Ok(output))

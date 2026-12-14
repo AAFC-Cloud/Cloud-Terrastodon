@@ -22,6 +22,8 @@ pub enum RuleDecisionScopeArg {
     Notebook,
     Thread,
     Cell,
+    CellRun,
+    Session,
     Turn,
     ToolCall,
 }
@@ -65,13 +67,9 @@ impl RuleDecisionScopeArg {
                         "--scope thread requires an active thread ID in the request scope context"
                     )
                 }),
-            Self::Cell => context
-                .cell_id
-                .clone()
-                .map(|cell_id| OperationAuthorizationScope::Cell { cell_id, origin })
-                .ok_or_else(|| {
-                    eyre!("--scope cell requires an active cell ID in the request scope context")
-                }),
+            Self::Cell => OperationAuthorizationScope::cell(context, origin, false),
+            Self::CellRun => OperationAuthorizationScope::cell_run(context, origin),
+            Self::Session => Ok(OperationAuthorizationScope::Session(origin)),
             Self::Turn => context
                 .turn_id
                 .clone()
@@ -100,6 +98,8 @@ impl fmt::Display for RuleDecisionScopeArg {
             Self::Notebook => "notebook",
             Self::Thread => "thread",
             Self::Cell => "cell",
+            Self::CellRun => "cell-run",
+            Self::Session => "session",
             Self::Turn => "turn",
             Self::ToolCall => "tool-call",
         })
@@ -116,10 +116,12 @@ impl FromStr for RuleDecisionScopeArg {
             "notebook" => Ok(Self::Notebook),
             "thread" => Ok(Self::Thread),
             "cell" => Ok(Self::Cell),
+            "cell-run" => Ok(Self::CellRun),
+            "session" => Ok(Self::Session),
             "turn" => Ok(Self::Turn),
             "tool-call" | "tool_call" => Ok(Self::ToolCall),
             _ => Err(eyre!(
-                "rule decision scope {value:?} must be global, all-notebooks, notebook, thread, cell, turn, or tool-call"
+                "rule decision scope {value:?} must be global, all-notebooks, notebook, thread, cell, cell-run, session, turn, or tool-call"
             )),
         }
     }
@@ -153,11 +155,21 @@ mod tests {
     fn parses_displays_and_round_trips_scope_names() -> Result<()> {
         for (raw, expected, canonical) in [
             ("global", RuleDecisionScopeArg::Global, "global"),
-            ("all-notebooks", RuleDecisionScopeArg::AllNotebooks, "all-notebooks"),
-            ("all_notebooks", RuleDecisionScopeArg::AllNotebooks, "all-notebooks"),
+            (
+                "all-notebooks",
+                RuleDecisionScopeArg::AllNotebooks,
+                "all-notebooks",
+            ),
+            (
+                "all_notebooks",
+                RuleDecisionScopeArg::AllNotebooks,
+                "all-notebooks",
+            ),
             ("notebook", RuleDecisionScopeArg::Notebook, "notebook"),
             ("thread", RuleDecisionScopeArg::Thread, "thread"),
             ("cell", RuleDecisionScopeArg::Cell, "cell"),
+            ("cell-run", RuleDecisionScopeArg::CellRun, "cell-run"),
+            ("session", RuleDecisionScopeArg::Session, "session"),
             ("turn", RuleDecisionScopeArg::Turn, "turn"),
             ("tool-call", RuleDecisionScopeArg::ToolCall, "tool-call"),
             ("tool_call", RuleDecisionScopeArg::ToolCall, "tool-call"),
@@ -170,7 +182,7 @@ mod tests {
             let decoded: RuleDecisionScopeArg = facet_json::from_str(&encoded)?;
             assert_eq!(decoded, expected);
         }
-        assert!("session".parse::<RuleDecisionScopeArg>().is_err());
+        assert!("unknown".parse::<RuleDecisionScopeArg>().is_err());
         Ok(())
     }
 
@@ -188,7 +200,8 @@ mod tests {
             OperationAuthorizationScope::Global
         );
         assert_eq!(
-            RuleDecisionScopeArg::AllNotebooks.resolve_for_origin(ExecutionOrigin::User, &context)?,
+            RuleDecisionScopeArg::AllNotebooks
+                .resolve_for_origin(ExecutionOrigin::User, &context)?,
             OperationAuthorizationScope::AllNotebooks(ExecutionOrigin::User)
         );
         assert_eq!(
@@ -205,6 +218,8 @@ mod tests {
         assert_eq!(
             RuleDecisionScopeArg::Cell.resolve_for_origin(ExecutionOrigin::User, &context)?,
             OperationAuthorizationScope::Cell {
+                notebook_id: "nb-1".to_owned(),
+                expression_digest: None,
                 cell_id: "cell-4".to_owned(),
                 origin: ExecutionOrigin::User,
             }

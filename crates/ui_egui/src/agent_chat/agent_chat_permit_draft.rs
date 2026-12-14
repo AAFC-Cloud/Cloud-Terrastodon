@@ -3,8 +3,11 @@ use super::agent_chat_permit_argument_match_choice::AgentChatPermitArgumentMatch
 use super::agent_chat_permit_call_budget_choice::AgentChatPermitCallBudgetChoice;
 use super::agent_chat_permit_duration_choice::AgentChatPermitDurationChoice;
 use super::agent_chat_permit_scope_choice::AgentChatPermitScopeChoice;
+use super::permit_argument_constraint::PermitArgumentConstraint;
 use crate::reflected_value_editor::ReflectedValueEditor;
+use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::OperationAuthorizationArgumentMatch;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
 use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_shell::AgentShellStage;
@@ -16,11 +19,11 @@ use jiff::Timestamp;
 
 /// Scoped permit configuration for recording a reusable permit in the decision log.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Facet)]
-pub(super) struct AgentChatPermitDraft {
+pub(crate) struct AgentChatPermitDraft {
     /// Lifetime boundary over which this permit applies.
     pub scope: AgentChatPermitScopeChoice,
     /// Whether this permit matches equivalent arguments or any arguments.
-    pub arguments: AgentChatPermitArgumentMatchChoice,
+    pub arguments: PermitArgumentConstraint,
     /// How long the permit remains valid.
     pub valid_for: AgentChatPermitDurationChoice,
     /// Optional per-execution timeout for runs matched by this permit.
@@ -51,7 +54,7 @@ impl AgentChatPermitDraft {
             self.scope = Self::default_scope(scope_context);
         }
         if !has_canonical_arguments {
-            self.arguments = AgentChatPermitArgumentMatchChoice::AnyArguments;
+            self.arguments = PermitArgumentConstraint::Any;
         }
     }
 
@@ -77,33 +80,22 @@ impl AgentChatPermitDraft {
         now: Timestamp,
     ) -> Result<OperationAuthorizationPermitDetails> {
         let scope = if scope_context.tool_call_id.is_some() {
-            AgentChatPermitScopeChoice::ToolCall.resolve(scope_context)?
+            AgentChatPermitScopeChoice::ToolCall
         } else if scope_context.turn_id.is_some() {
-            AgentChatPermitScopeChoice::Turn.resolve(scope_context)?
+            AgentChatPermitScopeChoice::Turn
         } else if scope_context.effective_notebook_id().is_some() {
-            AgentChatPermitScopeChoice::Thread.resolve(scope_context)?
+            AgentChatPermitScopeChoice::Thread
         } else {
-            AgentChatPermitScopeChoice::Global.resolve(scope_context)?
+            AgentChatPermitScopeChoice::Global
         };
-        let argument_match = match &stage.canonical_arguments {
-            Some(canonical) => {
-                OperationAuthorizationArgumentMatch::StructurallyEquivalent(canonical.clone())
-            }
-            None => OperationAuthorizationArgumentMatch::AnyArguments,
-        };
-        Ok(OperationAuthorizationPermitDetails {
-            permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
-            operation: stage.operation_name.clone(),
-            granted_at: now,
-            grant_timespan: None,
-            execution_timeout: timeout.duration(),
-            max_uses: Some(1),
+        let draft = Self {
             scope,
-            argument_match,
-            approved_subspace_snapshot: stage.subspace_snapshot(),
-            rule_id: None,
-            note: Some("Permitted once in Agent Chat".to_owned()),
-        })
+            timeout,
+            valid_for: AgentChatPermitDurationChoice::Unlimited,
+            call_budget: AgentChatPermitCallBudgetChoice::Tries1,
+            ..Self::for_context(scope_context, stage.canonical_arguments.is_some())
+        };
+        draft.build_permit(stage, scope_context, now)
     }
 
     /// Build a permit using every configured field on this draft.
@@ -113,34 +105,79 @@ impl AgentChatPermitDraft {
         scope_context: &OperationAuthorizationScopeContext,
         now: Timestamp,
     ) -> Result<OperationAuthorizationPermitDetails> {
-        let scope = self.scope.resolve(scope_context)?;
-        let argument_match = match self.arguments {
-            AgentChatPermitArgumentMatchChoice::AnyArguments => {
-                OperationAuthorizationArgumentMatch::AnyArguments
+        self.build_for_request(
+            &stage.to_decision_request(ExecutionOrigin::Agent, scope_context.clone()),
+            now,
+        )
+    }
+
+    /// Start from a single call in this play of the cell.
+    pub(crate) fn for_cell(request: &OperationAuthorizationDecisionRequest) -> Self {
+        let mut draft = Self {
+            scope: AgentChatPermitScopeChoice::CellRun,
+            call_budget: AgentChatPermitCallBudgetChoice::Tries1,
+            valid_for: AgentChatPermitDurationChoice::Unlimited,
+            ..Self::default()
+        };
+        draft.normalize_for_context(
+            &request.scope_context,
+            request.canonical_arguments.is_some(),
+        );
+        draft
+    }
+
+    /// Both review surfaces resolve against the actual principal and call.
+    pub(crate) fn build_for_request(
+        &self,
+        request: &OperationAuthorizationDecisionRequest,
+        now: Timestamp,
+    ) -> Result<OperationAuthorizationPermitDetails> {
+        let scope = self
+            .scope
+            .resolve_for(&request.scope_context, request.origin)?;
+        let reviewed = || {
+            request.canonical_arguments.clone().ok_or_else(|| {
+                eyre!(
+                    "canonical arguments are unavailable for `{}`",
+                    request.operation
+                )
+            })
+        };
+        let argument_match = match &self.arguments {
+            PermitArgumentConstraint::Any => OperationAuthorizationArgumentMatch::AnyArguments,
+            PermitArgumentConstraint::Exact => {
+                OperationAuthorizationArgumentMatch::StructurallyEquivalent(reviewed()?)
             }
-            AgentChatPermitArgumentMatchChoice::EquivalentArguments => {
-                let canonical = stage.canonical_arguments.clone().ok_or_else(|| {
-                    eyre!(
-                        "canonical arguments are unavailable for `{}`",
-                        stage.command
-                    )
-                })?;
-                OperationAuthorizationArgumentMatch::StructurallyEquivalent(canonical)
+            PermitArgumentConstraint::Text { field, starts_with } => {
+                let constraint = OperationAuthorizationArgumentMatch::StringField {
+                    reviewed: reviewed()?,
+                    field: field.clone(),
+                    prefix: starts_with.clone(),
+                };
+                eyre::ensure!(
+                    constraint.matches(request.canonical_arguments.as_ref()),
+                    "Choose a scalar text field and a prefix matching the reviewed call"
+                );
+                constraint
             }
         };
         Ok(OperationAuthorizationPermitDetails {
             permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
-            operation: stage.operation_name.clone(),
+            operation: request.operation.clone(),
             granted_at: now,
             grant_timespan: self.valid_for.grant_timespan(),
             execution_timeout: self.timeout.duration(),
             max_uses: self.call_budget.max_uses(),
             scope,
             argument_match,
-            approved_subspace_snapshot: stage.subspace_snapshot(),
+            approved_subspace_snapshot: request
+                .subspace_snapshot
+                .clone()
+                .ok_or_else(|| eyre!("Cannot verify the action subspace"))?,
             rule_id: None,
             note: Some(format!(
-                "Permitted in Agent Chat ({}, {})",
+                "Permitted for {} ({}, {})",
+                request.origin.label(),
                 self.scope.label(),
                 self.valid_for.label()
             )),
@@ -148,7 +185,7 @@ impl AgentChatPermitDraft {
     }
 
     /// Register editors for all permit choice fields on `editor`.
-    pub(super) fn configure_editor<'a>(
+    pub(crate) fn configure_editor<'a>(
         editor: ReflectedValueEditor<'a>,
         scope_context: &'a OperationAuthorizationScopeContext,
         has_canonical_arguments: bool,
@@ -165,6 +202,20 @@ impl AgentChatPermitDraft {
                         || variant.effective_name().to_owned(),
                         |choice| choice.label().to_owned(),
                     )
+                })),
+            )
+            .with_enum_options::<PermitArgumentConstraint>(
+                None,
+                Some(Box::new(move |index, _| {
+                    has_canonical_arguments || index == 2
+                })),
+                Some(Box::new(|index, _| {
+                    match index {
+                        0 => "Exact arguments",
+                        1 => "Vary one text field",
+                        _ => "Any arguments",
+                    }
+                    .to_owned()
                 })),
             )
             .with_enum_options::<AgentChatPermitArgumentMatchChoice>(
@@ -278,7 +329,7 @@ mod tests {
         let now = Timestamp::from_second(1_700_000_000)?;
         let draft = AgentChatPermitDraft {
             scope: AgentChatPermitScopeChoice::Thread,
-            arguments: AgentChatPermitArgumentMatchChoice::EquivalentArguments,
+            arguments: PermitArgumentConstraint::Exact,
             valid_for: AgentChatPermitDurationChoice::Hours8,
             timeout: AgentChatExecutionTimeoutChoice::Seconds30,
             call_budget: AgentChatPermitCallBudgetChoice::Tries3,

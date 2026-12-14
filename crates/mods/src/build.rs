@@ -1,3 +1,4 @@
+use crate::AddProgress;
 use crate::Origin;
 use cloud_terrastodon_ctmp::Manifest;
 use cloud_terrastodon_ctmp::digest;
@@ -17,21 +18,54 @@ pub struct Build {
 
 impl Build {
     pub fn inspect(path: &Path) -> Result<Self> {
+        Self::inspect_with_progress(path, "Checking files", &mut |_| {})
+    }
+
+    pub fn inspect_with_progress(
+        path: &Path,
+        phase: &'static str,
+        report: &mut dyn FnMut(&AddProgress),
+    ) -> Result<Self> {
+        let mut progress = AddProgress::new(phase);
+        report(&progress);
         let path = path.canonicalize()?;
         let image = fs::read(&path)?;
         let manifest = Manifest::inspect(&image)?;
-        manifest.verify_dependencies(path.parent().ok_or_else(|| eyre!("missing parent"))?)?;
+        let parent = path.parent().ok_or_else(|| eyre!("missing parent"))?;
+        progress.include(&path)?;
+        for name in manifest.dependencies.keys() {
+            progress.include(&parent.join(name))?;
+        }
+        let digest = digest(&image);
+        progress.update(
+            &path.file_name().unwrap_or_default().to_string_lossy(),
+            image.len() as u64,
+            true,
+        );
+        report(&progress);
+        manifest.verify_dependencies_with_progress(parent, |file, bytes, complete| {
+            progress.update(file, bytes, complete);
+            report(&progress);
+        })?;
         Ok(Self {
             origin: Origin::InPlace(path),
             manifest,
-            digest: digest(&image),
+            digest,
         })
     }
 
     /// Freshly validate the entire bundle at admission, regardless of UI caches.
     pub fn verify(&self, current_host: &str) -> Result<()> {
+        self.verify_with_progress(current_host, &mut |_| {})
+    }
+
+    pub(crate) fn verify_with_progress(
+        &self,
+        current_host: &str,
+        report: &mut dyn FnMut(&AddProgress),
+    ) -> Result<()> {
         if let Some(path) = self.origin.executable() {
-            let observed = Self::inspect(path)?;
+            let observed = Self::inspect_with_progress(path, "Verifying installed files", report)?;
             ensure!(
                 observed.digest == self.digest && observed.manifest == self.manifest,
                 "changed executable or registration {}",

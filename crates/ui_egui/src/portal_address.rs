@@ -213,6 +213,8 @@ impl PortalAddress {
         account_alias: Option<&CloudTerrastodonAccountAlias>,
     ) -> Result<Option<String>> {
         match target {
+            PortalTabTarget::ModAdd => return Ok(Some("ct mod add".into())),
+            PortalTabTarget::ModVersion(key) => return Ok(Some(format!("ct mod inspect {key}"))),
             PortalTabTarget::Operation { address, .. } => return Ok(Some(address.to_string())),
             PortalTabTarget::Page(PortalPage::Mods) => return Ok(Some("ct mod list".into())),
             PortalTabTarget::Page(PortalPage::Notebooks) => {
@@ -584,6 +586,8 @@ impl PortalAddress {
                 _ => server.to_string(),
             },
             PortalTabTarget::Notebook { id, .. } => id.to_string(),
+            PortalTabTarget::ModAdd => return None,
+            PortalTabTarget::ModVersion(key) => key.clone(),
             PortalTabTarget::Operation { owner, .. } => owner.clone(),
             PortalTabTarget::Page(_) => return None,
         })

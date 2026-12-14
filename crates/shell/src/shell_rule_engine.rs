@@ -78,6 +78,16 @@ impl ShellRuleEngine {
         now: Timestamp,
         cancellation: &CancellationScope,
     ) -> Result<OperationAuthorizationDecision> {
+        self.decide_at(request, now, cancellation, true).await
+    }
+
+    async fn decide_at(
+        &self,
+        request: &OperationAuthorizationDecisionRequest,
+        now: Timestamp,
+        cancellation: &CancellationScope,
+        consume: bool,
+    ) -> Result<OperationAuthorizationDecision> {
         let mut permitted: Option<Box<OperationAuthorizationPermitDetails>> = None;
 
         for entry in &self.rules {
@@ -115,7 +125,11 @@ impl ShellRuleEngine {
         }
 
         if let Some(log) = &self.decision_log {
-            return log.evaluate_at(request, now);
+            return if consume {
+                log.evaluate_at(request, now)
+            } else {
+                log.inspect_at(request, now)
+            };
         }
 
         if self.ask_on_abstain {
@@ -129,6 +143,20 @@ impl ShellRuleEngine {
 }
 
 impl OperationAuthorizationPolicy for ShellRuleEngine {
+    fn inspect<'a>(
+        &'a self,
+        request: &'a OperationAuthorizationDecisionRequest,
+    ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
+        Box::pin(async move {
+            CancellationToken::new()
+                .with_async_scope(async |cancellation| {
+                    self.decide_at(request, Timestamp::now(), &cancellation, false)
+                        .await
+                })
+                .await
+        })
+    }
+
     fn evaluate<'a>(
         &'a self,
         request: &'a OperationAuthorizationDecisionRequest,

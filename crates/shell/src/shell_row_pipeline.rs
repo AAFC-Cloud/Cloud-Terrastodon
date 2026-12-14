@@ -13,6 +13,7 @@ use crate::shell_row_reference::ShellRowReference;
 use crate::shell_row_scope::ShellRowScope;
 use crate::shell_row_scope::ShellRowShapeScope;
 use crate::shell_row_value_expression::ShellRowValueExpression;
+use crate::shell_stage_command::ShellStageCommand;
 use crate::shell_token::ShellToken;
 use crate::shell_token_stream::ShellTokenStream;
 use crate::where_command::WhereCommand;
@@ -25,10 +26,12 @@ use eyre::WrapErr;
 use eyre::bail;
 use eyre::ensure;
 use eyre::eyre;
+use facet::Facet;
 use facet::Shape;
+use facet_value::Value;
 use std::collections::BTreeSet;
 
-/// A read-only shell pipeline with fixed command paths and per-row argument bindings.
+/// Fixed command paths with per-row bindings. Provider calls require manual notebook admission.
 pub(crate) struct ShellRowPipeline {
     source: Option<ShellRowValueExpression>,
     stages: Vec<ShellRowPipelineStage>,
@@ -116,6 +119,14 @@ impl ShellRowPipeline {
                 output_shape: command_output,
             });
         }
+        let source = if source.is_none()
+            && matches!(stages.first(), Some(ShellRowPipelineStage::Commands { arguments, .. })
+                if arguments.first().is_some_and(|command| command.needs_text))
+        {
+            ShellRowValueExpression::parse("$_")?
+        } else {
+            source
+        };
         Ok(Self { source, stages })
     }
 
@@ -203,6 +214,8 @@ impl ShellRowPipeline {
                     splats: Vec::new(),
                     explicit_flags: BTreeSet::new(),
                     command: None,
+                    provider_operation: None,
+                    needs_text: false,
                 },
                 None,
             ));
@@ -226,11 +239,54 @@ impl ShellRowPipeline {
             path.push(command.cli_name());
             level = command.args();
         }
-        ensure!(
-            !path.is_empty(),
-            "expected a fixed shell command, got {:?}",
-            words[0]
-        );
+        if path.is_empty() {
+            ensure!(
+                splats.is_empty() && words.iter().all(|word| !word.contains('$')),
+                "pass row data to provider commands through the pipeline"
+            );
+            let arguments = words
+                .iter()
+                .map(|word| (*word).to_owned())
+                .collect::<Vec<_>>();
+            let stage = CloudTerrastodonShellExpression::parse_command(arguments.clone(), 1)?;
+            // The application can mount native leaves (e.g. Ollama) directly
+            // on its root schema, outside the embedded shell command tree.
+            let approval = stage.approval()?;
+            let (command, provider_operation) = match &stage.args {
+                ShellStageCommand::Foreign(_) if stage.args.needs_pipeline_input() => {
+                    (None, Some(approval.operation_name.clone()))
+                }
+                ShellStageCommand::Registered(leaf) if matches!(leaf.pipeline_input(), cloud_terrastodon_app::CliPipelineInput::Required(shape) if shape.is_type::<String>()) =>
+                {
+                    let command = AgentShellCommand::resolve(&approval.command)?;
+                    ensure!(
+                        command.is_read_only(),
+                        "{} requires a read-only command",
+                        approval.command
+                    );
+                    (Some(command), None)
+                }
+                _ => return Err(eyre!("expected a fixed command that accepts pipeline text")),
+            };
+            let mut output = stage
+                .args
+                .static_source_shape()
+                .and_then(|shape| shape.source_shape());
+            if command.is_some() && output.is_some_and(|shape| shape.is_type::<String>()) {
+                output = Some(std::result::Result::<String, String>::SHAPE);
+            }
+            return Ok((
+                ShellRowCommand {
+                    arguments,
+                    splats: Vec::new(),
+                    explicit_flags: BTreeSet::new(),
+                    command,
+                    provider_operation,
+                    needs_text: true,
+                },
+                output,
+            ));
+        }
         ensure!(
             splats.iter().all(|(position, _)| *position >= path.len()),
             "put the splat after the command name"
@@ -377,34 +433,61 @@ impl ShellRowPipeline {
                 .filter_map(find_flag)
                 .collect()
         };
-        let output_shape = command.registration.output_shape.filter(|_| {
-            let bindings = output[path.len()..]
-                .iter()
-                .filter_map(|argument| {
-                    let (flag, value) = argument.split_once('=')?;
-                    let flag = flag.strip_prefix("--")?;
-                    ShellRowReference::from_atom(value).map(|_| flag)
-                })
-                .collect::<BTreeSet<_>>();
-            splats.is_empty()
-                && bindings.len() == output.len() - path.len()
-                && level.args().into_iter().all(|(_, argument)| {
-                    let bound = argument
-                        .long_name()
-                        .is_some_and(|name| bindings.contains(name.as_str()));
-                    if bound {
-                        !argument.value().inner_if_option().is_bool_or_vec_of_bool()
-                    } else {
-                        !argument.required()
-                    }
-                })
-        });
+        let needs_text = if splats.is_empty()
+            && output.iter().all(|word| !word.contains('$'))
+            && command.registration.output_shape.is_some()
+        {
+            CloudTerrastodonShellExpression::parse_command(output.clone(), 1).is_ok_and(|stage| {
+                matches!(stage.args, ShellStageCommand::Registered(ref leaf)
+                    if matches!(leaf.pipeline_input(), cloud_terrastodon_app::CliPipelineInput::Required(shape) if shape.is_type::<String>()))
+            })
+        } else {
+            false
+        };
+        let output_shape = command
+            .registration
+            .output_shape
+            .filter(|_| {
+                if needs_text {
+                    return true;
+                }
+                let bindings = output[path.len()..]
+                    .iter()
+                    .filter_map(|argument| {
+                        let (flag, value) = argument.split_once('=')?;
+                        let flag = flag.strip_prefix("--")?;
+                        ShellRowReference::from_atom(value).map(|_| flag)
+                    })
+                    .collect::<BTreeSet<_>>();
+                splats.is_empty()
+                    && bindings.len() == output.len() - path.len()
+                    && level.args().into_iter().all(|(_, argument)| {
+                        let bound = argument
+                            .long_name()
+                            .is_some_and(|name| bindings.contains(name.as_str()));
+                        if bound {
+                            !argument.value().inner_if_option().is_bool_or_vec_of_bool()
+                        } else {
+                            !argument.required()
+                        }
+                    })
+            })
+            .map(|shape| {
+                // Legacy scalar text operations participate in the typed row protocol.
+                if needs_text && shape.is_type::<String>() {
+                    std::result::Result::<String, String>::SHAPE
+                } else {
+                    shape
+                }
+            });
         Ok((
             ShellRowCommand {
                 arguments: output,
                 splats,
                 explicit_flags,
                 command: Some(command),
+                provider_operation: None,
+                needs_text,
             },
             output_shape,
         ))
@@ -427,6 +510,19 @@ impl ShellRowPipeline {
                     let [command] = arguments.as_slice() else {
                         return Ok(None);
                     };
+                    if command.needs_text
+                        && let Some(source) = shape.as_ref()
+                    {
+                        ensure!(
+                            source
+                                .source_shape()
+                                .and_then(ShellPipelineShape::innermost)
+                                .is_some_and(
+                                    |item| item.is_type::<String>() || item.is_type::<Value>()
+                                ),
+                            "pipeline input must have type String"
+                        );
+                    }
                     for (_, value) in command
                         .arguments
                         .iter()
@@ -499,15 +595,61 @@ impl ShellRowPipeline {
                         let expression = CloudTerrastodonShellExpression::from_tokens(
                             tokens.into_iter().map(Ok),
                         )?;
-                        let prepared = expression
-                            .with_input(output)
-                            .prepare_read_only_in(executor, None, variables)
-                            .await?;
-                        match variables {
-                            Some(variables) => {
-                                prepared.invoke_with_variables(executor, variables).await?
+                        // Dynamic rows from streams must bind as a scalar, never as re-parsed shell text.
+                        if commands.first().is_some_and(|command| command.needs_text)
+                            && let Some(value) = output.as_ref().and_then(CliOutput::peek_facet)
+                            && let Ok(dynamic) = value.innermost_peek().get::<Value>()
+                            && let Some(text) = dynamic.as_string()
+                        {
+                            output = Some(CliOutput::facet(text.as_str().to_owned()));
+                        }
+                        let prepared = if let Some(operation) =
+                            commands.iter().find_map(|c| c.provider_operation.as_ref())
+                        {
+                            ensure!(
+                                executor.origin() == ExecutionOrigin::User
+                                    && executor.has_authorization_policies()
+                                    && executor.scope_context().cell_run_id.is_some(),
+                                "provider row commands require a manual notebook run with authorization"
+                            );
+                            ensure!(
+                                &expression.single_stage()?.operation_name == operation,
+                                "the provider changed while processing rows"
+                            );
+                            expression
+                                .with_input(output)
+                                .prepare_notebook_with_variables(executor, variables, false)
+                                .await?
+                        } else {
+                            expression
+                                .with_input(output)
+                                .prepare_read_only_in(executor, None, variables)
+                                .await?
+                        };
+                        let result = crate::shell_stream::in_row(async {
+                            match variables {
+                                Some(variables) => {
+                                    prepared.invoke_with_variables(executor, variables).await
+                                }
+                                None => prepared.invoke(executor).await,
                             }
-                            None => prepared.invoke(executor).await?,
+                        })
+                        .await?;
+                        if let [command] = commands.as_slice()
+                            && command.needs_text
+                            && command
+                                .command
+                                .and_then(|c| c.registration.output_shape)
+                                .is_some_and(|shape| shape.is_type::<String>())
+                            && !result.is_failure()
+                        {
+                            // Dispatch and cancellation errors propagate. Only returned data is wrapped.
+                            result.project_facet_rows(|payload| {
+                                let text = payload.get::<String>()?;
+                                Ok(std::result::Result::<String, String>::Ok(text.clone()))
+                            })?
+                        } else {
+                            result
                         }
                     }
                     ShellRowPipelineStage::Row {
@@ -544,9 +686,7 @@ mod tests {
     use crate::shell_row_value::ShellRowValue;
     use cloud_terrastodon_auth_types::AzureBearerAuthSource;
     use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
-    use facet::Facet;
     use facet_value::VArray;
-    use facet_value::Value;
 
     fn bind(input: &str, scope: ShellRowScope<'_>) -> Result<Vec<ShellToken>> {
         let pipeline = ShellRowPipeline::parse(&ShellTokenStream::split_top_level(input, &['|'])?)?;
@@ -567,7 +707,7 @@ mod tests {
         let pipeline = ShellRowPipeline::parse(&[
             "$0.groups",
             "% echo $_.id",
-            "map --throttle-limit 2 { $_ }",
+            "map --stable --throttle-limit 2 { $_ }",
             "% --values { $_ } --no-parallel",
             "map { $_ } --values --parallel",
             "get { $_.value } --throttle-limit=3",
@@ -576,22 +716,22 @@ mod tests {
             pipeline.stages.as_slice(),
             [
                 ShellRowPipelineStage::Row {
-                    operation: ShellRowOperation::Associate,
+                    operation: ShellRowOperation::Associate { stable: false },
                     parallelism: Some(unlimited),
                     ..
                 },
                 ShellRowPipelineStage::Row {
-                    operation: ShellRowOperation::Associate,
+                    operation: ShellRowOperation::Associate { stable: true },
                     parallelism: Some(throttled),
                     ..
                 },
                 ShellRowPipelineStage::Row {
-                    operation: ShellRowOperation::MapValues,
+                    operation: ShellRowOperation::MapValues { stable: false },
                     parallelism: None,
                     ..
                 },
                 ShellRowPipelineStage::Row {
-                    operation: ShellRowOperation::MapValues,
+                    operation: ShellRowOperation::MapValues { stable: false },
                     parallelism: Some(explicit_parallel),
                     ..
                 },

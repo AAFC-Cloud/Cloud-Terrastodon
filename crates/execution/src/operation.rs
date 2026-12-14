@@ -24,6 +24,10 @@ pub trait Operation: Sized + Send {
     /// Static Facet shape of this operation's arguments (`<Self as Facet>::SHAPE`).
     const OPERATION_SHAPE: &'static Shape;
 
+    /// This operation publishes pages of its collection through the execution
+    /// page handler. Other operations deliver their result at completion.
+    const STREAMS_ROWS: bool = false;
+
     /// Inspect this operation's concrete arguments via Facet reflection.
     fn inspect_arguments<F, R>(&self, inspect: F) -> R
     where

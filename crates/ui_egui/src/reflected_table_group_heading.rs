@@ -27,10 +27,15 @@ impl ReflectedTableGroupHeading {
         background: &TableRowBackground,
         table_id: Id,
         selection_enabled: bool,
+        expandable: bool,
+        check: impl FnOnce(&mut Ui) -> bool,
     ) -> bool {
         let mut toggled = false;
         if selection_enabled {
-            background.first_cell(row, |_| false);
+            background.first_cell(row, check);
+            if expandable {
+                row.col(|_| {});
+            }
             row.col(|ui| toggled = self.show_toggle(ui, table_id));
         } else {
             background.first_cell(row, |ui| {

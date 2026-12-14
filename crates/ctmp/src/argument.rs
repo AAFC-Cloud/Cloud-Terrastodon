@@ -15,6 +15,11 @@ pub struct Argument {
     pub repeatable: bool,
     pub counted: bool,
     pub has_default: bool,
+    /// Applied before approval so the reviewed values include the actual limit.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub shell_default: Option<String>,
+    #[facet(default, skip_serializing_if = std::ops::Not::not)]
+    pub sensitive: bool,
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub description: Option<String>,
     #[facet(default, skip_serializing_if = Option::is_none)]

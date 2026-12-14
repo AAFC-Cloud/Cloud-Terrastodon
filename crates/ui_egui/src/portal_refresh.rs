@@ -47,7 +47,9 @@ impl MyApp {
             .ready_azure_authentication_for(content.authentication)
             .is_some();
         match target {
-            PortalTabTarget::Operation { .. } => false,
+            PortalTabTarget::Operation { .. }
+            | PortalTabTarget::ModAdd
+            | PortalTabTarget::ModVersion(_) => false,
             PortalTabTarget::Page(PortalPage::AgentChatModels) => {
                 self.agent_chat.can_refresh_models()
             }
@@ -368,7 +370,9 @@ impl MyApp {
             PortalTabTarget::Page(PortalPage::AgentChatTools) => self.agent_chat.reload_approvals(),
             PortalTabTarget::Page(PortalPage::Notebooks) => self.notebooks.refresh_summaries(),
             PortalTabTarget::Notebook { id, .. } => self.notebooks.sync_notebook(*id),
-            PortalTabTarget::Operation { .. } => (),
+            PortalTabTarget::Operation { .. }
+            | PortalTabTarget::ModAdd
+            | PortalTabTarget::ModVersion(_) => (),
             PortalTabTarget::Page(PortalPage::HelixServers)
             | PortalTabTarget::HelixServer {
                 view: PortalHelixServerView::Overview,

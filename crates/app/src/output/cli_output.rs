@@ -38,6 +38,11 @@ impl core::fmt::Debug for CliOutput {
 }
 
 impl CliOutput {
+    /// Borrow a specific renderer, including live handles that have no immutable Facet view.
+    pub fn renderer<T: CliOutputValue>(&self) -> Option<&T> {
+        let renderer: &dyn std::any::Any = self.value.as_deref()?;
+        renderer.downcast_ref()
+    }
     /// Construct output with a custom streaming renderer.
     #[must_use]
     pub fn new(value: impl CliOutputValue + 'static) -> Self {

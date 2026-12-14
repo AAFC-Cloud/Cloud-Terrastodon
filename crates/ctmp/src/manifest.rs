@@ -132,13 +132,27 @@ fn validate_commands(
                 "invalid or ambiguous command {name:?}"
             );
         }
+        if let Some(field) = &command.pipeline_text {
+            ensure!(
+                command.transport.as_deref() == Some(crate::StdioCall::TRANSPORT)
+                    && command.arguments.iter().any(|a| a.name == *field
+                        && a.value_type == "String"
+                        && a.required
+                        && !a.repeatable
+                        && !a.sensitive
+                        && a.shell_default.is_none()
+                        && a.accepted_values.is_empty()
+                        && a.flags.is_empty()),
+                "pipeline text requires a public positional String argument"
+            );
+        }
         if let Some(contract) = &command.contract {
             ensure!(
                 types.contains_key(&contract.input),
                 "missing input {}",
                 contract.input
             );
-            if let Output::Value(id) = &contract.output {
+            if let Output::Value(id) | Output::Stream(id) = &contract.output {
                 ensure!(types.contains_key(id), "missing output {id}");
             }
             ensure!(

@@ -1,5 +1,6 @@
 use crate::SelectCommand;
 use crate::ShellShapeType;
+use crate::result_projection::ResultProjection;
 use crate::shell_shape_member::ShellShapeMember;
 use cloud_terrastodon_ctmp::Thing;
 use eyre::Result;
@@ -17,6 +18,15 @@ pub struct ForeignShape {
 }
 
 impl ForeignShape {
+    pub(crate) fn is_string(&self) -> bool {
+        self.root == "core::String"
+    }
+
+    pub(crate) fn is_text_result(&self) -> bool {
+        matches!(self.inner(&self.root), Some(Thing::Result { ok, error })
+            if ok == "core::String" && error == "core::String")
+    }
+
     pub(crate) fn new(root: String, things: BTreeMap<String, Thing>) -> Self {
         Self {
             root,
@@ -37,6 +47,71 @@ impl ForeignShape {
 
     pub(crate) fn is_list(&self) -> bool {
         matches!(self.inner(&self.root), Some(Thing::List(_)))
+    }
+
+    pub(crate) fn has_result_items(&self) -> bool {
+        let item = match self.inner(&self.root) {
+            Some(Thing::List(row)) => self.inner(row),
+            other => other,
+        };
+        matches!(item, Some(Thing::Result { .. }))
+    }
+
+    pub(crate) fn project_variant(mut self, projection: ResultProjection<'_>) -> Result<Self> {
+        let list = self.is_list();
+        let item_id = match self.inner(&self.root) {
+            Some(Thing::List(row)) => row,
+            _ => &self.root,
+        };
+        let item = self
+            .inner(item_id)
+            .ok_or_else(|| eyre!("unknown type {item_id}"))?;
+        let payload = match (item, projection) {
+            (Thing::Result { ok, error }, ResultProjection::Match(name)) => {
+                if name.eq_ignore_ascii_case("Ok") {
+                    ok
+                } else {
+                    ensure!(
+                        name.eq_ignore_ascii_case("Err"),
+                        "expected Ok or Err, got {name}"
+                    );
+                    error
+                }
+            }
+            (Thing::Result { ok, .. }, _) => ok,
+            (Thing::Optional(inner), _) => {
+                if let ResultProjection::Match(name) = projection {
+                    ensure!(
+                        name.eq_ignore_ascii_case("Some"),
+                        "Option only carries a payload in Some"
+                    );
+                }
+                inner
+            }
+            (Thing::Scalar(name), ResultProjection::Healthy) if name == "bool" => item_id,
+            (Thing::Enum(variants), ResultProjection::Match(name)) => {
+                let (_, fields) = variants
+                    .iter()
+                    .find(|(variant, _)| variant.eq_ignore_ascii_case(name))
+                    .ok_or_else(|| eyre!("{item_id} has no variant {name}"))?;
+                ensure!(
+                    fields.len() == 1,
+                    "match requires one payload field on {name}"
+                );
+                fields
+                    .values()
+                    .next()
+                    .ok_or_else(|| eyre!("missing payload"))?
+            }
+            _ => return Err(eyre!("{}", projection.invalid_type())),
+        }
+        .clone();
+        self.root = if list || !matches!(projection, ResultProjection::Try) {
+            self.insert(Thing::List(payload))
+        } else {
+            payload
+        };
+        Ok(self)
     }
 
     fn insert(&mut self, value: Thing) -> String {

@@ -16,7 +16,7 @@ use facet::Facet;
 #[derive(Clone, Facet)]
 pub struct WhereCommand {
     /// Use field paths, comparisons, or `field has key "name"`. Join conditions with a comma or `&&`.
-    #[facet(figue::positional)]
+    #[facet(figue::positional, default)]
     pub expression: Vec<String>,
 }
 
@@ -60,6 +60,9 @@ cloud_terrastodon_registry::register_agent_command!(WhereCommand, ask_by_default
 impl PipelinePlanner for WhereCommand {
     fn plan(&self, input: PipelineInput) -> Result<PipelineStagePlan> {
         ensure!(input.is_present(), "where requires a previous command");
+        if self.expression.is_empty() {
+            return crate::result_projection::ResultProjection::Healthy.plan(input);
+        }
         let program = self.program()?;
         ShellRowOperation::Filter.validate(&program)?;
         let input_shape = input.into_known_shape();
