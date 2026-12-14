@@ -247,7 +247,7 @@ pub(super) fn show(
                     .max_height((ui.available_height() - 102.).max(80.))
                     .auto_shrink([false, false])
                     .id_salt(("transcript", id))
-                    .show(ui, |ui| show_transcript(ui, &chat, app))
+                    .show(ui, |ui| show_transcript(ui, &chat, Some(app)))
                     .inner?
             };
             if submitted {
@@ -321,29 +321,70 @@ pub(super) fn show(
         }
         ChatView::History => {
             let key = egui::Id::new(("revision", id));
+            let tab = egui::Id::new(("context-json", id));
+            let mut json = ui.data(|d| d.get_temp::<bool>(tab)).unwrap_or_default();
             let mut rev = ui
                 .data(|d| d.get_temp::<u64>(key))
                 .unwrap_or(status.revision);
-            if ui
-                .add(egui::Slider::new(&mut rev, 1..=status.revision).text("Revision"))
-                .changed()
-            {
-                ui.data_mut(|d| d.insert_temp(key, rev));
-            }
-            if ui.button("Follow latest").clicked() {
-                ui.data_mut(|d| d.remove::<u64>(key));
-            }
-            let history = store.history(id)?;
-            let prefix = &history[..rev as usize];
-            let snapshot = ChatSnapshot::replay(prefix)?;
-            let text = facet_json::to_string_pretty(&snapshot)?;
-            if ui.button("Copy history through this revision").clicked() {
-                ui.ctx()
-                    .copy_text(facet_json::to_string_pretty(&prefix.to_vec())?);
-            }
-            ScrollArea::both().show(ui, |ui| {
-                ui.monospace(text);
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut json, false, "Rich");
+                ui.selectable_value(&mut json, true, "JSON");
+                ui.data_mut(|d| d.insert_temp(tab, json));
+                ui.separator();
+                if ui
+                    .add(egui::Slider::new(&mut rev, 1..=status.revision).text("Revision"))
+                    .changed()
+                {
+                    ui.data_mut(|d| d.insert_temp(key, rev));
+                }
+                if ui.button("Follow latest").clicked() {
+                    rev = status.revision;
+                    ui.data_mut(|d| d.remove::<u64>(key));
+                }
             });
+            if ui.button("Copy history through this revision").clicked() {
+                let history = store.history(id)?;
+                ui.ctx().copy_text(facet_json::to_string_pretty(
+                    &history[..rev as usize].to_vec(),
+                )?);
+            }
+            let snapshot_key = key.with("snapshot");
+            let snapshot = if rev == status.revision {
+                chat.clone()
+            } else if let Some(saved) =
+                ui.data(|d| d.get_temp::<std::sync::Arc<ChatSnapshot>>(snapshot_key))
+                && saved.status.revision == rev
+            {
+                saved
+            } else {
+                let saved = std::sync::Arc::new(store.at(id, Some(rev))?);
+                ui.data_mut(|d| d.insert_temp(snapshot_key, saved.clone()));
+                saved
+            };
+            if json {
+                let text_key = key.with("json");
+                let text = if let Some((v, text)) =
+                    ui.data(|d| d.get_temp::<(u64, std::sync::Arc<String>)>(text_key))
+                    && v == rev
+                {
+                    text
+                } else {
+                    let text =
+                        std::sync::Arc::new(facet_json::to_string_pretty(snapshot.as_ref())?);
+                    ui.data_mut(|d| d.insert_temp(text_key, (rev, text.clone())));
+                    text
+                };
+                ScrollArea::both().id_salt(("json", id)).show(ui, |ui| {
+                    ui.monospace(text.as_str());
+                });
+            } else {
+                ScrollArea::vertical()
+                    .id_salt(("rich", id))
+                    .stick_to_bottom(true)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| show_transcript(ui, &snapshot, None))
+                    .inner?;
+            }
         }
         ChatView::Drafts => {
             ScrollArea::vertical().show(ui, |ui| {
@@ -504,9 +545,17 @@ fn show_review(
 }
 
 /// A history projection has no editor and displays exactly the disclosed tool replies.
-fn show_transcript(ui: &mut Ui, chat: &ChatSnapshot, app: &mut MyApp) -> Result<bool> {
+fn show_transcript(ui: &mut Ui, chat: &ChatSnapshot, mut app: Option<&mut MyApp>) -> Result<bool> {
     let palette = AgentChatBubblePalette::for_visuals(ui.visuals());
     let mut submitted = false;
+    let live = app.is_some();
+    if !live {
+        super::agent_chat_transcript::show_system_prompt_bubble(
+            ui,
+            &chat.model_system_prompt(),
+            &palette,
+        );
+    }
     // A generated batch appends one record per proposal, in proposal order.
     // Historical commands may repeat the very same expression.
     let batch = chat.batch.iter().map(|m| {
@@ -526,6 +575,7 @@ fn show_transcript(ui: &mut Ui, chat: &ChatSnapshot, app: &mut MyApp) -> Result<
             let pair = chat
                 .calls
                 .iter()
+                .filter(|_| live)
                 .find(|c| c.model_reply.as_ref().is_some_and(|r| r.id == m.id));
             if let Some(call) = pair {
                 let local = match &call.outcome {
@@ -569,7 +619,8 @@ fn show_transcript(ui: &mut Ui, chat: &ChatSnapshot, app: &mut MyApp) -> Result<
                     .and_then(|raw| facet_json::from_str::<String>(raw.as_ref()).ok())
                     .unwrap_or_else(|| facet_json::to_string(c).unwrap_or_default());
                 ui.push_id(index, |ui| -> Result<()> {
-                    if let Some(record) = records.get(index)
+                    if let Some(app) = app.as_deref_mut()
+                        && let Some(record) = records.get(index)
                         && let Some(revision) = pending_revision(chat, record)
                     {
                         submitted = show_review(app, ui, chat, record, revision)?;
@@ -584,8 +635,10 @@ fn show_transcript(ui: &mut Ui, chat: &ChatSnapshot, app: &mut MyApp) -> Result<
         })
         .inner?;
     }
-    for pending in &chat.queue {
-        ui.weak(format!("Queued · {}", pending.message.message.content));
+    if live {
+        for pending in &chat.queue {
+            ui.weak(format!("Queued · {}", pending.message.message.content));
+        }
     }
     Ok(submitted)
 }

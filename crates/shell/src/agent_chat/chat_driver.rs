@@ -30,16 +30,12 @@ impl ChatStore {
         rules: &AgentApprovalStore,
         executor: &CloudTerrastodonExecutor,
     ) -> Result<OllamaChatBody> {
-        let id = chat.status.chat_id;
         let model = OllamaModelListRequest {
             server: OllamaServerUrl::local()?,
         }
         .resolve_local_model(&chat.status.model, executor)
         .await?;
-        let prompt = format!(
-            "{}\nYour active chat ID is {id}. Supply it explicitly for chat commands.",
-            chat.system_prompt.replace("{thread_id}", &id.to_string())
-        );
+        let prompt = chat.model_system_prompt();
         let mut messages = vec![OllamaMessage::new(OllamaMessageRole::System, prompt)];
         messages.extend(chat.messages.iter().map(|m| m.message.clone()));
         Ok(OllamaChatBody {

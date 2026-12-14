@@ -78,6 +78,7 @@ impl MyApp {
             }
             WindowAction::Navigate { page, current } => {
                 let target = if let Some(id) = page.strip_prefix("chat/") {
+                    let (id, route) = id.split_once('/').unwrap_or((id, ""));
                     let id = id.parse()?;
                     ensure!(
                         self.agent_chat.chat_title(id).is_some()
@@ -89,10 +90,23 @@ impl MyApp {
                                 .is_ok(),
                         "Unknown chat"
                     );
-                    PortalTabTarget::Chat {
-                        id,
-                        view: ChatView::Conversation,
-                    }
+                    let view = match route {
+                        "" => ChatView::Conversation,
+                        "context" => ChatView::History,
+                        "context/json" | "context/rich" => {
+                            ctx.data_mut(|d| {
+                                d.insert_temp(
+                                    eframe::egui::Id::new(("context-json", id)),
+                                    route == "context/json",
+                                )
+                            });
+                            ChatView::History
+                        }
+                        _ => {
+                            bail!("Unknown chat view {route}");
+                        }
+                    };
+                    PortalTabTarget::Chat { id, view }
                 } else {
                     PortalTabTarget::Page(match page.as_str() {
                         "home" => PortalPage::Home,

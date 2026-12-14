@@ -20,6 +20,13 @@ pub struct ChatSnapshot {
 }
 
 impl ChatSnapshot {
+    pub fn model_system_prompt(&self) -> String {
+        let id = self.status.chat_id;
+        format!(
+            "{}\nYour active chat ID is {id}. Supply it explicitly for chat commands.",
+            self.system_prompt.replace("{thread_id}", &id.to_string())
+        )
+    }
     /// The history inspection tools must respect earlier disclosure decisions.
     pub(super) fn visible_to(
         mut self,

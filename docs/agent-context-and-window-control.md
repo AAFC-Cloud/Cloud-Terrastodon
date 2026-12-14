@@ -34,6 +34,8 @@ ct agent repo read crates/shell/src/agent_cli.rs --line 1 --count 30
 ct agent window list
 ct agent window navigate home
 ct agent window navigate notebooks --current
+ct agent window navigate "chat/$chat/context/rich" --current
+ct agent window navigate "chat/$chat/context/json" --current
 ct agent window move --x 80 --y 60
 ct agent window capture window.png
 ct agent window capture detail.png --region 0,0,320,180
@@ -41,6 +43,8 @@ ct agent window chats
 ct agent window history <chat-id> --copy
 ct agent window history <chat-id> --context
 ```
+
+Use a chat ID for `$chat`. **Model context** opens in **Rich** by default and retains the selected revision when switching to **JSON**. Rich shows the conversation with model-visible tool replies. JSON retains the full local snapshot, including review records. To act on a pending request, open **Conversation** and use the permission builder under its tool command.
 
 Navigation opens a fresh tab by default. An agent can request a page in its own window. Choosing a checkout, accessing other chats, moving the window and capturing it are user actions. Source reads accept relative Rust files under `crates/` with up to 300 lines per request. Capture uses the rendered client area in physical pixels. The calling CLI creates the PNG and refuses to overwrite an existing file.
 

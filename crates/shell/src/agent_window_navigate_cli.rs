@@ -1,6 +1,6 @@
 use facet::Facet;
 
-/// Open resource-groups, subscriptions, resources, home, mods, notebooks, agent-chat or chat/ID. Defaults to a new tab.
+/// Open resource-groups, subscriptions, resources, home, mods, notebooks, agent-chat, chat/ID or chat/ID/context[/rich|/json]. Defaults to a new tab.
 #[derive(Debug, Facet)]
 pub struct AgentWindowNavigateArgs {
     #[facet(figue::positional)]
