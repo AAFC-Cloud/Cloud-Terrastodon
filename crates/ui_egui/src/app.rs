@@ -78,6 +78,7 @@ pub struct MyApp {
     pub(crate) helix: PortalHelixContent,
     pub(crate) agent_chat: AgentChat,
     pub(crate) window_control: crate::window_control::WindowControl,
+    pub(crate) window_events: crate::window_event_log::WindowEventLog,
     pub(crate) notebooks: NotebookRegistry,
     pub(crate) mods: crate::mod_manager::ModManager,
     pub(crate) mod_tabs: std::collections::HashMap<
@@ -197,6 +198,7 @@ impl MyApp {
             helix: PortalHelixContent::default(),
             agent_chat: AgentChat::default(),
             window_control: crate::window_control::WindowControl::start(),
+            window_events: Default::default(),
             notebooks: NotebookRegistry::default(),
             mods: Default::default(),
             mod_tabs: Default::default(),

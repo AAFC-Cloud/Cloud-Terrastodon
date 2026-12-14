@@ -150,6 +150,8 @@ pub enum ShellCommand {
     /// Inspect, curate, and run event-sourced Notebooks and their cells.
     #[facet(figue::alias = "nb")]
     Notebook(NotebookArgs),
+    /// Follow local mod inventory changes.
+    Mod(crate::mod_cli::ModWatchArgs),
     /// Emit an authorization permit inside rule evaluation.
     Permit(PermitCommand),
     /// Return the active authorization decision request inside rule evaluation.
@@ -229,6 +231,9 @@ impl ShellCommandArgs {
             ShellCommand::Help(args) => args.static_output_shape(),
             ShellCommand::Job(args) => Some(args.query().shape()),
             ShellCommand::Stream(args) => Some(args.query().shape()),
+            ShellCommand::Mod(args) => Some(ShellPipelineShape::reflected(
+                args.events().static_source_shape(),
+            )),
             ShellCommand::Notebook(args) => args.static_source_shape(),
             ShellCommand::Permit(_) => Some(ShellPipelineShape::reflected(
                 OperationAuthorizationPermitDetails::SHAPE,
@@ -305,6 +310,10 @@ impl ShellCommandArgs {
             ShellCommand::Find(args) => args.prepare(),
             ShellCommand::Lines(args) => args.prepare(),
             ShellCommand::Map(args) => args.prepare(executor),
+            ShellCommand::Mod(args) => {
+                let command = args.events().prepare()?;
+                Ok((command, command.name.clone(), false))
+            }
             ShellCommand::Notebook(args) => {
                 let command = args.prepare()?;
                 Ok((command, command.name.clone(), false))
@@ -366,7 +375,7 @@ impl ShellCommandArgs {
             ShellCommand::Pause(args) => {
                 crate::pause_command::pause(args.message, executor, input).await
             }
-            ShellCommand::Job(args) => args.query().inspect(variables, true),
+            ShellCommand::Job(args) => args.invoke(executor, variables).await,
             ShellCommand::Stream(args) => args.query().inspect(variables, false),
             ShellCommand::Count(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Debug(args) => {
@@ -431,6 +440,7 @@ impl ShellCommandArgs {
             ShellCommand::Find(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Lines(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Map(args) => args.invoke(input, executor, variables).await,
+            ShellCommand::Mod(args) => args.into_events().invoke(executor).await,
             ShellCommand::Notebook(args) => {
                 args.invoke_with_store(executor, tool_results, rule_store, workspace.reborrow())
                     .await
@@ -585,6 +595,7 @@ impl ShellCommandArgs {
                 | ShellCommand::Error(_)
                 | ShellCommand::ForEach(_)
                 | ShellCommand::Info(_)
+                | ShellCommand::Mod(_)
                 | ShellCommand::Notebook(_)
                 | ShellCommand::SetDiff(_)
                 | ShellCommand::Time(_)

@@ -41,7 +41,20 @@ impl ShellStageCommand {
         match self {
             Self::Foreign(call) => call.streaming,
             Self::Registered(leaf) => leaf.streams_rows(),
-            Self::Shell(_) => false,
+            Self::Shell(_) => match self.shell_command() {
+                Some(ShellCommand::Mod(_)) => true,
+                Some(ShellCommand::Job(args)) => {
+                    matches!(&args.command, crate::job_command::JobSubcommand::Watch(_))
+                }
+                Some(ShellCommand::Agent(args)) => match &args.command {
+                    crate::AgentCommand::Window(window) => matches!(
+                        &window.command,
+                        crate::agent_window_cli::AgentWindowCommand::Event(_)
+                    ),
+                    _ => false,
+                },
+                _ => false,
+            },
         }
     }
 

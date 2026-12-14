@@ -296,6 +296,7 @@ mod terminal_text_style;
 pub mod widgets;
 mod window_capture;
 mod window_control;
+mod window_event_log;
 pub mod windows;
 #[cfg(windows)]
 mod windows_focus_sync;

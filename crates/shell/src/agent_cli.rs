@@ -55,7 +55,7 @@ impl AgentArgs {
         scope.bail_if_cancelled()?;
         match self.command {
             AgentCommand::Repo(args) => args.invoke(store, origin),
-            AgentCommand::Window(args) => args.invoke(origin).await,
+            AgentCommand::Window(args) => args.invoke(origin, scope).await,
             AgentCommand::Prompt(args) => args.invoke(scope, &store.prompt_store(), origin),
             AgentCommand::Rule(args) => {
                 ensure!(
@@ -84,8 +84,9 @@ impl AgentArgs {
 
     pub(crate) fn static_source_shape(&self) -> Option<ShellPipelineShape> {
         match &self.command {
-            AgentCommand::Repo(_) | AgentCommand::Window(_) => {
-                Some(ShellPipelineShape::reflected(String::SHAPE))
+            AgentCommand::Repo(_) => Some(ShellPipelineShape::reflected(String::SHAPE)),
+            AgentCommand::Window(args) => {
+                Some(ShellPipelineShape::reflected(args.static_source_shape()))
             }
             AgentCommand::Prompt(args) => args.static_source_shape(),
             AgentCommand::Rule(args) => Some(args.static_source_shape()),

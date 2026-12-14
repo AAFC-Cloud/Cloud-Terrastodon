@@ -2,6 +2,7 @@ use super::ModActivateArgs;
 use super::ModAddArgs;
 use super::ModDeactivateArgs;
 use super::ModDiscoverArgs;
+use super::ModEventArgs;
 use super::ModInspectArgs;
 use super::ModListArgs;
 use super::ModPermitArgs;
@@ -30,4 +31,6 @@ pub enum ModCommand {
     Revoke(ModRevokeArgs),
     /// Forget external registrations without deleting files.
     Remove(ModRemoveArgs),
+    /// Observe local catalogue changes.
+    Event(ModEventArgs),
 }

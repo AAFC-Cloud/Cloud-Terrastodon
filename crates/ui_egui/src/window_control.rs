@@ -42,19 +42,29 @@ impl WindowControl {
 impl MyApp {
     pub(crate) fn poll_window_control(&mut self, ctx: &Context) {
         self.window_control.ctx.get_or_init(|| ctx.clone());
+        self.window_events.observe(&self.tabs);
         while let Ok((action, reply)) = self.window_control.requests.try_recv() {
             if reply.is_closed() {
                 continue;
             }
-            if let WindowAction::Capture { region } = action {
-                WindowCapture::request(ctx, region, reply);
-                continue;
+            match action {
+                WindowAction::Capture { region } => {
+                    WindowCapture::request(ctx, region, reply);
+                    continue;
+                }
+                WindowAction::Events { after } => {
+                    let _ = reply.send(WindowReply::Events(self.window_events.after(after)));
+                    continue;
+                }
+                action => {
+                    let result = match self.window_action(ctx, action) {
+                        Ok(text) => WindowReply::Text(text),
+                        Err(error) => WindowReply::Error(format!("{error:#}")),
+                    };
+                    let _ = reply.send(result);
+                    self.window_events.observe(&self.tabs);
+                }
             }
-            let result = match self.window_action(ctx, action) {
-                Ok(text) => WindowReply::Text(text),
-                Err(error) => WindowReply::Error(format!("{error:#}")),
-            };
-            let _ = reply.send(result);
         }
     }
 
@@ -77,7 +87,9 @@ impl MyApp {
                         "agent-chat" => PortalPage::AgentChat,
                         "mods" => PortalPage::Mods,
                         "notebooks" => PortalPage::Notebooks,
-                        _ => bail!("Unknown destination {page}"),
+                        _ => {
+                            bail!("Unknown destination {page}");
+                        }
                     })
                 };
                 if current {
@@ -111,7 +123,9 @@ impl MyApp {
                     Ok(text)
                 }
             }
-            WindowAction::Ping | WindowAction::Capture { .. } => bail!("Unexpected window action"),
+            WindowAction::Ping | WindowAction::Capture { .. } | WindowAction::Events { .. } => {
+                bail!("Unexpected window action");
+            }
         }
     }
 }

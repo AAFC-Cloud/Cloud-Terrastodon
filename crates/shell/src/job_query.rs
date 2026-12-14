@@ -6,6 +6,7 @@ use facet::Facet;
 pub(crate) enum JobQuery<'a> {
     List,
     Show { id: &'a str },
+    Watch,
 }
 
 impl JobQuery<'_> {
@@ -14,6 +15,7 @@ impl JobQuery<'_> {
         match self {
             Self::List => crate::ShellPipelineShape::List(JobSummary::SHAPE),
             Self::Show { .. } => crate::ShellPipelineShape::reflected(JobSummary::SHAPE),
+            Self::Watch => crate::ShellPipelineShape::List(crate::JobEvent::SHAPE),
         }
     }
 
@@ -22,6 +24,9 @@ impl JobQuery<'_> {
         variables: Option<&ShellVariables>,
         jobs: bool,
     ) -> Result<CliOutput> {
+        if matches!(&self, Self::Watch) {
+            eyre::bail!("job watch requires asynchronous stream access");
+        }
         let workspace = variables.ok_or_else(|| eyre!("inspection requires a shell workspace"))?;
         let streams = workspace
             .streams

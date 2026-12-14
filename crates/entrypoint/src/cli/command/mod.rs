@@ -168,7 +168,7 @@ impl CloudTerrastodonCommand {
                 return Box::pin(args.invoke(cancellation)).await;
             }
             CloudTerrastodonCommand::Echo(args) => return args.invoke(None),
-            CloudTerrastodonCommand::Mod(args) => return args.invoke().await,
+            CloudTerrastodonCommand::Mod(args) => return args.invoke(executor).await,
             CloudTerrastodonCommand::Clean(args) => {
                 Box::pin(args.invoke(executor.cache()?, cancellation)).await
             }

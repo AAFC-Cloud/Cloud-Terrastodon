@@ -50,6 +50,15 @@ pub(crate) fn has_handler() -> bool {
     HANDLER.try_with(|_| ()).is_ok() && LIVE.try_with(|_| ()).is_err()
 }
 
+/// Deliver a domain event batch to a live shell. Standalone callers receive the typed batch.
+pub(crate) fn emit_events(output: &CliOutput, scope: &CancellationScope) -> Result<bool> {
+    if LIVE.try_with(|_| ()).is_err() || IN_ROW.try_with(|_| ()).is_ok() {
+        return Ok(false);
+    }
+    emit(rows(output, scope)?)?;
+    Ok(true)
+}
+
 pub(crate) fn emit(rows: Vec<Value>) -> Result<()> {
     if IN_ROW.try_with(|_| ()).is_ok() {
         return Ok(());

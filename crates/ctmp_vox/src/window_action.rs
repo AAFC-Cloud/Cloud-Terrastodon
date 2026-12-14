@@ -23,4 +23,8 @@ pub enum WindowAction {
         context: bool,
         copy: bool,
     },
+    /// Read retained window changes after a sequence cursor.
+    Events {
+        after: u64,
+    },
 }

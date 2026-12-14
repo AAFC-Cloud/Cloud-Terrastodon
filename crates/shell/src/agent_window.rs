@@ -1,4 +1,5 @@
 use crate::WindowAction;
+use crate::WindowEvent;
 use crate::WindowReply;
 use crate::WindowRequest;
 use cloud_terrastodon_ctmp_vox as rpc;
@@ -173,11 +174,34 @@ pub(crate) async fn request(
             .wrap_err("Window request timed out")??;
     match response {
         WindowReply::Text(text) => Ok(text),
-        WindowReply::Error(error) => bail!("{error}"),
+        WindowReply::Error(error) => {
+            bail!("{error}");
+        }
         WindowReply::Png(bytes) => {
             let path = output.ok_or_else(|| eyre!("Unexpected image response"))?;
             std::fs::File::create_new(&path)?.write_all(&bytes)?;
             Ok(path.display().to_string())
+        }
+        WindowReply::Events(_) => {
+            bail!("Unexpected event response");
+        }
+    }
+}
+
+pub(crate) async fn request_events(pid: Option<u32>, after: u64) -> Result<Vec<WindowEvent>> {
+    let response = tokio::time::timeout(
+        Duration::from_secs(16),
+        dispatch(directory(), pid, WindowAction::Events { after }),
+    )
+    .await
+    .wrap_err("Window request timed out")??;
+    match response {
+        WindowReply::Events(events) => Ok(events),
+        WindowReply::Error(error) => {
+            bail!("{error}");
+        }
+        WindowReply::Text(_) | WindowReply::Png(_) => {
+            bail!("Unexpected window response");
         }
     }
 }

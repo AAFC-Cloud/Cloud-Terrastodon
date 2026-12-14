@@ -4,6 +4,7 @@ use cloud_terrastodon_execution::ExecutionOrigin;
 use eyre::Result;
 use eyre::ensure;
 use facet::Facet;
+use teamy_cancellation::CancellationScope;
 
 #[derive(Debug, Facet)]
 pub struct AgentWindowArgs {
@@ -26,6 +27,8 @@ pub enum AgentWindowCommand {
     Chats(crate::AgentWindowChatsArgs),
     /// Export a chat transcript. Use --context for the model payload and --copy for the clipboard.
     History(crate::AgentWindowHistoryArgs),
+    /// Wait for window tab changes and return the actual events.
+    Event(crate::AgentWindowEventArgs),
 }
 
 impl AgentWindowArgs {
@@ -37,15 +40,30 @@ impl AgentWindowArgs {
             AgentWindowCommand::Capture(args) => AgentShellCommand::for_args(args),
             AgentWindowCommand::Chats(args) => AgentShellCommand::for_args(args),
             AgentWindowCommand::History(args) => AgentShellCommand::for_args(args),
+            AgentWindowCommand::Event(args) => args.prepare(),
         }
     }
 
-    pub(crate) async fn invoke(self, origin: ExecutionOrigin) -> Result<CliOutput> {
+    pub(crate) fn static_source_shape(&self) -> &'static facet::Shape {
+        match &self.command {
+            AgentWindowCommand::Event(args) => args.static_source_shape(),
+            _ => String::SHAPE,
+        }
+    }
+
+    pub(crate) async fn invoke(
+        self,
+        origin: ExecutionOrigin,
+        scope: &CancellationScope,
+    ) -> Result<CliOutput> {
         use crate::WindowAction;
         use crate::agent_window::request;
         ensure!(
             origin == ExecutionOrigin::User
-                || matches!(self.command, AgentWindowCommand::Navigate(_)),
+                || matches!(
+                    self.command,
+                    AgentWindowCommand::Navigate(_) | AgentWindowCommand::Event(_)
+                ),
             "Only the user can inspect or move an open window"
         );
         let output = match self.command {
@@ -101,6 +119,15 @@ impl AgentWindowArgs {
                     .map(crate::agent_window::region)
                     .transpose()?;
                 request(args.pid, WindowAction::Capture { region }, Some(args.path)).await?
+            }
+            AgentWindowCommand::Event(args) => {
+                if origin == ExecutionOrigin::Agent {
+                    ensure!(
+                        matches!(&args.command, crate::agent_window_event_cli::AgentWindowEventCommand::Watch(watch) if watch.window_id == std::process::id()),
+                        "An agent can only watch its own window"
+                    );
+                }
+                return args.invoke(scope).await;
             }
         };
         Ok(crate::AgentPromptShowArgs::output(output))
