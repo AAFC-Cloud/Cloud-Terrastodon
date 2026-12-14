@@ -9,6 +9,16 @@ use eyre::Result;
 /// The handler owns argument validation and operation approval. The conversation
 /// admits only advertised names and associates the result with the original call.
 pub trait OllamaToolHandler: Send + Sync {
+    /// A handler can classify a call without changing the text returned to the model.
+    fn invoke_classified<'a>(
+        &'a self,
+        call: &'a OllamaToolCall,
+        executor: &'a CloudTerrastodonExecutor,
+        _outcome: &'a mut crate::OllamaToolOutcome,
+    ) -> ExecutionFuture<'a, String> {
+        self.invoke(call, executor)
+    }
+
     fn definitions(&self) -> Result<Vec<OllamaToolDefinition>>;
 
     /// Return the text the model should receive as the tool result. An ordinary

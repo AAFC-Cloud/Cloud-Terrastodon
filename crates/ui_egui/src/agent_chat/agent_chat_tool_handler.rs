@@ -34,6 +34,7 @@ use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
 use cloud_terrastodon_execution::OperationAuthorizationScope;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_ollama::OllamaToolHandler;
+use cloud_terrastodon_ollama::OllamaToolOutcome;
 use cloud_terrastodon_ollama_types::OllamaToolCall;
 use cloud_terrastodon_ollama_types::OllamaToolDefinition;
 use cloud_terrastodon_ollama_types::OllamaToolFunctionDefinition;
@@ -741,6 +742,18 @@ impl OllamaToolHandler for AgentChatToolHandler {
         executor: &'a CloudTerrastodonExecutor,
     ) -> ExecutionFuture<'a, String> {
         Box::pin(async move {
+            let mut outcome = OllamaToolOutcome::Keep;
+            self.invoke_classified(call, executor, &mut outcome).await
+        })
+    }
+
+    fn invoke_classified<'a>(
+        &'a self,
+        call: &'a OllamaToolCall,
+        executor: &'a CloudTerrastodonExecutor,
+        outcome: &'a mut OllamaToolOutcome,
+    ) -> ExecutionFuture<'a, String> {
+        Box::pin(async move {
             let mut phase_started = Instant::now();
             if call.function.name.as_str() != Self::NAME {
                 return self.reject("Unsupported tool".to_owned(), Some(phase_started.elapsed()));
@@ -751,6 +764,7 @@ impl OllamaToolHandler for AgentChatToolHandler {
                     && value.as_ref().trim_start().starts_with('"')
                     && value.as_ref().len() <= 16 * 1024
             }) else {
+                *outcome = OllamaToolOutcome::Invalid;
                 return self.reject(
                     "shell_execute requires one command string".to_owned(),
                     Some(phase_started.elapsed()),
@@ -759,6 +773,7 @@ impl OllamaToolHandler for AgentChatToolHandler {
             let command: String = match facet_json::from_str(raw.as_ref()) {
                 Ok(command) => command,
                 Err(_) => {
+                    *outcome = OllamaToolOutcome::Invalid;
                     return self.reject(
                         "Invalid shell_execute command string".to_owned(),
                         Some(phase_started.elapsed()),
@@ -794,6 +809,7 @@ impl OllamaToolHandler for AgentChatToolHandler {
                     let report = capture_gui_failure(error, "Agent shell command parse failed");
                     let model_message = format!("Command rejected: {:#}", report.report);
                     let local_message = format!("Command rejected\n\n{report}");
+                    *outcome = OllamaToolOutcome::Invalid;
                     return self.reject_with_diagnostic(
                         local_message,
                         model_message,
@@ -845,6 +861,7 @@ impl OllamaToolHandler for AgentChatToolHandler {
                     let model_message =
                         format!("Command could not be prepared: {:#}", report.report);
                     let local_message = format!("Command could not be prepared\n\n{report}");
+                    *outcome = OllamaToolOutcome::Invalid;
                     return self.reject_with_diagnostic(
                         local_message,
                         model_message,
@@ -915,6 +932,9 @@ impl OllamaToolHandler for AgentChatToolHandler {
                 output.into_result()?;
                 Ok(value)
             });
+            if output.is_ok() {
+                *outcome = OllamaToolOutcome::Succeeded;
+            }
             self.review_output(
                 output,
                 review_outcome.output_sharing,

@@ -1,6 +1,7 @@
 use crate::OllamaChatRequest;
 use crate::OllamaPromptTooLong;
 use crate::OllamaToolHandler;
+use crate::OllamaToolOutcome;
 use crate::ollama_pending_turn::OllamaPendingTurn;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_ollama_types::OllamaChatBody;
@@ -28,6 +29,7 @@ pub struct OllamaConversation {
     messages: Vec<OllamaMessage>,
     last_tools: Vec<OllamaToolDefinition>,
     num_ctx: Option<u64>,
+    prune_invalid_attempts: bool,
 }
 
 impl OllamaConversation {
@@ -40,7 +42,13 @@ impl OllamaConversation {
             messages: Vec::new(),
             last_tools: Vec::new(),
             num_ctx: None,
+            prune_invalid_attempts: false,
         }
+    }
+
+    /// Remove invalid attempts from this turn's model context after a successful retry.
+    pub fn set_prune_invalid_attempts(&mut self, enabled: bool) {
+        self.prune_invalid_attempts = enabled;
     }
 
     /// Set the system message that precedes the transcript on subsequent requests.
@@ -139,6 +147,7 @@ impl OllamaConversation {
         self.last_tools = definitions.clone();
         let server = self.server.clone();
         let model = self.model.clone();
+        let prune = self.prune_invalid_attempts;
         let mut turn = OllamaPendingTurn::new(self, &mut on_request, user);
         let mut retried_with_shorter_results = false;
         let mut sent_unavailable_tool_feedback = false;
@@ -195,7 +204,7 @@ impl OllamaConversation {
                 "Ollama reached the response limit before completing its tool calls"
             );
             let (calls, replies) = turn.begin_tool_batch(response.message);
-            if let Err(error) = respond_to_tool_calls_into(
+            let outcome = respond_to_tool_calls_into(
                 calls,
                 &advertised,
                 tools,
@@ -203,12 +212,18 @@ impl OllamaConversation {
                 &mut sent_unavailable_tool_feedback,
                 replies,
             )
-            .await
-            {
-                turn.fail_tool_batch(&error.to_string());
-                return Err(error);
+            .await;
+            match outcome {
+                Err(error) => {
+                    turn.fail_tool_batch(&error.to_string());
+                    return Err(error);
+                }
+                Ok(status) => turn.finish_tool_batch(if prune {
+                    status
+                } else {
+                    OllamaToolOutcome::Keep
+                }),
             }
-            turn.finish_tool_batch();
         }
     }
 
@@ -279,7 +294,7 @@ async fn respond_to_tool_calls_into(
     executor: &CloudTerrastodonExecutor,
     sent_unavailable_tool_feedback: &mut bool,
     results: &mut Vec<OllamaMessage>,
-) -> Result<()> {
+) -> Result<OllamaToolOutcome> {
     // Check the complete batch before allowing any of its calls to run.
     let unavailable = calls
         .iter()
@@ -299,12 +314,16 @@ async fn respond_to_tool_calls_into(
     };
     // Allow a correction without looping if the model repeats the mistake.
     *sent_unavailable_tool_feedback = rejection.is_some();
+    let mut outcomes = Vec::with_capacity(calls.len());
     for call in calls {
+        let mut outcome = OllamaToolOutcome::Keep;
         let content = match &rejection {
             Some(message) => message.clone(),
             None => {
                 executor
-                    .cancellable_scope(async |child| tools.invoke(call, &child).await)
+                    .cancellable_scope(async |child| {
+                        tools.invoke_classified(call, &child, &mut outcome).await
+                    })
                     .await?
             }
         };
@@ -312,9 +331,19 @@ async fn respond_to_tool_calls_into(
         let mut message = OllamaMessage::new(OllamaMessageRole::Tool, content);
         message.tool_name = Some(call.function.name.clone());
         message.tool_call_id = call.id.clone();
+        outcomes.push(outcome);
         results.push(message);
     }
-    Ok(())
+    // Never split an assistant batch from its tool responses.
+    Ok(
+        if !outcomes.is_empty() && outcomes.iter().all(|o| *o == OllamaToolOutcome::Invalid) {
+            OllamaToolOutcome::Invalid
+        } else if outcomes.contains(&OllamaToolOutcome::Succeeded) {
+            OllamaToolOutcome::Succeeded
+        } else {
+            OllamaToolOutcome::Keep
+        },
+    )
 }
 
 #[cfg(test)]
@@ -463,10 +492,8 @@ mod tests {
 
     #[test]
     fn snapshot_body_includes_system_prompt_and_model() -> Result<()> {
-        let mut conversation = OllamaConversation::new(
-            OllamaServerUrl::local()?,
-            "test:latest".parse()?,
-        );
+        let mut conversation =
+            OllamaConversation::new(OllamaServerUrl::local()?, "test:latest".parse()?);
         conversation.set_system_prompt("Be concise.".to_owned());
         let body = conversation.snapshot_body();
         assert_eq!(body.model.as_str(), "test:latest");
@@ -491,12 +518,43 @@ mod tests {
     }
 
     #[test]
+    fn pending_turn_prunes_only_invalid_pairs_after_success() -> Result<()> {
+        let mut conversation =
+            OllamaConversation::new(OllamaServerUrl::local()?, "test:latest".parse()?);
+        let mut notify = |_: &OllamaChatBody| {};
+        let mut turn = OllamaPendingTurn::new(
+            &mut conversation,
+            &mut notify,
+            OllamaMessage::new(OllamaMessageRole::User, "question"),
+        );
+        for (id, outcome) in [
+            ("bad", OllamaToolOutcome::Invalid),
+            ("other", OllamaToolOutcome::Keep),
+            ("ok", OllamaToolOutcome::Succeeded),
+        ] {
+            let mut assistant = OllamaMessage::new(OllamaMessageRole::Assistant, "");
+            assistant.tool_calls = vec![call("shell_execute", id)];
+            let (_, replies) = turn.begin_tool_batch(assistant);
+            let mut reply = OllamaMessage::new(OllamaMessageRole::Tool, id);
+            reply.tool_call_id = Some(id.into());
+            replies.push(reply);
+            turn.finish_tool_batch(outcome);
+            assert_eq!(
+                turn.build_request_body().messages.len(),
+                if id == "bad" { 3 } else { 5 }
+            );
+        }
+        let body = turn.build_request_body();
+        assert_eq!(body.messages[2].content, "other");
+        assert_eq!(body.messages[4].content, "ok");
+        Ok(())
+    }
+
+    #[test]
     fn pending_turn_preserves_interrupted_tool_and_streamed_progress_but_rolls_back_unstarted_turns()
     -> Result<()> {
-        let mut conversation = OllamaConversation::new(
-            OllamaServerUrl::local()?,
-            "test:latest".parse()?,
-        );
+        let mut conversation =
+            OllamaConversation::new(OllamaServerUrl::local()?, "test:latest".parse()?);
         conversation.set_system_prompt("System".to_owned());
         let mut snapshots = Vec::new();
 
@@ -527,7 +585,7 @@ mod tests {
             reply.tool_name = Some("shell_execute".to_owned());
             reply.tool_call_id = Some("call-1".to_owned());
             replies.push(reply);
-            turn.finish_tool_batch();
+            turn.finish_tool_batch(OllamaToolOutcome::Keep);
 
             let mut second_assistant = OllamaMessage::new(OllamaMessageRole::Assistant, "");
             second_assistant.tool_calls = vec![
@@ -602,7 +660,7 @@ mod tests {
             reply.tool_name = Some("shell_execute".to_owned());
             reply.tool_call_id = Some("call-4".to_owned());
             replies.push(reply);
-            turn.finish_tool_batch();
+            turn.finish_tool_batch(OllamaToolOutcome::Keep);
         }
         assert_eq!(conversation.messages().len(), 13);
         assert_eq!(conversation.messages()[11].role, OllamaMessageRole::Tool);

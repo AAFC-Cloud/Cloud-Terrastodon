@@ -10,6 +10,8 @@ mod ollama_prompt_too_long;
 mod ollama_running_model_list_request;
 mod ollama_server_start_request;
 mod ollama_tool_handler;
+mod ollama_tool_outcome;
+pub use ollama_tool_outcome::OllamaToolOutcome;
 
 pub use ollama_chat_request::OllamaChatRequest;
 pub use ollama_connection_refused::ollama_connection_refused;

@@ -348,7 +348,9 @@ async fn read_only_thread_denies_prompt_changes_with_a_saved_allow_rule() -> Res
                 events,
                 ctx: Context::default(),
             };
-            let reply = timeout(Duration::from_secs(5), handler.invoke(&call, &executor)).await??;
+            let mut outcome = cloud_terrastodon_ollama::OllamaToolOutcome::Keep;
+            let reply = timeout(Duration::from_secs(5), handler.invoke_classified(&call, &executor, &mut outcome)).await??;
+            assert_eq!(outcome, cloud_terrastodon_ollama::OllamaToolOutcome::Invalid);
             assert!(reply.contains("agent prompt set is unavailable in read-only mode"));
             assert_eq!(prompt_store.load()?, original);
             assert!(matches!(

@@ -16,6 +16,7 @@ where
     pending: Vec<OllamaMessage>,
     streamed_assistant: String,
     in_flight_tool_batch: Option<(OllamaMessage, Vec<OllamaMessage>)>,
+    invalid_batches: Vec<std::ops::Range<usize>>,
     committed: bool,
 }
 
@@ -34,6 +35,7 @@ where
             pending: vec![user],
             streamed_assistant: String::new(),
             in_flight_tool_batch: None,
+            invalid_batches: Vec::new(),
             committed: false,
         }
     }
@@ -71,8 +73,20 @@ where
         (&assistant.tool_calls, replies)
     }
 
-    pub(crate) fn finish_tool_batch(&mut self) {
+    pub(crate) fn finish_tool_batch(&mut self, outcome: crate::OllamaToolOutcome) {
         if let Some((assistant, replies)) = self.in_flight_tool_batch.take() {
+            match outcome {
+                crate::OllamaToolOutcome::Invalid => {
+                    let start = self.pending.len();
+                    self.invalid_batches.push(start..start + 1 + replies.len());
+                }
+                crate::OllamaToolOutcome::Succeeded => {
+                    for range in self.invalid_batches.drain(..).rev() {
+                        self.pending.drain(range);
+                    }
+                }
+                crate::OllamaToolOutcome::Keep => {}
+            }
             self.pending.push(assistant);
             self.pending.extend(replies);
         }
@@ -84,7 +98,10 @@ where
         let Some((assistant, mut replies)) = self.in_flight_tool_batch.take() else {
             return;
         };
-        let remaining = assistant.tool_calls.get(replies.len()..).unwrap_or_default();
+        let remaining = assistant
+            .tool_calls
+            .get(replies.len()..)
+            .unwrap_or_default();
         for (offset, call) in remaining.iter().enumerate() {
             let content = if offset == 0 {
                 stop_message.to_owned()
