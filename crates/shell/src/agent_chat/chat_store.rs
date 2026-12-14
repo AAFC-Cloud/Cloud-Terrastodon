@@ -209,6 +209,40 @@ impl ChatStore {
         actor: ExecutionOrigin,
         change: ChatChange,
     ) -> Result<ChatSnapshot> {
+        self.append_checked(id, expected, actor, change, || Ok(()))
+    }
+
+    /// Serialize the decision with competing CLI and GUI reviewers. Never grant a
+    /// rule for a stale call, or release a waiting driver before saving the grant.
+    pub fn submit_review(
+        &self,
+        id: AgentChatThreadId,
+        call: super::ChatCallId,
+        revision: u64,
+        choice: super::ChatReviewChoice,
+        save_grants: impl FnOnce() -> Result<()>,
+    ) -> Result<ChatSnapshot> {
+        self.append_checked(
+            id,
+            None,
+            ExecutionOrigin::User,
+            ChatChange::Progress(super::ChatProgress::Review {
+                call,
+                revision,
+                choice,
+            }),
+            save_grants,
+        )
+    }
+
+    fn append_checked(
+        &self,
+        id: AgentChatThreadId,
+        expected: Option<u64>,
+        actor: ExecutionOrigin,
+        change: ChatChange,
+        before_publish: impl FnOnce() -> Result<()>,
+    ) -> Result<ChatSnapshot> {
         let mut file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -234,6 +268,7 @@ impl ChatStore {
             change,
         };
         chat.apply(&event)?;
+        before_publish()?;
         file.seek(SeekFrom::Start(offset))?;
         file.set_len(offset)?;
         Self::write(&mut file, &event)?;

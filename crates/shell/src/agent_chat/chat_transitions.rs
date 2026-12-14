@@ -4,6 +4,21 @@ use cloud_terrastodon_ollama_types::OllamaMessageRole as Role;
 use eyre::{Result, bail, ensure, eyre};
 
 impl ChatSnapshot {
+    pub fn review_scope(
+        &self,
+        call: ChatCallId,
+    ) -> cloud_terrastodon_execution::OperationAuthorizationScopeContext {
+        let mut scope = cloud_terrastodon_execution::OperationAuthorizationScopeContext::default()
+            .with_thread_id(self.status.chat_id.to_string());
+        scope.tool_call_id = Some(call.to_string());
+        scope.turn_id = self
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.message.role == Role::User)
+            .map(|m| m.id.to_string());
+        scope
+    }
     pub fn validate_context(messages: &[ChatMessage]) -> Result<()> {
         let mut pending = std::collections::VecDeque::new();
         let mut call_ids = std::collections::HashSet::new();
@@ -129,6 +144,7 @@ impl ChatSnapshot {
                         proposal: proposal.clone(),
                         execution: G::Unreviewed,
                         disclosure: G::Unreviewed,
+                        review: None,
                         stages: vec![],
                         outcome: ChatOutcome::Proposed,
                         max_share_tokens: None,
@@ -186,6 +202,65 @@ impl ChatSnapshot {
                     record.execution = G::Denied;
                     record.outcome = ChatOutcome::Rejected("Execution denied".into());
                     S::ReviewingOutput(call)
+                }
+            }
+            (
+                S::AwaitingApproval { call, revision } | S::AwaitingDisclosure { call, revision },
+                P::Review {
+                    call: c,
+                    revision: r,
+                    choice,
+                },
+            ) if event.actor == ExecutionOrigin::User && call == *c && revision == *r => {
+                let execution = matches!(self.status.state, S::AwaitingApproval { .. });
+                let record = self.active_mut(call)?;
+                match choice {
+                    ChatReviewChoice::Retry if execution => {
+                        record.stages.clear();
+                        record.execution = G::Unreviewed;
+                        record.outcome = ChatOutcome::Proposed;
+                        S::Proposed(call)
+                    }
+                    ChatReviewChoice::Run {
+                        granted, deferred, ..
+                    } if execution => {
+                        ensure!(
+                            deferred.iter().chain(granted).all(|&i| record
+                                .stages
+                                .get(i)
+                                .is_some_and(|s| s.review.stage.will_execute)),
+                            "Invalid review stage"
+                        );
+                        record.review = Some(choice.clone());
+                        record.execution = G::Approved;
+                        S::Ready(call)
+                    }
+                    ChatReviewChoice::Share if !execution => {
+                        record.disclosure = G::Approved;
+                        S::Replying(call)
+                    }
+                    ChatReviewChoice::Deny { reason, stop } => {
+                        record.review = Some(choice.clone());
+                        if execution {
+                            record.execution = G::Denied;
+                            record.outcome = ChatOutcome::Rejected(
+                                reason.clone().unwrap_or_else(|| "Execution denied".into()),
+                            );
+                        } else {
+                            record.disclosure = G::Denied;
+                        }
+                        if *stop {
+                            return self.advance(&P::Cancelled, event);
+                        }
+                        if execution {
+                            S::ReviewingOutput(call)
+                        } else {
+                            S::Replying(call)
+                        }
+                    }
+                    _ => {
+                        bail!("Decision does not match the pending review");
+                    }
                 }
             }
             (S::Ready(id), P::Dispatched) => {

@@ -140,6 +140,9 @@ pub(super) fn show(
         chat
     };
     let status = &chat.status;
+    if !status.state.blocked() {
+        app.agent_chat.pending_reviews.remove(&id);
+    }
     let error_key = egui::Id::new(("chat-error", id));
     if let Some(e) = ui.data(|d| d.get_temp::<String>(error_key)) {
         ui.horizontal_wrapped(|ui| {
@@ -216,142 +219,47 @@ pub(super) fn show(
                     edit = Some(ChatChange::Progress(ChatProgress::Cancelled))
                 }
             });
-            if let ChatState::AwaitingApproval { call, revision }
-            | ChatState::AwaitingDisclosure { call, revision } = status.state
-            {
-                let record = chat.call(call)?;
-                let share = matches!(status.state, ChatState::AwaitingDisclosure { .. });
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.strong(if share {
-                        "Share output with the model?"
-                    } else {
-                        "Run this command?"
-                    });
-                    ui.monospace(record.expression().unwrap_or_default());
-                    ScrollArea::vertical()
-                        .max_height(160.)
-                        .id_salt("review")
-                        .show(ui, |ui| {
-                            if share {
-                                ui.monospace(format!("{:?}", record.outcome));
+            let submitted = if view == ChatView::Permissions {
+                ScrollArea::vertical()
+                    .show(ui, |ui| -> Result<bool> {
+                        let mut submitted = false;
+                        for c in &chat.calls {
+                            if let Some(revision) = pending_revision(&chat, c) {
+                                submitted = show_review(app, ui, &chat, c, revision)?;
                             } else {
-                                for stage in &record.stages {
-                                    ui.label(format!(
-                                        "{} · {:?}",
-                                        stage.review.stage.invocation, stage.effects.direct_effects
-                                    ));
-                                }
-                            }
-                        });
-                    ui.horizontal(|ui| {
-                        for (allow, label) in [(true, "Approve once"), (false, "Deny")] {
-                            if ui.button(label).clicked() {
-                                edit = Some(ChatChange::Progress(ChatProgress::Decision {
-                                    call,
-                                    revision,
-                                    allow,
-                                }));
-                                run = Some(false);
+                                ui.collapsing(
+                                    format!(
+                                        "{} · {:?} · output {:?}",
+                                        c.id, c.execution, c.disclosure
+                                    ),
+                                    |ui| {
+                                        ui.monospace(format!("{:#?}", c.stages));
+                                    },
+                                );
                             }
                         }
-                    });
-                });
-            }
-            if view == ChatView::Permissions {
-                ScrollArea::vertical().show(ui, |ui| {
-                    for c in &chat.calls {
-                        ui.collapsing(
-                            format!("{} · {:?} · output {:?}", c.id, c.execution, c.disclosure),
-                            |ui| {
-                                ui.monospace(format!("{:#?}", c.stages));
-                            },
-                        );
-                    }
-                });
+                        Ok(submitted)
+                    })
+                    .inner?
             } else {
-                let palette = AgentChatBubblePalette::for_visuals(ui.visuals());
                 ScrollArea::vertical()
                     .stick_to_bottom(true)
                     .max_height((ui.available_height() - 102.).max(80.))
                     .auto_shrink([false, false])
                     .id_salt(("transcript", id))
-                    .show(ui, |ui| {
-                        for m in chat.messages.iter().chain(chat.batch.iter()) {
-                            let label = match m.message.role {
-                                OllamaMessageRole::User => "You",
-                                OllamaMessageRole::Assistant => "Assistant",
-                                OllamaMessageRole::Tool => "Tool",
-                                _ => "System",
-                            };
-                            ui.push_id(m.id, |ui| {
-                                let pair = chat
-                                    .calls
-                                    .iter()
-                                    .find(|c| c.model_reply.as_ref().is_some_and(|r| r.id == m.id));
-                                if let Some(call) = pair {
-                                    let local = match &call.outcome {
-                                        ChatOutcome::Succeeded(s)
-                                        | ChatOutcome::Rejected(s)
-                                        | ChatOutcome::Failed(s) => s.as_str(),
-                                        _ => m.message.content.as_str(),
-                                    };
-                                    super::agent_chat_transcript::show_message_with_pairing(
-                                        ui,
-                                        label,
-                                        local,
-                                        Some(&m.message.content),
-                                        None,
-                                        None,
-                                        &[],
-                                        None,
-                                        None,
-                                        call.expression().ok().as_deref(),
-                                        None,
-                                        &palette,
-                                        false,
-                                    );
-                                } else if !m.message.content.is_empty() {
-                                    show_message(
-                                        ui,
-                                        label,
-                                        &m.message.content,
-                                        &[],
-                                        None,
-                                        None,
-                                        &palette,
-                                        false,
-                                    );
-                                }
-                                for (index, c) in m.message.tool_calls.iter().enumerate() {
-                                    let text = c
-                                        .function
-                                        .arguments
-                                        .get("command")
-                                        .and_then(|raw| {
-                                            facet_json::from_str::<String>(raw.as_ref()).ok()
-                                        })
-                                        .unwrap_or_else(|| {
-                                            facet_json::to_string(c).unwrap_or_default()
-                                        });
-                                    ui.push_id(index, |ui| {
-                                        show_message(
-                                            ui,
-                                            "Tool command",
-                                            &text,
-                                            &[],
-                                            None,
-                                            None,
-                                            &palette,
-                                            false,
-                                        )
-                                    });
-                                }
-                            });
-                        }
-                        for pending in &chat.queue {
-                            ui.weak(format!("Queued · {}", pending.message.message.content));
-                        }
-                    });
+                    .show(ui, |ui| show_transcript(ui, &chat, app))
+                    .inner?
+            };
+            if submitted {
+                ui.data_mut(|d| {
+                    d.remove::<(std::time::Instant, std::sync::Arc<ChatSnapshot>)>(cache_key)
+                });
+                ui.ctx().request_repaint();
+                if !status.paused {
+                    run = Some(false);
+                }
+            }
+            if view == ChatView::Conversation {
                 let key = egui::Id::new(("compose", id));
                 let mut text = ui
                     .data_mut(|d| d.remove_temp::<String>(key))
@@ -554,4 +462,130 @@ pub(super) fn show(
         pump(app, ui, id, one)?;
     }
     Ok(())
+}
+
+fn pending_revision(chat: &ChatSnapshot, record: &ChatToolCall) -> Option<u64> {
+    match chat.status.state {
+        ChatState::AwaitingApproval { call, revision }
+        | ChatState::AwaitingDisclosure { call, revision }
+            if call == record.id =>
+        {
+            Some(revision)
+        }
+        _ => None,
+    }
+}
+
+fn show_review(
+    app: &mut MyApp,
+    ui: &mut Ui,
+    chat: &ChatSnapshot,
+    record: &ChatToolCall,
+    revision: u64,
+) -> Result<bool> {
+    ui.push_id((record.id, revision), |ui| {
+        if matches!(chat.status.state, ChatState::AwaitingDisclosure { .. }) {
+            let palette = AgentChatBubblePalette::for_visuals(ui.visuals());
+            show_message(
+                ui,
+                "Tool command",
+                &record.expression().unwrap_or_default(),
+                &[],
+                None,
+                None,
+                &palette,
+                false,
+            );
+        }
+        ui.group(|ui| super::durable_review::DurableReview::show(app, ui, chat, record, revision))
+            .inner
+    })
+    .inner
+}
+
+/// A history projection has no editor and displays exactly the disclosed tool replies.
+fn show_transcript(ui: &mut Ui, chat: &ChatSnapshot, app: &mut MyApp) -> Result<bool> {
+    let palette = AgentChatBubblePalette::for_visuals(ui.visuals());
+    let mut submitted = false;
+    // A generated batch appends one record per proposal, in proposal order.
+    // Historical commands may repeat the very same expression.
+    let batch = chat.batch.iter().map(|m| {
+        (
+            m,
+            &chat.calls[chat.calls.len() - m.message.tool_calls.len()..],
+        )
+    });
+    for (m, records) in chat.messages.iter().map(|m| (m, &[][..])).chain(batch) {
+        let label = match m.message.role {
+            OllamaMessageRole::User => "You",
+            OllamaMessageRole::Assistant => "Assistant",
+            OllamaMessageRole::Tool => "Tool",
+            _ => "System",
+        };
+        ui.push_id(m.id, |ui| -> Result<()> {
+            let pair = chat
+                .calls
+                .iter()
+                .find(|c| c.model_reply.as_ref().is_some_and(|r| r.id == m.id));
+            if let Some(call) = pair {
+                let local = match &call.outcome {
+                    ChatOutcome::Succeeded(s)
+                    | ChatOutcome::Rejected(s)
+                    | ChatOutcome::Failed(s) => s.as_str(),
+                    _ => m.message.content.as_str(),
+                };
+                super::agent_chat_transcript::show_message_with_pairing(
+                    ui,
+                    label,
+                    local,
+                    Some(&m.message.content),
+                    None,
+                    None,
+                    &[],
+                    None,
+                    None,
+                    call.expression().ok().as_deref(),
+                    None,
+                    &palette,
+                    false,
+                );
+            } else if !m.message.content.is_empty() {
+                show_message(
+                    ui,
+                    label,
+                    &m.message.content,
+                    &[],
+                    None,
+                    None,
+                    &palette,
+                    false,
+                );
+            }
+            for (index, c) in m.message.tool_calls.iter().enumerate() {
+                let text = c
+                    .function
+                    .arguments
+                    .get("command")
+                    .and_then(|raw| facet_json::from_str::<String>(raw.as_ref()).ok())
+                    .unwrap_or_else(|| facet_json::to_string(c).unwrap_or_default());
+                ui.push_id(index, |ui| -> Result<()> {
+                    if let Some(record) = records.get(index)
+                        && let Some(revision) = pending_revision(chat, record)
+                    {
+                        submitted = show_review(app, ui, chat, record, revision)?;
+                        return Ok(());
+                    }
+                    show_message(ui, "Tool command", &text, &[], None, None, &palette, false);
+                    Ok(())
+                })
+                .inner?;
+            }
+            Ok(())
+        })
+        .inner?;
+    }
+    for pending in &chat.queue {
+        ui.weak(format!("Queued · {}", pending.message.message.content));
+    }
+    Ok(submitted)
 }

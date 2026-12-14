@@ -19,3 +19,16 @@ impl From<AgentShellStageEvaluation> for ChatReviewStage {
         }
     }
 }
+
+impl ChatReviewStage {
+    /// Stage fields skipped by Facet are retained separately in the durable review.
+    pub fn restored(&self) -> AgentShellStageEvaluation {
+        let mut restored = self.review.clone();
+        restored.stage.canonical_arguments = self.arguments.clone();
+        restored.stage.resolved_scope = self.identity.clone();
+        restored.stage.invocation_plan = Some(
+            cloud_terrastodon_execution::InvocationPlan::from_snapshot(self.effects.clone()),
+        );
+        restored
+    }
+}

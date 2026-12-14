@@ -9,6 +9,8 @@ pub struct ChatToolCall {
     pub stages: Vec<ChatReviewStage>,
     pub execution: ChatGate,
     pub disclosure: ChatGate,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub review: Option<ChatReviewChoice>,
     pub outcome: ChatOutcome,
     pub max_share_tokens: Option<u64>,
     pub model_reply: Option<ChatMessage>,

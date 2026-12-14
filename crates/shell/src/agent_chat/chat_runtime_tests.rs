@@ -75,7 +75,50 @@ fn durable_review_replays_only_complete_batches_and_rejects_stale_or_agent_decis
             .append(id, None, User, ChatChange::Progress(decide(rev + 1)))
             .is_err()
     );
-    reopened.append(id, None, User, ChatChange::Progress(decide(rev)))?;
+    let run = ChatReviewChoice::Run {
+        sharing: crate::AgentApprovalRule::Ask,
+        deferred: vec![],
+        granted: vec![],
+    };
+    assert!(
+        advance(P::Review {
+            call: ids[0],
+            revision: rev,
+            choice: run.clone()
+        })
+        .is_err()
+    );
+    for (call, revision, choice) in [
+        (ids[0], rev + 1, run.clone()),
+        (ids[1], rev, run.clone()),
+        (ids[0], rev, ChatReviewChoice::Share),
+    ] {
+        assert!(
+            reopened
+                .submit_review(id, call, revision, choice, || panic!(
+                    "stale or invalid click saved a permit"
+                ))
+                .is_err()
+        );
+    }
+    let mut grants = 0;
+    reopened.submit_review(id, ids[0], rev, run.clone(), || {
+        grants += 1;
+        Ok(())
+    })?;
+    assert!(
+        reopened
+            .submit_review(id, ids[0], rev, run, || panic!("duplicate grant"))
+            .is_err()
+    );
+    assert_eq!(grants, 1);
+    assert!(matches!(
+        store.snapshot(id)?.calls[0].review,
+        Some(ChatReviewChoice::Run {
+            sharing: crate::AgentApprovalRule::Ask,
+            ..
+        })
+    ));
     assert!(advance(decide(rev)).is_err());
     let mut interrupted = advance(P::Dispatched)?;
     let mut event = store.history(id)?.pop().unwrap();

@@ -375,7 +375,13 @@ impl AgentChatPipelineReview {
                     });
                 }
             }
-            if asking_indices.last() == Some(&index) {
+            // A shell-wide Ask can require approval even when each stage is allowed.
+            if asking_indices.last() == Some(&index)
+                || (asking_indices.is_empty()
+                    && pending
+                    && !self.denied
+                    && index + 1 == self.stages.len())
+            {
                 ui.add_space(4.0);
                 let (submitted, refinement) =
                     self.show_response_builder(ui, command, &asking_indices);
@@ -876,6 +882,11 @@ mod tests {
         let evaluated = command
             .parse::<CloudTerrastodonShellExpression>()?
             .approval_evaluations(&policy)?;
+        // Exercise the same durable stage projection used by a reopened chat.
+        use cloud_terrastodon_shell::agent_chat::ChatReviewStage;
+        let stages: Vec<_> = evaluated.into_iter().map(ChatReviewStage::from).collect();
+        let saved: Vec<ChatReviewStage> = facet_json::from_str(&facet_json::to_string(&stages)?)?;
+        let evaluated = saved.iter().map(ChatReviewStage::restored).collect();
         let scope_context = OperationAuthorizationScopeContext::default()
             .with_thread_id("thread-42")
             .with_turn_id("turn-1")

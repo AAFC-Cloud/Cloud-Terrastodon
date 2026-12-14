@@ -29,15 +29,7 @@ impl<'a> ChatReview<'a> {
         let policy = rules.load()?;
         let log = OperationAuthorizationDecisionLog::open(rules.decision_log_path())?
             .for_job(executor.cancellation());
-        let mut scope =
-            OperationAuthorizationScopeContext::default().with_thread_id(thread.to_string());
-        scope.tool_call_id = Some(call.id.to_string());
-        scope.turn_id = chat
-            .messages
-            .iter()
-            .rev()
-            .find(|m| m.message.role == cloud_terrastodon_ollama_types::OllamaMessageRole::User)
-            .map(|m| m.id.to_string());
+        let scope = chat.review_scope(call.id);
         let mut executor = executor
             .with_origin(ExecutionOrigin::Agent)
             .with_scope_context(scope);
@@ -168,16 +160,21 @@ impl<'a> ChatReview<'a> {
         stages: &[AgentShellStageEvaluation],
         results: &ShellToolResults,
     ) -> Result<(String, Option<u64>)> {
-        for item in stages
+        for (index, item) in stages
             .iter()
-            .filter(|s| s.stage.will_execute && !s.stage.needs_pipeline_input)
+            .enumerate()
+            .filter(|(_, s)| s.stage.will_execute && !s.stage.needs_pipeline_input)
         {
             ensure!(
                 item.evaluation.effective_rule == Rule::Allow
                     || self.call.execution == ChatGate::Approved,
                 "Execution requires approval"
             );
-            self.issue_permit(item)?;
+            // Dispatch must honor the selected limits, even if the grant has since expired.
+            if !matches!(&self.call.review,Some(ChatReviewChoice::Run{granted,..}) if granted.contains(&index))
+            {
+                self.issue_permit(item)?;
+            }
         }
         let mut variables = results.variables.lock().await;
         let output = prepared

@@ -48,13 +48,46 @@ impl AgentChatReview {
         navigation: &mut Option<PortalTabOpen>,
         refinement: &mut Option<AgentChatRuleRefinement>,
     ) -> Option<AgentChatReviewReply> {
+        self.show_content(ui, result, None, scope, navigation, refinement)
+    }
+
+    pub(super) fn show_persisted(
+        &mut self,
+        ui: &mut Ui,
+        output: &str,
+        scope: &CancellationScope,
+        refinement: &mut Option<AgentChatRuleRefinement>,
+    ) -> Option<AgentChatReviewReply> {
+        self.show_content(ui, None, Some(output), scope, &mut None, refinement)
+    }
+
+    fn show_content(
+        &mut self,
+        ui: &mut Ui,
+        result: Option<&AgentChatToolResult>,
+        persisted: Option<&str>,
+        scope: &CancellationScope,
+        navigation: &mut Option<PortalTabOpen>,
+        refinement: &mut Option<AgentChatRuleRefinement>,
+    ) -> Option<AgentChatReviewReply> {
         ui.strong(self.title);
-        let has_result = self.tool_result_index.is_some();
+        let has_result = self.tool_result_index.is_some() || persisted.is_some();
         let result = result.filter(|result| Some(result.index) == self.tool_result_index);
         let can_share = !self.awaiting_output_disclosure
+            || persisted.is_some()
             || result
                 .is_some_and(|result| result.status == AgentChatToolResultStatus::AwaitingApproval);
-        if has_result {
+        if let Some(text) = persisted {
+            ScrollArea::vertical()
+                .id_salt("persisted-output")
+                .max_height(220.)
+                .show(ui, |ui| {
+                    ui.add(
+                        eframe::egui::Label::new(eframe::egui::RichText::new(text).monospace())
+                            .wrap(),
+                    );
+                });
+        } else if has_result {
             ui.label(&self.summary);
             if result.is_none() {
                 ui.weak("The result is unavailable for review.");

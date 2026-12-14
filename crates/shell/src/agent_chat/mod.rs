@@ -1,6 +1,8 @@
 mod edits;
 pub use edits::*;
 mod chat_review;
+mod chat_review_choice;
+pub use chat_review_choice::ChatReviewChoice;
 mod chat_review_stage;
 pub use chat_review_stage::ChatReviewStage;
 mod agent_chat_tool_call_replace_cli;

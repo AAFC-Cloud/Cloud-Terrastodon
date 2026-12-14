@@ -29,6 +29,11 @@ pub enum ChatProgress {
     },
     Disclosure(ChatGate),
     Replied(ChatMessage),
+    Review {
+        call: ChatCallId,
+        revision: u64,
+        choice: ChatReviewChoice,
+    },
     Decision {
         call: ChatCallId,
         revision: u64,

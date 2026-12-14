@@ -253,8 +253,19 @@ impl ChatStore {
                         },
                     }
                 }
-                S::ReviewingOutput(_) => {
-                    P::Disclosure(match rules.load()?.rule(&Target::ToolResult) {
+                S::ReviewingOutput(cid) => {
+                    let policy = rules.load()?.rule(&Target::ToolResult);
+                    let sharing = match (&chat.call(cid)?.review, policy) {
+                        (_, Rule::Deny) => Rule::Deny,
+                        (Some(ChatReviewChoice::Run { deferred, .. }), _)
+                            if !deferred.is_empty() =>
+                        {
+                            Rule::Ask
+                        }
+                        (Some(ChatReviewChoice::Run { sharing, .. }), _) => *sharing,
+                        _ => policy,
+                    };
+                    P::Disclosure(match sharing {
                         Rule::Ask => ChatGate::Pending { revision: rev + 1 },
                         Rule::Allow => ChatGate::Allowed,
                         Rule::Deny => ChatGate::Denied,
@@ -276,7 +287,15 @@ impl ChatStore {
                     let reply = if c.disclosure == ChatGate::Denied
                         || rules.load()?.rule(&Target::ToolResult) == Rule::Deny
                     {
-                        "Output withheld by policy".to_owned()
+                        match &c.review {
+                            Some(ChatReviewChoice::Deny {
+                                reason: Some(reason),
+                                ..
+                            }) if c.disclosure == ChatGate::Denied => {
+                                format!("Output withheld: {reason}")
+                            }
+                            _ => "Output withheld by policy".to_owned(),
+                        }
                     } else if text.len() > cap {
                         format!(
                             "{}\n[Truncated from {} bytes]",

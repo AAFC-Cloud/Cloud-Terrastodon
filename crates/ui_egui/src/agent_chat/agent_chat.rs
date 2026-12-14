@@ -26,6 +26,10 @@ use tracing::debug;
 /// The threads, model inventory, and approval rules owned by one GUI window.
 #[derive(Default)]
 pub(crate) struct AgentChat {
+    pub(super) pending_reviews: HashMap<
+        cloud_terrastodon_shell::AgentChatThreadId,
+        (u64, super::durable_review::DurableReview),
+    >,
     pub(super) threads: Vec<AgentChatThread>,
     pub(super) selected: HashMap<PortalTabId, usize>,
     pub(super) models: AgentChatModelCatalogue,
