@@ -13,8 +13,10 @@ use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_output_table::ReflectedOutputTable;
 use crate::reflected_table::ReflectedTable;
+use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_value::ReflectedValue;
 use crate::resource_output::format_label;
+use crate::stream_arrival::StreamArrival;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::OutputFormat;
 use cloud_terrastodon_app::OutputPresentation;
@@ -44,6 +46,7 @@ use teamy_cancellation::CancellationScope;
 pub(super) struct NotebookCellOutput {
     pub value: CliOutput,
     pub(super) result_items: bool,
+    pub(super) arrivals: Vec<StreamArrival>,
     rendered: Option<(OutputFormat, Arc<RenderedCellText>)>,
 }
 
@@ -54,6 +57,7 @@ impl NotebookCellOutput {
         Self {
             value,
             result_items,
+            arrivals: Vec::new(),
             rendered: None,
         }
     }
@@ -70,9 +74,25 @@ impl NotebookCellOutput {
         };
         Ok(Self {
             value,
+            arrivals: Vec::new(),
             rendered,
             result_items: false,
         })
+    }
+
+    pub(super) fn set_arrivals(&mut self, handle: &CliOutput) {
+        if let Some(value) = self.value.peek_facet()
+            && let Ok(rows) = value.innermost_peek().into_list_like()
+        {
+            self.arrivals = cloud_terrastodon_shell::stream_arrival_times(handle, rows.len())
+                .into_iter()
+                .enumerate()
+                .map(|(index, received_at)| StreamArrival {
+                    ordinal: index + 1,
+                    received_at,
+                })
+                .collect();
+        }
     }
 
     pub fn is_visible(&self) -> bool {
@@ -309,12 +329,12 @@ impl NotebookCellOutput {
                     && let Some(results) = NotebookResultTables::split(rows, demo_mode)
                 {
                     return results
-                        .show(ui, height)
+                        .show(ui, height, &self.arrivals)
                         .map(NotebookCellAction::OpenDirectory);
                 }
                 if rows.def().t().is_type::<ShellMappedEntry>() {
                     return NotebookMappedTable { demo_mode }
-                        .show(ui, height, rows)
+                        .show(ui, height, rows, &self.arrivals)
                         .map(NotebookCellAction::OpenDirectory);
                 }
                 let mut row = rows.def().t();
@@ -330,13 +350,15 @@ impl NotebookCellOutput {
                         rows,
                         demo_mode || row.is_type::<ShellEntraGroupSummary>(),
                         None,
+                        &self.arrivals,
                     );
                 }
-                if let Some(columns) = rows
+                if let Some(mut columns) = rows
                     .get(0)
                     .map(ReflectedValue::from_peek)
                     .and_then(|row| NotebookMappedTable::directory_columns(row, demo_mode))
                 {
+                    StreamArrival::prepend_columns(&mut columns, &self.arrivals);
                     return ReflectedTable::new("shell-directory-objects", &columns)
                         .with_search_hint("Search directory objects")
                         .without_selection()
@@ -348,6 +370,29 @@ impl NotebookCellOutput {
                                 rows.get(index)
                                     .map(ReflectedValue::from_peek)
                                     .map(ReflectedValue::directory_payload)
+                                    .map(|row| row.with_arrival(self.arrivals.get(index)))
+                            },
+                            None,
+                        )
+                        .map(NotebookCellAction::OpenDirectory);
+                }
+                if !self.arrivals.is_empty() {
+                    let mut columns = ReflectedOutputTable::columns(row);
+                    if columns.is_empty() {
+                        columns.push(ReflectedTableColumn::new("Value", ""));
+                    }
+                    StreamArrival::prepend_columns(&mut columns, &self.arrivals);
+                    return ReflectedTable::new("stream-results", &columns)
+                        .without_selection()
+                        .show_inline_rows(
+                            ui,
+                            height,
+                            rows.len(),
+                            |index| {
+                                rows.get(index).map(|row| {
+                                    ReflectedValue::from_peek(row)
+                                        .with_arrival(self.arrivals.get(index))
+                                })
                             },
                             None,
                         )
@@ -472,7 +517,7 @@ impl NotebookCellOutput {
             Layout::right_to_left(Align::Center),
             |ui| show_account(ui, account),
         );
-        Self::show_group_rows(ui, height, rows, demo_mode, Some(account))
+        Self::show_group_rows(ui, height, rows, demo_mode, Some(account), &[])
     }
 
     fn show_group_rows(
@@ -481,12 +526,23 @@ impl NotebookCellOutput {
         rows: PeekListLike<'_, 'static>,
         demo_mode: bool,
         account: Option<AzureBearerAuthenticationSelection>,
+        arrivals: &[StreamArrival],
     ) -> Option<NotebookCellAction> {
-        let columns = entra_group_columns(demo_mode);
+        let mut columns = entra_group_columns(demo_mode);
+        StreamArrival::prepend_columns(&mut columns, arrivals);
         let target = ReflectedTable::new("shell-entra-groups", &columns)
             .with_search_hint("Search groups by name or ID")
             .without_selection()
-            .show_inline(ui, height, rows)?;
+            .show_inline_rows(
+                ui,
+                height,
+                rows.len(),
+                |index| {
+                    rows.get(index)
+                        .map(|row| ReflectedValue::from_peek(row).with_arrival(arrivals.get(index)))
+                },
+                None,
+            )?;
         Some(NotebookCellAction::OpenDirectory(
             target.with_directory_account(account),
         ))

@@ -198,6 +198,21 @@ launches. This includes a background job failing while Run all is still in
 progress. **Stop run all** cancels the foreground cell and skips queued work.
 Previously launched background jobs keep running.
 
+Open **Notebooks → Examples** and select **Create copy** to start an editable
+notebook. Creating a copy leaves the original template intact and runs no cells.
+Use **Append example** in an existing notebook to add its cells there.
+
+Live result tables start in delivery order. **Ordinal** counts from one across
+the whole stream, including both successful and failed items. **Received** shows
+the arrival time for each batch. These columns belong to the viewer and leave
+the pipeline value unchanged.
+
+Notebook cells, Agent Chat tools and background jobs show **Info** and higher
+by default. Expand **Logs**, choose a level and enter a filter. Click a row to
+inspect its details. **Copy** copies one record. **Copy filtered** includes all
+matching records still retained, even those outside the viewport. Each run
+retains up to 2,048 records.
+
 Choose **Live voice** for a [continuous microphone example](../crates/ui_egui/assets/live-voice.notebook.json).
 The `pause "Continue to stop listening"` cell waits for a click on **Continue**
 while the microphone and reply pipeline keep working. In an interactive

@@ -220,7 +220,7 @@ impl NotebookCell {
         // Observe completion first so a stream admitted immediately before the task
         // returns always reaches the workspace before the final result is processed.
         let completion = self.pending.as_mut()?.try_recv();
-        let result = match self.poll_events(variables) {
+        let mut result = match self.poll_events(variables) {
             Ok(()) => match completion {
                 Ok(result) => result,
                 Err(TryRecvError::Empty) => return None,
@@ -247,7 +247,13 @@ impl NotebookCell {
             && let Some(handle) = &self.live_output
             && let Ok(Some(snapshot)) = cloud_terrastodon_shell::stream_snapshot(handle)
         {
-            self.output = Some(NotebookCellOutput::preview(snapshot, result_items));
+            let mut preview = NotebookCellOutput::preview(snapshot, result_items);
+            preview.set_arrivals(handle);
+            self.output = Some(preview);
+        } else if let Ok(run) = &mut result
+            && let Some(handle) = &self.live_output
+        {
+            run.output.set_arrivals(handle);
         }
         self.clear_runtime();
         self.evaluating_automatically = false;
@@ -755,14 +761,20 @@ impl NotebookCell {
                     ui.monospace(progress);
                 }
                 let now = Instant::now();
-                if self.next_preview.is_none_or(|next| next <= now) {
+                if self.next_preview.is_none_or(|next| next <= now)
+                    && self.output.as_ref().is_none_or(|output| {
+                        cloud_terrastodon_shell::stream_len(value) != Some(output.arrivals.len())
+                    })
+                {
                     self.next_preview = Some(now + Duration::from_millis(200));
                     match cloud_terrastodon_shell::stream_snapshot(value) {
                         Ok(Some(snapshot)) => {
-                            self.output = Some(NotebookCellOutput::preview(
+                            let mut preview = NotebookCellOutput::preview(
                                 snapshot,
                                 cloud_terrastodon_shell::stream_is_result(value),
-                            ));
+                            );
+                            preview.set_arrivals(value);
+                            self.output = Some(preview);
                         }
                         Ok(None) => {}
                         Err(error) => { ui.weak(format!("Preview unavailable · {error}")); }

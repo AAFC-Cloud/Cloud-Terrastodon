@@ -1158,7 +1158,8 @@ fn sort_rows<'row, R: Into<ReflectedValue<'row>>, K>(
     value: impl Fn(&K) -> R,
 ) {
     rows.sort_by_cached_key(|(id, row)| {
-        let key = value(row).into().column(field).map(|cell| {
+        let reflected = value(row).into();
+        let key = reflected.column(field).map(|cell| {
             let label = use_shape_renderers
                 .then(|| ReflectedShapeRenderer::for_value(cell)?.label(cell))
                 .flatten();
@@ -1174,7 +1175,7 @@ fn sort_rows<'row, R: Into<ReflectedValue<'row>>, K>(
                 cell.table_sort_key()
             }
         });
-        (key, id.value())
+        (key, reflected.arrival_ordinal(), id.value())
     });
     if sort.descending {
         rows.reverse();
@@ -1203,6 +1204,27 @@ mod tests {
         id: String,
         #[facet(sensitive)]
         credential: String,
+    }
+
+    #[test]
+    fn stream_arrival_sorts_numerically_and_breaks_batch_ties_in_delivery_order() {
+        use crate::stream_arrival::StreamArrival;
+        let arrivals = [10, 2, 1].map(|ordinal| StreamArrival {
+            ordinal,
+            received_at: jiff::Timestamp::UNIX_EPOCH,
+        });
+        let names = ["A", "B", "Z"].map(str::to_owned);
+        for field in [StreamArrival::ORDINAL, StreamArrival::RECEIVED] {
+            let mut rows = [(Id::new(0), 0usize), (Id::new(1), 1), (Id::new(2), 2)];
+            sort_rows(
+                &mut rows,
+                field,
+                ReflectedTableSort::INITIAL,
+                true,
+                |index| ReflectedValue::new(&names[*index]).with_arrival(Some(&arrivals[*index])),
+            );
+            assert_eq!(rows.map(|(_, index)| index), [2, 1, 0]);
+        }
     }
 
     #[test]

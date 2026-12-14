@@ -3,6 +3,7 @@ use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_value_tree::ReflectedValueTree;
 use crate::scope_role_assignment_principal_link::ScopeRoleAssignmentPrincipalLink;
+use crate::stream_arrival::StreamArrival;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_azure::AzureActivityLogEventLevel;
 use cloud_terrastodon_azure::AzureLocationName;
@@ -42,7 +43,7 @@ use jiff::Timestamp;
 
 /// A read-only view of a Facet value for inventory columns and object details.
 #[derive(Clone, Copy)]
-pub(crate) struct ReflectedValue<'a>(Peek<'a, 'static>);
+pub(crate) struct ReflectedValue<'a>(Peek<'a, 'static>, Option<&'a StreamArrival>);
 
 impl<'a, T: Facet<'static>> From<&'a T> for ReflectedValue<'a> {
     fn from(value: &'a T) -> Self {
@@ -52,23 +53,32 @@ impl<'a, T: Facet<'static>> From<&'a T> for ReflectedValue<'a> {
 
 impl<'a> ReflectedValue<'a> {
     pub fn new(value: &'a impl Facet<'static>) -> Self {
-        Self(Peek::new(value))
+        Self::from_peek(Peek::new(value))
     }
 
     pub fn from_peek(value: Peek<'a, 'static>) -> Self {
-        Self(value)
+        Self(value, None)
+    }
+
+    pub fn with_arrival(mut self, arrival: Option<&'a StreamArrival>) -> Self {
+        self.1 = arrival;
+        self
+    }
+
+    pub fn arrival_ordinal(self) -> Option<usize> {
+        self.1.map(|arrival| arrival.ordinal)
     }
 
     pub fn field(self, name: &str) -> Option<Self> {
         if let Ok(dynamic) = self.0.into_dynamic_value() {
-            return dynamic.object_get(name).map(Self);
+            return dynamic.object_get(name).map(Self::from_peek);
         }
         let record = self.0.into_struct().ok()?;
         let field = record.ty().fields.iter().find(|field| field.name == name)?;
         if field.is_sensitive() {
             return None;
         }
-        record.field_by_name(name).ok().map(Self)
+        record.field_by_name(name).ok().map(Self::from_peek)
     }
 
     pub fn get<T: Facet<'static>>(self) -> Option<&'a T> {
@@ -78,6 +88,13 @@ impl<'a> ReflectedValue<'a> {
     /// Resolve nested column paths through the same sensitive-field boundary as details.
     pub fn column(self, path: &str) -> Option<Self> {
         let mut value = self;
+        if let Some(arrival) = self.1 {
+            match path {
+                StreamArrival::ORDINAL => return Some(Self::new(&arrival.ordinal)),
+                StreamArrival::RECEIVED => return Some(Self::new(&arrival.received_at)),
+                _ => {}
+            }
+        }
         let mut remaining = path;
         while !remaining.is_empty() {
             value = value.table_value()?;
@@ -263,9 +280,9 @@ impl<'a> ReflectedValue<'a> {
         let mut value = self;
         for _ in 0..8 {
             value = if let Ok(option) = value.0.into_option() {
-                Self(option.value()?)
+                Self::from_peek(option.value()?)
             } else if let Ok(pointer) = value.0.into_pointer() {
-                Self(pointer.borrow_inner()?)
+                Self::from_peek(pointer.borrow_inner()?)
             } else {
                 return Some(value);
             };
@@ -285,7 +302,7 @@ impl<'a> ReflectedValue<'a> {
             && let Ok(enumeration) = value.0.into_enum()
             && let Ok(Some(payload)) = enumeration.field(0)
         {
-            return Self(payload);
+            return Self::from_peek(payload);
         }
         value
     }
@@ -374,9 +391,9 @@ impl<'a> ReflectedValue<'a> {
                 return Some(PortalTabTarget::from_arm_scope(scope));
             }
             value = if let Ok(option) = value.0.into_option() {
-                Self(option.value()?)
+                Self::from_peek(option.value()?)
             } else if let Ok(pointer) = value.0.into_pointer() {
-                Self(pointer.borrow_inner()?)
+                Self::from_peek(pointer.borrow_inner()?)
             } else {
                 return None;
             };

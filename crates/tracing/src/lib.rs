@@ -2,7 +2,7 @@
 //! in `teamy-tracing`; this crate owns subscriber and destination policy.
 
 mod egui_clipboard_filter;
-mod figue_default_extraction_terminal_filter;
+mod figue_default_extraction_filter;
 mod init_tracing;
 mod scoped_stop_after_field_visitor;
 mod scoped_stop_after_filter;

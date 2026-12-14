@@ -1812,6 +1812,65 @@ fn composer_panel_caps_very_long_draft_and_shrinks_back_when_cleared() {
 }
 
 #[test]
+fn tool_error_after_scrolling_keeps_the_azure_denial_visible() {
+    use super::agent_chat_bubble_palette::AgentChatBubblePalette;
+    use super::agent_chat_transcript::show_entry;
+    use eframe::egui::{ScrollArea, Visuals};
+
+    let context = Context::default();
+    let palette = AgentChatBubblePalette::from_user_accent(Color32::BLUE, &Visuals::light());
+    let command = "azure resource-group list";
+    let cause = "agent Azure commands require an explicit --tenant";
+    let report = DiagnosticReport::new(
+        eyre::eyre!("{cause}")
+            .wrap_err("Preparing shell stage 1 (`azure resource-group list`)")
+            .wrap_err("Command could not be prepared"),
+    );
+    let mut tool = AgentChatEntry::new("Tool", format!("{report}"));
+    tool.model_text = Some(cause.into());
+    tool.diagnostic = Some(report);
+    let mut entries = [AgentChatEntry::tool_command(command.to_owned()), tool];
+    let draw = |entries: &mut [AgentChatEntry]| {
+        context.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1328.0, 450.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = CancellationToken::new().with_scope(|scope| {
+                    ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
+                        ui.add_space(800.0);
+                        for index in 0..entries.len() {
+                            let (before, rest) = entries.split_at_mut(index);
+                            let (entry, after) = rest.split_first_mut().unwrap();
+                            ui.push_id(index, |ui| {
+                                show_entry(ui, before, entry, after, &palette, &scope, &mut None);
+                            });
+                        }
+                    });
+                    eyre::Ok(())
+                });
+            },
+        )
+    };
+    draw(&mut entries).textures_delta.clear();
+    let mut output = draw(&mut entries);
+    output.textures_delta.clear();
+    let visible = output.shapes.iter().find_map(|clipped| {
+        let Shape::Text(text) = &clipped.shape else {
+            return None;
+        };
+        text.galley.text().contains(cause).then(|| {
+            clipped.clip_rect.intersect(text.visual_bounding_rect())
+        })
+    });
+    assert!(
+        visible.is_some_and(|rect| rect.height() > 20.0),
+        "expected visible multiline denial, got {visible:?}"
+    );
+}
+
+#[test]
 fn tool_error_renders_diagnostic_report_view_and_tool_command_shows_captured_logs() {
     use super::agent_chat_bubble_palette::AgentChatBubblePalette;
     use super::agent_chat_transcript::show_entry;

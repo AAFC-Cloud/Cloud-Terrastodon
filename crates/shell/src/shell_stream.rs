@@ -201,6 +201,29 @@ pub(crate) fn handle(value: &CliOutput) -> Option<&Arc<ShellStream>> {
         .map(|handle| &handle.0)
 }
 
+/// Number of logical items published so far, without copying the history.
+pub fn stream_len(value: &CliOutput) -> Option<usize> {
+    Some(handle(value)?.history.len())
+}
+
+/// One timestamp per logical item in the requested snapshot prefix. Batches
+/// appended after that snapshot cannot change its arrival metadata.
+pub fn stream_arrival_times(value: &CliOutput, count: usize) -> Vec<jiff::Timestamp> {
+    let Some(stream) = handle(value) else {
+        return Vec::new();
+    };
+    if stream.scalar.get().is_some() || count == 0 || count > stream.history.len() {
+        return Vec::new();
+    }
+    stream
+        .history
+        .batches()
+        .iter()
+        .flat_map(|batch| std::iter::repeat_n(batch.received_at, batch.values.len()))
+        .take(count)
+        .collect()
+}
+
 pub fn stream_snapshot(value: &CliOutput) -> Result<Option<CliOutput>> {
     Ok(handle(value).map(|s| s.snapshot()))
 }

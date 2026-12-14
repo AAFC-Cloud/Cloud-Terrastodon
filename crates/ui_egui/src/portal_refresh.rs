@@ -354,6 +354,7 @@ impl MyApp {
                 | PortalPage::StorageAccountAudit
                 | PortalPage::AgentChatPrompt
                 | PortalPage::History
+                | PortalPage::NotebookExamples
                 | PortalPage::ShellCommands,
             ) => false,
         }
@@ -619,6 +620,7 @@ impl MyApp {
                 | PortalPage::StorageAccountAudit
                 | PortalPage::AgentChatPrompt
                 | PortalPage::History
+                | PortalPage::NotebookExamples
                 | PortalPage::ShellCommands,
             ) => {}
         }

@@ -228,9 +228,11 @@ impl MyApp {
                 | PortalPage::AgentChatTools
                 | PortalPage::AgentChatPrompt),
             ) => show_agent_chat(self, ui, page),
-            PortalTabTarget::Page(page @ (PortalPage::Notebooks | PortalPage::ShellCommands)) => {
-                show_notebooks_section(self, ui, page)
-            }
+            PortalTabTarget::Page(
+                page @ (PortalPage::Notebooks
+                | PortalPage::NotebookExamples
+                | PortalPage::ShellCommands),
+            ) => show_notebooks_section(self, ui, page),
             PortalTabTarget::Notebook { id, view } => show_notebook(self, ui, id, view),
             PortalTabTarget::Page(
                 page

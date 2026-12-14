@@ -6,6 +6,7 @@ use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_table_row_details::ReflectedTableRowDetails;
 use crate::reflected_value::ReflectedValue;
+use crate::stream_arrival::StreamArrival;
 use cloud_terrastodon_azure::EntraGroupId;
 use cloud_terrastodon_azure::EntraServicePrincipalObjectId;
 use cloud_terrastodon_azure::EntraUserId;
@@ -129,6 +130,7 @@ impl NotebookMappedTable {
         ui: &mut Ui,
         height: f32,
         rows: PeekListLike<'_, 'static>,
+        arrivals: &[StreamArrival],
     ) -> Option<PortalTabOpen> {
         let group_key = rows
             .get(0)
@@ -189,6 +191,7 @@ impl NotebookMappedTable {
         if !self.demo_mode {
             columns.push(ReflectedTableColumn::new("Result", "value"));
         }
+        StreamArrival::prepend_columns(&mut columns, arrivals);
         ReflectedTable::new(("mapped-results", self.demo_mode), &columns)
             .with_search_hint(if group_key.is_some() {
                 "Search groups"
@@ -201,7 +204,10 @@ impl NotebookMappedTable {
                 ui,
                 height,
                 rows.len(),
-                |index| rows.get(index).map(ReflectedValue::from_peek),
+                |index| {
+                    rows.get(index)
+                        .map(|row| ReflectedValue::from_peek(row).with_arrival(arrivals.get(index)))
+                },
                 Some(self),
             )
     }

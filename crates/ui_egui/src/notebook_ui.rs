@@ -51,14 +51,20 @@ use teamy_tracing::gui::DiagnosticReportView;
 pub(crate) const GROUP_ACCESS_REVIEW_NOTEBOOK: &str =
     include_str!("../assets/group-access-review.notebook.json");
 
-const QUICK_STARTS: [(&str, &str); 3] = [
-    ("Group access review", GROUP_ACCESS_REVIEW_NOTEBOOK),
+const EXAMPLES: [(&str, &str, &str); 3] = [
+    (
+        "Group access review",
+        "Review group membership and access in Microsoft Entra.",
+        GROUP_ACCESS_REVIEW_NOTEBOOK,
+    ),
     (
         "Voice reply",
+        "Capture a question, generate a reply with Ollama and read it aloud.",
         include_str!("../assets/voice-reply.notebook.json"),
     ),
     (
         "Live voice",
+        "Stream microphone transcripts through Ollama and Teamy TTS until you stop the session.",
         include_str!("../assets/live-voice.notebook.json"),
     ),
 ];
@@ -94,6 +100,7 @@ pub(crate) fn show_notebooks_section(app: &mut MyApp, ui: &mut Ui, page: PortalP
                         let mut navigation = None;
                         for (section, title) in [
                             (PortalPage::Notebooks, "Notebooks"),
+                            (PortalPage::NotebookExamples, "Examples"),
                             (PortalPage::AgentChatModels, "Models"),
                             (PortalPage::AgentChatTools, rules_label.as_str()),
                             (PortalPage::AgentChatPrompt, "System prompt"),
@@ -126,9 +133,56 @@ pub(crate) fn show_notebooks_section(app: &mut MyApp, ui: &mut Ui, page: PortalP
     CentralPanel::default()
         .frame(Frame::NONE.inner_margin(Margin::symmetric(16, 12)))
         .show(ui, |ui| match page {
+            PortalPage::NotebookExamples => show_notebook_examples(app, ui),
             PortalPage::ShellCommands => show_commands(app, ui),
             _ => show_notebooks_list(app, ui),
         });
+}
+
+fn show_notebook_examples(app: &mut MyApp, ui: &mut Ui) {
+    ui.heading("Example notebooks");
+    ui.weak("Create an editable copy. Cells run only when you start them.");
+    let mut open_created = None;
+    eframe::egui::ScrollArea::vertical().show(ui, |ui| {
+        for (title, description, source) in EXAMPLES {
+            ui.add_space(12.0);
+            ui.separator();
+            ui.strong(title);
+            ui.label(description);
+            ui.push_id(title, |ui| {
+                if ui
+                    .button("Create copy")
+                    .on_hover_text(format!("Create a notebook from the {title} template"))
+                    .clicked()
+                {
+                    match facet_json::from_str::<Vec<ShellNotebookCell>>(source) {
+                        Ok(cells) => match app.notebooks.create_from_template(title, cells) {
+                            Ok(id) => open_created = Some(id),
+                            Err(error) => {
+                                app.notebooks.error = Some(capture_gui_failure(
+                                    error,
+                                    "Could not create notebook from template",
+                                ))
+                            }
+                        },
+                        Err(error) => {
+                            app.notebooks.error = Some(capture_gui_failure(
+                                error.into(),
+                                "Could not parse notebook template",
+                            ))
+                        }
+                    }
+                }
+            });
+        }
+
+        if let Some(error) = &app.notebooks.error {
+            DiagnosticReportView::new(error).show(ui);
+        }
+    });
+    if let Some(id) = open_created {
+        PortalTabOpen::Current(NotebookView::Editor.target(id)).apply(app);
+    }
 }
 
 fn show_notebooks_list(app: &mut MyApp, ui: &mut Ui) {
@@ -155,32 +209,6 @@ fn show_notebooks_list(app: &mut MyApp, ui: &mut Ui) {
                 Err(error) => {
                     app.notebooks.error =
                         Some(capture_gui_failure(error, "Could not create notebook"));
-                }
-            }
-        }
-        ui.separator();
-        for (title, source) in QUICK_STARTS {
-            if ui
-                .button(format!("Quick-start: {title}"))
-                .on_hover_text(format!("Create a notebook from the {title} template"))
-                .clicked()
-            {
-                match facet_json::from_str::<Vec<ShellNotebookCell>>(source) {
-                    Ok(cells) => match app.notebooks.create_from_template(title, cells) {
-                        Ok(id) => open_created = Some(id),
-                        Err(error) => {
-                            app.notebooks.error = Some(capture_gui_failure(
-                                error,
-                                "Could not create notebook from template",
-                            ))
-                        }
-                    },
-                    Err(error) => {
-                        app.notebooks.error = Some(capture_gui_failure(
-                            error.into(),
-                            "Could not parse notebook template",
-                        ))
-                    }
                 }
             }
         }
@@ -219,7 +247,7 @@ fn show_notebooks_list(app: &mut MyApp, ui: &mut Ui) {
         .collect();
 
     if rows.is_empty() {
-        ui.weak("No notebooks yet. Create a notebook above or choose a quick-start template.");
+        ui.weak("No notebooks yet. Create a notebook above or open Examples to copy a template.");
         return;
     }
 
@@ -308,6 +336,7 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
                         let mut navigation = None;
                         for (section, label) in [
                             (PortalPage::Notebooks, "All notebooks"),
+                            (PortalPage::NotebookExamples, "Examples"),
                             (PortalPage::AgentChatModels, "Models"),
                             (PortalPage::AgentChatTools, rules_label.as_str()),
                             (PortalPage::AgentChatPrompt, "System prompt"),
@@ -588,12 +617,14 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                 workspace.import = Some(String::new());
                 status = None;
             }
-            for (title, source) in QUICK_STARTS {
+            ui.menu_button("Append example", |ui| {
+            for (title, _, source) in EXAMPLES {
                 if ui
                     .add(Button::new(title).frame_when_inactive(false))
                     .on_hover_text(format!("Append the {title} template to this notebook"))
                     .clicked()
                 {
+                    ui.close();
                     match facet_json::from_str(source) {
                         Ok(cells) => {
                             workspace.append_notebook_persisted(&store, cells);
@@ -604,6 +635,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                     }
                 }
             }
+            });
             ui.separator();
             let has_results = workspace.cells.iter().any(|cell| cell.has_result());
             let expand = ui

@@ -1,11 +1,10 @@
+use crate::run_log_view::RunLogView;
 use eframe::egui::CollapsingHeader;
 use eframe::egui::Ui;
-use std::num::NonZeroUsize;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use teamy_tracing::capture::LogBuffer;
 use teamy_tracing::capture::LogValue;
-use teamy_tracing::gui::LogView;
 use tracing::Span;
 use tracing::info_span;
 
@@ -13,10 +12,8 @@ use tracing::info_span;
 pub(super) struct AgentChatToolLogs {
     run_id: u64,
     cursor: usize,
-    records: LogBuffer,
-    has_records: bool,
     complete: bool,
-    view: LogView,
+    view: RunLogView,
 }
 
 impl AgentChatToolLogs {
@@ -35,10 +32,8 @@ impl AgentChatToolLogs {
         Self {
             run_id,
             cursor,
-            records: LogBuffer::bounded(NonZeroUsize::MIN.saturating_add(2_047)),
-            has_records: false,
             complete: false,
-            view: LogView::default(),
+            view: RunLogView::default(),
         }
     }
 
@@ -54,22 +49,20 @@ impl AgentChatToolLogs {
                         name == "run_id" && matches!(value, LogValue::Text(text) if text == &run_id)
                     })
             }) {
-                self.records.push(record);
-                self.has_records = true;
+                self.view.push(record);
             }
         }
         self.complete = complete;
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui) {
-        if self.has_records {
+        if !self.view.is_empty() {
             ui.separator();
             CollapsingHeader::new("Logs")
                 .id_salt(("agent-tool-logs", self.run_id))
                 .default_open(true)
                 .show(ui, |ui| {
-                    ui.set_max_height(220.0);
-                    ui.push_id(self.run_id, |ui| self.view.show(ui, &self.records));
+                    ui.push_id(self.run_id, |ui| self.view.show(ui));
                 });
         }
     }
@@ -120,7 +113,7 @@ mod tests {
         assert_eq!(capture.records_since(&mut end).len(), 3);
         capture.acknowledge_through(end);
         for (logs, message) in [(first, "first tool log"), (second, "second tool log")] {
-            let retained = logs.records.records_since(&mut 0);
+            let retained = logs.view.retained();
             assert_eq!(retained.len(), 1);
             assert_eq!(retained[0].message.as_ref(), message);
         }

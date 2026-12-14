@@ -4,6 +4,7 @@ use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_table_row_details::ReflectedTableRowDetails;
 use crate::reflected_value::ReflectedValue;
+use crate::stream_arrival::StreamArrival;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
 use facet::Def;
@@ -14,8 +15,8 @@ use facet_reflect::PeekListLike;
 /// presentations retain their original order and wrapper types.
 #[derive(Default)]
 pub(super) struct NotebookResultTables<'a> {
-    successes: Vec<Peek<'a, 'static>>,
-    errors: Vec<Peek<'a, 'static>>,
+    successes: Vec<(usize, Peek<'a, 'static>)>,
+    errors: Vec<(usize, Peek<'a, 'static>)>,
     demo_mode: bool,
 }
 
@@ -28,12 +29,12 @@ impl<'a> NotebookResultTables<'a> {
             demo_mode,
             ..Self::default()
         };
-        for row in rows.iter() {
+        for (index, row) in rows.iter().enumerate() {
             if let Ok(result) = row.into_result() {
                 if let Some(ok) = result.ok() {
-                    tables.successes.push(ok);
+                    tables.successes.push((index, ok));
                 } else {
-                    tables.errors.push(result.err()?);
+                    tables.errors.push((index, result.err()?));
                 }
             } else {
                 let dynamic = row.into_dynamic_value().ok()?;
@@ -41,16 +42,21 @@ impl<'a> NotebookResultTables<'a> {
                     return None;
                 }
                 if let Some(ok) = dynamic.object_get("Ok") {
-                    tables.successes.push(ok);
+                    tables.successes.push((index, ok));
                 } else {
-                    tables.errors.push(dynamic.object_get("Err")?);
+                    tables.errors.push((index, dynamic.object_get("Err")?));
                 }
             }
         }
         Some(tables)
     }
 
-    pub(super) fn show(mut self, ui: &mut Ui, height: f32) -> Option<PortalTabOpen> {
+    pub(super) fn show(
+        mut self,
+        ui: &mut Ui,
+        height: f32,
+        arrivals: &[StreamArrival],
+    ) -> Option<PortalTabOpen> {
         let both = !self.successes.is_empty() && !self.errors.is_empty();
         let height = if both {
             (height / 2.0).max(110.0)
@@ -65,7 +71,7 @@ impl<'a> NotebookResultTables<'a> {
             let clicked = ui
                 .push_id(label, |ui| {
                     ui.strong(format!("{label} · {}", payloads.len()));
-                    let first = *payloads.first()?;
+                    let first = payloads.first()?.1;
                     let mut columns = if matches!(first.shape().def, Def::DynamicValue(_)) {
                         Vec::new()
                     } else {
@@ -84,6 +90,7 @@ impl<'a> NotebookResultTables<'a> {
                             columns.push(ReflectedTableColumn::new("Value", "").groupable());
                         }
                     }
+                    StreamArrival::prepend_columns(&mut columns, arrivals);
                     ReflectedTable::new("results", &columns)
                         .without_selection()
                         .with_row_expansion_controls()
@@ -91,7 +98,12 @@ impl<'a> NotebookResultTables<'a> {
                             ui,
                             height,
                             payloads.len(),
-                            |index| payloads.get(index).copied().map(ReflectedValue::from_peek),
+                            |index| {
+                                payloads.get(index).copied().map(|(original, value)| {
+                                    ReflectedValue::from_peek(value)
+                                        .with_arrival(arrivals.get(original))
+                                })
+                            },
                             Some(&mut self),
                         )
                 })
@@ -127,9 +139,11 @@ mod tests {
         let items = vec![Ok("first".to_owned()), Err(42_u32), Ok("second".to_owned())];
         let rows = Peek::new(&items).into_list_like().unwrap();
         let tables = NotebookResultTables::split(rows, false).unwrap();
-        assert_eq!(tables.successes[0].as_str(), Some("first"));
-        assert_eq!(tables.successes[1].as_str(), Some("second"));
-        assert_eq!(tables.errors[0].get::<u32>().unwrap(), &42);
+        assert_eq!(tables.successes[1].0, 2);
+        assert_eq!(tables.errors[0].0, 1);
+        assert_eq!(tables.successes[0].1.as_str(), Some("first"));
+        assert_eq!(tables.successes[1].1.as_str(), Some("second"));
+        assert_eq!(tables.errors[0].1.get::<u32>().unwrap(), &42);
         assert_eq!(
             rows.get(1)
                 .unwrap()

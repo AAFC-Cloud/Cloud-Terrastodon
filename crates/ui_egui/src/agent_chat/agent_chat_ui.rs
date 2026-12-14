@@ -316,6 +316,7 @@ fn show_agent_chat_navigation(
             );
             [
                 (PortalPage::Notebooks, "Notebooks"),
+                (PortalPage::NotebookExamples, "Examples"),
                 (PortalPage::AgentChatModels, "Models"),
                 (PortalPage::AgentChatTools, tools.as_str()),
                 (PortalPage::AgentChatPrompt, "System prompt"),

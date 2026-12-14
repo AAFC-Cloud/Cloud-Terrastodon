@@ -4,7 +4,7 @@
 use crate::ScopedStopAfterFilter;
 use crate::ScopedStopAfterLayer;
 use crate::egui_clipboard_filter::EguiClipboardFilter;
-use crate::figue_default_extraction_terminal_filter::FigueDefaultExtractionTerminalFilter;
+use crate::figue_default_extraction_filter::FigueDefaultExtractionFilter;
 use crate::simple_css_terminal_filter::SimpleCssTerminalFilter;
 use eyre::Result;
 use jiff::ZonedDateTime;
@@ -107,7 +107,8 @@ fn build_subscriber(
                 .or(filter_fn(|metadata| {
                     metadata.target() == "cloud_terrastodon_shell::message"
                 }))
-                .and(filter_fn(exclude_tracy_frame_mark)),
+                .and(filter_fn(exclude_tracy_frame_mark))
+                .and(FigueDefaultExtractionFilter::History),
         )
     });
     // Queue human output while an interactive view owns the terminal. Otherwise,
@@ -121,7 +122,7 @@ fn build_subscriber(
     .with_filter(
         stderr_filter
             .and(filter_fn(exclude_tracy_frame_mark))
-            .and(FigueDefaultExtractionTerminalFilter)
+            .and(FigueDefaultExtractionFilter::Terminal)
             .and(SimpleCssTerminalFilter::default()),
     );
 
@@ -336,6 +337,8 @@ mod tests {
                 "extract_field_default: successfully extracted default");
             tracing::debug!(target: "figue::schema::from_schema", field = "test_field",
                 "extract_field_default: failed to serialize default");
+            tracing::debug!(target: "figue::schema::from_schema", "different diagnostic");
+            tracing::warn!(target: "figue::schema::from_schema", "extract_field_default: failed to serialize default");
             active.store(true, Ordering::Release);
             tracing::debug!(target: "figue::schema::from_schema", field = "clean",
                 "extract_field_default: successfully extracted default");
@@ -350,10 +353,24 @@ mod tests {
         };
         assert!(Arc::ptr_eq(&retained.report, &report.report));
         let human = human.lock().unwrap();
-        assert_eq!(human.len(), 2);
+        assert_eq!(human.len(), 4);
         assert!(human[0].contains("normal human output"));
         assert!(human[1].contains("failed to serialize default"));
-        assert_eq!(history.records_since(&mut 0).len(), 6);
+        let captured = history.records_since(&mut 0);
+        assert_eq!(captured.len(), 5);
+        assert!(
+            captured
+                .iter()
+                .any(|record| record.message.as_ref() == "different diagnostic")
+        );
+        assert!(
+            captured
+                .iter()
+                .any(|record| record.level == teamy_tracing::capture::LogLevel::Warn)
+        );
+        assert!(!captured.iter().any(|record| record.level
+            == teamy_tracing::capture::LogLevel::Debug
+            && record.message.starts_with("extract_field_default:")));
         let file = std::fs::read_to_string(&path).unwrap();
         assert!(file.contains("normal human output"));
         assert!(file.contains("guarded human output"));

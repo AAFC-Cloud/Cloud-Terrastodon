@@ -1,11 +1,10 @@
+use crate::run_log_view::RunLogView;
 use eframe::egui::CollapsingHeader;
 use eframe::egui::Ui;
-use std::num::NonZeroUsize;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use teamy_tracing::capture::LogBuffer;
 use teamy_tracing::capture::LogValue;
-use teamy_tracing::gui::LogView;
 use tracing::Span;
 use tracing::info_span;
 
@@ -13,10 +12,8 @@ use tracing::info_span;
 pub(super) struct NotebookCellLogs {
     run_id: u64,
     cursor: usize,
-    records: LogBuffer,
-    has_records: bool,
     complete: bool,
-    view: LogView,
+    view: RunLogView,
 }
 
 impl NotebookCellLogs {
@@ -27,19 +24,13 @@ impl NotebookCellLogs {
         Self {
             run_id: NEXT_RUN_ID.fetch_add(1, Ordering::Relaxed),
             cursor,
-            records: LogBuffer::bounded(NonZeroUsize::MIN.saturating_add(2_047)),
-            has_records: false,
             complete: false,
-            view: LogView::default(),
+            view: RunLogView::default(),
         }
     }
 
     pub fn span(&self, cell_id: u64) -> Span {
-        info_span!(
-            NotebookCellLogs::SPAN_NAME,
-            cell_id,
-            run_id = self.run_id
-        )
+        info_span!(NotebookCellLogs::SPAN_NAME, cell_id, run_id = self.run_id)
     }
 
     pub fn poll(&mut self, capture: &LogBuffer, complete: bool) {
@@ -54,21 +45,19 @@ impl NotebookCellLogs {
                         name == "run_id" && matches!(value, LogValue::Text(text) if text == &run_id)
                     })
             }) {
-                self.records.push(record);
-                self.has_records = true;
+                self.view.push(record);
             }
         }
         self.complete = complete;
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
-        if self.has_records {
+        if !self.view.is_empty() {
             ui.separator();
             CollapsingHeader::new("Logs")
                 .default_open(true)
                 .show(ui, |ui| {
-                    ui.set_max_height(220.0);
-                    ui.push_id(self.run_id, |ui| self.view.show(ui, &self.records));
+                    ui.push_id(self.run_id, |ui| self.view.show(ui));
                 });
         }
     }
@@ -82,6 +71,95 @@ mod tests {
     use teamy_tracing::capture::LogLevel;
     use teamy_tracing::capture::LogRecord;
     use teamy_tracing::capture::LogSpan;
+
+    #[test]
+    fn trace_log_view_large_cell() {
+        use eframe::egui::{
+            Context, Event, Modifiers, OutputCommand, PointerButton, Pos2, RawInput, Rect, Shape,
+            vec2,
+        };
+        let capture = LogBuffer::new();
+        let mut logs = NotebookCellLogs::new(0);
+        logs.view.trace();
+        for i in 0..2_000 {
+            capture.push(LogRecord {
+                timestamp: SystemTime::now(),
+                level: LogLevel::Trace,
+                target: Arc::from("teamy_transcriber"),
+                message: Arc::from(format!("microphone frame {i}")),
+                fields: Vec::new(),
+                spans: vec![LogSpan {
+                    name: Arc::from(NotebookCellLogs::SPAN_NAME),
+                    fields: vec![("run_id".into(), LogValue::Text(logs.run_id.to_string()))],
+                }],
+                file: None,
+                line: None,
+            });
+        }
+        logs.poll(&capture, false);
+        let ctx = Context::default();
+        let mut frame = |events| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 500.0))),
+                    ..Default::default()
+                },
+                |ui| logs.show(ui),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        frame(vec![]);
+        let start = std::time::Instant::now();
+        for _ in 0..5 {
+            frame(vec![]);
+        }
+        eprintln!("5 frames, 2000 trace records: {:?}", start.elapsed());
+        let output = frame(vec![]);
+        for label in ["Copy", "Copy filtered"] {
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Text(text)
+                        if text.galley.text() == label
+                            && clipped
+                                .clip_rect
+                                .contains(text.visual_bounding_rect().center()) =>
+                    {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .expect("log copy button");
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(vec![Event::PointerMoved(pos), button(true)]);
+            let clicked = frame(vec![button(false)]);
+            let copied = clicked
+                .platform_output
+                .commands
+                .iter()
+                .find_map(|cmd| match cmd {
+                    OutputCommand::CopyText(text) => Some(text),
+                    _ => None,
+                })
+                .expect("copy response");
+            assert!(copied.contains("teamy_transcriber"));
+            assert!(copied.contains("shell_cell"));
+            assert_eq!(
+                copied.matches("microphone frame ").count(),
+                if label == "Copy" { 1 } else { 2000 }
+            );
+        }
+        assert!(logs.view.drawn > 0 && logs.view.drawn < 30);
+        assert_eq!(logs.view.retained().len(), 2000);
+    }
 
     #[test]
     fn cell_runs_keep_only_their_own_logs_after_global_history_is_cleared() {
@@ -117,7 +195,7 @@ mod tests {
         assert_eq!(capture.records_since(&mut end).len(), 3);
         capture.acknowledge_through(end);
         for (logs, message) in [(first, "first"), (second, "second")] {
-            let retained = logs.records.records_since(&mut 0);
+            let retained = logs.view.retained();
             assert_eq!(retained.len(), 1);
             assert_eq!(retained[0].message.as_ref(), message);
         }
@@ -155,7 +233,7 @@ mod tests {
             line: None,
         });
         logs.poll(&capture, true);
-        let retained = logs.records.records_since(&mut 0);
+        let retained = logs.view.retained();
         assert_eq!(retained.len(), 1);
         assert_eq!(retained[0].message.as_ref(), "new-run-record");
     }

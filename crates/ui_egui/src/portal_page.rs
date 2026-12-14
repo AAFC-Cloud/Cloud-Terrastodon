@@ -48,6 +48,7 @@ pub enum PortalPage {
     DemoMode,
     ShellCommands,
     AgentChatPrompt,
+    NotebookExamples,
 }
 
 impl PortalPage {
@@ -87,6 +88,7 @@ impl PortalPage {
             Self::PimAzureResources => "Azure resources",
             Self::HelixServers => "Helix servers",
             Self::Notebooks => "Notebooks",
+            Self::NotebookExamples => "Examples",
             Self::AgentChatModels => "Models",
             Self::AgentChatTools => "Rules & Profiles",
             Self::AgentChatPrompt => "System prompt",
@@ -139,6 +141,7 @@ impl PortalPage {
                 | Self::AgentChatModels
                 | Self::AgentChatTools
                 | Self::AgentChatPrompt
+                | Self::NotebookExamples
                 | Self::ShellCommands
         )
     }

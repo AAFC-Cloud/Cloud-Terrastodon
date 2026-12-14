@@ -7,10 +7,14 @@ use tracing::field::Field;
 use tracing_subscriber::layer::Context;
 use tracing_subscriber::layer::Filter;
 
-/// Suppress Figue's successful default extraction events on the terminal.
-pub(crate) struct FigueDefaultExtractionTerminalFilter;
+/// Keep the complete diagnostics in file logs. The bounded UI history also
+/// skips repeated failures to serialize defaults for indirect types.
+pub(crate) enum FigueDefaultExtractionFilter {
+    Terminal,
+    History,
+}
 
-impl<S: Subscriber> Filter<S> for FigueDefaultExtractionTerminalFilter {
+impl<S: Subscriber> Filter<S> for FigueDefaultExtractionFilter {
     fn enabled(&self, _metadata: &Metadata<'_>, _context: &Context<'_, S>) -> bool {
         true
     }
@@ -21,13 +25,18 @@ impl<S: Subscriber> Filter<S> for FigueDefaultExtractionTerminalFilter {
             return true;
         }
 
-        let mut successful_extraction = false;
+        let mut suppressed = false;
         event.record(&mut |field: &Field, value: &dyn Debug| {
             if field.name() == "message" {
-                successful_extraction =
-                    format!("{value:?}") == "extract_field_default: successfully extracted default";
+                suppressed = match format!("{value:?}").as_str() {
+                    "extract_field_default: successfully extracted default" => true,
+                    "extract_field_default: failed to serialize default" => {
+                        matches!(self, Self::History)
+                    }
+                    _ => false,
+                };
             }
         });
-        !successful_extraction
+        !suppressed
     }
 }

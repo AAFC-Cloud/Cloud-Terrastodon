@@ -601,7 +601,9 @@ fn show_message_with_pairing(
                 .show(ui, |ui| {
                     ScrollArea::vertical()
                         .max_height(320.0)
-                        .min_scrolled_height(0.0)
+                        // A bubble can start below the outer viewport. Reserve room
+                        // for its scroll area even when available height is zero.
+                        .min_scrolled_height(320.0)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             ui.add(

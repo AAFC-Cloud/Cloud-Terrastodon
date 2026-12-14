@@ -1,10 +1,9 @@
+use crate::run_log_view::RunLogView;
 use cloud_terrastodon_command::app_work::AppWorkId;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
 use eframe::egui::Ui;
-use std::num::NonZeroUsize;
 use teamy_tracing::capture::LogBuffer;
 use teamy_tracing::capture::LogValue;
-use teamy_tracing::gui::LogView;
 
 /// Keeps the tracing records emitted inside one background job's `background_work` span.
 pub(crate) struct PortalBackgroundWorkLogs {
@@ -12,9 +11,7 @@ pub(crate) struct PortalBackgroundWorkLogs {
     work_id_text: String,
     description: String,
     cursor: usize,
-    records: LogBuffer,
-    has_records: bool,
-    view: LogView,
+    view: RunLogView,
 }
 
 impl PortalBackgroundWorkLogs {
@@ -24,9 +21,7 @@ impl PortalBackgroundWorkLogs {
             work_id_text: work_id.to_string(),
             description,
             cursor: 0,
-            records: LogBuffer::bounded(NonZeroUsize::MIN.saturating_add(2_047)),
-            has_records: false,
-            view: LogView::default(),
+            view: RunLogView::default(),
         }
     }
 
@@ -43,7 +38,7 @@ impl PortalBackgroundWorkLogs {
     }
 
     pub(crate) fn has_records(&self) -> bool {
-        self.has_records
+        !self.view.is_empty()
     }
 
     pub(crate) fn poll(&mut self, capture: &LogBuffer) {
@@ -55,15 +50,14 @@ impl PortalBackgroundWorkLogs {
                             && matches!(value, LogValue::Text(text) if text == &self.work_id_text)
                     })
             }) {
-                self.records.push(record);
-                self.has_records = true;
+                self.view.push(record);
             }
         }
     }
 
     pub(crate) fn show_view(&mut self, ui: &mut Ui) {
         ui.push_id(("background-work-logs", self.work_id), |ui| {
-            self.view.show(ui, &self.records);
+            self.view.show(ui);
         });
     }
 }
@@ -116,7 +110,7 @@ mod tests {
         assert_eq!(capture.records_since(&mut end).len(), 3);
         capture.acknowledge_through(end);
 
-        let retained = logs.records.records_since(&mut 0);
+        let retained = logs.view.retained();
         assert_eq!(retained.len(), 1);
         assert_eq!(retained[0].message.as_ref(), "first message");
     }

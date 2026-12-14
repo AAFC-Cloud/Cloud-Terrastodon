@@ -375,7 +375,7 @@ fn sort_log_records(visible: &mut [(usize, &LogRecord)], sort: ReflectedTableSor
     }
 }
 
-fn log_time_text(record: &LogRecord) -> String {
+pub(crate) fn log_time_text(record: &LogRecord) -> String {
     Timestamp::try_from(record.timestamp)
         .map(|time| {
             time.to_zoned_datetime(TimeZone::system())
@@ -395,7 +395,7 @@ fn selected_log_text(records: &[LogRecord], start: usize, checked: &HashSet<usiz
         .join("\n\n")
 }
 
-fn log_record_text(record: &LogRecord) -> String {
+pub(crate) fn log_record_text(record: &LogRecord) -> String {
     let timestamp = Timestamp::try_from(record.timestamp)
         .map(|time| {
             time.to_zoned_datetime(TimeZone::system())
@@ -407,7 +407,7 @@ fn log_record_text(record: &LogRecord) -> String {
     format!("[{timestamp}] {target}\n{}", format_record_plain(record))
 }
 
-fn show_record(ui: &mut Ui, record: &LogRecord) {
+pub(crate) fn show_record(ui: &mut Ui, record: &LogRecord) {
     ui.label(escape_display(&record.message));
     ui.monospace(escape_display(&record.target));
     if let Some(file) = &record.file {
