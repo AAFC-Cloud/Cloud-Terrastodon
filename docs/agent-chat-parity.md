@@ -70,7 +70,9 @@ Resolve chat overrides, model defaults, global settings and unknown-window fallb
 
 **Verify with A.** Step through two tools competing for the same remaining budget, a denied output, unknown runner size, a small result near capacity, long Unicode text and a large structured result. Assert the oversized replies contain no part of the data. Run the suggested commands against the saved result, count original dispatches and verify exactly one. Test a single long line and expired handles. Separate request assembly from local model discovery so the same production function can run offline. Compare persisted replies and next request input with the CLI and UI limits.
 
-### [ ] 4. Restore permission and recovery behavior
+### [~] 4. Restore permission and recovery behavior
+
+After limits commit `8b2cce3e`, `800e44ed` anchored turn permissions to the delivery event. `5cfd455f` connected the inline review, driver and GUI to the same process-local log per profile, importing persistent appends at each open. On 2026-12-14 A and B plus `operation_authorization_decision_log::tests::` and the focused shell, budget and builder checks passed 58 tests across the execution, shell and egui crates. Remaining work includes permission management on the durable page, input-bound review and sign-in recovery. Exercise these through the durable driver before retiring their legacy counterparts.
 
 Share review preparation and dispatch between clients. Retain the inline stage builder, profiles, temporary read grants, revocation, argument refinement, transitive effect restrictions, expiry and use budgets. Scope a turn to an immutable identity through steering and context edits. Keep transient grants in their intended session across reviews. Persist pending decisions, revalidate at dispatch and preserve the sign-in and dynamic-input recovery paths.
 
@@ -89,6 +91,8 @@ Port surviving legacy assertions to the shared implementation before deleting du
 **Verify with A, B and C.** Inspect all production callers. No entry point creates a parallel execution engine. Run the broader focused checks in the [standalone guide](agent-context-and-window-control.md#verification-commands) after reviewing service access. Run `git diff --check` and finish with `cargo build`.
 
 ## Validation and exit criteria
+
+On 2026-12-14 the debug build passed seven CLI checks in an isolated profile. After a context rewrite all five transcript modes omitted the removed message, which was still available at revision 6. The live window showed the same revision 11 in Conversation, Rich and JSON. Rich showed copy controls without a composer or execution controls. This sample used CLI-authored messages. The inline approval was exercised in B. A live pending review and the notebook checks in C remain outstanding.
 
 **A — Domain.** Add tests with `chat_parity` in their names. Run from the repository root and check that each new test actually ran. Offline Cargo alone does not prevent service access.
 

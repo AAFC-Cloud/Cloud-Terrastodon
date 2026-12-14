@@ -332,6 +332,24 @@ Connect [the egui thread](../crates/ui_egui/src/agent_chat/agent_chat_thread.rs)
 
 **Verify** by creating an isolated headless chat, joining from egui while a CLI owns it, resolving a pending decision and exporting both views. Compare call IDs, results, disclosures and request contents. Check one owner, exactly one execution, and no extra execution after losing an observer. Repeat with the GUI as owner.
 
+#### Copy a conversation or inspect the request
+
+**Copy conversation** includes completed messages and model-visible tool replies in the working context. A pending command and queued messages stay outside the copy. Use **Select messages** for a subset, or **Copy options** for messages alone, full local results, summaries and live shapes. In **Model context**, use the revision slider first. The JSON tab and history export can include private data.
+
+```powershell
+ct agent chat transcript $chat
+ct agent chat transcript $chat --revision $revision --mode messages
+ct agent chat transcript $chat --message $messageId --mode local
+ct agent chat transcript $chat --mode summaries
+ct agent chat transcript $chat --mode shapes
+ct agent chat transcript $chat --revision $revision --request
+ct agent chat transcript $chat --request --omit-tools
+```
+
+The default mode is `model`. Request JSON uses the last recorded request at or before that revision. It can predate the assistant reply. A missing request produces an error. Use `agent chat export` for the full event log. Agents only receive disclosed result text. Shapes require the process that owns the live values.
+
+Use `agent chat limits show` to inspect the effective allowance. A result that exceeds it yields a notice without any of the result content. Follow the notice in the same shell to inspect the saved shape or request a smaller selection. The number names a result in that chat and can have gaps. The result text survives restart, while the live pipeline value expires.
+
 ### [x] 1.4 Diagnose the Azure DevOps pipeline listing
 
 Verified 2026-12-14 in an authorized personal test project. The model repeated `help azure dev-ops build definition list --help`, which selected global help. Added a regression case for the duplicate help form. After steering, the explicit identity and project query projected 35 rows. The result, model-visible reply and next request agreed byte-for-byte. The model misinterpreted name prefixes as different project scopes. Clarifying the existing project filter produced all 35 names with zero differences against an independent direct listing. The local export is ignored by Git.
