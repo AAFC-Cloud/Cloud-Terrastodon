@@ -815,15 +815,28 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 "agent thread rename",
+                "notebook cancel",
                 "notebook cell add",
+                "notebook cell cancel",
                 "notebook cell list",
+                "notebook cell move",
                 "notebook cell remove",
                 "notebook cell run",
                 "notebook cell show",
+                "notebook cell start",
                 "notebook cell update",
+                "notebook cell wait",
+                "notebook continue",
+                "notebook create",
                 "notebook event watch",
                 "notebook list",
+                "notebook pause",
+                "notebook run-all",
                 "notebook show",
+                "notebook start",
+                "notebook status",
+                "notebook stop",
+                "notebook wait",
             ]
         );
 
