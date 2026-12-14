@@ -1,0 +1,13 @@
+use super::agent_chat::AgentChat;
+use crate::portal_tab_open::PortalTabOpen;
+use cloud_terrastodon_shell::AgentApprovalStore;
+use teamy_cancellation::CancellationScope;
+
+/// Dependencies of the standalone resource. The window handles navigation and
+/// scheduling after the frame, including when the review changes the active tab.
+pub(super) struct DurablePage<'a> {
+    pub agent_chat: &'a mut AgentChat,
+    pub rules: &'a AgentApprovalStore,
+    pub scope: &'a CancellationScope,
+    pub navigation: Option<PortalTabOpen>,
+}

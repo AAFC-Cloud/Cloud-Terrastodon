@@ -1,6 +1,6 @@
 # Agent Chat behavioral parity
 
-**Status** · Draft for review · 2026-12-14 · `feature/ctmp` · `D:/Repos/Azure/Cloud-Terrastodon`
+**Status** · Active · 2026-12-14 · `feature/ctmp` · `D:/Repos/Azure/Cloud-Terrastodon`
 
 ## Outcome
 
@@ -44,7 +44,9 @@ For a saved string, use `tool-result show 3 | substring --start 0 --length 100` 
 
 Use `[ ]` for planned, `[~]` for started, `[x]` for verified, and `[!]` for blocked. Record commands, outcomes, commits and any blocker under each item. Begin with 1. Add failing tests for each missing behavior before changing its implementation.
 
-### [ ] 1. Protect the real app route
+### [x] 1. Protect the real app route
+
+A and B passed on 2026-12-14 with ten shell tests and one standalone egui test. The latter uses the create destination, a reopened profile and two identical echo commands. It clicks Submit in the second batch and checks the stored approval and dispatch count. Before the fix, opening Rich with a queued message requested a run. The test now verifies read-only history both with and without a notebook driver.
 
 Create a temporary profile and a real store through the same services the resource uses. Seed **typed** chat events to the model-generated proposal boundary. Advance a harmless local command such as `help list --short` through the real validation, review, execution and disclosure transitions with `ChatStore::drive` in step mode. Stop before another inference. Reopen the store midway. Do not mock transports, fabricate JSON responses, call Azure, or depend on a particular model answer.
 

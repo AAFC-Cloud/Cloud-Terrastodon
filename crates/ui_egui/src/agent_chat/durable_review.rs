@@ -6,8 +6,9 @@ use super::agent_chat_pipeline_review_action::AgentChatPipelineReviewAction as A
 use super::agent_chat_review::AgentChatReview;
 use super::agent_chat_review_decision::AgentChatReviewDecision;
 use super::agent_chat_transcript_action::AgentChatTranscriptAction;
-use crate::app::MyApp;
+use super::durable_page::DurablePage;
 use crate::chat_view::ChatView;
+use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_execution::{
     ExecutionOrigin::User, OperationAuthorizationDecisionLog,
@@ -41,9 +42,9 @@ fn decision<T>(
 }
 
 impl DurableReview {
-    fn new(app: &MyApp, chat: &ChatSnapshot, call: &ChatToolCall) -> Result<Self> {
+    fn new(app: &DurablePage<'_>, chat: &ChatSnapshot, call: &ChatToolCall) -> Result<Self> {
         let scope_context = chat.review_scope(call.id);
-        let policy = app.agent_chat.approval_store().load()?;
+        let policy = app.rules.load()?;
         let offer_scoped_permits = !policy.settings.force_approval;
         if matches!(chat.status.state, ChatState::AwaitingDisclosure { .. }) {
             let mut deferred_stages = vec![];
@@ -83,7 +84,7 @@ impl DurableReview {
     }
 
     pub(super) fn show(
-        app: &mut MyApp,
+        app: &mut DurablePage<'_>,
         ui: &mut Ui,
         chat: &ChatSnapshot,
         call: &ChatToolCall,
@@ -94,12 +95,12 @@ impl DurableReview {
             Some((rev, editor)) if rev == revision => editor,
             _ => Self::new(app, chat, call)?,
         };
-        let rules = app.agent_chat.approval_store();
+        let rules = app.rules;
         let store = rules.chats();
         let mut permissions = vec![];
         let mut refinement = None;
         let mut navigation = None;
-        let scope = app.executor.cancellation();
+        let scope = app.scope;
         let choice = match &mut review {
             Self::Execution(pipeline, rx) => {
                 if let Some(AgentChatTranscriptAction::Refine(request)) = pipeline
@@ -176,13 +177,13 @@ impl DurableReview {
                     ),
                 }),
             )?;
-            app.navigate_current_tab(PortalTabTarget::Chat {
+            app.navigation = Some(PortalTabOpen::Current(PortalTabTarget::Chat {
                 id: thread.chat_id,
                 view: ChatView::Conversation,
-            });
+            }));
         }
         if let Some(open) = navigation {
-            open.apply(app);
+            app.navigation = Some(open);
         }
         let Some(choice) = choice else {
             app.agent_chat

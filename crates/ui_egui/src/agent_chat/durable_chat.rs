@@ -1,6 +1,7 @@
 use super::agent_chat_attachment::AgentChatAttachment;
 use super::agent_chat_bubble_palette::AgentChatBubblePalette;
 use super::agent_chat_transcript::show_message;
+use super::durable_page::DurablePage;
 use crate::app::MyApp;
 use crate::chat_view::ChatView;
 use crate::portal_tab_target::PortalTabTarget;
@@ -10,6 +11,30 @@ use cloud_terrastodon_shell::{AgentChatThreadId, agent_chat::*};
 use eframe::egui::{self, ScrollArea, Ui};
 use eyre::Result;
 use std::time::Duration;
+
+pub(super) fn create(
+    rules: &cloud_terrastodon_shell::AgentApprovalStore,
+    model: cloud_terrastodon_ollama_types::OllamaModelName,
+    title: String,
+    images: Vec<cloud_terrastodon_ollama_types::OllamaImage>,
+) -> Result<PortalTabTarget> {
+    let store = rules.chats();
+    let status = store.create(model, title, rules.prompt_store().load()?, User)?;
+    if !images.is_empty() {
+        let mut message = OllamaMessage::new(OllamaMessageRole::User, "");
+        message.images = images;
+        store.append(
+            status.chat_id,
+            None,
+            User,
+            ChatChange::Edit(ChatEdit::DraftCreated(ChatDraft::new(User, message))),
+        )?;
+    }
+    Ok(PortalTabTarget::Chat {
+        id: status.chat_id,
+        view: ChatView::Conversation,
+    })
+}
 
 pub(super) fn inventory(app: &mut MyApp, ui: &mut Ui) -> Result<usize> {
     let store = app.agent_chat.approval_store().chats();
@@ -125,7 +150,30 @@ pub(super) fn show(
     id: AgentChatThreadId,
     view: ChatView,
 ) -> Result<()> {
-    let store = app.agent_chat.approval_store().chats();
+    let rules = app.agent_chat.approval_store();
+    let mut page = DurablePage {
+        agent_chat: &mut app.agent_chat,
+        rules: &rules,
+        scope: app.executor.cancellation(),
+        navigation: None,
+    };
+    let run = render(&mut page, ui, id, view)?;
+    if let Some(open) = page.navigation {
+        open.apply(app);
+    }
+    if let Some(one) = run {
+        pump(app, ui, id, one)?;
+    }
+    Ok(())
+}
+
+pub(super) fn render(
+    app: &mut DurablePage<'_>,
+    ui: &mut Ui,
+    id: AgentChatThreadId,
+    view: ChatView,
+) -> Result<Option<bool>> {
+    let store = app.rules.chats();
     ui.ctx().request_repaint_after(Duration::from_millis(350));
     let cache_key = egui::Id::new(("chat-projection", id));
     let cached =
@@ -169,7 +217,9 @@ pub(super) fn show(
     });
     let mut edit = None;
     let mut run = None;
-    if let Some(driver) = chat.driver {
+    if view != ChatView::History
+        && let Some(driver) = chat.driver
+    {
         ui.horizontal_wrapped(|ui| {
             ui.weak(format!("Managed by notebook {driver}"));
             if ui.button("Release notebook driver").clicked() {
@@ -178,7 +228,8 @@ pub(super) fn show(
         });
     }
     let attempt = egui::Id::new(("chat-auto-run", id));
-    if chat.driver.is_none()
+    if view != ChatView::History
+        && chat.driver.is_none()
         && !status.paused
         && matches!(status.state, ChatState::Idle)
         && status.pending > 0
@@ -362,6 +413,7 @@ pub(super) fn show(
                 saved
             };
             if json {
+                ui.weak("Full local snapshot · includes private results and excluded calls");
                 let text_key = key.with("json");
                 let text = if let Some((v, text)) =
                     ui.data(|d| d.get_temp::<(u64, std::sync::Arc<String>)>(text_key))
@@ -497,12 +549,7 @@ pub(super) fn show(
         ui.data_mut(|d| d.remove::<(std::time::Instant, std::sync::Arc<ChatSnapshot>)>(cache_key));
         ui.ctx().request_repaint();
     }
-    if let Some(one) = run
-        && chat.driver.is_none()
-    {
-        pump(app, ui, id, one)?;
-    }
-    Ok(())
+    Ok(run.filter(|_| chat.driver.is_none()))
 }
 
 fn pending_revision(chat: &ChatSnapshot, record: &ChatToolCall) -> Option<u64> {
@@ -518,7 +565,7 @@ fn pending_revision(chat: &ChatSnapshot, record: &ChatToolCall) -> Option<u64> {
 }
 
 fn show_review(
-    app: &mut MyApp,
+    app: &mut DurablePage<'_>,
     ui: &mut Ui,
     chat: &ChatSnapshot,
     record: &ChatToolCall,
@@ -545,7 +592,11 @@ fn show_review(
 }
 
 /// A history projection has no editor and displays exactly the disclosed tool replies.
-fn show_transcript(ui: &mut Ui, chat: &ChatSnapshot, mut app: Option<&mut MyApp>) -> Result<bool> {
+fn show_transcript(
+    ui: &mut Ui,
+    chat: &ChatSnapshot,
+    mut app: Option<&mut DurablePage<'_>>,
+) -> Result<bool> {
     let palette = AgentChatBubblePalette::for_visuals(ui.visuals());
     let mut submitted = false;
     let live = app.is_some();

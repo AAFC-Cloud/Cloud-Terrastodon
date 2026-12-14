@@ -23,6 +23,9 @@ mod agent_chat_permit_argument_match_choice;
 mod agent_chat_permit_call_budget_choice;
 mod agent_chat_permit_draft;
 mod durable_chat;
+mod durable_page;
+#[cfg(test)]
+mod durable_page_tests;
 mod durable_review;
 mod permit_argument_constraint;
 pub(crate) use agent_chat_permit_draft::AgentChatPermitDraft as PermitDraft;

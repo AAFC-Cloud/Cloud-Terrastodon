@@ -256,42 +256,13 @@ fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
                 attach_dropped_images(ui, &mut thread, images);
                 thread.model_maximum = app.agent_chat.models.model_maximum_context(&thread.model);
                 let rules = app.agent_chat.approval_store();
-                let store = rules.chats();
-                let created = rules.prompt_store().load().and_then(|prompt| {
-                    store.create(
-                        thread.model.name.clone(),
-                        thread.title,
-                        prompt,
-                        cloud_terrastodon_execution::ExecutionOrigin::User,
-                    )
-                });
-                match created {
-                    Ok(status) => {
-                        if !thread.attachments.is_empty() {
-                            use cloud_terrastodon_execution::ExecutionOrigin::User;
-                            use cloud_terrastodon_ollama_types::{
-                                OllamaMessage, OllamaMessageRole,
-                            };
-                            use cloud_terrastodon_shell::agent_chat::*;
-                            let mut message = OllamaMessage::new(OllamaMessageRole::User, "");
-                            message.images =
-                                thread.attachments.into_iter().map(|a| a.image).collect();
-                            if let Err(e) = store.append(
-                                status.chat_id,
-                                None,
-                                User,
-                                ChatChange::Edit(ChatEdit::DraftCreated(ChatDraft::new(
-                                    User, message,
-                                ))),
-                            ) {
-                                ui.label(format!("{e:#}"));
-                            }
-                        }
-                        open = Some(PortalTabTarget::Chat {
-                            id: status.chat_id,
-                            view: ChatView::Conversation,
-                        });
-                    }
+                match super::durable_chat::create(
+                    &rules,
+                    thread.model.name,
+                    thread.title,
+                    thread.attachments.into_iter().map(|a| a.image).collect(),
+                ) {
+                    Ok(target) => open = Some(target),
                     Err(e) => {
                         ui.colored_label(ui.visuals().error_fg_color, format!("{e:#}"));
                     }
