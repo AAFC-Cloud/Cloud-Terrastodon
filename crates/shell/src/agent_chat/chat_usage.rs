@@ -2,7 +2,7 @@ use super::{ChatContextDraftId, ChatLimits, ChatMessage, ChatSnapshot};
 use eyre::Result;
 use facet::Facet;
 
-/// Offline text estimate. Image encoding, tool schemas and model templates are excluded.
+/// Offline text estimate. Image encoding and model templates are excluded.
 #[derive(Clone, Debug, Facet)]
 pub struct ChatUsage {
     pub revision: u64,
@@ -16,9 +16,19 @@ pub struct ChatUsage {
     pub last_inference: super::ChatMeasurement,
     pub estimated_message_tokens: Vec<u64>,
     pub effective_share_tokens: u64,
+    pub resolved_limits: ChatLimits,
+    pub response_reserve: u64,
+    pub batch_reply_tokens: u64,
 }
 impl ChatSnapshot {
     pub fn usage(&self, draft: Option<ChatContextDraftId>) -> Result<ChatUsage> {
+        self.usage_with_policy(draft, &crate::AgentApprovalPolicy::default())
+    }
+    pub fn usage_with_policy(
+        &self,
+        draft: Option<ChatContextDraftId>,
+        policy: &crate::AgentApprovalPolicy,
+    ) -> Result<ChatUsage> {
         let messages: &[ChatMessage] = match draft {
             None => &self.messages,
             Some(id) => {
@@ -28,7 +38,12 @@ impl ChatSnapshot {
                     .messages
             }
         };
-        let mut bytes = self.system_prompt.len();
+        let tools = super::ChatStore::tools_for(policy)?;
+        let mut bytes = self.model_system_prompt().len();
+        if !tools.is_empty() {
+            bytes = bytes.saturating_add(facet_json::to_string(&tools)?.len());
+        }
+        let mut batch_reply_tokens = 0u64;
         let mut estimated_message_tokens = Vec::with_capacity(messages.len());
         for message in messages {
             let size = text_bytes(&message.message)?;
@@ -41,23 +56,39 @@ impl ChatSnapshot {
             bytes = bytes.saturating_add(text_bytes(&batch.message)?);
             for call in self.calls.iter().rev().take(batch.message.tool_calls.len()) {
                 if let Some(reply) = &call.model_reply {
-                    bytes = bytes.saturating_add(text_bytes(&reply.message)?);
+                    let size = text_bytes(&reply.message)?;
+                    bytes = bytes.saturating_add(size);
+                    batch_reply_tokens =
+                        batch_reply_tokens.saturating_add((size as u64).div_ceil(4));
                 }
             }
         }
         let estimated_text_tokens = (bytes as u64).div_ceil(4);
-        let estimated_remaining = self
-            .limits
+        let resolved_limits = self.resolved_limits(policy);
+        let window = resolved_limits
             .context_tokens
-            .or(self.measurement.loaded_context)
-            .map(|n| n.saturating_sub(estimated_text_tokens));
+            .or(self.measurement.loaded_context);
+        // Only a pending tool batch extends the last measured prompt. A draft
+        // or explicitly rewritten context must use its own estimate.
+        let measured = if draft.is_none() && self.batch.is_some() {
+            self.measurement
+                .prompt_tokens
+                .unwrap_or_default()
+                .saturating_add(self.measurement.generated_tokens.unwrap_or_default())
+                .saturating_add(batch_reply_tokens)
+        } else {
+            0
+        };
+        let used = estimated_text_tokens.max(measured);
+        let estimated_remaining = window.map(|n| n.saturating_sub(used));
+        let response_reserve = window.map_or(0, |n| (n / 4).min(1024));
+        let available = estimated_remaining.map_or_else(
+            || (policy.settings.unknown_context_tokens as u64).saturating_sub(batch_reply_tokens),
+            |n| n.saturating_sub(response_reserve),
+        );
         Ok(ChatUsage {
             revision: self.status.revision,
-            estimated_percent: self
-                .limits
-                .context_tokens
-                .or(self.measurement.loaded_context)
-                .and_then(|n| estimated_text_tokens.saturating_mul(100).checked_div(n)),
+            estimated_percent: window.and_then(|n| used.saturating_mul(100).checked_div(n)),
             limits: self.limits.clone(),
             draft,
             message_count: messages.len(),
@@ -66,10 +97,10 @@ impl ChatSnapshot {
             estimated_remaining,
             estimated_message_tokens,
             last_inference: self.measurement.clone(),
-            effective_share_tokens: self
-                .limits
-                .share_tokens
-                .min(estimated_remaining.unwrap_or(u64::MAX)),
+            effective_share_tokens: available.min(resolved_limits.share_tokens.unwrap_or_default()),
+            resolved_limits,
+            response_reserve,
+            batch_reply_tokens,
         })
     }
 }

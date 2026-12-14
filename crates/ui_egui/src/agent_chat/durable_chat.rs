@@ -495,13 +495,14 @@ pub(super) fn render(
             ui.label(&chat.system_prompt);
         }
         ChatView::Limits => {
-            let usage = chat.usage(None)?;
+            let policy = app.rules.load()?;
+            let usage = chat.usage_with_policy(None, &policy)?;
             ui.label(format!(
                 "{} messages · approximately {} text tokens · {} images excluded",
                 usage.message_count, usage.estimated_text_tokens, usage.image_count
             ));
             for draft in &chat.edits.context_drafts {
-                let usage = chat.usage(Some(draft.id))?;
+                let usage = chat.usage_with_policy(Some(draft.id), &policy)?;
                 ui.label(format!(
                     "{} · {} messages · approximately {} tokens",
                     draft.id, usage.message_count, usage.estimated_text_tokens
@@ -518,8 +519,11 @@ pub(super) fn render(
                 display(measured.model_maximum)
             ));
             ui.label(format!(
-                "Estimated remaining {} · effective sharing allowance {}",
+                "Requested {} · remaining {} · reserved {} · shared this batch {} · available for next result {}",
+                usage.resolved_limits.context_tokens.map_or("runner default".to_string(),|n|n.to_string()),
                 display(usage.estimated_remaining),
+                usage.response_reserve,
+                usage.batch_reply_tokens,
                 usage.effective_share_tokens
             ));
             ui.horizontal(|ui| {
@@ -537,12 +541,19 @@ pub(super) fn render(
             let mut n = limits.context_tokens.unwrap_or_default();
             let changed = ui.add(egui::DragValue::new(&mut n)).changed();
             limits.context_tokens = (n != 0).then_some(n);
-            ui.label("Output sharing tokens");
-            if ui
-                .add(egui::DragValue::new(&mut limits.share_tokens))
-                .changed()
-                || changed
-            {
+            let mut inherit = limits.share_tokens.is_none();
+            let mut tokens = usage.resolved_limits.share_tokens.unwrap_or_default();
+            let toggled = ui
+                .checkbox(&mut inherit, "Inherit output sharing limit")
+                .changed();
+            let edited = ui
+                .add_enabled(
+                    !inherit,
+                    egui::DragValue::new(&mut tokens).suffix(" tokens"),
+                )
+                .changed();
+            if toggled || edited || changed {
+                limits.share_tokens = (!inherit).then_some(tokens);
                 edit = Some(ChatChange::Limits(limits));
             }
         }

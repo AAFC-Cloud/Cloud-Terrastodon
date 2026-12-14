@@ -40,5 +40,11 @@ impl ChatEvent {
         }
         self
     }
-    pub const VERSION: u32 = 2;
+    // Version 3 allows the per-chat sharing override to be absent. Version 2
+    // always recorded a number, which decodes as an explicit override.
+    pub const VERSION: u32 = 3;
+
+    pub(super) fn supported_schema(&self) -> bool {
+        matches!(self.schema_version, 2 | Self::VERSION)
+    }
 }

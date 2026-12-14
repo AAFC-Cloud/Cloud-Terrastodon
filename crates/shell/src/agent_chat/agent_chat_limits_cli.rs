@@ -44,14 +44,16 @@ impl AgentChatLimitsArgs {
         match self.command {
             AgentChatLimitsCommand::Watch(a) => {
                 a.invoke(
-                    &store,
+                    rules,
                     executor.ok_or_else(|| eyre::eyre!("Executor required"))?,
                 )
                 .await
             }
-            AgentChatLimitsCommand::Show(a) => {
-                Ok(CliOutput::facet(store.snapshot(a.chat_id)?.usage(a.draft)?))
-            }
+            AgentChatLimitsCommand::Show(a) => Ok(CliOutput::facet(
+                store
+                    .snapshot(a.chat_id)?
+                    .usage_with_policy(a.draft, &rules.load()?)?,
+            )),
             AgentChatLimitsCommand::Set(a) => Ok(CliOutput::facet({
                 let chat = store.snapshot(a.chat_id)?;
                 let mut limits = chat.limits;
@@ -80,7 +82,7 @@ impl AgentChatLimitsArgs {
                 if a.inherit_share {
                     limits.share_tokens = ChatLimits::default().share_tokens;
                 } else if let Some(n) = a.share_tokens {
-                    limits.share_tokens = n;
+                    limits.share_tokens = Some(n);
                 }
                 store
                     .append(

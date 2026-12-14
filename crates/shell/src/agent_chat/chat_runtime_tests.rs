@@ -32,7 +32,7 @@ fn propose_commands(
     advance(P::Requested(OllamaChatBody {
         model: "local".parse()?,
         messages: vec![user.message],
-        tools: vec![],
+        tools: ChatStore::tools_for(&crate::AgentApprovalPolicy::default())?,
         stream: true,
         options: None,
     }))?;
@@ -108,15 +108,33 @@ fn chat_parity_copy_uses_the_selected_context_and_validates_rewritten_pairs() ->
         );
         assert!(copy(&original, Mode::Shapes, None)?.contains("Shape unavailable"));
         let fresh = crate::ShellToolResults::default();
-        fresh.insert_call(ChatCallId::default(),0,cloud_terrastodon_app::CliOutput::facet(14u32))?;
-        assert!(original.transcript(Mode::Shapes,None,Some(&fresh),&scope)?.contains("Shape unavailable"));
+        fresh.insert_call(
+            ChatCallId::default(),
+            0,
+            cloud_terrastodon_app::CliOutput::facet(14u32),
+        )?;
+        assert!(
+            original
+                .transcript(Mode::Shapes, None, Some(&fresh), &scope)?
+                .contains("Shape unavailable")
+        );
         let live = crate::ShellToolResults::default();
-        live.insert_call(original.calls[0].id,0,cloud_terrastodon_app::CliOutput::facet(9u32))?;
-        assert!(original.transcript(Mode::Shapes,None,Some(&live),&scope)?.contains("u32"));
+        live.insert_call(
+            original.calls[0].id,
+            0,
+            cloud_terrastodon_app::CliOutput::facet(9u32),
+        )?;
+        assert!(
+            original
+                .transcript(Mode::Shapes, None, Some(&live), &scope)?
+                .contains("u32")
+        );
         assert!(
             !copy(&original.clone().visible_to(Agent), Mode::Local, None)?.contains("local-only")
         );
         let request = reopened.request_json(id, old.status.revision, true)?;
+        let without_tools = reopened.request_json(id, old.status.revision, false)?;
+        assert!(request.contains("shell_execute") && !without_tools.contains("shell_execute"));
         assert!(!request.contains("model-notice"));
         original.messages[1].message.tool_calls[0]
             .function
@@ -194,9 +212,145 @@ async fn shell_text_slicing_keeps_large_results_local_when_sharing_is_limited() 
             assert!(sent.len() < local.len());
             assert!(local.contains('🌱'));
             assert!(!sent.contains('🌱'));
+            assert!(!sent.contains("xxx") && !sent.contains("\"x\""));
+            assert!(sent.contains("30 tokens"));
+            assert!(sent.contains("tool-result show 0 | shape"));
+            assert!(sent.contains("tool-result show 0 | limit 3"));
+            for command in [
+                "tool-result show 0 | shape",
+                "tool-result show 0 | limit 3 | as json",
+            ] {
+                let output = command
+                    .parse::<crate::CloudTerrastodonShellExpression>()?
+                    .prepare_read_only(&executor, Some(&results))
+                    .await?
+                    .invoke(&executor)
+                    .await?;
+                assert!(output.has_value());
+            }
+            assert_eq!(
+                store
+                    .history(id)?
+                    .iter()
+                    .filter(|e| matches!(e.change, ChatChange::Progress(ChatProgress::Dispatched)))
+                    .count(),
+                1
+            );
+            let mut denied = record.clone();
+            denied.disclosure = ChatGate::Denied;
+            assert_eq!(
+                denied.model_text(&results, 0, false)?,
+                "Output withheld by policy"
+            );
+            let expired = record.model_text(&crate::ShellToolResults::default(), 0, true)?;
+            assert!(!expired.contains("tool-result show"));
+            assert!(expired.contains("unavailable"));
+            let live = crate::ShellToolResults::default();
+            live.insert_call(
+                record.id,
+                17,
+                cloud_terrastodon_app::CliOutput::facet("🌱".repeat(1000)),
+            )?;
+            let mut long_text = record.clone();
+            long_text.outcome = ChatOutcome::Succeeded("🌱".repeat(1000));
+            let notice = long_text.model_text(&live, 0, true)?;
+            assert!(notice.contains("tool-result show 17 | substring --start 0 --length 100"));
+            assert!(!notice.contains('🌱'));
+            let sample = "tool-result show 17 | substring --start 0 --length 100"
+                .parse::<crate::CloudTerrastodonShellExpression>()?
+                .prepare_read_only(&executor, Some(&live))
+                .await?
+                .invoke(&executor)
+                .await?;
+            assert_eq!(
+                sample.peek_facet().unwrap().as_str(),
+                Some("🌱".repeat(100).as_str())
+            );
             Ok(())
         })
         .await
+}
+
+#[test]
+fn chat_parity_limits_resolve_model_overrides_and_charge_previous_batch_replies() -> Result<()> {
+    use ChatProgress as P;
+    let dir = tempfile::tempdir()?;
+    let store = ChatStore::new(dir.path().into());
+    let id = store
+        .create("local".parse()?, "Budget".into(), String::new(), User)?
+        .chat_id;
+    propose_commands(&store, id, &["echo first", "echo second"])?;
+    let mut policy = crate::AgentApprovalPolicy::default();
+    policy.settings.unknown_context_tokens = 50;
+    policy.settings.max_result_tokens = 90;
+    let first = store.snapshot(id)?;
+    let previous = store.append(
+        id,
+        None,
+        User,
+        ChatChange::Limits(ChatLimits {
+            context_tokens: None,
+            share_tokens: Some(42),
+        }),
+    )?;
+    let mut events = store.history(id)?;
+    for event in &mut events {
+        event.schema_version = 2;
+    }
+    assert_eq!(
+        ChatSnapshot::replay(&events)?.limits.share_tokens,
+        previous.limits.share_tokens
+    );
+    store.append(id, None, User, ChatChange::Limits(ChatLimits::default()))?;
+    assert_eq!(store.snapshot(id)?.limits.share_tokens, None);
+    let before = first.usage_with_policy(None, &policy)?;
+    assert_eq!(before.effective_share_tokens, 50);
+    let advance = |p| store.append(id, None, Agent, ChatChange::Progress(p));
+    advance(P::Validated(vec![]))?;
+    advance(P::Execution(ChatGate::Allowed))?;
+    advance(P::Dispatched)?;
+    advance(P::Finished(ChatOutcome::Succeeded("first".into())))?;
+    advance(P::Disclosure(ChatGate::Allowed))?;
+    let mut second = advance(P::Replied(first.calls[0].reply("first")))?;
+    let remaining = second.usage_with_policy(None, &policy)?;
+    assert!(remaining.batch_reply_tokens > 0);
+    assert_eq!(
+        remaining.effective_share_tokens,
+        50 - remaining.batch_reply_tokens
+    );
+    policy.set_model_defaults(
+        "local",
+        crate::AgentModelDefaults {
+            context_tokens: Some(8192),
+            max_result_tokens: Some(36),
+        },
+    );
+    let body = ChatStore::request_body(&second, second.status.model.clone(), &policy)?;
+    assert_eq!(body.options.unwrap().num_ctx, Some(8192));
+    assert_eq!(
+        second
+            .usage_with_policy(None, &policy)?
+            .effective_share_tokens,
+        36
+    );
+    second.limits.context_tokens = Some(32768);
+    second.limits.share_tokens = Some(100);
+    second.measurement.prompt_tokens = Some(31680);
+    second.measurement.generated_tokens = Some(20);
+    let usage = second.usage_with_policy(None, &policy)?;
+    assert_eq!(usage.response_reserve, 1024);
+    assert_eq!(
+        usage.effective_share_tokens,
+        44 - remaining.batch_reply_tokens
+    );
+    second.measurement.prompt_tokens = Some(32768);
+    assert_eq!(
+        second
+            .usage_with_policy(None, &policy)?
+            .effective_share_tokens,
+        0
+    );
+    Ok(())
 }
 
 #[test]

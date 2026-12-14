@@ -12,7 +12,12 @@ use std::time::Duration;
 
 impl ChatStore {
     pub fn tools(rules: &AgentApprovalStore) -> Result<Vec<OllamaToolDefinition>> {
-        if rules.load()?.rule(&Target::ShellTool) == Rule::Deny {
+        Self::tools_for(&rules.load()?)
+    }
+    pub(super) fn tools_for(
+        policy: &crate::AgentApprovalPolicy,
+    ) -> Result<Vec<OllamaToolDefinition>> {
+        if policy.rule(&Target::ShellTool) == Rule::Deny {
             return Ok(vec![]);
         }
         Ok(vec![OllamaToolDefinition{
@@ -35,6 +40,13 @@ impl ChatStore {
         }
         .resolve_local_model(&chat.status.model, executor)
         .await?;
+        Self::request_body(chat, model, &rules.load()?)
+    }
+    pub(super) fn request_body(
+        chat: &ChatSnapshot,
+        model: OllamaModelName,
+        policy: &crate::AgentApprovalPolicy,
+    ) -> Result<OllamaChatBody> {
         let prompt = chat.model_system_prompt();
         let mut messages = vec![OllamaMessage::new(OllamaMessageRole::System, prompt)];
         messages.extend(chat.messages.iter().map(|m| m.message.clone()));
@@ -42,9 +54,9 @@ impl ChatStore {
             model,
             messages,
             stream: true,
-            tools: Self::tools(rules)?,
+            tools: Self::tools_for(policy)?,
             options: chat
-                .limits
+                .resolved_limits(policy)
                 .context_tokens
                 .map(|n| OllamaChatOptions { num_ctx: Some(n) }),
         })
@@ -269,39 +281,14 @@ impl ChatStore {
                 }
                 S::Replying(cid) => {
                     let c = chat.call(cid)?;
-                    let text = match &c.outcome {
-                        ChatOutcome::Succeeded(s)
-                        | ChatOutcome::Rejected(s)
-                        | ChatOutcome::Failed(s) => s,
-                        _ => return Err(eyre!("Missing result for {cid}")),
-                    };
+                    let policy = rules.load()?;
+                    let allowed = c.disclosure != ChatGate::Denied
+                        && policy.rule(&Target::ToolResult) != Rule::Deny;
                     let cap = chat
-                        .usage(None)?
+                        .usage_with_policy(None, &policy)?
                         .effective_share_tokens
-                        .min(c.max_share_tokens.unwrap_or(u64::MAX))
-                        .saturating_mul(4) as usize;
-                    let reply = if c.disclosure == ChatGate::Denied
-                        || rules.load()?.rule(&Target::ToolResult) == Rule::Deny
-                    {
-                        match &c.review {
-                            Some(ChatReviewChoice::Deny {
-                                reason: Some(reason),
-                                ..
-                            }) if c.disclosure == ChatGate::Denied => {
-                                format!("Output withheld: {reason}")
-                            }
-                            _ => "Output withheld by policy".to_owned(),
-                        }
-                    } else if text.len() > cap {
-                        format!(
-                            "{}\n[Truncated from {} bytes]",
-                            &text[..text.floor_char_boundary(cap)],
-                            text.len()
-                        )
-                    } else {
-                        text.clone()
-                    };
-                    P::Replied(c.reply(reply))
+                        .min(c.max_share_tokens.unwrap_or(u64::MAX));
+                    P::Replied(c.reply(c.model_text(results, cap, allowed)?))
                 }
             };
             let next = self.progress(id, expected, change)?;
@@ -314,5 +301,58 @@ impl ChatStore {
                 return Ok(next.status);
             }
         }
+    }
+}
+
+impl ChatToolCall {
+    /// Only policy-authorized output can advertise a handle. A budget notice
+    /// carries metadata only, even if the payload allowance has reached zero.
+    pub(super) fn model_text(
+        &self,
+        results: &ShellToolResults,
+        cap: u64,
+        allowed: bool,
+    ) -> Result<String> {
+        if !allowed {
+            return Ok(match &self.review {
+                Some(ChatReviewChoice::Deny {
+                    reason: Some(reason),
+                    ..
+                }) if self.disclosure == ChatGate::Denied => format!("Output withheld: {reason}"),
+                _ => "Output withheld by policy".into(),
+            });
+        }
+        let text = self
+            .local_text()
+            .ok_or_else(|| eyre!("Missing result for {}", self.id))?;
+        let tokens = (text.len() as u64).div_ceil(4);
+        if tokens <= cap {
+            return Ok(text.to_owned());
+        }
+        let mut notice = format!(
+            "Output withheld (about {tokens} tokens, {} bytes, allowance {cap} tokens).",
+            text.len()
+        );
+        let Some((index, output)) = results.for_call(self.id)? else {
+            notice.push_str(" Typed result unavailable in this session.");
+            return Ok(notice);
+        };
+        let prefix = format!("tool-result show {index}");
+        if let Some(shape) = crate::ShellPipelineShape::from_output(&output) {
+            notice.push_str(&format!(" Inspect: `{prefix} | shape`."));
+            if output
+                .peek_facet()
+                .is_some_and(|v| v.innermost_peek().as_str().is_some())
+            {
+                notice.push_str(&format!(
+                    " Sample: `{prefix} | substring --start 0 --length 100`."
+                ));
+            } else if shape.materialized_rows().is_some() {
+                notice.push_str(&format!(" Sample: `{prefix} | limit 3 | as json`."));
+            }
+        } else {
+            notice.push_str(" No typed shape available.");
+        }
+        Ok(notice)
     }
 }

@@ -102,7 +102,7 @@ impl ChatStore {
             let event: ChatEvent = facet_json::from_str(std::str::from_utf8(&line)?.trim_end())
                 .wrap_err_with(|| format!("Reading {id} event {}", events.len() + 1))?;
             ensure!(
-                event.schema_version == ChatEvent::VERSION,
+                event.supported_schema(),
                 "Unsupported chat schema {} for {id}",
                 event.schema_version
             );
@@ -429,7 +429,7 @@ mod tests {
             None,
             actor,
             ChatChange::Limits(ChatLimits {
-                share_tokens: 42,
+                share_tokens: Some(42),
                 context_tokens: Some(1000),
             }),
         )?;
@@ -440,7 +440,7 @@ mod tests {
         let restored = store.append(id, None, actor, commit.clone())?;
         assert_eq!(restored.messages.len(), 1);
         assert_eq!(restored.messages[0].id, first.messages[0].id);
-        assert_eq!(restored.limits.share_tokens, 42);
+        assert_eq!(restored.limits.share_tokens, Some(42));
         assert_eq!(store.at(id, Some(later.status.revision))?.messages.len(), 2);
         let steered = store.append(
             id,

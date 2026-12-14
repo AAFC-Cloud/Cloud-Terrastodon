@@ -62,7 +62,9 @@ Build one ordered projection of the requested context. Keep queue, live status a
 
 **Verify with A and B.** Save a unique private value and a different model-visible notice, share another result, then replace context to exclude the first exchange. Verify every conversation copy mode omits the pair, even with a stale selection. Scrub back one revision and check model text versus local output. After reopening with empty caches, repeat the text checks, verify unavailable shapes are explicit and reuse the old index for a new result to catch incorrect associations. Compare actual request exports with the recorded input. Trigger Copy through the resource and inspect egui's emitted clipboard text.
 
-### [ ] 3. Make result sharing and limits consistent
+### [x] 3. Make result sharing and limits consistent
+
+A and B passed on 2026-12-14 after the transcript work in `bec802e0`. The durable driver tests check a denied result, a live and expired result, aggregate batch consumption, Unicode text, model overrides, runner headroom and actual recovery pipelines. Sharing inherits the profile and per-model limits unless the chat sets an override. Request assembly is testable offline. Event schema 3 permits an absent override. Replay accepts version 2 numeric limits as explicit overrides and appends version 3 events without rewriting old records.
 
 Resolve chat overrides, model defaults, global settings and unknown-window fallback in one place. Show model maximum, requested context, loaded context, estimated use, last measured consumption and remaining allowance distinctly. Account for response reserve, prior results in this batch and explicit per-result limits. Respect changes before the next eligible call. Keep approval to execute independent from approval to share. Record both outcomes and the exact model-facing reply. Reserve space for a bounded notice even at zero payload allowance.
 

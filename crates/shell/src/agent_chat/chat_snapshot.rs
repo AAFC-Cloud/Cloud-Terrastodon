@@ -57,7 +57,7 @@ impl ChatSnapshot {
             bail!("Expected chat creation event");
         };
         ensure!(
-            first.revision == 1 && first.schema_version == ChatEvent::VERSION,
+            first.revision == 1 && first.supported_schema(),
             "Invalid chat creation revision or schema"
         );
         let mut chat = Self {
@@ -90,7 +90,7 @@ impl ChatSnapshot {
         ensure!(
             event.chat_id == self.status.chat_id
                 && event.revision == self.status.revision + 1
-                && event.schema_version == ChatEvent::VERSION,
+                && event.supported_schema(),
             "Invalid chat event sequence at revision {}",
             event.revision
         );

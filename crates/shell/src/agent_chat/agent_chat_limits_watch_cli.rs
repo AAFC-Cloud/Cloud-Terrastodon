@@ -1,4 +1,4 @@
-use super::ChatStore;
+use crate::AgentApprovalStore;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::{Result, ensure};
@@ -24,9 +24,10 @@ pub struct AgentChatLimitsWatchArgs {
 impl AgentChatLimitsWatchArgs {
     pub(super) async fn invoke(
         self,
-        store: &ChatStore,
+        rules: &AgentApprovalStore,
         executor: &CloudTerrastodonExecutor,
     ) -> Result<CliOutput> {
+        let store = rules.chats();
         let mut accept = threshold(self.at_least, self.rearm_below)?;
         let mut chat = store.at(self.chat_id, self.from_revision)?;
         let mut batch = vec![None];
@@ -37,7 +38,7 @@ impl AgentChatLimitsWatchArgs {
                 if let Some(e) = event {
                     chat.apply(&e)?;
                 }
-                let usage = chat.usage(None)?;
+                let usage = chat.usage_with_policy(None, &rules.load()?)?;
                 if accept(usage.estimated_percent) {
                     rows.push(usage);
                 }
