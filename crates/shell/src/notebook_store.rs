@@ -157,7 +157,10 @@ impl NotebookStore {
         Ok(events)
     }
 
-    fn load_events_with_tail_offset(&self, id: NotebookId) -> Result<(Vec<NotebookEvent>, Option<u64>)> {
+    fn load_events_with_tail_offset(
+        &self,
+        id: NotebookId,
+    ) -> Result<(Vec<NotebookEvent>, Option<u64>)> {
         let path = self.notebook_path(id);
         let file = match File::open(&path) {
             Ok(file) => file,
@@ -223,6 +226,34 @@ impl NotebookStore {
             path.display()
         );
         Ok((events, torn_tail.then_some(last_valid_offset)))
+    }
+
+    /// Wait for events after `after` and return the next actual changes.
+    ///
+    /// With no cursor, every retained event is returned. A cursor equal to the
+    /// latest revision waits for an append instead of repeating the current log.
+    pub async fn watch_events(
+        &self,
+        id: NotebookId,
+        after: Option<NotebookRevision>,
+        scope: &teamy_cancellation::CancellationScope,
+    ) -> Result<Vec<NotebookEvent>> {
+        crate::event_watch::wait_for_change_sync(scope, || {
+            let events = self.load_events(id)?;
+            let latest = events
+                .last()
+                .map(|event| event.revision)
+                .unwrap_or(NotebookRevision::INITIAL);
+            if let Some(after) = after {
+                ensure!(after <= latest, "unknown notebook revision {after}");
+            }
+            let changes = events
+                .into_iter()
+                .filter(|event| after.is_none_or(|after| event.revision > after))
+                .collect::<Vec<_>>();
+            Ok((!changes.is_empty()).then_some(changes))
+        })
+        .await
     }
 
     /// Materialize a Notebook snapshot at `revision` (or latest when `None`).
@@ -414,7 +445,11 @@ mod tests {
         // Full heavy Facet outputs stay strictly in memory in NotebookSessionOutputs.
         let session_outputs = NotebookSessionOutputs::default();
         let heavy_payload = "x".repeat(64_000);
-        session_outputs.record(cell_a, ev3.revision, CliOutput::facet(heavy_payload.clone()));
+        session_outputs.record(
+            cell_a,
+            ev3.revision,
+            CliOutput::facet(heavy_payload.clone()),
+        );
         let disk_contents = std::fs::read_to_string(store.notebook_path(created.id))?;
         assert!(
             !disk_contents.contains(&heavy_payload),
@@ -426,7 +461,9 @@ mod tests {
         let mut raw_file = OpenOptions::new()
             .append(true)
             .open(store.notebook_path(created.id))?;
-        raw_file.write_all(b"{\"revision\":4,\"timestamp\":\"2026-12-11T00:00:00Z\",\"actor\":\"user\",\"kind\":{")?;
+        raw_file.write_all(
+            b"{\"revision\":4,\"timestamp\":\"2026-12-11T00:00:00Z\",\"actor\":\"user\",\"kind\":{",
+        )?;
         drop(raw_file);
 
         // Reload tolerates torn tail and replays every historical revision accurately.
@@ -447,11 +484,8 @@ mod tests {
         assert!(latest.cells[0].last_execution.is_some());
 
         // Restore revision 1 appends revision 4 without losing history.
-        let restored = store.restore_revision(
-            created.id,
-            NotebookRevision::new(1),
-            ExecutionOrigin::User,
-        )?;
+        let restored =
+            store.restore_revision(created.id, NotebookRevision::new(1), ExecutionOrigin::User)?;
         assert_eq!(restored.revision, NotebookRevision::new(4));
         assert_eq!(restored.cells[0].source, "$groups = echo sample");
 
@@ -465,6 +499,54 @@ mod tests {
         assert_ne!(forked.id, created.id);
         assert_eq!(forked.cells[0].source, "$groups = echo refined");
         assert_eq!(store.list()?.len(), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn event_watch_replays_after_a_revision_and_waits_for_the_next_append() -> Result<()> {
+        let dir = tempdir()?;
+        let store = NotebookStore::new(dir.path().join("notebooks"));
+        let created = store.create("Watch", ExecutionOrigin::User)?;
+        store.append_event(
+            created.id,
+            ExecutionOrigin::User,
+            NotebookEventKind::Renamed {
+                title: "Watched".to_owned(),
+            },
+        )?;
+        let token = teamy_cancellation::CancellationToken::new();
+        token
+            .with_async_scope(async |scope| {
+                let all = store
+                    .watch_events(created.id, None, &scope)
+                    .await
+                    .expect("replay retained events");
+                assert_eq!(all.len(), 2);
+                assert_eq!(all[1].revision, NotebookRevision::new(1));
+
+                let writer = store.clone();
+                let id = created.id;
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                    writer
+                        .append_event(
+                            id,
+                            ExecutionOrigin::User,
+                            NotebookEventKind::Renamed {
+                                title: "Again".to_owned(),
+                            },
+                        )
+                        .expect("append during watch");
+                });
+                let next = store
+                    .watch_events(created.id, Some(NotebookRevision::new(1)), &scope)
+                    .await
+                    .expect("wait for next event");
+                assert_eq!(next.len(), 1);
+                assert_eq!(next[0].revision, NotebookRevision::new(2));
+                eyre::Ok(())
+            })
+            .await?;
         Ok(())
     }
 }

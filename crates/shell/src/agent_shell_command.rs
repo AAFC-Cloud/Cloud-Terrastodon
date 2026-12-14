@@ -821,6 +821,7 @@ mod tests {
                 "notebook cell run",
                 "notebook cell show",
                 "notebook cell update",
+                "notebook event watch",
                 "notebook list",
                 "notebook show",
             ]

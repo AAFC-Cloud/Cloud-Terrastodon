@@ -1,8 +1,18 @@
 use crate::AgentApprovalStore;
 use crate::AgentShellCommand;
+use crate::NotebookCancelArgs;
 use crate::NotebookCellArgs;
+use crate::NotebookContinueArgs;
+use crate::NotebookCreateArgs;
+use crate::NotebookEventArgs;
 use crate::NotebookListArgs;
+use crate::NotebookPauseArgs;
+use crate::NotebookRunAllArgs;
 use crate::NotebookShowArgs;
+use crate::NotebookStartArgs;
+use crate::NotebookStatusArgs;
+use crate::NotebookStopArgs;
+use crate::NotebookWaitArgs;
 use crate::ShellToolResults;
 use crate::ShellVariables;
 use crate::shell_pipeline_shape::ShellPipelineShape;
@@ -27,8 +37,28 @@ pub enum NotebookCommand {
     List(NotebookListArgs),
     /// Show a Notebook snapshot at the latest or a historical revision.
     Show(NotebookShowArgs),
+    /// Create a new persisted Notebook with an explicit title.
+    Create(NotebookCreateArgs),
+    /// Start or attach to the live Notebook host session in a running window.
+    Start(NotebookStartArgs),
+    /// Show host session state and per-cell run progress.
+    Status(NotebookStatusArgs),
+    /// Cancel active work and stop the host session.
+    Stop(NotebookStopArgs),
+    /// Hold new deliveries and launches while running work finishes.
+    Pause(NotebookPauseArgs),
+    /// Resume a paused host session.
+    Continue(NotebookContinueArgs),
+    /// Wait for the host to become idle or for a specific run to finish.
+    Wait(NotebookWaitArgs),
+    /// Cancel the active run or a specific run.
+    Cancel(NotebookCancelArgs),
+    /// Schedule every eligible code cell in saved order.
+    RunAll(NotebookRunAllArgs),
     /// Inspect, add, update, remove, or run Notebook cells.
     Cell(NotebookCellArgs),
+    /// Observe Notebook events by revision.
+    Event(NotebookEventArgs),
 }
 
 impl NotebookArgs {
@@ -51,7 +81,17 @@ impl NotebookArgs {
         match &self.command {
             NotebookCommand::List(args) => AgentShellCommand::for_args(args),
             NotebookCommand::Show(args) => AgentShellCommand::for_args(args),
+            NotebookCommand::Create(args) => AgentShellCommand::for_args(args),
+            NotebookCommand::Start(args) => AgentShellCommand::for_args(args),
+            NotebookCommand::Status(args) => AgentShellCommand::for_args(args),
+            NotebookCommand::Stop(args) => AgentShellCommand::for_args(args),
+            NotebookCommand::Pause(args) => AgentShellCommand::for_args(args),
+            NotebookCommand::Continue(args) => AgentShellCommand::for_args(args),
+            NotebookCommand::Wait(args) => AgentShellCommand::for_args(args),
+            NotebookCommand::Cancel(args) => AgentShellCommand::for_args(args),
+            NotebookCommand::RunAll(args) => AgentShellCommand::for_args(args),
             NotebookCommand::Cell(args) => args.prepare(),
+            NotebookCommand::Event(args) => args.prepare(),
         }
     }
 
@@ -63,7 +103,37 @@ impl NotebookArgs {
             NotebookCommand::Show(args) => {
                 Some(ShellPipelineShape::reflected(args.static_source_shape()))
             }
+            NotebookCommand::Create(args) => {
+                Some(ShellPipelineShape::reflected(args.static_source_shape()))
+            }
+            NotebookCommand::Start(args) => {
+                Some(ShellPipelineShape::reflected(args.static_source_shape()))
+            }
+            NotebookCommand::Status(args) => {
+                Some(ShellPipelineShape::reflected(args.static_source_shape()))
+            }
+            NotebookCommand::Stop(args) => {
+                Some(ShellPipelineShape::reflected(args.static_source_shape()))
+            }
+            NotebookCommand::Pause(args) => {
+                Some(ShellPipelineShape::reflected(args.static_source_shape()))
+            }
+            NotebookCommand::Continue(args) => {
+                Some(ShellPipelineShape::reflected(args.static_source_shape()))
+            }
+            NotebookCommand::Wait(args) => {
+                Some(ShellPipelineShape::reflected(args.static_source_shape()))
+            }
+            NotebookCommand::Cancel(args) => {
+                Some(ShellPipelineShape::reflected(args.static_source_shape()))
+            }
+            NotebookCommand::RunAll(args) => {
+                Some(ShellPipelineShape::reflected(args.static_source_shape()))
+            }
             NotebookCommand::Cell(args) => args.static_source_shape(),
+            NotebookCommand::Event(args) => {
+                Some(ShellPipelineShape::reflected(args.static_source_shape()))
+            }
         }
     }
 
@@ -79,10 +149,20 @@ impl NotebookArgs {
             match self.command {
                 NotebookCommand::List(args) => args.invoke(&store, executor.cancellation()),
                 NotebookCommand::Show(args) => args.invoke(&store, executor),
+                NotebookCommand::Create(args) => args.invoke(&store, executor),
+                NotebookCommand::Start(args) => args.invoke(executor).await,
+                NotebookCommand::Status(args) => args.invoke(executor).await,
+                NotebookCommand::Stop(args) => args.invoke(executor).await,
+                NotebookCommand::Pause(args) => args.invoke(executor).await,
+                NotebookCommand::Continue(args) => args.invoke(executor).await,
+                NotebookCommand::Wait(args) => args.invoke(executor).await,
+                NotebookCommand::Cancel(args) => args.invoke(executor).await,
+                NotebookCommand::RunAll(args) => args.invoke(executor).await,
                 NotebookCommand::Cell(args) => {
                     args.invoke(&store, executor, tool_results, rule_store, workspace)
                         .await
                 }
+                NotebookCommand::Event(args) => args.invoke(&store, executor).await,
             }
         })
     }
@@ -151,7 +231,10 @@ mod tests {
                     .get::<NotebookSnapshot>()?;
                 assert_eq!(snapshot.revision, NotebookRevision::new(1));
                 assert_eq!(snapshot.cells.len(), 1);
-                assert_eq!(snapshot.cells[0].disclosure, NotebookCellDisclosure::Private);
+                assert_eq!(
+                    snapshot.cells[0].disclosure,
+                    NotebookCellDisclosure::Private
+                );
                 let cell_id = snapshot.cells[0].id;
 
                 // Human updates cell (advances to revision 2) and runs it (advances to revision 3).
@@ -281,7 +364,8 @@ mod tests {
                 assert_eq!(after_remove.revision, NotebookRevision::new(5));
 
                 // Historical revision 3 still has the removed cell intact.
-                let historical = notebook_store.snapshot(created.id, Some(NotebookRevision::new(3)))?;
+                let historical =
+                    notebook_store.snapshot(created.id, Some(NotebookRevision::new(3)))?;
                 assert_eq!(historical.cells.len(), 1);
                 eyre::Ok(())
             })

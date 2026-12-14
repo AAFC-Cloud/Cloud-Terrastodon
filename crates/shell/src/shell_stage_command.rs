@@ -46,6 +46,9 @@ impl ShellStageCommand {
                 Some(ShellCommand::Job(args)) => {
                     matches!(&args.command, crate::job_command::JobSubcommand::Watch(_))
                 }
+                Some(ShellCommand::Notebook(args)) => {
+                    matches!(&args.command, crate::NotebookCommand::Event(_))
+                }
                 Some(ShellCommand::Agent(args)) => match &args.command {
                     crate::AgentCommand::Chat(chat) => {
                         matches!(&chat.command,crate::agent_chat::AgentChatCommand::Event(event) if matches!(&event.command,crate::agent_chat::AgentChatEventCommand::Watch(_)))

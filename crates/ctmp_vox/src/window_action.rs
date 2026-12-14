@@ -18,6 +18,9 @@ pub enum WindowAction {
         region: Option<[u32; 4]>,
     },
     Chats,
+    Notebook {
+        request: String,
+    },
     History {
         id: String,
         context: bool,

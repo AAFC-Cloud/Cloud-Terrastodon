@@ -13,12 +13,13 @@ pub(crate) struct NotebookRow {
     pub human_profile: String,
     pub agent_profile: String,
     pub write_grants: usize,
+    pub session: String,
     pub updated_at: Timestamp,
     pub target: PortalTabTarget,
 }
 
 impl NotebookRow {
-    pub fn from_summary(summary: &NotebookSummary, write_grants: usize) -> Self {
+    pub fn from_summary(summary: &NotebookSummary, write_grants: usize, session: String) -> Self {
         Self {
             title: summary.title.clone(),
             revision: format!("r{}", summary.revision),
@@ -26,6 +27,7 @@ impl NotebookRow {
             human_profile: summary.human_profile_id.to_string(),
             agent_profile: summary.agent_profile_id.to_string(),
             write_grants,
+            session,
             updated_at: summary.updated_at,
             target: NotebookView::Editor.target(summary.id),
         }

@@ -3,6 +3,7 @@ use crate::chat_view::ChatView;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::window_capture::WindowCapture;
+use cloud_terrastodon_shell::NotebookHostRequest;
 use cloud_terrastodon_shell::WindowAction;
 use cloud_terrastodon_shell::WindowReply;
 use cloud_terrastodon_shell::WindowRequest;
@@ -70,6 +71,11 @@ impl MyApp {
 
     fn window_action(&mut self, ctx: &Context, action: WindowAction) -> Result<String> {
         match action {
+            WindowAction::Notebook { request } => {
+                let request: NotebookHostRequest = facet_json::from_str(&request)?;
+                let reply = self.handle_notebook_host_request(ctx, request)?;
+                Ok(facet_json::to_string(&reply)?)
+            }
             WindowAction::Navigate { page, current } => {
                 let target = if let Some(id) = page.strip_prefix("chat/") {
                     let id = id.parse()?;

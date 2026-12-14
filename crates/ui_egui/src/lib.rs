@@ -116,6 +116,7 @@ mod network_security_group_rules;
 mod network_security_rule_row;
 mod notebook_cell;
 mod notebook_history_ui;
+mod notebook_host;
 mod notebook_permissions_cache;
 mod notebook_permissions_row;
 mod notebook_permissions_sort;

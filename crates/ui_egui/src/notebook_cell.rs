@@ -475,10 +475,20 @@ impl NotebookCell {
                 .inner;
             if cancel {
                 self.cancel_execution("pause cancelled");
-            } else if resume && let Some((_, response)) = self.pause.take() {
-                let _ = response.send(());
+            } else if resume {
+                self.resume_pause();
             }
         }
+    }
+
+    pub(crate) fn at_pause(&self) -> bool {
+        self.pause.is_some()
+    }
+
+    pub(crate) fn resume_pause(&mut self) -> bool {
+        self.pause
+            .take()
+            .is_some_and(|(_, response)| response.send(()).is_ok())
     }
 
     pub(crate) fn has_task(&self) -> bool {
@@ -1220,7 +1230,7 @@ impl NotebookCell {
         clippy::too_many_arguments,
         reason = "Reuse the reviewed run identity when resuming a manual notebook play"
     )]
-    fn authorize_in_run(
+    pub(crate) fn authorize_in_run(
         &mut self,
         ctx: &Context,
         variables: &ShellVariables,

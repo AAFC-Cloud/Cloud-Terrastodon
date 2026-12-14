@@ -242,7 +242,36 @@ fn show_notebooks_list(app: &mut MyApp, ui: &mut Ui) {
         .map(|summary| {
             let write_grants =
                 NotebookPermissionsRow::count_active_write_grants(summary.id, &decision_log, now);
-            NotebookRow::from_summary(summary, write_grants)
+            let session = app
+                .notebooks
+                .open
+                .get(&summary.id)
+                .map(|workspace| workspace.session_status())
+                .map(|status| {
+                    let label = match &status.run {
+                        Some(run) if !status.idle => format!(
+                            "{} · {}",
+                            run.kind.label(),
+                            if status.paused {
+                                "paused"
+                            } else {
+                                run.state.label()
+                            }
+                        ),
+                        _ if status.idle => "idle".to_owned(),
+                        _ => "pending".to_owned(),
+                    };
+                    format!(
+                        "{label} · PID {} · ~{} KiB",
+                        status.host_pid,
+                        status
+                            .retained_shell_memory
+                            .unwrap_or_default()
+                            .div_ceil(1024)
+                    )
+                })
+                .unwrap_or_else(|| "not hosted".to_owned());
+            NotebookRow::from_summary(summary, write_grants, session)
         })
         .collect();
 
@@ -261,6 +290,7 @@ fn show_notebooks_list(app: &mut MyApp, ui: &mut Ui) {
         ReflectedTableColumn::new("Human profile", "human_profile").with_width(170.0),
         ReflectedTableColumn::new("Agent profile", "agent_profile").with_width(185.0),
         ReflectedTableColumn::new("Write grants", "write_grants").with_width(96.0),
+        ReflectedTableColumn::new("Session", "session").with_width(150.0),
         ReflectedTableColumn::new("Updated", "updated_at").with_width(190.0),
     ];
     if let Some(open) = ReflectedTable::new("notebooks-inventory", &columns)
@@ -491,6 +521,7 @@ pub(crate) fn poll_notebook_runs(app: &mut MyApp, ctx: &Context) {
             changed = true;
         }
         let Some(index) = workspace.run_all.poll(&mut workspace.cells) else {
+            workspace.remember_finished_run();
             continue;
         };
         workspace.commit_cell_source(&store, index);
@@ -518,8 +549,10 @@ pub(crate) fn poll_notebook_runs(app: &mut MyApp, ctx: &Context) {
             Ok(revision) => workspace.run_all.track(cell.cell_uuid, revision),
             Err(error) => {
                 cell.error = Some(capture_gui_failure(error, "Run all could not start cell"));
-                workspace.run_all =
-                    NotebookRunAll::Stopped(format!("Could not start cell {}", index + 1));
+                workspace.run_all.cancel(
+                    &mut workspace.cells,
+                    format!("Could not start cell {}", index + 1),
+                );
             }
         }
         ctx.request_repaint();
@@ -544,12 +577,33 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
     let mut mutated_store = false;
     if let Some(workspace) = app.notebooks.open.get_mut(&id) {
         ui.horizontal_wrapped(|ui| {
-            if workspace.run_all.running() {
-                if ui.button("Stop run all")
+            let session = workspace.run_all.status(workspace.id);
+            let active = session.run.as_ref().is_some_and(|run| !run.is_idle());
+            if active {
+                let label = if session.paused { "Continue" } else { "Pause" };
+                if ui.button(label)
+                    .on_hover_text("Hold new launches. Running cells finish first.")
+                    .clicked()
+                {
+                    if session.paused {
+                        workspace.run_all.resume();
+                    } else {
+                        workspace.run_all.pause();
+                    }
+                }
+                if ui.button("Cancel run")
                     .on_hover_text("Cancel the current foreground cell and skip queued cells. Background jobs keep running.")
                     .clicked()
                 {
-                    workspace.run_all.stop(&mut workspace.cells, "Stopped by user".into(), true);
+                    workspace.run_all.cancel(&mut workspace.cells, "Cancelled by user");
+                }
+                if let Some(run) = &session.run {
+                    ui.weak(format!(
+                        "{} · {} · {} cell(s)",
+                        run.kind.label(),
+                        if session.paused { "paused" } else { run.state.label() },
+                        run.cells.len()
+                    ));
                 }
             } else {
                 let has_code = workspace.cells.iter().any(|cell| !cell.markdown && !cell.source.trim().is_empty());
@@ -557,12 +611,13 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                     .on_hover_text("Run code cells in order. Use | background to continue after a job starts.")
                     .clicked()
                 {
-                    workspace.run_all.start(&workspace.cells);
+                    workspace.remember_finished_run();
+                    workspace.run_all.start_run_all_at(&workspace.cells, workspace.revision);
                     ui.ctx().request_repaint();
                 }
                 match &workspace.run_all {
-                    NotebookRunAll::Stopped(reason) => { ui.weak(format!("Run all stopped · {reason}")); }
-                    NotebookRunAll::Complete => { ui.weak("All cells launched"); }
+                    NotebookRunAll::Stopped { reason, .. } => { ui.weak(format!("Run all stopped · {reason}")); }
+                    NotebookRunAll::Complete { .. } => { ui.weak("Run all finished"); }
                     _ => {}
                 }
             }

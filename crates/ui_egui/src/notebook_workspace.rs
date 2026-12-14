@@ -39,6 +39,10 @@ pub(crate) struct NotebookWorkspace {
     pub variables: ShellVariables,
     pub cells: Vec<NotebookCell>,
     pub run_all: NotebookRunAll,
+    pub finished_runs: HashMap<
+        cloud_terrastodon_shell::NotebookRunId,
+        cloud_terrastodon_shell::NotebookSessionStatus,
+    >,
     pub session_outputs: NotebookSessionOutputs,
     pub history_selected_revision: Option<NotebookRevision>,
     pub permissions_sort: NotebookPermissionsSort,
@@ -64,6 +68,7 @@ impl Default for NotebookWorkspace {
             variables: ShellVariables::default(),
             cells: Vec::new(),
             run_all: NotebookRunAll::default(),
+            finished_runs: Default::default(),
             session_outputs: NotebookSessionOutputs::default(),
             history_selected_revision: None,
             permissions_sort: NotebookPermissionsSort::default(),
@@ -82,6 +87,33 @@ impl Default for NotebookWorkspace {
 }
 
 impl NotebookWorkspace {
+    pub fn remember_finished_run(&mut self) {
+        if let Some(run) = self.run_all.run()
+            && run.is_idle()
+        {
+            self.finished_runs
+                .entry(run.id)
+                .or_insert_with(|| self.run_all.status(self.id));
+        }
+    }
+    pub fn session_status(&self) -> cloud_terrastodon_shell::NotebookSessionStatus {
+        let mut status = self.run_all.status(self.id);
+        // Shallow estimate. Never serialize a value or walk a stream to paint the inventory.
+        status.retained_shell_memory = Some(
+            self.variables
+                .iter()
+                .map(|(name, output)| {
+                    let base = name.len() + std::mem::size_of_val(output);
+                    let data = cloud_terrastodon_shell::stream_len(output)
+                        .map(|n| n.saturating_mul(std::mem::size_of::<usize>()))
+                        .or_else(|| output.peek_facet()?.get::<String>().ok().map(String::len))
+                        .unwrap_or_default();
+                    base.saturating_add(data) as u64
+                })
+                .sum(),
+        );
+        status
+    }
     /// Materialize an interactive GUI workspace from a persisted [`NotebookSnapshot`].
     pub fn from_snapshot(snapshot: NotebookSnapshot) -> Self {
         let mut workspace = Self {
@@ -94,6 +126,7 @@ impl NotebookWorkspace {
             variables: ShellVariables::default(),
             cells: Vec::with_capacity(snapshot.cells.len()),
             run_all: NotebookRunAll::default(),
+            finished_runs: Default::default(),
             session_outputs: NotebookSessionOutputs::default(),
             history_selected_revision: None,
             permissions_sort: NotebookPermissionsSort::default(),
@@ -175,7 +208,12 @@ impl NotebookWorkspace {
             return false;
         }
         let next = trimmed.to_owned();
-        if self.persist_event(store, NotebookEventKind::Renamed { title: next.clone() }) {
+        if self.persist_event(
+            store,
+            NotebookEventKind::Renamed {
+                title: next.clone(),
+            },
+        ) {
             self.title = next.clone();
             self.title_draft = next;
             true
@@ -257,11 +295,7 @@ impl NotebookWorkspace {
         ui_id
     }
 
-    pub fn remove_cell_persisted(
-        &mut self,
-        store: &NotebookStore,
-        index: usize,
-    ) -> Option<u64> {
+    pub fn remove_cell_persisted(&mut self, store: &NotebookStore, index: usize) -> Option<u64> {
         if index >= self.cells.len() {
             return None;
         }
