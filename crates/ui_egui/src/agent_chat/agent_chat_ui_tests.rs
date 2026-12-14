@@ -78,6 +78,11 @@ fn thread_limits_inherit_model_defaults_until_overridden() -> eyre::Result<()> {
     let mut policy = AgentApprovalPolicy::default();
     assert_eq!(thread.inherited_context_tokens(Some(&policy)), None);
     assert_eq!(thread.effective_context_tokens(Some(&policy)), None);
+    thread.model_maximum = Some(262_144);
+    assert_eq!(
+        thread.effective_context_tokens(Some(&policy)),
+        Some(262_144)
+    );
     assert_eq!(
         thread.inherited_max_result_tokens(Some(&policy)),
         (
@@ -529,8 +534,7 @@ fn transcript_export_includes_full_private_results_only_when_selected() -> eyre:
         }));
 
     CancellationToken::new().with_scope(|scope| {
-        let summary =
-            conversation_text(&thread, AgentChatTranscriptMode::Summaries, None, &scope)?;
+        let summary = conversation_text(&thread, AgentChatTranscriptMode::Summaries, None, &scope)?;
         assert!(summary.contains("Tool result #3 · Withheld from model"));
         assert!(!summary.contains("last row"));
 
@@ -552,13 +556,11 @@ fn transcript_export_includes_full_private_results_only_when_selected() -> eyre:
 }
 
 #[test]
-fn prompt_advertises_only_eligible_titles_and_tracks_cli_renames() -> eyre::Result<()> {
+fn prompt_omits_title_task_and_tracks_cli_renames() -> eyre::Result<()> {
     let (cache, mut thread) = thread();
     let id = thread.id();
     let prompt = thread.system_prompt_preview(None);
-    assert!(prompt.contains(&format!(
-        r#"agent thread rename {id} "Short descriptive title""#
-    )));
+    assert!(!prompt.contains("agent thread rename"));
     assert!(!prompt.contains("{thread_id}"));
 
     let mut policy = AgentApprovalPolicy::default();
@@ -599,8 +601,7 @@ fn transcript_renders_centered_system_prompt_and_messenger_bubbles() -> eyre::Re
     context.set_visuals(Visuals::light());
     let palette =
         AgentChatBubblePalette::from_user_accent(Color32::from_rgb(0, 120, 212), &Visuals::light());
-    let system_prompt =
-        "Line one of the system prompt.\nLine two of the system prompt.\nLine three hidden until expanded.";
+    let system_prompt = "Line one of the system prompt.\nLine two of the system prompt.\nLine three hidden until expanded.";
     let mut entries = vec![
         AgentChatEntry::new("You", "Hello there"),
         AgentChatEntry::new("Assistant", "Hi! Checking your resources."),
@@ -655,9 +656,7 @@ fn transcript_renders_centered_system_prompt_and_messenger_bubbles() -> eyre::Re
                 Shape::Text(text) if text.galley.text().contains(needle) => {
                     Some(text.visual_bounding_rect().center())
                 }
-                Shape::Vec(children) => {
-                    children.iter().find_map(|child| walk_shape(child, needle))
-                }
+                Shape::Vec(children) => children.iter().find_map(|child| walk_shape(child, needle)),
                 _ => None,
             }
         }
@@ -670,12 +669,10 @@ fn transcript_renders_centered_system_prompt_and_messenger_bubbles() -> eyre::Re
     let frame = draw(&mut entries, vec![]);
     let system_rect = find_bubble_rect(&frame, palette.system.fill)
         .expect("centered system prompt bubble should render");
-    let user_rect =
-        find_bubble_rect(&frame, palette.user.fill).expect("user bubble should render");
+    let user_rect = find_bubble_rect(&frame, palette.user.fill).expect("user bubble should render");
     let agent_rect =
         find_bubble_rect(&frame, palette.agent.fill).expect("agent bubble should render");
-    let tool_rect =
-        find_bubble_rect(&frame, palette.tool.fill).expect("tool bubble should render");
+    let tool_rect = find_bubble_rect(&frame, palette.tool.fill).expect("tool bubble should render");
 
     let viewport_center = 450.0;
     // System prompt sits at the top and is horizontally centered.
@@ -778,9 +775,7 @@ fn failed_tool_command_and_tool_error_offer_one_click_combined_copy() -> eyre::R
                 Shape::Text(text) if text.galley.text() == needle => {
                     Some(text.visual_bounding_rect().center())
                 }
-                Shape::Vec(children) => {
-                    children.iter().find_map(|child| walk_shape(child, needle))
-                }
+                Shape::Vec(children) => children.iter().find_map(|child| walk_shape(child, needle)),
                 _ => None,
             }
         }
@@ -841,7 +836,9 @@ fn failed_tool_command_and_tool_error_offer_one_click_combined_copy() -> eyre::R
 #[test]
 fn message_selection_supports_shift_range_and_model_sent_export() -> eyre::Result<()> {
     let (_cache, mut thread) = thread();
-    thread.entries.push(AgentChatEntry::new("You", "First question"));
+    thread
+        .entries
+        .push(AgentChatEntry::new("You", "First question"));
     thread
         .entries
         .push(AgentChatEntry::assistant("First answer".to_owned()));
@@ -971,6 +968,47 @@ fn assistant_and_tool_command_entries_display_token_counts() -> eyre::Result<()>
         "both Tool command and Assistant entries should show estimated text tokens"
     );
     Ok(())
+}
+
+#[test]
+fn limits_popup_stays_open_while_changing_inheritance() {
+    let context = Context::default();
+    let (_cache, mut thread) = thread();
+    let mut frame = |events: Vec<Event>| {
+        let mut output = context.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                super::agent_chat_thread_limits::show_thread_limits(
+                    ui,
+                    &mut thread,
+                    None,
+                    Some(262_144),
+                )
+            },
+        );
+        output.textures_delta.clear();
+        text_shape_rects(&output)
+    };
+    let mut texts = frame(vec![]);
+    for label in ["Limits", "Inherit model default", "Inherit default"] {
+        let pos = find_text_rect(&texts, label)
+            .unwrap_or_else(|| panic!("missing {label} in {texts:?}"))
+            .center();
+        frame(vec![pointer_move(pos), pointer_press(pos)]);
+        frame(vec![pointer_release(pos)]);
+        frame(vec![]);
+        texts = frame(vec![]);
+        assert!(
+            find_text_rect(&texts, "Tool result share limit").is_some(),
+            "closed after {label}"
+        );
+    }
+    assert_eq!(thread.context_tokens_override, Some(262_144));
+    assert!(thread.max_result_tokens_override.is_some());
 }
 
 #[test]
@@ -1860,9 +1898,10 @@ fn tool_error_after_scrolling_keeps_the_azure_denial_visible() {
         let Shape::Text(text) = &clipped.shape else {
             return None;
         };
-        text.galley.text().contains(cause).then(|| {
-            clipped.clip_rect.intersect(text.visual_bounding_rect())
-        })
+        text.galley
+            .text()
+            .contains(cause)
+            .then(|| clipped.clip_rect.intersect(text.visual_bounding_rect()))
     });
     assert!(
         visible.is_some_and(|rect| rect.height() > 20.0),
@@ -1946,10 +1985,10 @@ fn tool_error_renders_diagnostic_report_view_and_tool_command_shows_captured_log
         "tool command with captured span logs should render the Logs collapsing section"
     );
     assert!(
-        texts
+        !texts
             .iter()
             .any(|(text, _)| text.contains("retrying azure devops request")),
-        "captured tool log message should be visible inside the tool command bubble"
+        "captured tool logs should be collapsed until opened"
     );
     assert!(
         texts

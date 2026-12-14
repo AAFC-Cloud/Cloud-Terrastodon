@@ -80,6 +80,7 @@ impl MyApp {
             && !target.page().is_about_section()
             && !target.page().is_audit_section()
             && !target.page().is_pim_section()
+            && !target.page().is_chat_section()
             && !target.page().is_notebooks_section()
             && !matches!(
                 target,
@@ -223,11 +224,14 @@ impl MyApp {
             PortalTabTarget::LocalPath(path) => local_path_ui(self, ui, &path),
             PortalTabTarget::Page(PortalPage::Home) => portal_home(self, ui),
             PortalTabTarget::Page(PortalPage::History) => self.show_portal_history(ui),
-            PortalTabTarget::Page(
-                page @ (PortalPage::AgentChatModels
+            target @ (PortalTabTarget::Chat { .. }
+            | PortalTabTarget::ChatCreate
+            | PortalTabTarget::Page(
+                PortalPage::AgentChat
+                | PortalPage::AgentChatModels
                 | PortalPage::AgentChatTools
-                | PortalPage::AgentChatPrompt),
-            ) => show_agent_chat(self, ui, page),
+                | PortalPage::AgentChatPrompt,
+            )) => show_agent_chat(self, ui, target),
             PortalTabTarget::Page(
                 page @ (PortalPage::Notebooks
                 | PortalPage::NotebookExamples
@@ -336,9 +340,12 @@ pub(crate) fn target_has_resource_navigation(target: &PortalTabTarget) -> bool {
                 || page.is_about_section()
                 || page.is_audit_section()
                 || page.is_pim_section()
+                || page.is_chat_section()
                 || page.is_notebooks_section()
         }
-        PortalTabTarget::ResourceGroup(_)
+        PortalTabTarget::Chat { .. }
+        | PortalTabTarget::ChatCreate
+        | PortalTabTarget::ResourceGroup(_)
         | PortalTabTarget::Subscription(_)
         | PortalTabTarget::ScopeView { .. }
         | PortalTabTarget::ManagementGroup(_)

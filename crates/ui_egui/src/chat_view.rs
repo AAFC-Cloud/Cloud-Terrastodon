@@ -1,0 +1,23 @@
+use facet::Facet;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Facet)]
+#[repr(u8)]
+pub enum ChatView {
+    Conversation,
+    History,
+    Permissions,
+    Settings,
+    Limits,
+}
+
+impl ChatView {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Conversation => "Conversation",
+            Self::History => "Raw history",
+            Self::Permissions => "Permissions",
+            Self::Settings => "Settings",
+            Self::Limits => "Limits",
+        }
+    }
+}

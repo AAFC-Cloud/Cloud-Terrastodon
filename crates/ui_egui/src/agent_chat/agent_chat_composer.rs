@@ -417,30 +417,8 @@ fn show_composer_with_limit(
                             )
                             .on_hover_text("Enter to send · Shift+Enter for a new line")
                             .clicked();
-                        let current_profile = thread.resolved_profile();
-                        let available_profiles = CommandProfile::built_in_agent_profiles()
-                            .unwrap_or_else(|_| {
-                                let mut profiles = vec![CommandProfile::always_ask()];
-                                if let Ok(read_only) = CommandProfile::read_only() {
-                                    profiles.push(read_only);
-                                }
-                                profiles
-                            });
-                        ComboBox::from_id_salt("agent-chat-command-profile")
-                            .selected_text(format!("Profile · {}", current_profile.name))
-                            .show_ui(ui, |ui| {
-                                for profile in &available_profiles {
-                                    ui.selectable_value(
-                                        &mut thread.profile_id,
-                                        profile.id.clone(),
-                                        &profile.name,
-                                    )
-                                    .on_hover_text(&profile.description);
-                                }
-                            })
-                            .response
-                            .on_hover_text(&current_profile.description);
-                        show_active_permits(ui, thread);
+                        show_profile(ui, thread);
+                        show_active_permits(ui, thread, false);
                         can_send && (send || keyboard_send)
                     },
                 )
@@ -488,7 +466,28 @@ fn show_composer_with_limit(
     (send, desired_card_height)
 }
 
-fn show_active_permits(ui: &mut Ui, thread: &mut AgentChatThread) {
+pub(super) fn show_profile(ui: &mut Ui, thread: &mut AgentChatThread) {
+    let current_profile = thread.resolved_profile();
+    let available_profiles = CommandProfile::built_in_agent_profiles().unwrap_or_else(|_| {
+        let mut profiles = vec![CommandProfile::always_ask()];
+        if let Ok(read_only) = CommandProfile::read_only() {
+            profiles.push(read_only);
+        }
+        profiles
+    });
+    ComboBox::from_id_salt("agent-chat-command-profile")
+        .selected_text(format!("Profile · {}", current_profile.name))
+        .show_ui(ui, |ui| {
+            for profile in &available_profiles {
+                ui.selectable_value(&mut thread.profile_id, profile.id.clone(), &profile.name)
+                    .on_hover_text(&profile.description);
+            }
+        })
+        .response
+        .on_hover_text(&current_profile.description);
+}
+
+pub(super) fn show_active_permits(ui: &mut Ui, thread: &mut AgentChatThread, show_empty: bool) {
     let now = Timestamp::now();
     let scope_context =
         OperationAuthorizationScopeContext::default().with_thread_id(thread.id().to_string());
@@ -496,7 +495,12 @@ fn show_active_permits(ui: &mut Ui, thread: &mut AgentChatThread) {
         .decision_log
         .active_permits_for_scope(&scope_context, now)
     {
-        Ok(permits) if permits.is_empty() => return,
+        Ok(permits) if permits.is_empty() => {
+            if show_empty {
+                ui.weak("No active permits for this chat.");
+            }
+            return;
+        }
         Ok(permits) => permits,
         Err(error) => {
             ui.weak(format!("{error:#}"));

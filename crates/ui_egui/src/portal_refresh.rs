@@ -48,9 +48,11 @@ impl MyApp {
             .is_some();
         match target {
             PortalTabTarget::Operation { .. }
+            | PortalTabTarget::Chat { .. }
+            | PortalTabTarget::ChatCreate
             | PortalTabTarget::ModAdd
             | PortalTabTarget::ModVersion(_) => false,
-            PortalTabTarget::Page(PortalPage::AgentChatModels) => {
+            PortalTabTarget::Page(PortalPage::AgentChat | PortalPage::AgentChatModels) => {
                 self.agent_chat.can_refresh_models()
             }
             PortalTabTarget::Page(PortalPage::AgentChatTools | PortalPage::Notebooks)
@@ -365,13 +367,15 @@ impl MyApp {
             return;
         }
         match target {
-            PortalTabTarget::Page(PortalPage::AgentChatModels) => {
+            PortalTabTarget::Page(PortalPage::AgentChat | PortalPage::AgentChatModels) => {
                 self.refresh_agent_chat_models(ui.ctx())
             }
             PortalTabTarget::Page(PortalPage::AgentChatTools) => self.agent_chat.reload_approvals(),
             PortalTabTarget::Page(PortalPage::Notebooks) => self.notebooks.refresh_summaries(),
             PortalTabTarget::Notebook { id, .. } => self.notebooks.sync_notebook(*id),
             PortalTabTarget::Operation { .. }
+            | PortalTabTarget::Chat { .. }
+            | PortalTabTarget::ChatCreate
             | PortalTabTarget::ModAdd
             | PortalTabTarget::ModVersion(_) => (),
             PortalTabTarget::Page(PortalPage::HelixServers)

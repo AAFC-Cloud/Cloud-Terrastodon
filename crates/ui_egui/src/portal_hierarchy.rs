@@ -242,6 +242,22 @@ fn hierarchy_from_ancestors(
         hierarchy.push(target.clone());
         return hierarchy;
     }
+    if page.is_chat_section() {
+        let mut hierarchy = vec![PortalTabTarget::Page(PortalPage::Home)];
+        if !matches!(target, PortalTabTarget::Page(PortalPage::AgentChat)) {
+            hierarchy.push(PortalTabTarget::Page(PortalPage::AgentChat));
+            if let PortalTabTarget::Chat { id, view } = target
+                && *view != crate::chat_view::ChatView::Conversation
+            {
+                hierarchy.push(PortalTabTarget::Chat {
+                    id: *id,
+                    view: crate::chat_view::ChatView::Conversation,
+                });
+            }
+        }
+        hierarchy.push(target.clone());
+        return hierarchy;
+    }
     if page.is_notebooks_section() {
         let mut hierarchy = vec![PortalTabTarget::Page(PortalPage::Home)];
         if page != PortalPage::Notebooks {
@@ -664,12 +680,39 @@ mod tests {
     }
 
     #[test]
-    fn notebook_blade_breadcrumbs_and_legacy_portal_page_aliases_resolve_cleanly() -> eyre::Result<()>
-    {
+    fn chat_resource_breadcrumbs_keep_the_same_thread() {
+        use crate::chat_view::ChatView;
+        let id = cloud_terrastodon_shell::AgentChatThreadId::new();
+        let chat = PortalTabTarget::Chat {
+            id,
+            view: ChatView::Conversation,
+        };
+        let limits = PortalTabTarget::Chat {
+            id,
+            view: ChatView::Limits,
+        };
+        assert_eq!(
+            hierarchy_from_ancestors(&limits, &[]),
+            [
+                PortalTabTarget::Page(PortalPage::Home),
+                PortalTabTarget::Page(PortalPage::AgentChat),
+                chat,
+                limits,
+            ]
+        );
+    }
+
+    #[test]
+    fn notebook_blade_breadcrumbs_and_legacy_portal_page_aliases_resolve_cleanly()
+    -> eyre::Result<()> {
         use crate::notebook_view::NotebookView;
         use cloud_terrastodon_shell::NotebookId;
 
-        for legacy in ["\"Shell\"", "\"AgentChat\"", "\"ShellVariables\""] {
+        assert_eq!(
+            facet_json::from_str::<PortalPage>("\"AgentChat\"")?,
+            PortalPage::AgentChat
+        );
+        for legacy in ["\"Shell\"", "\"ShellVariables\""] {
             let page: PortalPage = facet_json::from_str(legacy)?;
             assert_eq!(page, PortalPage::Notebooks);
         }

@@ -42,6 +42,15 @@ pub(crate) struct AgentChat {
 }
 
 impl AgentChat {
+    pub(crate) fn chat_title(
+        &self,
+        id: cloud_terrastodon_shell::AgentChatThreadId,
+    ) -> Option<&str> {
+        self.threads
+            .iter()
+            .find(|thread| thread.id() == id)
+            .map(|thread| thread.title.as_str())
+    }
     pub(crate) fn for_demo_account(account_id: CloudTerrastodonAccountId) -> Self {
         Self {
             demo_account: Some(account_id),
@@ -198,6 +207,10 @@ impl AgentChat {
         }
         let mut rules_changed = false;
         for thread in &mut self.threads {
+            thread.model_maximum = self
+                .models
+                .model_maximum_context(&thread.model)
+                .or(thread.model_maximum);
             rules_changed |= thread.poll(log_capture, sign_ins);
             if refresh_titles && let Err(error) = thread.refresh_title() {
                 debug!(thread = %thread.id(), %error, "Could not refresh chat title");
@@ -222,6 +235,16 @@ impl MyApp {
     pub(crate) fn poll_agent_chat(&mut self, ctx: &Context) {
         let mut sign_ins = Vec::new();
         self.agent_chat.poll(ctx, &self.log_capture, &mut sign_ins);
+        for thread in &mut self.agent_chat.threads {
+            if std::mem::take(&mut thread.title_due) {
+                thread.request_title(
+                    &self.executor,
+                    &self.work_tracker,
+                    ctx,
+                    self.agent_chat.rules.as_ref(),
+                );
+            }
+        }
         for request in sign_ins {
             if !request.started.is_closed() {
                 let result = self.start_agent_account_sign_in(request.sign_in, ctx);
@@ -267,6 +290,12 @@ impl MyApp {
         self.agent_chat
             .selected
             .insert(self.tabs.active_id(), index);
+        if source_notebook_id.is_none() {
+            self.navigate_current_tab(crate::portal_tab_target::PortalTabTarget::Chat {
+                id: self.agent_chat.threads[index].id(),
+                view: crate::chat_view::ChatView::Conversation,
+            });
+        }
         ctx.request_repaint();
     }
 

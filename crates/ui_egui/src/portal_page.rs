@@ -41,7 +41,7 @@ pub enum PortalPage {
     PimAzureResources,
     HelixServers,
     EntraMyUser,
-    #[facet(alias = "Shell", alias = "AgentChat", alias = "ShellVariables")]
+    #[facet(alias = "Shell", alias = "ShellVariables")]
     Notebooks,
     AgentChatModels,
     AgentChatTools,
@@ -49,6 +49,7 @@ pub enum PortalPage {
     ShellCommands,
     AgentChatPrompt,
     NotebookExamples,
+    AgentChat,
 }
 
 impl PortalPage {
@@ -88,6 +89,7 @@ impl PortalPage {
             Self::PimAzureResources => "Azure resources",
             Self::HelixServers => "Helix servers",
             Self::Notebooks => "Notebooks",
+            Self::AgentChat => "Agent Chat",
             Self::NotebookExamples => "Examples",
             Self::AgentChatModels => "Models",
             Self::AgentChatTools => "Rules & Profiles",
@@ -134,15 +136,17 @@ impl PortalPage {
         )
     }
 
+    pub(crate) fn is_chat_section(self) -> bool {
+        matches!(
+            self,
+            Self::AgentChat | Self::AgentChatModels | Self::AgentChatTools | Self::AgentChatPrompt
+        )
+    }
+
     pub(crate) fn is_notebooks_section(self) -> bool {
         matches!(
             self,
-            Self::Notebooks
-                | Self::AgentChatModels
-                | Self::AgentChatTools
-                | Self::AgentChatPrompt
-                | Self::NotebookExamples
-                | Self::ShellCommands
+            Self::Notebooks | Self::NotebookExamples | Self::ShellCommands
         )
     }
 

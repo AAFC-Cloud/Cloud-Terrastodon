@@ -1,7 +1,7 @@
 use crate::app::MyApp;
-use crate::notebook_view::NotebookView;
 use crate::entra_user_subject::EntraUserSubject;
 use crate::icons::portal_target_icon_in;
+use crate::notebook_view::NotebookView;
 use crate::portal_azure_content::PortalAzureContent;
 use crate::portal_azure_devops_pipeline_view::PortalAzureDevOpsPipelineView;
 use crate::portal_azure_devops_project_view::PortalAzureDevOpsProjectView;
@@ -374,8 +374,7 @@ impl MyApp {
                     Frame::popup(ui.style()).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.add(
-                                Image::new(drag.icon.clone())
-                                    .fit_to_exact_size(Vec2::splat(16.0)),
+                                Image::new(drag.icon.clone()).fit_to_exact_size(Vec2::splat(16.0)),
                             );
                             ui.label(&drag.title);
                         });
@@ -438,6 +437,11 @@ impl MyApp {
         azure: &'a PortalAzureContent,
         target: &'a PortalTabTarget,
     ) -> Cow<'a, str> {
+        if let PortalTabTarget::Chat { id, view } = target
+            && let Some(title) = self.agent_chat.chat_title(*id)
+        {
+            return Cow::Owned(format!("{} · {}", title, view.label()));
+        }
         if let PortalTabTarget::Notebook { id, view } = target
             && let Some(title) = self.notebooks.title_for(*id)
         {

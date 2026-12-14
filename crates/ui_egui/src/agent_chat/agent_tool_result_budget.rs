@@ -50,11 +50,11 @@ impl AgentToolResultBudget {
     }
 
     /// Tokens still available to the runner after the used prompt and a quarter
-    /// of the window reserved for role framing, the next reply, and tool errors.
+    /// of the window (up to 1,024 tokens) reserved for role framing, the next reply, and tool errors.
     pub fn runner_headroom_tokens(&self) -> u64 {
         let used = self.used_tokens.load(Ordering::Relaxed);
         match self.context_window {
-            Some(window) => window.saturating_sub(used.saturating_add(window / 4)),
+            Some(window) => window.saturating_sub(used.saturating_add((window / 4).min(1024))),
             None => (self.unknown_context_tokens as u64).saturating_sub(used),
         }
     }
@@ -84,6 +84,18 @@ impl AgentToolResultBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn near_full_large_window_still_accepts_a_small_result() {
+        let budget = AgentToolResultBudget::new(Some(32768), AgentChatSettings::default());
+        budget.observe_response(Some(30649));
+        assert_eq!(budget.runner_headroom_tokens(), 1095);
+        assert!(budget.available_tokens(None) >= 689);
+        budget.record_shared_tokens(689);
+        assert_eq!(budget.available_tokens(None), 406);
+        budget.observe_response(Some(32000));
+        assert_eq!(budget.available_tokens(None), 0);
+    }
 
     #[test]
     fn shares_remaining_allowance_across_results_until_next_model_response() {
@@ -130,8 +142,8 @@ mod tests {
     #[test]
     fn runner_headroom_clamps_the_requested_ceiling() {
         let budget = AgentToolResultBudget::new(Some(8_192), AgentChatSettings::default());
-        budget.observe_response(Some(7_000));
-        // 8192 - (7000 + 2048) = 0 remaining in the window.
+        budget.observe_response(Some(7_300));
+        // 8192 - (7300 + 1024) = 0 remaining in the window.
         assert_eq!(budget.runner_headroom_tokens(), 0);
         assert_eq!(budget.available_tokens(Some(50_000)), 0);
         assert_eq!(

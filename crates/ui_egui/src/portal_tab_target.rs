@@ -41,6 +41,11 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, Eq, Facet, PartialEq)]
 #[repr(C)]
 pub enum PortalTabTarget {
+    ChatCreate,
+    Chat {
+        id: cloud_terrastodon_shell::AgentChatThreadId,
+        view: crate::chat_view::ChatView,
+    },
     ModAdd,
     ModVersion(String),
     Operation {
@@ -142,6 +147,8 @@ impl PortalTabTarget {
     pub fn title(&self) -> Cow<'_, str> {
         match self {
             Self::Page(page) => Cow::Borrowed(page.title()),
+            Self::ChatCreate => Cow::Borrowed("Create chat"),
+            Self::Chat { view, .. } => Cow::Borrowed(view.label()),
             Self::ModAdd => Cow::Borrowed("Add mod"),
             Self::ModVersion(key) => Cow::Owned(key.split_once('@').map_or_else(
                 || key.clone(),
@@ -241,6 +248,7 @@ impl PortalTabTarget {
     pub fn page(&self) -> PortalPage {
         match self {
             Self::Page(page) => *page,
+            Self::ChatCreate | Self::Chat { .. } => PortalPage::AgentChat,
             Self::Operation { .. } | Self::ModAdd | Self::ModVersion(_) => PortalPage::Mods,
             Self::ResourceGroup(_) => PortalPage::ResourceGroups,
             Self::Subscription(_) => PortalPage::Subscriptions,

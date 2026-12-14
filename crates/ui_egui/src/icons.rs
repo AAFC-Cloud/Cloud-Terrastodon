@@ -159,6 +159,7 @@ pub fn page_icon(page: PortalPage) -> ImageSource<'static> {
         PortalPage::Tags => TAGS_ICON,
         PortalPage::Auditing => i!("../assets/auditing.svg"),
         PortalPage::Notebooks | PortalPage::NotebookExamples => i!("../assets/shell.svg"),
+        PortalPage::AgentChat => AGENT_CHAT_ICON,
         PortalPage::AgentChatModels => i!("../assets/starting-points.svg"),
         PortalPage::AgentChatTools => ACCESS_CONTROL_ICON,
         PortalPage::AgentChatPrompt => i!("../assets/logs.svg"),

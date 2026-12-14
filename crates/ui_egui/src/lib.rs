@@ -63,6 +63,7 @@ mod azure_tracked_tenant_row;
 #[cfg(windows)]
 mod bundled_window_icon;
 mod capture_gui_failure;
+pub mod chat_view;
 pub mod draw_app;
 mod entra_application_authentication_ui;
 mod entra_application_azure_role_assignments;
