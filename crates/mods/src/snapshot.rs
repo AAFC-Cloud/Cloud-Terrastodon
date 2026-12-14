@@ -40,6 +40,21 @@ impl Snapshot {
         Ok(())
     }
 
+    /// Pair previously selected built-ins with the running host's versions.
+    /// The host digest identifies a rebuild even when its version is unchanged.
+    pub fn builtin_updates(&self) -> impl Iterator<Item = (&str, &InventoryRow)> {
+        self.rows.iter().filter_map(|row| {
+            if !row.present || row.selected {
+                return None;
+            }
+            let previous = self.catalogue.selections.get(&row.id)?;
+            let (old, _) = self.catalogue.resolve(previous).ok()?;
+            let (current, _) = self.catalogue.resolve(&row.key).ok()?;
+            (matches!(old.origin, Origin::BuiltIn) && matches!(current.origin, Origin::BuiltIn))
+                .then_some((previous.as_str(), row))
+        })
+    }
+
     pub fn has_builtin(&self, id: &str) -> bool {
         self.active().any(|(build, descriptor)| {
             descriptor.id == id && matches!(build.origin, Origin::BuiltIn)

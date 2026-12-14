@@ -178,6 +178,7 @@ impl ModManager {
         }
         let mut add = false;
         let mut discover = false;
+        let mut edits = Vec::new();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().button_padding = Vec2::new(12.0, 6.0);
             if ui.add_enabled(!busy, primary("Add mod")).clicked() {
@@ -196,6 +197,34 @@ impl ModManager {
                 .on_hover_text("Inspect known sources and matching names on PATH")
                 .clicked();
             if let Some(snapshot) = &self.snapshot {
+                let updates = snapshot.builtin_updates().collect::<Vec<_>>();
+                let update = ui.add_enabled(
+                    !busy && !updates.is_empty(),
+                    Button::new("Update built-ins").corner_radius(6),
+                );
+                if updates.is_empty() {
+                    update.on_disabled_hover_text(
+                        "No selected built-ins need to move to this Cloud Terrastodon build.",
+                    );
+                } else if update
+                    .on_hover_ui(|ui| {
+                        ui.strong("Permit and activate on this Cloud Terrastodon build");
+                        for (_, row) in &updates {
+                            ui.label(&row.id);
+                        }
+                        ui.weak(
+                            "Keeps previous permits. Disabled and external mods stay unchanged.",
+                        );
+                    })
+                    .clicked()
+                {
+                    for (previous, current) in updates {
+                        // Deactivate also guards against a concurrent selection change.
+                        edits.push(Change::Deactivate(previous.to_owned()));
+                        edits.push(Change::Permit(current.key.clone()));
+                        edits.push(Change::Activate(current.key.clone()));
+                    }
+                }
                 let active = snapshot.rows.iter().filter(|row| row.active).count();
                 ui.weak(format!(
                     "{active} active   /   {} builds",
@@ -209,7 +238,6 @@ impl ModManager {
         ui.add_space(5.0);
         legend(ui);
         ui.add_space(4.0);
-        let mut edits = Vec::new();
         if let Some(snapshot) = &self.snapshot {
             if let Some(owner) = self.focus.clone() {
                 ui.horizontal(|ui| {
@@ -683,6 +711,48 @@ mod tests {
             snapshot.catalogue.resolve(&row.key)?.0.origin,
             cloud_terrastodon_mods::Origin::Managed { .. }
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn mods_page_updates_selected_builtins_across_rebuilds() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut host = fixture_host();
+        let selected = host.key("standard");
+        let disabled = host.key("alternate");
+        let old = Store::new(root.path().into(), host.clone())?;
+        assert_eq!(old.snapshot()?.builtin_updates().count(), 0);
+        old.change(&[
+            Change::Permit(selected.clone()),
+            Change::Activate(selected.clone()),
+            Change::Permit(disabled.clone()),
+        ])?;
+
+        host.digest = cloud_terrastodon_ctmp::digest(b"recompiled");
+        let current = host.key("standard");
+        let other = host.key("alternate");
+        let store = std::sync::Arc::new(Store::new(root.path().into(), host)?);
+        let mut page = ModManager {
+            test_store: Some(store.clone()),
+            ..Default::default()
+        };
+        let before = store.snapshot()?;
+        assert_eq!(before.builtin_updates().count(), 1);
+        page.accept(Ok(before));
+        click_row(
+            &mut page,
+            &Context::default(),
+            "Update built-ins",
+            Modifiers::NONE,
+        );
+        assert!(page.error.is_none(), "{:?}", page.error);
+        let after = store.snapshot()?;
+        after.require_active(&current)?;
+        assert!(!after.row(&selected)?.selected);
+        assert!(after.row(&selected)?.permitted);
+        assert!(after.row(&disabled)?.permitted);
+        assert!(!after.row(&other)?.permitted);
+        assert_eq!(after.builtin_updates().count(), 0);
         Ok(())
     }
 
