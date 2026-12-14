@@ -43,8 +43,10 @@ impl VariableSetCommand {
         executor: &CloudTerrastodonExecutor,
     ) -> Result<(&'static AgentShellCommand, String, bool)> {
         ensure!(
-            executor.origin() == ExecutionOrigin::User,
-            "var set requires a human shell workspace"
+            executor.origin() == ExecutionOrigin::User
+                || (executor.scope_context().thread_id.is_some()
+                    && executor.scope_context().tool_call_id.is_some()),
+            "var set requires a private chat or human workspace"
         );
         ShellVariables::validate_name(&self.name)?;
         self.explicit_value()?;

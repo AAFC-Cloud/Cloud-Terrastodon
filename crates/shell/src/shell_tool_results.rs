@@ -14,6 +14,8 @@ use std::sync::MutexGuard;
 #[derive(Clone, Default)]
 pub struct ShellToolResults {
     pub context: Arc<cloud_terrastodon_ollama::OllamaContext>,
+    /// Private to this live chat. No notebook or other thread receives these handles.
+    pub(crate) variables: Arc<tokio::sync::Mutex<crate::ShellVariables>>,
     outputs: Arc<Mutex<Vec<CliOutput>>>,
 }
 

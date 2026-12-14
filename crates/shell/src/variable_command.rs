@@ -42,8 +42,10 @@ impl VariableCommand {
             VariableSubcommand::Set(args) => args.prepare(executor),
             VariableSubcommand::Unset(args) => {
                 eyre::ensure!(
-                    executor.origin() == cloud_terrastodon_execution::ExecutionOrigin::User,
-                    "var unset requires a human workspace"
+                    executor.origin() == cloud_terrastodon_execution::ExecutionOrigin::User
+                        || (executor.scope_context().thread_id.is_some()
+                            && executor.scope_context().tool_call_id.is_some()),
+                    "var unset requires a private chat or human workspace"
                 );
                 ShellVariables::validate_name(&args.name)?;
                 let command = AgentShellCommand::for_args(args)?;

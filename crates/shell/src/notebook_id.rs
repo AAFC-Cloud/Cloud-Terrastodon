@@ -26,7 +26,7 @@ impl NotebookId {
 
     /// Derive the paired Agent Chat thread identifier sharing this Notebook's identity.
     pub fn to_chat_thread_id(self) -> Result<AgentChatThreadId> {
-        self.0.to_string().parse()
+        format!("chat-{}", self.0).parse()
     }
 }
 

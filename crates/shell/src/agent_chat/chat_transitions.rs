@@ -1,0 +1,327 @@
+use super::*;
+use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_ollama_types::OllamaMessageRole as Role;
+use eyre::{Result, bail, ensure, eyre};
+
+impl ChatSnapshot {
+    pub fn validate_context(messages: &[ChatMessage]) -> Result<()> {
+        let mut pending = std::collections::VecDeque::new();
+        let mut call_ids = std::collections::HashSet::new();
+        let mut ids = std::collections::HashSet::new();
+        for entry in messages {
+            ensure!(ids.insert(entry.id), "Duplicate message");
+            let msg = &entry.message;
+            if msg.role == Role::Tool {
+                let (id, name) = pending
+                    .pop_front()
+                    .ok_or_else(|| eyre!("Unpaired tool reply"))?;
+                ensure!(
+                    msg.tool_call_id == id && msg.tool_name.as_deref() == Some(name),
+                    "Mismatched tool reply"
+                );
+            } else {
+                ensure!(pending.is_empty(), "Missing tool reply");
+                ensure!(
+                    msg.tool_calls.is_empty() || msg.role == Role::Assistant,
+                    "Only assistant messages can propose tools"
+                );
+                ensure!(
+                    msg.tool_call_id.is_none(),
+                    "Only tool messages may carry a tool call ID"
+                );
+                for call in &msg.tool_calls {
+                    if let Some(id) = &call.id {
+                        ensure!(
+                            !id.is_empty() && call_ids.insert(id),
+                            "Duplicate or empty tool call ID"
+                        );
+                    }
+                }
+                pending.extend(
+                    msg.tool_calls
+                        .iter()
+                        .map(|c| (c.id.clone(), c.function.name.as_str())),
+                );
+            }
+        }
+        ensure!(pending.is_empty(), "Missing final tool reply");
+        Ok(())
+    }
+    pub fn has_steer(&self) -> bool {
+        self.queue.iter().any(|m| m.delivery == ChatDelivery::Steer)
+    }
+    pub fn call(&self, id: ChatCallId) -> Result<&ChatToolCall> {
+        self.calls
+            .iter()
+            .find(|c| c.id == id)
+            .ok_or_else(|| eyre!("Unknown {id}"))
+    }
+    fn active_mut(&mut self, id: ChatCallId) -> Result<&mut ChatToolCall> {
+        self.calls
+            .iter_mut()
+            .find(|c| c.id == id && c.model_reply.is_none())
+            .ok_or_else(|| eyre!("Inactive {id}"))
+    }
+    pub(super) fn advance(&mut self, p: &ChatProgress, event: &ChatEvent) -> Result<()> {
+        use ChatGate as G;
+        use ChatProgress as P;
+        use ChatState as S;
+        let rev = event.revision;
+        let state = self.status.state.clone();
+        self.status.state = match (state, p) {
+            (S::Proposed(id), P::Replaced { call, expression }) if *call == id => {
+                ensure!(
+                    !expression.trim().is_empty(),
+                    "Empty replacement expression"
+                );
+                let position = self
+                    .calls
+                    .iter()
+                    .rev()
+                    .position(|c| c.id == id)
+                    .ok_or_else(|| eyre!("Unknown call {id}"))?;
+                let record = self.active_mut(id)?;
+                record.expression()?;
+                record.proposal.function.arguments.insert(
+                    "command".into(),
+                    facet_json::from_str(&facet_json::to_string(expression)?)?,
+                );
+                record.expression()?;
+                let proposal = record.proposal.clone();
+                let slot = self
+                    .batch
+                    .as_mut()
+                    .and_then(|b| b.message.tool_calls.iter_mut().rev().nth(position))
+                    .ok_or_else(|| eyre!("Missing pending call"))?;
+                *slot = proposal;
+                S::Proposed(id)
+            }
+            (S::AwaitingInference { message_id }, P::Steered) if self.has_steer() => {
+                self.queue.retain(|q| {
+                    if q.delivery == ChatDelivery::Steer {
+                        self.messages.push(q.message.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                S::AwaitingInference { message_id }
+            }
+            (S::AwaitingInference { .. }, P::Requested(_)) if !self.has_steer() => S::Inferring,
+            (
+                S::Inferring,
+                P::Generated {
+                    assistant,
+                    ids,
+                    measurement,
+                },
+            ) => {
+                self.measurement = measurement.clone().unwrap_or_default();
+                ensure!(
+                    assistant.message.role == Role::Assistant
+                        && ids.len() == assistant.message.tool_calls.len(),
+                    "Invalid assistant response"
+                );
+                for (proposal, id) in assistant.message.tool_calls.iter().zip(ids) {
+                    ensure!(!self.calls.iter().any(|c| c.id == *id), "Duplicate call");
+                    self.calls.push(ChatToolCall {
+                        id: *id,
+                        proposal: proposal.clone(),
+                        execution: G::Unreviewed,
+                        disclosure: G::Unreviewed,
+                        stages: vec![],
+                        outcome: ChatOutcome::Proposed,
+                        max_share_tokens: None,
+                        model_reply: None,
+                    });
+                }
+                if let Some(id) = ids.first() {
+                    self.batch = Some(assistant.clone());
+                    S::Proposed(*id)
+                } else {
+                    self.messages.push(assistant.clone());
+                    S::Idle
+                }
+            }
+            (S::Inferring, P::Failed(reason)) => S::Failed(reason.clone()),
+            (S::Proposed(id), P::Validated(stages)) => {
+                let c = self.active_mut(id)?;
+                c.stages = stages.clone();
+                c.outcome = ChatOutcome::Validated;
+                S::Validated(id)
+            }
+            (S::Proposed(id) | S::Validated(id) | S::Ready(id), P::Rejected(reason)) => {
+                let c = self.active_mut(id)?;
+                c.outcome = ChatOutcome::Rejected(reason.clone());
+                c.execution = G::Denied;
+                S::ReviewingOutput(id)
+            }
+            (S::Validated(id), P::Execution(gate)) => {
+                self.active_mut(id)?.execution = gate.clone();
+                match gate {
+                    G::Pending { revision } if *revision == rev => S::AwaitingApproval {
+                        call: id,
+                        revision: rev,
+                    },
+                    G::Allowed => S::Ready(id),
+                    G::Denied => S::ReviewingOutput(id),
+                    _ => {
+                        bail!("Invalid execution decision");
+                    }
+                }
+            }
+            (
+                S::AwaitingApproval { call, revision },
+                P::Decision {
+                    call: c,
+                    revision: r,
+                    allow,
+                },
+            ) if event.actor == ExecutionOrigin::User && call == *c && revision == *r => {
+                let record = self.active_mut(call)?;
+                if *allow {
+                    record.execution = G::Approved;
+                    S::Ready(call)
+                } else {
+                    record.execution = G::Denied;
+                    record.outcome = ChatOutcome::Rejected("Execution denied".into());
+                    S::ReviewingOutput(call)
+                }
+            }
+            (S::Ready(id), P::Dispatched) => {
+                self.active_mut(id)?.outcome = ChatOutcome::Running;
+                S::Executing(id)
+            }
+            (
+                S::Executing(id),
+                P::Finished(outcome @ (ChatOutcome::Succeeded(_) | ChatOutcome::Failed(_)))
+                | P::Limited {
+                    outcome: outcome @ (ChatOutcome::Succeeded(_) | ChatOutcome::Failed(_)),
+                    ..
+                },
+            ) => {
+                let call = self.active_mut(id)?;
+                call.outcome = outcome.clone();
+                if let P::Limited {
+                    max_share_tokens, ..
+                } = p
+                {
+                    call.max_share_tokens = Some(*max_share_tokens);
+                }
+                S::ReviewingOutput(id)
+            }
+            (S::ReviewingOutput(id), P::Disclosure(gate)) => {
+                self.active_mut(id)?.disclosure = gate.clone();
+                match gate {
+                    G::Pending { revision } if *revision == rev => S::AwaitingDisclosure {
+                        call: id,
+                        revision: rev,
+                    },
+                    G::Allowed | G::Denied => S::Replying(id),
+                    _ => {
+                        bail!("Invalid disclosure decision");
+                    }
+                }
+            }
+            (
+                S::AwaitingDisclosure { call, revision },
+                P::Decision {
+                    call: c,
+                    revision: r,
+                    allow,
+                },
+            ) if event.actor == ExecutionOrigin::User && call == *c && revision == *r => {
+                self.active_mut(call)?.disclosure = if *allow { G::Approved } else { G::Denied };
+                S::Replying(call)
+            }
+            (S::Replying(id), P::Replied(reply)) => {
+                self.active_mut(id)?.model_reply = Some(reply.clone());
+                self.publish_batch()?
+            }
+            (
+                S::Proposed(_) | S::Validated(_) | S::AwaitingApproval { .. } | S::Ready(_),
+                P::Superseded(replies),
+            ) => {
+                let calls = self.outstanding_mut()?;
+                ensure!(calls.len() == replies.len(), "Missing supersession replies");
+                for (call, reply) in calls.into_iter().zip(replies) {
+                    call.outcome = ChatOutcome::Superseded;
+                    call.model_reply = Some(reply.clone());
+                }
+                self.publish_batch()?
+            }
+            (state, P::Cancelled | P::Interrupted) if !state.terminal() => {
+                if let Some(batch) = self.batch.take() {
+                    for c in self
+                        .calls
+                        .iter_mut()
+                        .rev()
+                        .take(batch.message.tool_calls.len())
+                    {
+                        if matches!(c.outcome, ChatOutcome::Running) {
+                            c.outcome = ChatOutcome::Interrupted;
+                        } else if matches!(
+                            c.outcome,
+                            ChatOutcome::Proposed | ChatOutcome::Validated
+                        ) {
+                            c.outcome = ChatOutcome::Superseded;
+                        }
+                    }
+                }
+                self.replacement = None;
+                if matches!(p, P::Cancelled) {
+                    S::Cancelled
+                } else {
+                    S::Interrupted
+                }
+            }
+            _ => {
+                bail!("Invalid chat transition at revision {rev}");
+            }
+        };
+        Ok(())
+    }
+    fn outstanding_mut(&mut self) -> Result<Vec<&mut ChatToolCall>> {
+        let count = self
+            .batch
+            .as_ref()
+            .ok_or_else(|| eyre!("Missing batch"))?
+            .message
+            .tool_calls
+            .len();
+        let start = self.calls.len() - count;
+        Ok(self.calls[start..]
+            .iter_mut()
+            .filter(|c| c.model_reply.is_none())
+            .collect())
+    }
+    pub fn supersede(&mut self) -> Result<ChatProgress> {
+        Ok(ChatProgress::Superseded(
+            self.outstanding_mut()?
+                .into_iter()
+                .map(|c| c.reply("Superseded before execution"))
+                .collect(),
+        ))
+    }
+    fn publish_batch(&mut self) -> Result<ChatState> {
+        if let Some(next) = self.outstanding_mut()?.first() {
+            return Ok(ChatState::Proposed(next.id));
+        }
+        let assistant = self.batch.take().ok_or_else(|| eyre!("Missing batch"))?;
+        let count = assistant.message.tool_calls.len();
+        let message_id = assistant.id;
+        self.messages.push(assistant);
+        self.messages.extend(
+            self.calls[self.calls.len() - count..]
+                .iter()
+                .filter_map(|c| c.model_reply.clone()),
+        );
+        Self::validate_context(&self.messages)?;
+        if let Some(messages) = self.replacement.take()
+            && !self.has_steer()
+        {
+            self.messages = messages;
+        }
+        Ok(ChatState::AwaitingInference { message_id })
+    }
+}

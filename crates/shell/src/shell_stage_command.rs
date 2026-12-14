@@ -47,6 +47,9 @@ impl ShellStageCommand {
                     matches!(&args.command, crate::job_command::JobSubcommand::Watch(_))
                 }
                 Some(ShellCommand::Agent(args)) => match &args.command {
+                    crate::AgentCommand::Chat(chat) => {
+                        matches!(&chat.command,crate::agent_chat::AgentChatCommand::Event(event) if matches!(&event.command,crate::agent_chat::AgentChatEventCommand::Watch(_)))
+                    }
                     crate::AgentCommand::Window(window) => matches!(
                         &window.command,
                         crate::agent_window_cli::AgentWindowCommand::Event(_)
@@ -312,8 +315,7 @@ impl ShellStageCommand {
         match self {
             Self::Foreign(call) => call.invoke(executor).await,
             Self::Shell(args) => {
-                args.invoke(executor, input, tool_results, rule_store, variables)
-                    .await
+                Box::pin(args.invoke(executor, input, tool_results, rule_store, variables)).await
             }
             Self::Registered(leaf) => leaf.invoke_with_input(input, executor).await,
         }

@@ -1,0 +1,44 @@
+use super::ChatChange;
+use crate::AgentChatThreadId;
+use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
+use facet::Facet;
+use jiff::Timestamp;
+
+tokio::task_local! {
+    pub(super) static CALLER: Option<OperationAuthorizationScopeContext>;
+}
+
+#[derive(Debug, Clone, Facet)]
+pub struct ChatEvent {
+    pub schema_version: u32,
+    pub chat_id: AgentChatThreadId,
+    pub revision: u64,
+    pub timestamp: Timestamp,
+    pub actor: ExecutionOrigin,
+    /// Captured outside the editable model messages. Never used to confer permission.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub caller: Option<OperationAuthorizationScopeContext>,
+    pub change: ChatChange,
+}
+impl ChatEvent {
+    pub(super) fn caller() -> Option<OperationAuthorizationScopeContext> {
+        CALLER
+            .try_with(Clone::clone)
+            .ok()
+            .flatten()
+            .filter(|scope| *scope != Default::default())
+    }
+    pub(super) fn visible_to(mut self, origin: ExecutionOrigin) -> Self {
+        if origin == ExecutionOrigin::Agent
+            && let ChatChange::Progress(
+                super::ChatProgress::Finished(outcome)
+                | super::ChatProgress::Limited { outcome, .. },
+            ) = &mut self.change
+        {
+            outcome.restrict("Local result omitted. See the corresponding model reply.");
+        }
+        self
+    }
+    pub const VERSION: u32 = 2;
+}

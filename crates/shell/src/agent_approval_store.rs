@@ -55,6 +55,10 @@ impl AgentApprovalStore {
         Self { directory }
     }
 
+    pub fn chats(&self) -> crate::agent_chat::ChatStore {
+        crate::agent_chat::ChatStore::new(self.directory.join("chats"))
+    }
+
     pub(crate) fn checkout(&self) -> Result<PathBuf> {
         let path = fs::read_to_string(self.directory.join("checkout.txt"))
             .wrap_err("Configure the source checkout with ct agent repo set PATH")?;
@@ -133,8 +137,9 @@ impl AgentApprovalStore {
             },
             Err(error) if error.kind() == ErrorKind::NotFound => AgentApprovalPolicy::default(),
             Err(error) => {
-                return Err(error)
-                    .wrap_err_with(|| format!("Reading Agent Chat approvals at {}", path.display()));
+                return Err(error).wrap_err_with(|| {
+                    format!("Reading Agent Chat approvals at {}", path.display())
+                });
             }
         };
         if policy.catalog.is_none() {
@@ -233,7 +238,9 @@ impl AgentApprovalStore {
                 if let Ok(encoded) = facet_json::to_string(defaults)
                     && let Ok(defaults) = facet_json::from_str::<AgentModelDefaults>(&encoded)
                 {
-                    policy.model_defaults.insert(model.as_str().to_owned(), defaults);
+                    policy
+                        .model_defaults
+                        .insert(model.as_str().to_owned(), defaults);
                 }
             }
         }
@@ -453,7 +460,12 @@ mod tests {
         let legacy_records: Vec<_> = loaded
             .rule_records()
             .iter()
-            .filter(|record| matches!(record.current.definition, AgentRuleDefinition::Legacy { .. }))
+            .filter(|record| {
+                matches!(
+                    record.current.definition,
+                    AgentRuleDefinition::Legacy { .. }
+                )
+            })
             .collect();
         assert_eq!(legacy_records.len(), 1);
         assert_eq!(
@@ -515,7 +527,10 @@ mod tests {
             },
         )?;
         let reloaded = second.load()?;
-        assert_eq!(reloaded.model_defaults("qwen3"), AgentModelDefaults::default());
+        assert_eq!(
+            reloaded.model_defaults("qwen3"),
+            AgentModelDefaults::default()
+        );
         assert!(reloaded.model_defaults.is_empty());
         Ok(())
     }
@@ -573,16 +588,10 @@ mod tests {
         let id: AgentRuleId = "custom-echo".parse()?;
         let echo_stage: CloudTerrastodonShellExpression = "echo hi".parse()?;
         let echo_op = echo_stage.single_stage()?.operation_name.clone();
-        let deny = ShellRuleExpression::for_operation_decision(
-            &echo_op,
-            None,
-            AgentApprovalRule::Deny,
-        )?;
-        let allow = ShellRuleExpression::for_operation_decision(
-            &echo_op,
-            None,
-            AgentApprovalRule::Allow,
-        )?;
+        let deny =
+            ShellRuleExpression::for_operation_decision(&echo_op, None, AgentApprovalRule::Deny)?;
+        let allow =
+            ShellRuleExpression::for_operation_decision(&echo_op, None, AgentApprovalRule::Allow)?;
 
         let proposal = store.propose_shell_rule(Some(&id), deny.clone(), None)?;
         assert_eq!(
@@ -594,7 +603,11 @@ mod tests {
         store.review_rule(&id, proposal.current.revision, true)?;
         let loaded = store.load()?;
         assert_eq!(
-            echo_stage.single_stage()?.evaluate(&loaded)?.evaluation.effective_rule,
+            echo_stage
+                .single_stage()?
+                .evaluate(&loaded)?
+                .evaluation
+                .effective_rule,
             AgentApprovalRule::Deny
         );
 

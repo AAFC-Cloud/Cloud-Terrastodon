@@ -362,8 +362,7 @@ impl ShellCommandArgs {
             .ok_or_else(|| eyre::eyre!("missing shell command"))?
         {
             ShellCommand::Agent(args) => {
-                args.invoke_with_store(executor.cancellation(), rule_store, executor.origin())
-                    .await
+                Box::pin(args.invoke_in_workspace(executor, rule_store, variables)).await
             }
             ShellCommand::As(args) => args.invoke(input),
             ShellCommand::Background(_) => {

@@ -63,6 +63,7 @@ mod agent_approval_policy;
 mod agent_approval_rule;
 mod agent_approval_store;
 mod agent_approval_target;
+pub mod agent_chat;
 mod agent_chat_settings;
 mod agent_chat_system_prompt_template;
 mod agent_chat_thread_id;

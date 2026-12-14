@@ -1,0 +1,180 @@
+use super::{ChatChange, ChatEvent, ChatMessage, ChatState, ChatStatus, QueuedMessage};
+use super::{ChatEdits, ChatLimits, ChatToolCall};
+use eyre::{Result, bail, ensure};
+use facet::Facet;
+
+/// Projection of the chat at a particular event revision.
+#[derive(Clone, Debug, Facet)]
+pub struct ChatSnapshot {
+    pub driver: Option<crate::NotebookId>,
+    pub status: ChatStatus,
+    pub system_prompt: String,
+    pub queue: Vec<QueuedMessage>,
+    pub edits: ChatEdits,
+    pub calls: Vec<ChatToolCall>,
+    pub limits: ChatLimits,
+    pub measurement: super::ChatMeasurement,
+    pub batch: Option<ChatMessage>,
+    pub replacement: Option<Vec<ChatMessage>>,
+    pub messages: Vec<ChatMessage>,
+}
+
+impl ChatSnapshot {
+    /// The history inspection tools must respect earlier disclosure decisions.
+    pub(super) fn visible_to(
+        mut self,
+        origin: cloud_terrastodon_execution::ExecutionOrigin,
+    ) -> Self {
+        if origin == cloud_terrastodon_execution::ExecutionOrigin::Agent {
+            for call in &mut self.calls {
+                let visible = call
+                    .model_reply
+                    .as_ref()
+                    .map(|r| r.message.content.as_str())
+                    .unwrap_or("Result not disclosed");
+                call.outcome.restrict(visible);
+            }
+        }
+        self
+    }
+    pub fn replay(events: &[ChatEvent]) -> Result<Self> {
+        let (first, rest) = events
+            .split_first()
+            .ok_or_else(|| eyre::eyre!("Missing chat creation event"))?;
+        let ChatChange::Created {
+            model,
+            title,
+            system_prompt,
+        } = &first.change
+        else {
+            bail!("Expected chat creation event");
+        };
+        ensure!(
+            first.revision == 1 && first.schema_version == ChatEvent::VERSION,
+            "Invalid chat creation revision or schema"
+        );
+        let mut chat = Self {
+            driver: None,
+            status: ChatStatus {
+                chat_id: first.chat_id,
+                title: title.clone(),
+                model: model.clone(),
+                revision: 1,
+                state: ChatState::Idle,
+                paused: false,
+                pending: 0,
+            },
+            system_prompt: system_prompt.clone(),
+            queue: vec![],
+            messages: vec![],
+            edits: ChatEdits::default(),
+            calls: vec![],
+            limits: ChatLimits::default(),
+            measurement: Default::default(),
+            batch: None,
+            replacement: None,
+        };
+        for event in rest {
+            chat.apply(event)?;
+        }
+        Ok(chat)
+    }
+    pub(super) fn apply(&mut self, event: &ChatEvent) -> Result<()> {
+        ensure!(
+            event.chat_id == self.status.chat_id
+                && event.revision == self.status.revision + 1
+                && event.schema_version == ChatEvent::VERSION,
+            "Invalid chat event sequence at revision {}",
+            event.revision
+        );
+        match &event.change {
+            ChatChange::Created { .. } => {
+                bail!("Chat already exists");
+            }
+            ChatChange::Enqueued(entry) => {
+                ensure!(
+                    !entry.message.message.content.trim().is_empty()
+                        || !entry.message.message.images.is_empty(),
+                    "Empty message"
+                );
+                ensure!(
+                    !self.queue.iter().any(|q| q.message.id == entry.message.id)
+                        && !self.messages.iter().any(|m| m.id == entry.message.id),
+                    "Duplicate message"
+                );
+                self.queue.push(entry.clone());
+            }
+            ChatChange::Delivered(id) => {
+                ensure!(
+                    !self.status.paused
+                        && self.status.state.terminal()
+                        && self.queue.first().is_some_and(|q| q.message.id == *id),
+                    "Message cannot be delivered"
+                );
+                self.messages.push(self.queue.remove(0).message);
+                self.status.state = ChatState::AwaitingInference { message_id: *id };
+            }
+            ChatChange::Edit(edit) => self.apply_edit(event, edit)?,
+            ChatChange::Driver(driver) => {
+                ensure!(
+                    !matches!(
+                        self.status.state,
+                        ChatState::Executing(_) | ChatState::Inferring
+                    ),
+                    "Wait until the current transition finishes"
+                );
+                self.driver = *driver;
+            }
+            ChatChange::Commit { draft, revision } => {
+                let source = self
+                    .context_draft(*draft)
+                    .ok_or_else(|| eyre::eyre!("Unknown context draft"))?;
+                ensure!(source.revision == *revision, "Stale context draft");
+                let commit = super::ChatContextCommit {
+                    draft_id: *draft,
+                    source_revision: source.source_revision,
+                    committed_at: event.timestamp,
+                    deferred: matches!(self.status.state, ChatState::Executing(_)),
+                };
+                let messages = source.messages.clone();
+                self.replace(messages)?;
+                self.edits.last_context_commit = Some(commit);
+            }
+            ChatChange::Progress(progress) => self.advance(progress, event)?,
+            ChatChange::Limits(limits) => {
+                ensure!(limits.context_tokens != Some(0), "Context must be positive");
+                self.limits = limits.clone();
+            }
+            ChatChange::ReplaceContext(messages) => self.replace(messages.clone())?,
+            ChatChange::Paused => {
+                ensure!(!self.status.paused, "Already paused");
+                self.status.paused = true;
+            }
+            ChatChange::Resumed => {
+                ensure!(self.status.paused, "Not paused");
+                self.status.paused = false;
+            }
+        }
+        self.status.revision = event.revision;
+        self.status.pending = self.queue.len();
+        Ok(())
+    }
+    fn replace(&mut self, messages: Vec<ChatMessage>) -> Result<()> {
+        Self::validate_context(&messages)?;
+        ensure!(
+            self.replacement.is_none() && !self.has_steer(),
+            "Another replacement or steering message is pending"
+        );
+        if matches!(self.status.state, ChatState::Executing(_)) {
+            self.replacement = Some(messages);
+        } else {
+            ensure!(
+                self.status.state.terminal()
+                    || matches!(self.status.state, ChatState::AwaitingInference { .. }),
+                "Cannot replace during active inference or review"
+            );
+            self.messages = messages;
+        }
+        Ok(())
+    }
+}

@@ -1076,7 +1076,7 @@ impl CloudTerrastodonShellExpression {
         stage.require_context(&CloudTerrastodonShellContext::notebook())
     }
 
-    fn prepare_in<'a>(
+    pub(crate) fn prepare_in<'a>(
         self,
         executor: &'a CloudTerrastodonExecutor,
         tool_results: Option<&'a ShellToolResults>,

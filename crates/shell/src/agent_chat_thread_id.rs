@@ -23,7 +23,7 @@ impl Default for AgentChatThreadId {
 
 impl fmt::Display for AgentChatThreadId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
+        write!(formatter, "chat-{}", self.0)
     }
 }
 
@@ -31,7 +31,10 @@ impl FromStr for AgentChatThreadId {
     type Err = eyre::Report;
 
     fn from_str(value: &str) -> Result<Self> {
-        Ok(Self(value.parse()?))
+        let uuid = value
+            .strip_prefix("chat-")
+            .ok_or_else(|| eyre::eyre!("Expected chat-<uuid>"))?;
+        Ok(Self(uuid.parse()?))
     }
 }
 

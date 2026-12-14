@@ -1,0 +1,423 @@
+use super::{ChatChange, ChatEvent, ChatSnapshot, ChatStatus};
+use crate::AgentChatThreadId;
+use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_ollama_types::OllamaModelName;
+use eyre::{Result, WrapErr, ensure};
+use jiff::Timestamp;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
+use std::path::PathBuf;
+
+/// A newline commits one event. The writer locks only for the compare-and-append.
+/// Readers ignore an unterminated tail, including a partial UTF-8 code point.
+#[derive(Debug, Clone)]
+pub struct ChatStore {
+    directory: PathBuf,
+}
+
+impl ChatStore {
+    pub fn session(&self, id: AgentChatThreadId) -> Result<crate::ShellToolResults> {
+        use std::collections::HashMap;
+        use std::sync::{LazyLock, Mutex};
+        static SESSIONS: LazyLock<Mutex<HashMap<PathBuf, crate::ShellToolResults>>> =
+            LazyLock::new(Default::default);
+        Ok(SESSIONS
+            .lock()
+            .map_err(|_| eyre::eyre!("Session store poisoned"))?
+            .entry(self.path(id))
+            .or_default()
+            .clone())
+    }
+    pub fn new(directory: PathBuf) -> Self {
+        Self { directory }
+    }
+    pub(super) fn path(&self, id: AgentChatThreadId) -> PathBuf {
+        self.directory.join(format!("{id}.ndjson"))
+    }
+
+    pub fn claim(&self, id: AgentChatThreadId) -> Result<File> {
+        self.try_claim(id)?
+            .ok_or_else(|| eyre::eyre!("Another client owns {id}"))
+    }
+
+    pub(super) fn try_claim(&self, id: AgentChatThreadId) -> Result<Option<File>> {
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.directory.join(format!("{id}.owner")))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+        }
+    }
+    pub fn create(
+        &self,
+        model: OllamaModelName,
+        title: String,
+        system_prompt: String,
+        actor: ExecutionOrigin,
+    ) -> Result<ChatStatus> {
+        ensure!(!title.trim().is_empty(), "Chat title cannot be blank");
+        fs::create_dir_all(&self.directory)?;
+        let id = AgentChatThreadId::new();
+        let event = ChatEvent {
+            schema_version: ChatEvent::VERSION,
+            chat_id: id,
+            revision: 1,
+            caller: ChatEvent::caller(),
+            timestamp: Timestamp::now(),
+            actor,
+            change: ChatChange::Created {
+                model,
+                title,
+                system_prompt,
+            },
+        };
+        let mut file = tempfile::NamedTempFile::new_in(&self.directory)?;
+        Self::write(file.as_file_mut(), &event)?;
+        file.persist_noclobber(self.path(id)).map_err(|e| e.error)?;
+        Ok(ChatSnapshot::replay(&[event])?.status)
+    }
+    fn write(file: &mut File, event: &ChatEvent) -> Result<()> {
+        let mut line = facet_json::to_string(event)?;
+        line.push('\n');
+        file.write_all(line.as_bytes())?;
+        file.sync_data()?;
+        Ok(())
+    }
+    fn read(file: &File, id: AgentChatThreadId) -> Result<(Vec<ChatEvent>, u64)> {
+        let mut events = Vec::new();
+        let mut reader = BufReader::new(file);
+        let mut line = vec![];
+        let mut committed = 0;
+        loop {
+            line.clear();
+            let len = reader.read_until(b'\n', &mut line)?;
+            if line.last() != Some(&b'\n') {
+                break;
+            }
+            let event: ChatEvent = facet_json::from_str(std::str::from_utf8(&line)?.trim_end())
+                .wrap_err_with(|| format!("Reading {id} event {}", events.len() + 1))?;
+            ensure!(
+                event.schema_version == ChatEvent::VERSION,
+                "Unsupported chat schema {} for {id}",
+                event.schema_version
+            );
+            ensure!(
+                event.chat_id == id && event.revision == events.len() as u64 + 1,
+                "Corrupt event sequence for {id}"
+            );
+            events.push(event);
+            committed += len as u64;
+        }
+        ensure!(
+            !events.is_empty(),
+            "Chat {id} is missing its creation event"
+        );
+        Ok((events, committed))
+    }
+    pub async fn watch(
+        &self,
+        id: AgentChatThreadId,
+        after: u64,
+        executor: &cloud_terrastodon_execution::CloudTerrastodonExecutor,
+    ) -> Result<Vec<ChatEvent>> {
+        let mut seen = None;
+        loop {
+            executor.cancellation().bail_if_cancelled()?;
+            let size = std::fs::metadata(self.path(id))?.len();
+            if seen != Some(size) {
+                let events = self.history(id)?;
+                ensure!(
+                    after <= events.len() as u64,
+                    "Unknown chat revision {after}"
+                );
+                if events.len() as u64 > after {
+                    return Ok(events.into_iter().skip(after as usize).collect());
+                }
+                seen = Some(size);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        }
+    }
+    pub fn history(&self, id: AgentChatThreadId) -> Result<Vec<ChatEvent>> {
+        let file = File::open(self.path(id)).wrap_err_with(|| format!("Opening {id}"))?;
+        file.lock_shared()?;
+        Ok(Self::read(&file, id)?.0)
+    }
+    pub fn snapshot(&self, id: AgentChatThreadId) -> Result<ChatSnapshot> {
+        ChatSnapshot::replay(&self.history(id)?)
+    }
+    pub fn at(&self, id: AgentChatThreadId, revision: Option<u64>) -> Result<ChatSnapshot> {
+        let events = self.history(id)?;
+        let end = revision
+            .map(usize::try_from)
+            .transpose()?
+            .unwrap_or(events.len());
+        ChatSnapshot::replay(
+            events
+                .get(..end)
+                .ok_or_else(|| eyre::eyre!("Unknown revision {end}"))?,
+        )
+    }
+    pub fn list(&self) -> Result<Vec<ChatStatus>> {
+        if !self.directory.try_exists()? {
+            return Ok(vec![]);
+        }
+        let mut chats = vec![];
+        for entry in fs::read_dir(&self.directory)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|ext| ext == "ndjson")
+                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                && let Ok(id) = stem.parse::<AgentChatThreadId>()
+            {
+                chats.push(self.snapshot(id)?.status);
+            }
+        }
+        chats.sort_by_cached_key(|chat| chat.chat_id.to_string());
+        Ok(chats)
+    }
+    pub fn append(
+        &self,
+        id: AgentChatThreadId,
+        expected: Option<u64>,
+        actor: ExecutionOrigin,
+        change: ChatChange,
+    ) -> Result<ChatSnapshot> {
+        use super::ChatEdit;
+        let _editor = match &change {
+            ChatChange::Edit(ChatEdit::DraftUpdated { draft, .. }) => {
+                Some(self.lock_draft(id, draft.id(), false)?)
+            }
+            ChatChange::Edit(
+                ChatEdit::DraftRemoved(mid)
+                | ChatEdit::QueueEnqueued {
+                    message_id: mid, ..
+                },
+            ) => Some(self.lock_draft(id, *mid, false)?),
+            _ => None,
+        };
+        self.append_locked(id, expected, actor, change)
+    }
+    pub(super) fn append_locked(
+        &self,
+        id: AgentChatThreadId,
+        expected: Option<u64>,
+        actor: ExecutionOrigin,
+        change: ChatChange,
+    ) -> Result<ChatSnapshot> {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(self.path(id))
+            .wrap_err_with(|| format!("Opening {id}"))?;
+        file.lock()?;
+        let (events, offset) = Self::read(&file, id)?;
+        let mut chat = ChatSnapshot::replay(&events)?;
+        let revision = chat.status.revision;
+        if let Some(expected) = expected {
+            ensure!(
+                expected == revision,
+                "Stale {id} revision {expected}, current revision is {revision}"
+            );
+        }
+        let event = ChatEvent {
+            schema_version: ChatEvent::VERSION,
+            chat_id: id,
+            revision: revision + 1,
+            caller: ChatEvent::caller(),
+            timestamp: Timestamp::now(),
+            actor,
+            change,
+        };
+        chat.apply(&event)?;
+        file.seek(SeekFrom::Start(offset))?;
+        file.set_len(offset)?;
+        Self::write(&mut file, &event)?;
+        Ok(chat)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_chat::{ChatDelivery, ChatMessage, QueuedMessage};
+    use cloud_terrastodon_ollama_types::{OllamaMessage, OllamaMessageRole};
+
+    #[test]
+    fn pending_message_survives_reopen_racing_delivery_and_torn_tail() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = ChatStore::new(dir.path().to_owned());
+        let user = ExecutionOrigin::User;
+        let id = store
+            .create("local".parse()?, "Chat".into(), String::new(), user)?
+            .chat_id;
+        let message = ChatMessage::new(user, OllamaMessage::new(OllamaMessageRole::User, "hello"));
+        let mid = message.id;
+        store.append(
+            id,
+            Some(1),
+            user,
+            ChatChange::Enqueued(QueuedMessage {
+                delivery: ChatDelivery::Queue,
+                message,
+            }),
+        )?;
+        let reopened = ChatStore::new(dir.path().to_owned());
+        assert_eq!(reopened.list()?[0].pending, 1);
+        assert_eq!(reopened.snapshot(id)?.queue[0].message.id, mid);
+        OpenOptions::new()
+            .append(true)
+            .open(store.path(id))?
+            .write_all(&[b'{', 0xf0])?;
+        let results = std::thread::scope(|s| {
+            let writers = [&store, &reopened].map(|writer| {
+                s.spawn(move || writer.append(id, Some(2), user, ChatChange::Delivered(mid)))
+            });
+            writers.map(|w| w.join().unwrap())
+        });
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        let snapshot = reopened.snapshot(id)?;
+        assert_eq!(snapshot.messages.len(), 1);
+        assert!(snapshot.queue.is_empty());
+        assert_eq!(snapshot.status.revision, 3);
+        let mut invalid = store.history(id)?.remove(0);
+        invalid.schema_version += 1;
+        let mut file = File::create(store.path(id))?;
+        ChatStore::write(&mut file, &invalid)?;
+        let before = fs::read(store.path(id))?;
+        assert!(store.append(id, None, user, ChatChange::Paused).is_err());
+        assert_eq!(fs::read(store.path(id))?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn independent_editors_hold_only_one_draft_and_stale_saves_fail() -> Result<()> {
+        use crate::agent_chat::{ChatDraft, ChatEdit};
+        let dir = tempfile::tempdir()?;
+        let store = ChatStore::new(dir.path().to_owned());
+        let actor = ExecutionOrigin::User;
+        let id = store
+            .create("local".parse()?, "Editors".into(), String::new(), actor)?
+            .chat_id;
+        let make = |s: &str| {
+            ChatDraft::new(
+                actor,
+                OllamaMessage::new(OllamaMessageRole::User, s.to_owned()),
+            )
+        };
+        let b = make("B");
+        let c = make("C");
+        for draft in [&b, &c] {
+            store.append(
+                id,
+                None,
+                actor,
+                ChatChange::Edit(ChatEdit::DraftCreated(draft.clone())),
+            )?;
+        }
+        let editor = store.lock_draft(id, b.id(), false)?;
+        let other = ChatStore::new(dir.path().to_owned());
+        assert!(other.lock_draft(id, b.id(), false).is_err());
+        assert!(
+            other
+                .append(
+                    id,
+                    None,
+                    actor,
+                    ChatChange::Edit(ChatEdit::DraftRemoved(b.id()))
+                )
+                .is_err()
+        );
+        let other_editor = other.lock_draft(id, c.id(), false)?;
+        other_editor.save(actor, c.revision, c.revised(make("edit C").message.message))?;
+        editor.save(actor, b.revision, b.revised(make("edit B").message.message))?;
+        drop(editor);
+        let next = other.lock_draft(id, b.id(), false)?;
+        assert!(
+            next.save(actor, 1, b.revised(make("stale").message.message))
+                .is_err()
+        );
+        let current = other.snapshot(id)?;
+        assert_eq!(
+            current.draft(b.id()).unwrap().message.message.content,
+            "edit B"
+        );
+        assert_eq!(
+            current.draft(c.id()).unwrap().message.message.content,
+            "edit C"
+        );
+        Ok(())
+    }
+    #[test]
+    fn detached_context_replacement_preserves_prior_messages_and_rejects_steering_races()
+    -> Result<()> {
+        use crate::agent_chat::{ChatContextDraft, ChatEdit, ChatLimits};
+        let dir = tempfile::tempdir()?;
+        let store = ChatStore::new(dir.path().to_owned());
+        let actor = ExecutionOrigin::User;
+        let id = store
+            .create("local".parse()?, "Draft".into(), String::new(), actor)?
+            .chat_id;
+        let make = |s: &str| {
+            ChatMessage::new(
+                actor,
+                OllamaMessage::new(OllamaMessageRole::User, s.to_owned()),
+            )
+        };
+        let first = store.append(
+            id,
+            None,
+            actor,
+            ChatChange::ReplaceContext(vec![make("earlier")]),
+        )?;
+        let draft = ChatContextDraft::new(actor, &first);
+        store.append(
+            id,
+            None,
+            actor,
+            ChatChange::Edit(ChatEdit::ContextDraftCreated(draft.clone())),
+        )?;
+        let later = store.append(
+            id,
+            None,
+            actor,
+            ChatChange::ReplaceContext(vec![make("later"), make("still later")]),
+        )?;
+        assert_eq!(later.usage(Some(draft.id))?.message_count, 1);
+        assert_eq!(later.usage(None)?.message_count, 2);
+        store.append(
+            id,
+            None,
+            actor,
+            ChatChange::Limits(ChatLimits {
+                share_tokens: 42,
+                context_tokens: Some(1000),
+            }),
+        )?;
+        let commit = ChatChange::Commit {
+            draft: draft.id,
+            revision: 1,
+        };
+        let restored = store.append(id, None, actor, commit.clone())?;
+        assert_eq!(restored.messages.len(), 1);
+        assert_eq!(restored.messages[0].id, first.messages[0].id);
+        assert_eq!(restored.limits.share_tokens, 42);
+        assert_eq!(store.at(id, Some(later.status.revision))?.messages.len(), 2);
+        let steered = store.append(
+            id,
+            None,
+            actor,
+            ChatChange::Enqueued(QueuedMessage {
+                delivery: ChatDelivery::Steer,
+                message: make("wait"),
+            }),
+        )?;
+        assert!(store.append(id, None, actor, commit).is_err());
+        assert_eq!(store.snapshot(id)?.status.revision, steered.status.revision);
+        Ok(())
+    }
+}
