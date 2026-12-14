@@ -19,6 +19,11 @@ pub enum OperationAuthorizationArgumentMatch {
         field: String,
         prefix: String,
     },
+    /// Only the explicitly reviewed fields can vary. The key set stays fixed.
+    ExceptFields {
+        reviewed: CanonicalOperationArguments,
+        fields: Vec<String>,
+    },
 }
 
 impl OperationAuthorizationArgumentMatch {
@@ -35,6 +40,24 @@ impl OperationAuthorizationArgumentMatch {
     pub fn matches(&self, actual: Option<&CanonicalOperationArguments>) -> bool {
         match self {
             Self::AnyArguments => true,
+            Self::ExceptFields { reviewed, fields } => {
+                let Some(expected) = reviewed.value.as_object() else {
+                    return false;
+                };
+                let Some(actual) = actual.and_then(|args| args.value.as_object()) else {
+                    return false;
+                };
+                !fields.is_empty()
+                    && fields
+                        .iter()
+                        .all(|name| expected.get(name.as_str()).is_some())
+                    && expected.len() == actual.len()
+                    && expected.iter().all(|(name, value)| {
+                        actual.get(name.as_str()).is_some_and(|candidate| {
+                            candidate == value || fields.iter().any(|field| field == name.as_str())
+                        })
+                    })
+            }
             Self::StringField {
                 reviewed,
                 field,
@@ -79,6 +102,21 @@ mod tests {
     use super::OperationAuthorizationArgumentMatch;
     use crate::CanonicalOperationArguments;
     use facet_value::value;
+
+    #[test]
+    fn varying_fields_requires_all_other_values_and_the_same_keys() {
+        let guard = OperationAuthorizationArgumentMatch::ExceptFields {
+            reviewed: CanonicalOperationArguments::new(value!({"org":"a","id":1,"name":"x"})),
+            fields: vec!["id".into(), "name".into()],
+        };
+        let check = |v| guard.matches(Some(&CanonicalOperationArguments::new(v)));
+        assert!(check(value!({"org":"a","id":2,"name":"y"})));
+        assert!(!check(value!({"org":"b","id":2,"name":"y"})));
+        assert!(!check(value!({"org":"a","id":2})));
+        assert!(!check(value!({"org":"a","id":2,"other":"y"})));
+        assert!(!check(value!({"org":"a","id":2,"name":"y","other":true})));
+        assert!(!guard.matches(None));
+    }
 
     #[test]
     fn varying_a_single_text_argument_preserves_the_rest_of_the_contract() {

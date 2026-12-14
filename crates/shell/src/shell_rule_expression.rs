@@ -171,6 +171,38 @@ impl ShellRuleExpression {
         canonical_arguments: Option<&CanonicalOperationArguments>,
         action: AgentApprovalRule,
     ) -> Result<Self> {
+        Self::operation_decision(operation, canonical_arguments, action, None)
+    }
+
+    /// Save a conditional rule. Each matching invocation gets a permit for its exact arguments.
+    pub fn for_varying_arguments(
+        operation: &str,
+        reviewed: &CanonicalOperationArguments,
+        fields: &[String],
+    ) -> Result<Self> {
+        let constraint =
+            cloud_terrastodon_execution::OperationAuthorizationArgumentMatch::ExceptFields {
+                reviewed: reviewed.clone(),
+                fields: fields.to_vec(),
+            };
+        ensure!(
+            constraint.matches(Some(reviewed)),
+            "Choose one or more existing arguments to vary"
+        );
+        Self::operation_decision(
+            operation,
+            Some(reviewed),
+            AgentApprovalRule::Allow,
+            Some(fields),
+        )
+    }
+
+    fn operation_decision(
+        operation: &str,
+        canonical_arguments: Option<&CanonicalOperationArguments>,
+        action: AgentApprovalRule,
+        fields: Option<&[String]>,
+    ) -> Result<Self> {
         let operation = operation.trim();
         ensure!(!operation.is_empty(), "operation name cannot be empty");
 
@@ -198,7 +230,13 @@ impl ShellRuleExpression {
             Some(expected) => {
                 let expected_json = facet_json::to_string(expected)
                     .wrap_err("encoding canonical arguments for shell rule expression")?;
-                let expected_arg = ShellTokenStream::quote_argument(&expected_json);
+                let mut expected_arg = ShellTokenStream::quote_argument(&expected_json);
+                if let Some(fields) = fields {
+                    let names =
+                        ShellTokenStream::quote_argument(&facet_json::to_string(&fields.to_vec())?);
+                    expected_arg.push_str(" --except-arguments ");
+                    expected_arg.push_str(&names);
+                }
                 if decision_body.is_empty() {
                     format!("if {{ $request.canonical_arguments | is {expected_arg} }} {{}}")
                 } else {

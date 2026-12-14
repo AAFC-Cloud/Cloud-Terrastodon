@@ -33,7 +33,6 @@ use jiff::Timestamp;
 use std::fmt::Write;
 use teamy_cancellation::CancellationScope;
 use teamy_tracing::DiagnosticReport;
-use teamy_tracing::gui::escape_display;
 use tokio::sync::mpsc::UnboundedSender;
 
 /// A parsed pipeline and its approval record, kept together in the transcript.
@@ -306,7 +305,17 @@ impl AgentChatPipelineReview {
         let pending = self.is_pending() && !self.refreshing;
         let mut action = None;
         let can_promote_after_run = !self.is_pending() && !self.cancelled && !self.denied;
-        for (index, stage) in self.stages.iter_mut().enumerate() {
+        let asking_indices: Vec<_> = self
+            .stages
+            .iter()
+            .enumerate()
+            .filter_map(|(i, stage)| {
+                (pending && !self.denied && stage.needs_decision()).then_some(i)
+            })
+            .collect();
+        let mut submit = false;
+        for index in 0..self.stages.len() {
+            let stage = &mut self.stages[index];
             let status = stage.status(
                 self.saved,
                 self.permits_recorded,
@@ -330,24 +339,52 @@ impl AgentChatPipelineReview {
                 })
                 .inner;
             action = action.or(request);
-        }
-        if pending && !self.denied {
-            let asking_indices: Vec<usize> = self
-                .stages
-                .iter()
-                .enumerate()
-                .filter_map(|(index, stage)| stage.needs_decision().then_some(index))
-                .collect();
-            if !asking_indices.is_empty() {
+            if asking_indices.len() > 1
+                && asking_indices.contains(&index)
+                && self.response.is_permit()
+            {
+                let stage_index = index;
+                let offer_scoped_permits = self.offer_scoped_permits;
+                let scope_context = &self.scope_context;
+                ui.indent(("multi-stage-grant-indent", stage_index), |ui| {
+                    Grid::new(("multi-stage-grant-grid", stage_index))
+                        .num_columns(2)
+                        .spacing([10.0, 6.0])
+                        .show(ui, |ui| {
+                            stage.show_grant_draft_rows(
+                                ui,
+                                stage_index,
+                                offer_scoped_permits,
+                                scope_context,
+                            );
+                        });
+                });
+
+                if stage.allows_grant_customization()
+                    && ui
+                        .add(
+                            Button::new("Refine permissions in new chat")
+                                .frame_when_inactive(false),
+                        )
+                        .clicked()
+                {
+                    action = action.or_else(|| {
+                        Some(AgentChatTranscriptAction::Refine(
+                            stage.refinement_request(),
+                        ))
+                    });
+                }
+            }
+            if asking_indices.last() == Some(&index) {
                 ui.add_space(4.0);
-                ui.separator();
                 let (submitted, refinement) =
                     self.show_response_builder(ui, command, &asking_indices);
                 action = action.or(refinement.map(AgentChatTranscriptAction::Refine));
-                if submitted {
-                    self.submit(&asking_indices);
-                }
+                submit = submitted;
             }
+        }
+        if submit {
+            self.submit(&asking_indices);
         }
         if self.denied {
             ui.weak("Pipeline denied");
@@ -425,45 +462,6 @@ impl AgentChatPipelineReview {
                     }
                 }
             });
-
-        if single_stage.is_none() && self.response.is_permit() {
-            let offer_scoped_permits = self.offer_scoped_permits;
-            let scope_context = &self.scope_context;
-            for &stage_index in asking_indices {
-                ui.add_space(4.0);
-                let stage = &mut self.stages[stage_index];
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(escape_display(stage.invocation()))
-                            .monospace()
-                            .strong(),
-                    );
-                    if stage.allows_grant_customization()
-                        && ui
-                            .add(
-                                Button::new("Refine permissions in new chat")
-                                    .frame_when_inactive(false),
-                            )
-                            .clicked()
-                    {
-                        refinement = Some(stage.refinement_request());
-                    }
-                });
-                ui.indent(("multi-stage-grant-indent", stage_index), |ui| {
-                    Grid::new(("multi-stage-grant-grid", stage_index))
-                        .num_columns(2)
-                        .spacing([10.0, 6.0])
-                        .show(ui, |ui| {
-                            stage.show_grant_draft_rows(
-                                ui,
-                                stage_index,
-                                offer_scoped_permits,
-                                scope_context,
-                            );
-                        });
-                });
-            }
-        }
 
         ui.add_space(4.0);
         let mut submitted = false;
@@ -757,6 +755,61 @@ mod tests {
         assert!(rule.as_str().contains("AzureResourceGroupListArgs"));
         assert!(rule.as_str().contains("personal"));
         assert!(rule.as_str().contains("permit --equivalent-args"));
+        Ok(())
+    }
+
+    #[test]
+    fn grant_editor_for_a_pipeline_can_vary_one_argument() -> eyre::Result<()> {
+        let command = "az resource-group list --account personal --tenant personal | select name";
+        let evaluated = command
+            .parse::<CloudTerrastodonShellExpression>()?
+            .approval_evaluations(&AgentApprovalPolicy::default())?;
+        let first = &evaluated[0].stage;
+        let expected = cloud_terrastodon_shell::ShellRuleExpression::for_varying_arguments(
+            &first.operation_name,
+            first.canonical_arguments.as_ref().unwrap(),
+            &["account".into()],
+        )?;
+        let (actions, mut decision) = mpsc::unbounded_channel();
+        let mut review = AgentChatPipelineReview::new(
+            evaluated,
+            Some(actions),
+            OperationAuthorizationScopeContext::default().with_thread_id("grant-test"),
+            true,
+            AgentApprovalRule::Allow,
+        );
+        let context = Context::default();
+        context.enable_accesskit();
+        click(&context, &mut review, command, "Once");
+        click(&context, &mut review, command, "Permanent rule");
+        click(&context, &mut review, command, "Equivalent arguments");
+        click(&context, &mut review, command, "Vary selected arguments");
+        let (frame, _) = run_frame(&context, &mut review, command, vec![]);
+        let y = |label: &str| {
+            frame
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    eframe::egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.pos.y)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label}"))
+        };
+        assert!(y("Submit") < y("| select name"));
+        click(&context, &mut review, command, "account");
+        click(&context, &mut review, command, "Submit");
+        let AgentChatPipelineReviewAction::Decide(AgentChatReviewDecision::Approve(approval)) =
+            decision.try_recv()?
+        else {
+            panic!("expected approval")
+        };
+        let (0, AgentChatPipelinePermission::SaveRule(rule)) = &approval.permissions[0] else {
+            panic!("expected a rule for the first stage")
+        };
+        assert!(rule.as_str().contains("--except-arguments"));
+        assert_eq!(rule.as_str(), expected.as_str());
         Ok(())
     }
 

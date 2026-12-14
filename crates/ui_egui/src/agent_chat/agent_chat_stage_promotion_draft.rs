@@ -2,9 +2,7 @@ use super::agent_chat_permit_argument_match_choice::AgentChatPermitArgumentMatch
 use super::agent_chat_permit_draft::AgentChatPermitDraft;
 use super::agent_chat_pipeline_permission::AgentChatPipelinePermission;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
-use cloud_terrastodon_shell::AgentApprovalRule;
 use cloud_terrastodon_shell::AgentShellStage;
-use cloud_terrastodon_shell::ShellRuleExpression;
 use eyre::Result;
 use facet::Facet;
 use jiff::Timestamp;
@@ -91,18 +89,7 @@ impl AgentChatStagePromotionDraft {
                 Ok(AgentChatPipelinePermission::RecordPermit(Box::new(permit)))
             }
             Self::PermanentRule { arguments } => {
-                let rule = match arguments {
-                    AgentChatPermitArgumentMatchChoice::EquivalentArguments => {
-                        stage.exact_permit_rule()?
-                    }
-                    AgentChatPermitArgumentMatchChoice::AnyArguments => {
-                        ShellRuleExpression::for_operation_decision(
-                            &stage.operation_name,
-                            None,
-                            AgentApprovalRule::Allow,
-                        )?
-                    }
-                };
+                let rule = arguments.rule(stage)?;
                 Ok(AgentChatPipelinePermission::SaveRule(rule))
             }
         }

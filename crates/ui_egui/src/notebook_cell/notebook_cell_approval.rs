@@ -101,7 +101,7 @@ impl NotebookCellApproval {
                 PermitDraft::configure_editor(
                     ReflectedValueEditor::new().with_id_salt(("permit", index)),
                     &request.scope_context,
-                    request.canonical_arguments.is_some(),
+                    request.canonical_arguments.as_ref(),
                 )
                 .show_grid(ui, ("permit", index), "Grant", draft);
             });

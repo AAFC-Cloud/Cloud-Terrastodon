@@ -15,4 +15,7 @@ pub(crate) enum PermitArgumentConstraint {
         starts_with: String,
     },
     Any,
+    VaryFields {
+        fields: Vec<String>,
+    },
 }

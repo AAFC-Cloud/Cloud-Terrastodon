@@ -454,6 +454,42 @@ mod tests {
     }
 
     #[test]
+    fn varying_saved_rule_only_relaxes_checked_arguments() -> Result<()> {
+        let mut policy = AgentApprovalPolicy::default();
+        policy.set(&"select".parse()?, AgentApprovalRule::Ask);
+        let original: CloudTerrastodonShellExpression =
+            "select --no-parallel --throttle-limit 2 name".parse()?;
+        let stage = original.single_stage()?;
+        let rule = ShellRuleExpression::for_varying_arguments(
+            &stage.operation_name,
+            stage.canonical_arguments.as_ref().unwrap(),
+            &["throttle_limit".into()],
+        )?;
+        policy.add_shell_rule("vary-throttle", rule)?;
+        for (command, expected) in [
+            (
+                "select --no-parallel --throttle-limit 3 name",
+                AgentApprovalRule::Allow,
+            ),
+            (
+                "select --no-parallel --throttle-limit 3 location",
+                AgentApprovalRule::Ask,
+            ),
+        ] {
+            let expression: CloudTerrastodonShellExpression = command.parse()?;
+            assert_eq!(
+                expression
+                    .single_stage()?
+                    .evaluate(&policy)?
+                    .evaluation
+                    .effective_rule,
+                expected
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn exact_shell_rules_preserve_positional_order_and_use_typed_values() -> Result<()> {
         let mut policy = AgentApprovalPolicy::default();
         policy.set(&"select".parse()?, AgentApprovalRule::Ask);

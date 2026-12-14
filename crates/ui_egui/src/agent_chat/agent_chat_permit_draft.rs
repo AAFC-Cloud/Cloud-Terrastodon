@@ -148,6 +148,17 @@ impl AgentChatPermitDraft {
             PermitArgumentConstraint::Exact => {
                 OperationAuthorizationArgumentMatch::StructurallyEquivalent(reviewed()?)
             }
+            PermitArgumentConstraint::VaryFields { fields } => {
+                let constraint = OperationAuthorizationArgumentMatch::ExceptFields {
+                    reviewed: reviewed()?,
+                    fields: fields.clone(),
+                };
+                eyre::ensure!(
+                    constraint.matches(request.canonical_arguments.as_ref()),
+                    "Choose one or more existing arguments to vary"
+                );
+                constraint
+            }
             PermitArgumentConstraint::Text { field, starts_with } => {
                 let constraint = OperationAuthorizationArgumentMatch::StringField {
                     reviewed: reviewed()?,
@@ -188,9 +199,35 @@ impl AgentChatPermitDraft {
     pub(crate) fn configure_editor<'a>(
         editor: ReflectedValueEditor<'a>,
         scope_context: &'a OperationAuthorizationScopeContext,
-        has_canonical_arguments: bool,
+        canonical: Option<&cloud_terrastodon_execution::CanonicalOperationArguments>,
     ) -> ReflectedValueEditor<'a> {
+        let has_canonical_arguments = canonical.is_some();
+        let mut names: Vec<String> = canonical
+            .and_then(|args| args.as_value().as_object())
+            .into_iter()
+            .flat_map(|object| object.iter().map(|(name, _)| name.as_str().to_owned()))
+            .collect();
+        names.sort();
+        let can_vary = !names.is_empty();
         editor
+            .with_custom::<Vec<String>>(move |ui, varying| {
+                let mut changed = false;
+                ui.vertical(|ui| {
+                    ui.weak("Checked arguments can vary. All others must match.");
+                    for name in &names {
+                        let mut checked = varying.contains(name);
+                        if ui.checkbox(&mut checked, name.as_str()).changed() {
+                            changed = true;
+                            if checked {
+                                varying.push(name.clone());
+                            } else {
+                                varying.retain(|field| field != name);
+                            }
+                        }
+                    }
+                });
+                changed
+            })
             .with_enum_options::<AgentChatPermitScopeChoice>(
                 None,
                 Some(Box::new(move |index, _| {
@@ -206,13 +243,16 @@ impl AgentChatPermitDraft {
             )
             .with_enum_options::<PermitArgumentConstraint>(
                 None,
-                Some(Box::new(move |index, _| {
-                    has_canonical_arguments || index == 2
+                Some(Box::new(move |index, _| match index {
+                    2 => true,
+                    3 => can_vary,
+                    _ => has_canonical_arguments,
                 })),
                 Some(Box::new(|index, _| {
                     match index {
                         0 => "Exact arguments",
                         1 => "Vary one text field",
+                        3 => "Vary selected arguments",
                         _ => "Any arguments",
                     }
                     .to_owned()
@@ -220,10 +260,10 @@ impl AgentChatPermitDraft {
             )
             .with_enum_options::<AgentChatPermitArgumentMatchChoice>(
                 None,
-                Some(Box::new(move |index, _| {
-                    has_canonical_arguments
-                        || AgentChatPermitArgumentMatchChoice::from_variant_index(index)
-                            != Some(AgentChatPermitArgumentMatchChoice::EquivalentArguments)
+                Some(Box::new(move |index, _| match index {
+                    1 => true,
+                    2 => can_vary,
+                    _ => has_canonical_arguments,
                 })),
                 Some(Box::new(|index, variant| {
                     AgentChatPermitArgumentMatchChoice::from_variant_index(index).map_or_else(

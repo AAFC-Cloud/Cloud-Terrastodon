@@ -61,7 +61,7 @@ impl AgentChatDeferredPermitStage {
         let mut editor = AgentChatPermitDraft::configure_editor(
             ReflectedValueEditor::new(),
             scope_context,
-            has_canonical_arguments,
+            self.stage.canonical_arguments.as_ref(),
         )
         .with_enum_options::<AgentChatDeferredStageGrantDraft>(
             Some(Box::new(move |index, _| {
