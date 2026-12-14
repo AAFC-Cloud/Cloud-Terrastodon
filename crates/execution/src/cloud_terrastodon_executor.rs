@@ -521,52 +521,56 @@ impl CloudTerrastodonExecutor {
         }
         let now = Timestamp::now();
         let mut pending_asks: Vec<OperationAuthorizationAskDetails> = Vec::new();
-        for policy in &self.authorization_policies {
-            let decision = if consume {
-                policy.evaluate(decision_request)
-            } else {
-                policy.inspect(decision_request)
-            }
-            .await
-            .map_err(|error| {
-                InvocationDenied::new(format!(
-                    "Authorization policy evaluation failed for `{}`: {error:#}",
-                    decision_request.operation
-                ))
-            })?;
-            match decision {
-                OperationAuthorizationDecision::Abstain => {}
-                OperationAuthorizationDecision::Deny(deny) => {
-                    return Err(InvocationDenied::new(deny.format_diagnostic()));
+        crate::operation_authorization_decision_log::admission_scope(decision_request, async {
+            for policy in &self.authorization_policies {
+                let decision = if consume {
+                    policy.evaluate(decision_request)
+                } else {
+                    policy.inspect(decision_request)
                 }
-                OperationAuthorizationDecision::Ask(ask) => {
-                    pending_asks.push(ask);
-                }
-                OperationAuthorizationDecision::Permit(permit) => {
-                    if permit.is_expired_at(now).map_err(|error| {
-                        InvocationDenied::new(format!(
-                            "Failed to verify permit expiration for `{}`: {error:#}",
-                            decision_request.operation
-                        ))
-                    })? {
-                        return Err(InvocationDenied::new(format!(
-                            "Authorization permit `{}` for `{}` has expired",
-                            permit.permit_id, decision_request.operation
-                        )));
+                .await
+                .map_err(|error| {
+                    InvocationDenied::new(format!(
+                        "Authorization policy evaluation failed for `{}`: {error:#}",
+                        decision_request.operation
+                    ))
+                })?;
+                match decision {
+                    OperationAuthorizationDecision::Abstain => {}
+                    OperationAuthorizationDecision::Deny(deny) => {
+                        return Err(InvocationDenied::new(deny.format_diagnostic()));
                     }
-                    if let Some(actual) = decision_request.subspace_snapshot.as_ref()
-                        && let Err(drift) = permit.covers_snapshot(actual)
-                    {
-                        let stale = OperationAuthorizationStalePermit {
-                            permit_id: permit.permit_id,
-                            granted_at: permit.granted_at,
-                            drift_diagnostic: drift,
-                        };
-                        return Err(InvocationDenied::new(stale.format_notice()));
+                    OperationAuthorizationDecision::Ask(ask) => {
+                        pending_asks.push(ask);
+                    }
+                    OperationAuthorizationDecision::Permit(permit) => {
+                        if permit.is_expired_at(now).map_err(|error| {
+                            InvocationDenied::new(format!(
+                                "Failed to verify permit expiration for `{}`: {error:#}",
+                                decision_request.operation
+                            ))
+                        })? {
+                            return Err(InvocationDenied::new(format!(
+                                "Authorization permit `{}` for `{}` has expired",
+                                permit.permit_id, decision_request.operation
+                            )));
+                        }
+                        if let Some(actual) = decision_request.subspace_snapshot.as_ref()
+                            && let Err(drift) = permit.covers_snapshot(actual)
+                        {
+                            let stale = OperationAuthorizationStalePermit {
+                                permit_id: permit.permit_id,
+                                granted_at: permit.granted_at,
+                                drift_diagnostic: drift,
+                            };
+                            return Err(InvocationDenied::new(stale.format_notice()));
+                        }
                     }
                 }
             }
-        }
+            Ok::<(), InvocationDenied>(())
+        })
+        .await?;
         if let Some(ask) = pending_asks.into_iter().next() {
             return Err(InvocationDenied::new(
                 ask.format_diagnostic(&decision_request.operation),
@@ -699,62 +703,66 @@ impl CloudTerrastodonExecutor {
             let now = Timestamp::now();
             let mut pending_asks: Vec<OperationAuthorizationAskDetails> = Vec::new();
 
-            for policy in &self.authorization_policies {
-                let decision = policy.evaluate(&decision_request).await.map_err(|error| {
-                    InvocationDenied::new(format!(
-                        "Authorization policy evaluation failed for `{operation}`: {error:#}"
-                    ))
-                })?;
-                match decision {
-                    OperationAuthorizationDecision::Abstain => {}
-                    OperationAuthorizationDecision::Deny(deny) => {
-                        return Err(InvocationDenied::new(deny.format_diagnostic()));
-                    }
-                    OperationAuthorizationDecision::Ask(ask) => {
-                        pending_asks.push(ask);
-                    }
-                    OperationAuthorizationDecision::Permit(permit) => {
-                        if !permit.matches_identity(&decision_request) {
-                            return Err(InvocationDenied::new(format!(
-                                "Authorization permit does not match caller, operation or arguments for {operation}"
-                            )));
+            crate::operation_authorization_decision_log::admission_scope(&decision_request, async {
+                for policy in &self.authorization_policies {
+                    let decision = policy.evaluate(&decision_request).await.map_err(|error| {
+                        InvocationDenied::new(format!(
+                            "Authorization policy evaluation failed for `{operation}`: {error:#}"
+                        ))
+                    })?;
+                    match decision {
+                        OperationAuthorizationDecision::Abstain => {}
+                        OperationAuthorizationDecision::Deny(deny) => {
+                            return Err(InvocationDenied::new(deny.format_diagnostic()));
                         }
-                        if permit.is_expired_at(now).map_err(|error| {
-                            InvocationDenied::new(format!(
-                                "Failed to verify permit expiration for `{operation}`: {error:#}"
-                            ))
-                        })? {
-                            return Err(InvocationDenied::new(format!(
-                                "Authorization permit `{}` for `{operation}` has expired",
-                                permit.permit_id
-                            )));
+                        OperationAuthorizationDecision::Ask(ask) => {
+                            pending_asks.push(ask);
                         }
-                        if let Some(actual) = snapshot.as_ref() {
-                            if let Err(drift) = permit.covers_snapshot(actual) {
-                                let stale = OperationAuthorizationStalePermit {
-                                    permit_id: permit.permit_id,
-                                    granted_at: permit.granted_at,
-                                    drift_diagnostic: drift,
-                                };
-                                return Err(InvocationDenied::new(stale.format_notice()));
+                        OperationAuthorizationDecision::Permit(permit) => {
+                            if !permit.matches_identity(&decision_request) {
+                                return Err(InvocationDenied::new(format!(
+                                    "Authorization permit does not match caller, operation or arguments for {operation}"
+                                )));
                             }
-                        } else if permit.operation != operation {
-                            return Err(InvocationDenied::new(format!(
-                                "Authorization permit for `{}` cannot authorize `{operation}`",
-                                permit.operation
-                            )));
+                            if permit.is_expired_at(now).map_err(|error| {
+                                InvocationDenied::new(format!(
+                                    "Failed to verify permit expiration for `{operation}`: {error:#}"
+                                ))
+                            })? {
+                                return Err(InvocationDenied::new(format!(
+                                    "Authorization permit `{}` for `{operation}` has expired",
+                                    permit.permit_id
+                                )));
+                            }
+                            if let Some(actual) = snapshot.as_ref() {
+                                if let Err(drift) = permit.covers_snapshot(actual) {
+                                    let stale = OperationAuthorizationStalePermit {
+                                        permit_id: permit.permit_id,
+                                        granted_at: permit.granted_at,
+                                        drift_diagnostic: drift,
+                                    };
+                                    return Err(InvocationDenied::new(stale.format_notice()));
+                                }
+                            } else if permit.operation != operation {
+                                return Err(InvocationDenied::new(format!(
+                                    "Authorization permit for `{}` cannot authorize `{operation}`",
+                                    permit.operation
+                                )));
+                            }
+                            if let Some(timeout) = permit.execution_timeout {
+                                execution_timeout = Some(match execution_timeout {
+                                    Some(current) => current.min(timeout),
+                                    None => timeout,
+                                });
+                            }
+                            newly_granted_permits.push(Arc::from(permit));
                         }
-                        if let Some(timeout) = permit.execution_timeout {
-                            execution_timeout = Some(match execution_timeout {
-                                Some(current) => current.min(timeout),
-                                None => timeout,
-                            });
-                        }
-                        newly_granted_permits.push(Arc::from(permit));
                     }
                 }
-            }
 
+                Ok::<(), InvocationDenied>(())
+            })
+            .await?;
             if let Some(ask) = pending_asks.into_iter().next() {
                 return Err(InvocationDenied::new(ask.format_diagnostic(&operation)));
             }

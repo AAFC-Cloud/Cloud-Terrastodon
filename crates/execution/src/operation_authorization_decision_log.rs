@@ -28,6 +28,26 @@ use std::sync::MutexGuard;
 use teamy_cancellation::CancellationScope;
 use uuid::Uuid;
 
+// A notebook and its chat may consult the same log for one dispatch.
+// Every policy still runs and checks denial, scope, expiry and coverage.
+// The budget is charged just once per shared log and permit. Each nested
+// dispatch gets a fresh scope, even on the same task.
+tokio::task_local! {
+    static CHARGED: (usize, std::cell::RefCell<Vec<(Arc<Mutex<OperationAuthorizationDecisionLogState>>, Uuid)>>);
+}
+
+pub(crate) async fn admission_scope<T>(
+    request: &OperationAuthorizationDecisionRequest,
+    work: impl Future<Output = T>,
+) -> T {
+    CHARGED
+        .scope(
+            (std::ptr::from_ref(request).addr(), Default::default()),
+            work,
+        )
+        .await
+}
+
 /// Event-sourced, append-only authorization decision log with in-memory indexes
 /// and optional NDJSON persistence for [`crate::OperationAuthorizationScope::Global`]
 /// and [`crate::OperationAuthorizationScope::Thread`] entries.
@@ -307,7 +327,7 @@ impl OperationAuthorizationDecisionLog {
         now: Timestamp,
     ) -> Result<OperationAuthorizationDecision> {
         let state = self.lock_state()?;
-        Self::evaluate_locked(&state, request, now, false)
+        self.evaluate_locked(&state, request, now, false)
     }
 
     /// Return all active (unrevoked, unexpired, non-exhausted) permits whose
@@ -514,11 +534,14 @@ impl OperationAuthorizationDecisionLog {
         confirmation_only: bool,
     ) -> Result<OperationAuthorizationDecision> {
         let mut state = self.lock_state()?;
-        let decision = Self::evaluate_locked(&state, request, now, confirmation_only)?;
+        let decision = self.evaluate_locked(&state, request, now, confirmation_only)?;
         if !consume {
             return Ok(decision);
         }
         if let OperationAuthorizationDecision::Permit(permit) = &decision {
+            if self.already_charged(request, permit.permit_id) {
+                return Ok(decision);
+            }
             let persist = permit.scope.is_persistent();
             self.append_entry_locked(
                 &mut state,
@@ -529,6 +552,14 @@ impl OperationAuthorizationDecisionLog {
                 },
                 persist,
             )?;
+            let _ = CHARGED.try_with(|(key, charges)| {
+                if std::ptr::from_ref(request).addr() != *key {
+                    return;
+                }
+                charges
+                    .borrow_mut()
+                    .push((self.state.clone(), permit.permit_id));
+            });
             if let Some(job) = &self.job {
                 let jobs = state.running.entry(permit.permit_id).or_default();
                 jobs.retain(|job| job.strong_count() > 0);
@@ -541,7 +572,20 @@ impl OperationAuthorizationDecisionLog {
         Ok(decision)
     }
 
+    fn already_charged(&self, request: &OperationAuthorizationDecisionRequest, id: Uuid) -> bool {
+        CHARGED
+            .try_with(|(key, charges)| {
+                std::ptr::from_ref(request).addr() == *key
+                    && charges
+                        .borrow()
+                        .iter()
+                        .any(|(log, permit)| Arc::ptr_eq(log, &self.state) && *permit == id)
+            })
+            .unwrap_or(false)
+    }
+
     fn evaluate_locked(
+        &self,
         state: &OperationAuthorizationDecisionLogState,
         request: &OperationAuthorizationDecisionRequest,
         now: Timestamp,
@@ -610,6 +654,7 @@ impl OperationAuthorizationDecisionLog {
                     .unwrap_or(0);
                 if let Some(limit) = permit.max_uses
                     && uses >= limit
+                    && !self.already_charged(request, permit.permit_id)
                 {
                     if inactive_reason.is_none() {
                         inactive_reason = Some(format!(
@@ -1184,6 +1229,45 @@ mod tests {
             OperationAuthorizationDecision::Ask(_)
         ));
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn chat_parity_only_shares_a_charge_inside_one_policy_stack() -> Result<()> {
+        let log = OperationAuthorizationDecisionLog::in_memory();
+        let now = base_time()?;
+        let snapshot = read_snapshot("example::OnceOp");
+        let mut permit = sample_permit(
+            "example::OnceOp",
+            now,
+            OperationAuthorizationScope::Global,
+            snapshot.clone(),
+        );
+        permit.max_uses = Some(1);
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(
+            permit.clone(),
+        ))?;
+        let request = sample_request("example::OnceOp", Some(snapshot), Default::default());
+        super::admission_scope(&request, async {
+            let expected = OperationAuthorizationDecision::permit(permit.clone());
+            assert_eq!(log.evaluate_at(&request, now)?, expected);
+            assert_eq!(log.clone().evaluate_at(&request, now)?, expected);
+            assert_eq!(log.usage_count(permit.permit_id)?, 1);
+            assert!(matches!(
+                super::admission_scope(&request, async { log.evaluate_at(&request, now) }).await?,
+                OperationAuthorizationDecision::Ask(_)
+            ));
+            assert!(matches!(
+                log.evaluate_at(&request.clone(), now)?,
+                OperationAuthorizationDecision::Ask(_)
+            ));
+            log.revoke_permit(permit.permit_id, now, None)?;
+            assert!(matches!(
+                log.evaluate_at(&request, now)?,
+                OperationAuthorizationDecision::Ask(_)
+            ));
+            Ok(())
+        })
+        .await
     }
 
     #[test]
