@@ -142,16 +142,37 @@ impl HelpCommand {
             self.command_scope()?.clone()
         };
         let owned_context = context.cloned();
-        Ok(CliOutput::facet_with_text(
-            scope_tree,
-            move |_, writer, scope| {
-                writer.write_all(
-                    self.text_in_context(owned_context.as_ref(), scope)?
-                        .as_bytes(),
-                )?;
-                Ok(())
-            },
-        ))
+        let prefer_text = self.wants_leaf_text(&scope_tree);
+        let output = CliOutput::facet_with_text(scope_tree, move |_, writer, scope| {
+            writer.write_all(
+                self.text_in_context(owned_context.as_ref(), scope)?
+                    .as_bytes(),
+            )?;
+            Ok(())
+        });
+        Ok(if prefer_text {
+            output.with_default_format(cloud_terrastodon_app::OutputFormat::Text)
+        } else {
+            output
+        })
+    }
+
+    pub(crate) fn wants_leaf_text(&self, tree: &ShellHelpCommand) -> bool {
+        !self.short
+            && tree.subcommands.is_empty()
+            && self.command.first().is_some_and(|name| name != "list")
+    }
+
+    pub(crate) fn native_help(&self, path: &str) -> Option<String> {
+        if self.command.is_empty() || self.command[0] == "list" {
+            return None;
+        }
+        let render = ShellCliSource::get().ok()?.native_help?;
+        Some(
+            strip_ansi_escapes::strip_str(render(path)?)
+                .trim_end()
+                .to_owned(),
+        )
     }
 
     pub(crate) fn static_output_shape(&self) -> Option<ShellPipelineShape> {
@@ -179,7 +200,7 @@ impl HelpCommand {
         scope: &CancellationScope,
     ) -> Result<String> {
         if let Some(snapshot) = live_catalogue()? {
-            return Ok(self.live_scope(&snapshot, context)?.render_live(self.short));
+            return Ok(self.live_text(&self.live_scope(&snapshot, context)?, &snapshot));
         }
         let commands = self.matching_commands_in_context(context)?;
         if self.short {
@@ -212,6 +233,12 @@ impl HelpCommand {
             return Ok(format!(
                 "Shell commands\n\n{entries}\n\nStage options (accepted by any shell stage)\n\n{stage_options}\n\nRun help <command> for arguments or help list --short for command paths."
             ));
+        }
+        if commands.len() == 1
+            && self.command_scope()?.subcommands.is_empty()
+            && let Some(help) = self.native_help(&commands[0].name)
+        {
+            return Ok(help);
         }
         Ok(commands
             .into_iter()

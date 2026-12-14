@@ -183,6 +183,30 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn native_shell_help_uses_mounted_figue_docs() -> Result<()> {
+        cloud_terrastodon_command::CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let help = cloud_terrastodon_shell::HelpCommand {
+                    command: vec!["azure".into(), "dev-ops".into(), "rest".into()],
+                    text: false,
+                    short: false,
+                }
+                .text(&scope)?;
+                for marker in [
+                    "USAGE:",
+                    "--output-format",
+                    "--auth-source",
+                    "Implementation:",
+                    "azure_devops_rest_command_cli.rs",
+                ] {
+                    assert!(help.contains(marker), "Missing {marker} in {help}");
+                }
+                eyre::Ok(())
+            })
+            .await
+    }
+
     #[test]
     fn azure_devops_help_uses_organization_as_canonical_flag() {
         for arguments in [

@@ -227,6 +227,18 @@ impl HelpCommand {
         Ok(node.clone())
     }
 
+    pub(crate) fn live_text(&self, tree: &ShellHelpCommand, snapshot: &Snapshot) -> String {
+        if !self.short
+            && tree.subcommands.is_empty()
+            && let Ok(command) = AgentShellCommand::resolve(&tree.path)
+            && snapshot.has_builtin(command.mod_id())
+            && let Some(help) = self.native_help(&tree.path)
+        {
+            return help;
+        }
+        tree.render_live(self.short)
+    }
+
     pub(crate) fn live_output(
         &self,
         snapshot: &Snapshot,
@@ -246,12 +258,20 @@ impl HelpCommand {
         }
         if self.text {
             return Ok(CliOutput::facet_with_text(
-                tree.render_live(false),
+                self.live_text(&tree, snapshot),
                 |text, writer, _| {
                     writer.write_all(text.as_bytes())?;
                     Ok(())
                 },
             ));
+        }
+        if self.wants_leaf_text(&tree) {
+            let text = self.live_text(&tree, snapshot);
+            return Ok(CliOutput::facet_with_text(tree, move |_, writer, _| {
+                writer.write_all(text.as_bytes())?;
+                Ok(())
+            })
+            .with_default_format(cloud_terrastodon_app::OutputFormat::Text));
         }
         Ok(CliOutput::facet_with_text(tree, |tree, writer, _| {
             writer.write_all(tree.render_live(false).as_bytes())?;

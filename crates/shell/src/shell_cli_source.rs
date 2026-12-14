@@ -18,6 +18,7 @@ use linkme::distributed_slice;
 
 /// The composing application's Figue root, supplied without a dependency on its crate.
 pub struct ShellCliSource {
+    pub(crate) native_help: Option<fn(&str) -> Option<String>>,
     catalogue: fn() -> Result<Vec<AgentShellCommand>>,
     help: fn() -> Result<ShellHelpCommand>,
     #[allow(
@@ -37,6 +38,7 @@ pub struct ShellCliSource {
 impl ShellCliSource {
     pub const fn of<T: Facet<'static>>() -> Self {
         Self {
+            native_help: None,
             catalogue: || {
                 let mut config = figue::builder::<T>()?.build();
                 RegisteredCliFamily::mount(&mut config.schema)?;
@@ -49,6 +51,12 @@ impl ShellCliSource {
             },
             parse: Self::parse_stage::<T>,
         }
+    }
+
+    /// Use the application's mounted Figue parser for leaf command documentation.
+    pub const fn with_native_help(mut self, render: fn(&str) -> Option<String>) -> Self {
+        self.native_help = Some(render);
+        self
     }
 
     pub(crate) fn get() -> Result<&'static Self> {
