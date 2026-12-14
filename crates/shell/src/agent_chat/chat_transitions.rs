@@ -12,7 +12,12 @@ impl ChatSnapshot {
             .with_thread_id(self.status.chat_id.to_string());
         scope.tool_call_id = Some(call.to_string());
         scope.turn_id = self
-            .turn_started_at_revision
+            .calls
+            .iter()
+            .find(|c| c.id == call)
+            .map_or(self.turn_started_at_revision, |c| {
+                c.turn_started_at_revision
+            })
             .map(|revision| format!("{}@{revision}", self.status.chat_id));
         scope
     }
@@ -119,7 +124,10 @@ impl ChatSnapshot {
                 });
                 S::AwaitingInference { message_id }
             }
-            (S::AwaitingInference { .. }, P::Requested(_)) if !self.has_steer() => S::Inferring,
+            (S::AwaitingInference { .. }, P::Requested(_)) if !self.has_steer() => {
+                self.request_revision = Some(rev);
+                S::Inferring
+            }
             (
                 S::Inferring,
                 P::Generated {
@@ -129,6 +137,8 @@ impl ChatSnapshot {
                 },
             ) => {
                 self.measurement = measurement.clone().unwrap_or_default();
+                self.measurements
+                    .insert(assistant.id, self.measurement.clone());
                 ensure!(
                     assistant.message.role == Role::Assistant
                         && ids.len() == assistant.message.tool_calls.len(),
@@ -139,12 +149,17 @@ impl ChatSnapshot {
                     self.calls.push(ChatToolCall {
                         id: *id,
                         proposal: proposal.clone(),
+                        turn_started_at_revision: self.turn_started_at_revision,
                         execution: G::Unreviewed,
                         disclosure: G::Unreviewed,
                         review: None,
                         stages: vec![],
+                        binding: None,
+                        dispatched_at: None,
+                        execution_millis: 0,
                         outcome: ChatOutcome::Proposed,
                         max_share_tokens: None,
+                        withheld_budget: None,
                         model_reply: None,
                     });
                 }
@@ -157,7 +172,11 @@ impl ChatSnapshot {
                 }
             }
             (S::Inferring, P::Failed(reason)) => S::Failed(reason.clone()),
-            (S::Proposed(id), P::Validated(stages)) => {
+            (S::Proposed(id), P::Validated(stages) | P::Revalidated(stages)) => {
+                ensure!(
+                    self.call(id)?.binding.is_some() == matches!(p, P::Revalidated(_)),
+                    "Expected a review matching the binding"
+                );
                 let c = self.active_mut(id)?;
                 c.stages = stages.clone();
                 c.outcome = ChatOutcome::Validated;
@@ -213,7 +232,11 @@ impl ChatSnapshot {
                 let record = self.active_mut(call)?;
                 match choice {
                     ChatReviewChoice::Retry if execution => {
-                        record.stages.clear();
+                        // A bound retry rechecks the concrete invocation. Retain
+                        // the immutable checkpoint so the prefix cannot run again.
+                        if record.binding.is_none() {
+                            record.stages.clear();
+                        }
                         record.execution = G::Unreviewed;
                         record.outcome = ChatOutcome::Proposed;
                         S::Proposed(call)
@@ -228,7 +251,33 @@ impl ChatSnapshot {
                                 .is_some_and(|s| s.review.stage.will_execute)),
                             "Invalid review stage"
                         );
-                        record.review = Some(choice.clone());
+                        let mut decision = choice.clone();
+                        if let (
+                            Some(ChatReviewChoice::Run {
+                                deferred: previous,
+                                sharing: before,
+                                ..
+                            }),
+                            ChatReviewChoice::Run {
+                                deferred: combined,
+                                sharing: after,
+                                ..
+                            },
+                        ) = (&record.review, &mut decision)
+                        {
+                            for i in previous {
+                                if !combined.contains(i) {
+                                    combined.push(*i);
+                                }
+                            }
+                            use crate::AgentApprovalRule::{Ask, Deny};
+                            *after = match (*before, *after) {
+                                (Deny, _) | (_, Deny) => Deny,
+                                (Ask, _) | (_, Ask) => Ask,
+                                _ => *after,
+                            };
+                        }
+                        record.review = Some(decision);
                         record.execution = G::Approved;
                         S::Ready(call)
                     }
@@ -260,8 +309,37 @@ impl ChatSnapshot {
                     }
                 }
             }
+            (S::Executing(id), P::Bound(binding)) => {
+                let call = self.active_mut(id)?;
+                call.finish_interval(event.timestamp);
+                let index = binding.index;
+                ensure!(
+                    call.binding.as_ref().is_none_or(|b| b.index < index),
+                    "Pipeline cannot rewind"
+                );
+                let stage = call
+                    .stages
+                    .get_mut(index)
+                    .ok_or_else(|| eyre!("Missing bound stage"))?;
+                ensure!(
+                    stage.review.stage.needs_pipeline_input
+                        && stage.review.stage.command == binding.stage.review.stage.command
+                        && !binding.stage.review.stage.needs_pipeline_input,
+                    "Invalid pipeline binding"
+                );
+                *stage = binding.stage.clone();
+                call.binding = Some(binding.clone());
+                call.outcome = ChatOutcome::Validated;
+                call.execution = G::Pending { revision: rev };
+                S::AwaitingApproval {
+                    call: id,
+                    revision: rev,
+                }
+            }
             (S::Ready(id), P::Dispatched) => {
-                self.active_mut(id)?.outcome = ChatOutcome::Running;
+                let call = self.active_mut(id)?;
+                call.dispatched_at = Some(event.timestamp);
+                call.outcome = ChatOutcome::Running;
                 S::Executing(id)
             }
             (
@@ -273,6 +351,7 @@ impl ChatSnapshot {
                 },
             ) => {
                 let call = self.active_mut(id)?;
+                call.finish_interval(event.timestamp);
                 call.outcome = outcome.clone();
                 if let P::Limited {
                     max_share_tokens, ..
@@ -306,8 +385,17 @@ impl ChatSnapshot {
                 self.active_mut(call)?.disclosure = if *allow { G::Approved } else { G::Denied };
                 S::Replying(call)
             }
-            (S::Replying(id), P::Replied(reply)) => {
-                self.active_mut(id)?.model_reply = Some(reply.clone());
+            (S::Replying(id), P::Replied(reply) | P::WithheldForSize { reply, .. }) => {
+                let call = self.active_mut(id)?;
+                if let P::WithheldForSize {
+                    allowance,
+                    headroom,
+                    ..
+                } = p
+                {
+                    call.withheld_budget = Some((*allowance, *headroom));
+                }
+                call.model_reply = Some(reply.clone());
                 self.publish_batch()?
             }
             (

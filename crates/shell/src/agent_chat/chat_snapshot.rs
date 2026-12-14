@@ -9,6 +9,12 @@ pub struct ChatSnapshot {
     /// Delivery starts a new turn. Steers and rewrites cannot change its scope.
     #[facet(default)]
     pub turn_started_at_revision: Option<u64>,
+    #[facet(default)]
+    pub request_revision: Option<u64>,
+    #[facet(skip)]
+    pub measurements: std::collections::HashMap<super::ChatMessageId, super::ChatMeasurement>,
+    pub profile: crate::CommandProfileId,
+    pub reads_until: Option<jiff::Timestamp>,
     pub driver: Option<crate::NotebookId>,
     pub status: ChatStatus,
     pub system_prompt: String,
@@ -23,6 +29,16 @@ pub struct ChatSnapshot {
 }
 
 impl ChatSnapshot {
+    pub fn policy(&self, rules: &crate::AgentApprovalStore) -> Result<crate::AgentApprovalPolicy> {
+        let profile = crate::CommandProfile::resolve_built_in(&self.profile)?
+            .ok_or_else(|| eyre::eyre!("Unknown command profile"))?;
+        let mut policy = rules.load()?;
+        policy.chat_profile = Some(self.profile.clone());
+        policy.reads_until = self.reads_until;
+        policy.settings = profile.apply_to_settings(policy.settings);
+        Ok(policy)
+    }
+
     pub fn model_system_prompt(&self) -> String {
         let id = self.status.chat_id;
         format!(
@@ -43,6 +59,9 @@ impl ChatSnapshot {
                     .map(|r| r.message.content.as_str())
                     .unwrap_or("Result not disclosed");
                 call.outcome.restrict(visible);
+                if let Some(binding) = call.binding.take() {
+                    call.stages.truncate(binding.index);
+                }
             }
         }
         self
@@ -65,6 +84,10 @@ impl ChatSnapshot {
         );
         let mut chat = Self {
             turn_started_at_revision: None,
+            request_revision: None,
+            measurements: Default::default(),
+            profile: crate::CommandProfileId::manual(),
+            reads_until: None,
             driver: None,
             status: ChatStatus {
                 chat_id: first.chat_id,
@@ -101,6 +124,40 @@ impl ChatSnapshot {
         match &event.change {
             ChatChange::Created { .. } => {
                 bail!("Chat already exists");
+            }
+            ChatChange::Renamed(title) => self.status.title = title.to_string(),
+            ChatChange::Model(model) => {
+                ensure!(
+                    self.status.state.terminal(),
+                    "Finish the current turn before switching models"
+                );
+                self.status.model = model.clone();
+                self.measurement = Default::default();
+            }
+            ChatChange::Permissions {
+                profile,
+                reads_until,
+            } => {
+                ensure!(
+                    event.actor == cloud_terrastodon_execution::ExecutionOrigin::User,
+                    "Chat permissions require a user decision"
+                );
+                ensure!(
+                    crate::CommandProfile::built_in_agent_profiles()?
+                        .iter()
+                        .any(|p| p.id == *profile),
+                    "Unknown agent profile"
+                );
+                if let Some(end) = reads_until {
+                    ensure!(
+                        profile == &crate::CommandProfileId::manual()
+                            && *end > event.timestamp
+                            && *end <= event.timestamp + std::time::Duration::from_secs(900),
+                        "Temporary reads require Command defaults and at most 15 minutes"
+                    );
+                }
+                self.profile = profile.clone();
+                self.reads_until = *reads_until;
             }
             ChatChange::Enqueued(entry) => {
                 ensure!(

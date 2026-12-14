@@ -6,7 +6,6 @@ use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use eyre::Result;
 use facet::Facet;
-use teamy_cancellation::CancellationScope;
 
 /// Manage open Agent Chat threads.
 #[derive(Debug, Facet)]
@@ -25,11 +24,11 @@ pub enum AgentThreadCommand {
 impl AgentThreadArgs {
     pub(crate) fn invoke(
         self,
-        scope: &CancellationScope,
+        store: &crate::AgentApprovalStore,
         origin: ExecutionOrigin,
     ) -> Result<CliOutput> {
         match self.command {
-            AgentThreadCommand::Rename(args) => args.invoke(scope, origin),
+            AgentThreadCommand::Rename(args) => args.invoke(store, origin),
         }
     }
 

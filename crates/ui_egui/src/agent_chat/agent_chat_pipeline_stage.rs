@@ -48,6 +48,7 @@ pub(super) struct AgentChatPipelineStage {
     promotion_draft: AgentChatStagePromotionDraft,
     presentation_choices: BTreeMap<String, usize>,
     decision: Option<AgentChatReviewDecision<Option<AgentChatPipelinePermission>>>,
+    completed: bool,
     deferred_after_results: bool,
     rule_error: Option<DiagnosticReport>,
 }
@@ -69,6 +70,7 @@ impl AgentChatPipelineStage {
             ),
             presentation_choices: BTreeMap::new(),
             decision: None,
+            completed: false,
             deferred_after_results: false,
             rule_error: None,
         }
@@ -96,8 +98,9 @@ impl AgentChatPipelineStage {
         self.rule_error = Some(error);
     }
 
-    pub(super) fn update_evaluation(&mut self, evaluation: AgentCommandRuleEvaluation) {
-        self.evaluation = evaluation;
+    pub(super) fn mark_completed(&mut self) {
+        self.completed = self.stage.will_execute;
+        self.stage.will_execute = false;
     }
 
     pub(super) fn needs_decision(&self) -> bool {
@@ -242,6 +245,9 @@ impl AgentChatPipelineStage {
         cancelled: bool,
         pipeline_denied: bool,
     ) -> &'static str {
+        if self.completed {
+            return "Already executed";
+        }
         if !self.stage.will_execute {
             return "Skipped · type inspection";
         }
@@ -250,7 +256,7 @@ impl AgentChatPipelineStage {
             Some(AgentChatReviewDecision::Approve(None)) if self.deferred_after_results => {
                 "Permitted once · decide after results"
             }
-            Some(AgentChatReviewDecision::Approve(None)) => "Permitted once",
+            Some(AgentChatReviewDecision::Approve(None)) => "Approved",
             Some(AgentChatReviewDecision::Approve(Some(
                 AgentChatPipelinePermission::RecordPermit(ref permit),
             ))) if self.deferred_after_results

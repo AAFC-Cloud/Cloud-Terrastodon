@@ -11,6 +11,156 @@ use eyre::Result;
 use std::sync::Arc;
 use teamy_cancellation::CancellationToken;
 
+#[test]
+fn chat_parity_profile_and_title_are_scoped_to_the_durable_chat() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(dir.path().into());
+    let store = rules.chats();
+    let id = store
+        .create("local".parse()?, "New chat".into(), String::new(), User)?
+        .chat_id;
+    let expiry = jiff::Timestamp::now() + std::time::Duration::from_secs(900);
+    let permit = ChatChange::Permissions {
+        profile: crate::CommandProfileId::manual(),
+        reads_until: Some(expiry),
+    };
+    assert!(store.append(id, None, Agent, permit.clone()).is_err());
+    store.append(id, None, User, permit)?;
+    let chat = rules.chats().snapshot(id)?;
+    assert_eq!(chat.policy(&rules)?.reads_until, Some(expiry));
+    assert!(rules.load()?.reads_until.is_none());
+    store.append(
+        id,
+        None,
+        User,
+        ChatChange::Permissions {
+            profile: crate::CommandProfileId::built_in_always_ask(),
+            reads_until: None,
+        },
+    )?;
+    let chat = store.append(id, None, User, ChatChange::Renamed("Renamed".parse()?))?;
+    let policy = chat.policy(&rules)?;
+    assert!(policy.settings.force_approval);
+    assert!(policy.reads_until.is_none());
+    assert_eq!(store.list()?[0].title, "Renamed");
+    assert_eq!(store.at(id, Some(2))?.status.title, "New chat");
+    Ok(())
+}
+
+#[tokio::test]
+async fn chat_parity_concrete_input_review_survives_reopen_without_replaying_the_prefix()
+-> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(dir.path().into());
+    let store = rules.chats();
+    let id = store
+        .create("local".parse()?, "Review".into(), String::new(), User)?
+        .chat_id;
+    store.append(
+        id,
+        None,
+        User,
+        ChatChange::Permissions {
+            profile: crate::CommandProfileId::built_in_always_ask(),
+            reads_until: None,
+        },
+    )?;
+    let call = propose_commands(
+        &store,
+        id,
+        &[
+            "echo https://dev.azure.com/example/Example/_apis/wit/workitems/42 | from string as AzureDevOpsWorkItemUrl | select org_id | azdo org show",
+        ],
+    )?[0];
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            let results = store.session(id)?;
+            for _ in 0..3 {
+                store
+                    .drive(id, &rules, &executor, &results, ChatDriveMode::Step)
+                    .await?;
+            }
+            let ChatState::AwaitingApproval { revision, .. } = store.snapshot(id)?.status.state
+            else {
+                panic!("{:?}", store.snapshot(id)?.calls)
+            };
+            let decide = |revision, allow| {
+                store.append(
+                    id,
+                    None,
+                    User,
+                    ChatChange::Progress(ChatProgress::Decision {
+                        call,
+                        revision,
+                        allow,
+                    }),
+                )
+            };
+            decide(revision, true)?;
+            store
+                .drive(id, &rules, &executor, &results, ChatDriveMode::Step)
+                .await?;
+            let chat = rules.chats().snapshot(id)?;
+            let ChatState::AwaitingApproval {
+                revision: bound, ..
+            } = chat.status.state
+            else {
+                panic!("{:?}", chat.calls)
+            };
+            assert!(decide(revision, true).is_err());
+            let record = chat.call(call)?;
+            assert!(record.stages[3].review.stage.invocation.contains("example"));
+            let review = super::chat_review::ChatReview::new(&executor, &rules, &chat, record)?;
+            let (prepared, stages) = review.prepare(&results).await?;
+            review.check(&stages)?;
+            let crate::shell_execution_plan::ShellExecutionPlan::Pipeline { commands, .. } =
+                prepared.execution
+            else {
+                panic!()
+            };
+            assert_eq!(commands.len(), 1);
+            assert!(chat.clone().visible_to(Agent).call(call)?.binding.is_none());
+            let mut changed = stages.clone();
+            changed[3].stage.invocation.push_str(" other");
+            assert!(review.check(&changed).is_err());
+            changed = stages.clone();
+            changed[3].stage.canonical_arguments = None;
+            assert!(review.check(&changed).is_err());
+            store.submit_review(id, call, bound, ChatReviewChoice::Retry, || Ok(()))?;
+            for _ in 0..2 {
+                store
+                    .drive(id, &rules, &executor, &results, ChatDriveMode::Step)
+                    .await?;
+            }
+            let ChatState::AwaitingApproval {
+                revision: bound, ..
+            } = store.snapshot(id)?.status.state
+            else {
+                panic!("Retry lost concrete review")
+            };
+            assert_eq!(
+                store
+                    .history(id)?
+                    .into_iter()
+                    .filter(|e| matches!(e.change, ChatChange::Progress(ChatProgress::Dispatched)))
+                    .count(),
+                1
+            );
+
+            assert!(matches!(
+                decide(bound, false)?.status.state,
+                ChatState::ReviewingOutput(_)
+            ));
+            Ok(())
+        })
+        .await
+}
+
 fn propose_commands(
     store: &ChatStore,
     id: AgentChatThreadId,
@@ -250,6 +400,7 @@ async fn shell_text_slicing_keeps_large_results_local_when_sharing_is_limited() 
                 );
             };
             assert_eq!(record.max_share_tokens, Some(30));
+            assert_eq!(record.withheld_budget.map(|b| b.0), Some(30));
             let saved = results.get(0)?;
             assert_eq!(saved.peek_facet().unwrap().into_list_like()?.len(), 100);
             let sent = &record.model_reply.as_ref().unwrap().message.content;
@@ -550,4 +701,109 @@ fn durable_review_replays_only_complete_batches_and_rejects_stale_or_agent_decis
         ChatState::AwaitingInference { .. }
     ));
     Ok(())
+}
+
+#[tokio::test]
+async fn chat_parity_forced_approval_reviews_the_tool_command_and_result_separately() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(dir.path().into());
+    let store = rules.chats();
+    let id = store
+        .create("local".parse()?, "Review".into(), String::new(), User)?
+        .chat_id;
+    store.append(
+        id,
+        None,
+        User,
+        ChatChange::Permissions {
+            profile: crate::CommandProfileId::built_in_always_ask(),
+            reads_until: None,
+        },
+    )?;
+    let call = propose_commands(&store, id, &["echo private"])?[0];
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            let results = store.session(id)?;
+            for _ in 0..2 {
+                store
+                    .drive(id, &rules, &executor, &results, ChatDriveMode::Step)
+                    .await?;
+            }
+            let ChatState::AwaitingApproval { revision, .. } = store.snapshot(id)?.status.state
+            else {
+                panic!()
+            };
+            store.submit_review(
+                id,
+                call,
+                revision,
+                ChatReviewChoice::Run {
+                    granted: vec![],
+                    deferred: vec![0],
+                    sharing: crate::AgentApprovalRule::Allow,
+                },
+                || Ok(()),
+            )?;
+            // A notebook driving this chat already has a policy against the same log.
+            let log = cloud_terrastodon_execution::OperationAuthorizationDecisionLog::open_shared(
+                rules.decision_log_path(),
+            )?;
+            let executor =
+                executor.with_authorization_policy(Arc::new(crate::CommandProfilePolicy::new(
+                    crate::CommandProfile::strict_ask()?,
+                    Vec::new(),
+                    log.clone(),
+                )));
+            for _ in 0..2 {
+                store
+                    .drive(id, &rules, &executor, &results, ChatDriveMode::Step)
+                    .await?;
+            }
+            let reopened = AgentApprovalStore::new(dir.path().into()).chats();
+            let ChatState::AwaitingDisclosure { revision, .. } =
+                reopened.snapshot(id)?.status.state
+            else {
+                panic!()
+            };
+            reopened.submit_review(
+                id,
+                call,
+                revision,
+                ChatReviewChoice::Deny {
+                    reason: Some("local only".into()),
+                    stop: false,
+                },
+                || Ok(()),
+            )?;
+            reopened
+                .drive(id, &rules, &executor, &results, ChatDriveMode::Step)
+                .await?;
+            let chat = store.snapshot(id)?;
+            let c = chat.call(call)?;
+            assert!(
+                c.local_text().unwrap().contains("private"),
+                "{:?}",
+                c.outcome
+            );
+            assert_eq!(
+                c.model_reply.as_ref().unwrap().message.content,
+                "Output withheld: local only"
+            );
+            assert_eq!(
+                store
+                    .history(id)?
+                    .into_iter()
+                    .filter(|e| matches!(e.change, ChatChange::Progress(ChatProgress::Dispatched)))
+                    .count(),
+                1
+            );
+            Ok(())
+        })
+        .await
 }

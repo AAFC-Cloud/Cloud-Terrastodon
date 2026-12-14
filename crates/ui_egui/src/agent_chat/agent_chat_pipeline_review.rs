@@ -85,13 +85,6 @@ impl AgentChatPipelineReview {
         self.actions.is_some()
     }
 
-    #[cfg(test)]
-    pub(super) fn take_actions(
-        &mut self,
-    ) -> Option<UnboundedSender<AgentChatPipelineReviewAction>> {
-        self.actions.take()
-    }
-
     pub(super) fn cancel(&mut self) {
         self.cancelled |= self.actions.take().is_some();
         self.refreshing = false;
@@ -112,35 +105,38 @@ impl AgentChatPipelineReview {
         }
     }
 
-    pub(super) fn apply_refreshed_rules(&mut self, stages: Vec<AgentShellStageEvaluation>) {
-        if !self.refreshing {
-            return;
+    pub(super) fn mark_completed_prefix(&mut self, count: usize) {
+        for stage in self.stages.iter_mut().take(count) {
+            stage.mark_completed();
         }
-        // The worker reevaluates the same prepared pipeline in its original order.
-        debug_assert_eq!(self.stages.len(), stages.len());
-        for (stage, refreshed) in self.stages.iter_mut().zip(stages) {
-            stage.update_evaluation(refreshed.evaluation);
-        }
-        self.denied |= self
+        self.denied = self
             .stages
             .iter()
             .any(AgentChatPipelineStage::denied_by_rule);
-        self.refreshing = false;
-        self.finish_if_automatically_resolved();
     }
 
-    pub(super) fn mark_rules_saved(&mut self) {
-        self.saved = true;
-    }
-
-    pub(super) fn mark_permits_recorded(&mut self) {
-        self.permits_recorded = true;
-    }
-
-    pub(super) fn mark_deferred_review_completed(&mut self) {
-        for stage in &mut self.stages {
-            stage.clear_deferred_after_results();
+    pub(super) fn recorded(
+        call: &cloud_terrastodon_shell::agent_chat::ChatToolCall,
+        scope: OperationAuthorizationScopeContext,
+        offer: bool,
+    ) -> Self {
+        use cloud_terrastodon_shell::agent_chat::{ChatGate, ChatReviewStage};
+        let mut view = Self::new(
+            call.stages.iter().map(ChatReviewStage::restored).collect(),
+            None,
+            scope,
+            offer,
+            AgentApprovalRule::Allow,
+        );
+        view.denied = call.execution == ChatGate::Denied;
+        if call.execution == ChatGate::Approved {
+            for stage in &mut view.stages {
+                if stage.needs_decision() {
+                    stage.commit_permit(None, false);
+                }
+            }
         }
+        view
     }
 
     pub(super) fn apply_stage_promotion(
@@ -153,24 +149,6 @@ impl AgentChatPipelineReview {
             AgentChatPipelinePermission::RecordPermit(_) => self.permits_recorded = true,
         }
         if let Some(stage) = self.stages.get_mut(stage_index) {
-            stage.apply_post_run_promotion(permission);
-        }
-    }
-
-    pub(super) fn apply_stage_promotion_by_invocation(
-        &mut self,
-        invocation: &str,
-        permission: AgentChatPipelinePermission,
-    ) {
-        match &permission {
-            AgentChatPipelinePermission::SaveRule(_) => self.saved = true,
-            AgentChatPipelinePermission::RecordPermit(_) => self.permits_recorded = true,
-        }
-        if let Some(stage) = self
-            .stages
-            .iter_mut()
-            .find(|stage| stage.invocation() == invocation)
-        {
             stage.apply_post_run_promotion(permission);
         }
     }
@@ -547,40 +525,6 @@ impl AgentChatPipelineReview {
                 .is_err();
         }
     }
-
-    fn finish_if_automatically_resolved(&mut self) {
-        if !self.is_pending() || self.refreshing {
-            return;
-        }
-        let decision = if self.denied {
-            AgentChatReviewDecision::deny_and_continue(None)
-        } else if !self
-            .stages
-            .iter()
-            .any(AgentChatPipelineStage::needs_decision)
-        {
-            let output_sharing = match self.response {
-                AgentChatPipelineResponseDraft::Permit { after_running }
-                    if self.tool_result_rule != AgentApprovalRule::Deny =>
-                {
-                    Some(after_running)
-                }
-                _ => None,
-            };
-            AgentChatReviewDecision::Approve(AgentChatPipelineApproval {
-                permissions: Vec::new(),
-                deferred_stages: Vec::new(),
-                output_sharing,
-            })
-        } else {
-            return;
-        };
-        if let Some(actions) = self.actions.take() {
-            self.cancelled = actions
-                .send(AgentChatPipelineReviewAction::Decide(decision))
-                .is_err();
-        }
-    }
 }
 
 fn show_after_running_row(
@@ -706,7 +650,7 @@ mod tests {
         let mut review = AgentChatPipelineReview::new(
             evaluated_stages()?,
             Some(actions),
-            scope_context,
+            scope_context.clone(),
             true,
             AgentApprovalRule::Allow,
         );
@@ -736,7 +680,15 @@ mod tests {
             decision.try_recv()?,
             AgentChatPipelineReviewAction::Retry
         ));
-        review.apply_refreshed_rules(evaluated_stages()?);
+        // Retry creates a new durable revision and a fresh editor.
+        let (actions, mut decision) = mpsc::unbounded_channel();
+        let mut review = AgentChatPipelineReview::new(
+            evaluated_stages()?,
+            Some(actions),
+            scope_context,
+            true,
+            AgentApprovalRule::Allow,
+        );
 
         // Leave stage 0 on "Once", switch stage 1's Grant to "Permanent rule" (defaults to Equivalent arguments), then Submit.
         click_nth(&context, &mut review, &command, "Once", 1);

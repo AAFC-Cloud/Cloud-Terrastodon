@@ -10,14 +10,3 @@ pub(super) struct AgentChatPipelineApproval {
     /// `None` preserves the configured `ToolResult` policy (including hard `Deny`).
     pub output_sharing: Option<AgentChatOutputSharingChoice>,
 }
-
-impl AgentChatPipelineApproval {
-    #[cfg(test)]
-    pub(super) fn permissions_only(permissions: Vec<(usize, AgentChatPipelinePermission)>) -> Self {
-        Self {
-            permissions,
-            deferred_stages: Vec::new(),
-            output_sharing: None,
-        }
-    }
-}

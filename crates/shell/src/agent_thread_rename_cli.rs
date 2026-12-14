@@ -1,6 +1,5 @@
 use crate::AgentChatThreadId;
 use crate::AgentChatThreadTitle;
-use crate::AgentChatThreadTitleStore;
 use crate::ShellCommandContextRequirement;
 use crate::ShellContextKind;
 use cloud_terrastodon_app::CliOutput;
@@ -8,7 +7,6 @@ use cloud_terrastodon_execution::ExecutionOrigin;
 use eyre::Result;
 use facet::Facet;
 use facet::Shape;
-use teamy_cancellation::CancellationScope;
 
 /// Rename an open Agent Chat thread by its ID.
 #[derive(Debug, Facet)]
@@ -24,14 +22,15 @@ pub struct AgentThreadRenameArgs {
 impl AgentThreadRenameArgs {
     pub(crate) fn invoke(
         self,
-        _scope: &CancellationScope,
+        rules: &crate::AgentApprovalStore,
         origin: ExecutionOrigin,
     ) -> Result<CliOutput> {
-        let store = AgentChatThreadTitleStore::app_home();
-        match origin {
-            ExecutionOrigin::User => store.rename(self.thread_id, &self.title)?,
-            ExecutionOrigin::Agent => store.name_automatically(self.thread_id, &self.title)?,
-        }
+        rules.chats().append(
+            self.thread_id,
+            None,
+            origin,
+            crate::agent_chat::ChatChange::Renamed(self.title.clone()),
+        )?;
         Ok(CliOutput::facet(self.title))
     }
 

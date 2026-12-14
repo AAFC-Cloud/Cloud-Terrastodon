@@ -1,6 +1,6 @@
 # Agent Chat behavioral parity
 
-**Status** · Active · 2026-12-14 · `feature/ctmp` · `D:/Repos/Azure/Cloud-Terrastodon`
+**Status** · Complete · 2026-12-14 · `feature/ctmp` · `D:/Repos/Azure/Cloud-Terrastodon`
 
 ## Outcome
 
@@ -10,12 +10,9 @@ Keep [the standalone decisions](agent-context-and-window-control.md#standalone-a
 
 ## Why the split survived
 
-Compare `f8a777ed` with `13e62223`. The latter includes the inline builder fix in `4fdf5f7a` and the revision tabs. Start from those fixes.
+The comparison between `f8a777ed` and `13e62223` found that standalone navigation went to a new durable resource while notebook navigation still opened a separate thread. The old widget tests could pass even if the actual route never showed a builder. The two implementations also used different inputs for transcript copy and different result limits.
 
-- [Standalone routing](../crates/ui_egui/src/agent_chat/agent_chat_ui.rs) opens the durable resource. [The notebook pane](../crates/ui_egui/src/notebook_ui.rs) still enters `show_paired_agent_chat_pane` and creates an `AgentChatThread`. The old thread owns behavior that standalone users cannot reach.
-- [Transcript copy](../crates/ui_egui/src/agent_chat/agent_chat_transcript.rs) walks thread entries. [Durable rendering](../crates/ui_egui/src/agent_chat/durable_chat.rs) already shares `show_transcript` between Conversation and Rich, but walks snapshot messages and a pending batch. Copying history through a revision exports events. These are three different inputs.
-- [The previous budget](../crates/ui_egui/src/agent_chat/agent_tool_result_budget.rs) tracks measured consumption, reserve and per-result allowances. [The durable driver](../crates/shell/src/agent_chat/chat_driver.rs) takes a byte prefix and adds a suffix outside the cap. [Chat usage](../crates/shell/src/agent_chat/chat_usage.rs) estimates text and omits tool definitions. Testing only the earlier budget cannot catch divergence.
-- [The existing store test](../crates/shell/src/agent_chat/chat_runtime_tests.rs) exercises stale decisions and complete batches. [The pipeline widget tests](../crates/ui_egui/src/agent_chat/agent_chat_pipeline_review.rs) exercise the editor. Both can pass while a route bypasses the editor entirely.
+[Standalone routing](../crates/ui_egui/src/agent_chat/agent_chat_ui.rs) now opens the [durable resource](../crates/ui_egui/src/agent_chat/durable_chat.rs). [Notebook navigation](../crates/ui_egui/src/notebook_ui.rs) has no embedded chat. [Transcript projection](../crates/shell/src/agent_chat/chat_transcript.rs), [the driver](../crates/shell/src/agent_chat/chat_driver.rs) and [usage](../crates/shell/src/agent_chat/chat_usage.rs) live in the shell. [Route tests](../crates/ui_egui/src/agent_chat/durable_page_tests.rs) exercise the same page used by the window.
 
 ## Shared contracts
 
@@ -64,27 +61,31 @@ Build one ordered projection of the requested context. Keep queue, live status a
 
 ### [x] 3. Make result sharing and limits consistent
 
-A and B passed on 2026-12-14 after the transcript work in `bec802e0`. The durable driver tests check a denied result, a live and expired result, aggregate batch consumption, Unicode text, model overrides, runner headroom and actual recovery pipelines. Sharing inherits the profile and per-model limits unless the chat sets an override. Request assembly is testable offline. Event schema 3 permits an absent override. Replay accepts version 2 numeric limits as explicit overrides and appends version 3 events without rewriting old records.
+A and B passed on 2026-12-14 after the transcript work in `bec802e0`. The durable driver tests check a denied result, a live and expired result, aggregate batch consumption, Unicode text, model overrides, runner headroom and actual recovery pipelines. Sharing inherits the profile and per-model limits unless the chat sets an override. Request assembly is testable offline. Event schema 3 permits an absent override. At that checkpoint replay accepted version 2 numeric limits as explicit overrides. New appends now use version 4 without rewriting older records.
 
 Resolve chat overrides, model defaults, global settings and unknown-window fallback in one place. Show model maximum, requested context, loaded context, estimated use, last measured consumption and remaining allowance distinctly. Account for response reserve, prior results in this batch and explicit per-result limits. Respect changes before the next eligible call. Keep approval to execute independent from approval to share. Record both outcomes and the exact model-facing reply. Reserve space for a bounded notice even at zero payload allowance.
 
 **Verify with A.** Step through two tools competing for the same remaining budget, a denied output, unknown runner size, a small result near capacity, long Unicode text and a large structured result. Assert the oversized replies contain no part of the data. Run the suggested commands against the saved result, count original dispatches and verify exactly one. Test a single long line and expired handles. Separate request assembly from local model discovery so the same production function can run offline. Compare persisted replies and next request input with the CLI and UI limits.
 
-### [~] 4. Restore permission and recovery behavior
+### [x] 4. Restore permission and recovery behavior
 
-After limits commit `8b2cce3e`, `800e44ed` anchored turn permissions to the delivery event. `5cfd455f` connected the inline review, driver and GUI to the same process-local log per profile, importing persistent appends at each open. On 2026-12-14 A and B plus `operation_authorization_decision_log::tests::` and the focused shell, budget and builder checks passed 58 tests across the execution, shell and egui crates. Remaining work includes permission management on the durable page, input-bound review and sign-in recovery. Exercise these through the durable driver before retiring their legacy counterparts.
+After limits commit `8b2cce3e`, `800e44ed` anchored turn permissions to the delivery event. `5cfd455f` connected the inline review, driver and GUI to the same process-local log per profile, importing persistent appends at each open. On 2026-12-14 A and B plus `operation_authorization_decision_log::tests::` and the focused shell, budget and builder checks passed 58 tests across the execution, shell and egui crates. The durable Permissions page now changes the chat profile, temporary read access and revocation. The driver can pause on concrete pipeline arguments and continue after approval without replaying earlier stages. A window host handles sign-in and refresh. The live notebook handoff reproduced two policy layers charging one invocation twice. A shared log now charges the same permit once per dispatch while retaining every policy check. Tests cover nested dispatch, revocation and one-use consumption.
 
 Share review preparation and dispatch between clients. Retain the inline stage builder, profiles, temporary read grants, revocation, argument refinement, transitive effect restrictions, expiry and use budgets. Scope a turn to an immutable identity through steering and context edits. Keep transient grants in their intended session across reviews. Persist pending decisions, revalidate at dispatch and preserve the sign-in and dynamic-input recovery paths.
 
 **Verify with A and B.** A stale decision creates no permit. A one-use decision runs once across reopening. A changed effect or argument is rechecked. A temporary read grant never covers mixed writes. Test a bound pipeline input, steering, output denial and a second client observing the same decision. No command is replayed when sharing resumes.
 
-### [ ] 5. Restore live features in standalone chat and retire notebook pairing
+### [x] 5. Restore live features in standalone chat and retire notebook pairing
+
+The standalone page consumes revision-bound previews and call-bound log and diagnostic updates. It handles draft editing and saved images, model selection and naming. The notebook editor no longer owns chat state. Existing notebook chat addresses resolve to the editor. A notebook must explicitly be assigned as a driver.
 
 Restore live assistant updates, cancellation, tool details, live typed tables, collapsed virtualized tool logs with copy, diagnostics, token metrics, model selection, attachments, draft controls, explicit naming and automatic first-turn titles. Continue to support queueing, steering and the durable timeline. Resolve the title and navigation from the durable chat. Remove the paired chat tab, navigation, layout branch and thread creation. Resolve stale notebook chat routes to the notebook without creating a conversation.
 
 **Verify with A, B and C.** Open a notebook, switch tabs and restore an old notebook route. Assert no new thread or inference. Run an explicitly assigned notebook driver against a standalone chat, then inspect that same chat in All chats. Check live partial output, a complete result, logs, cancellation, attachment preview and draft recovery.
 
-### [ ] 6. Retire the second implementation and verify parity
+### [x] 6. Retire the second implementation and verify parity
+
+The final focused suite passed 173 tests across execution, Ollama, shell and egui. The old thread, handler, title owner, paired pane and separate budget are gone. The shell driver and projection serve all hosts. Pure layout fixtures remain test-only. The [standalone controls and storage guide](agent-context-and-window-control.md#standalone-controls-and-storage) covers the v4 changes and v2/v3 read compatibility.
 
 Port surviving legacy assertions to the shared implementation before deleting duplicate thread state, handlers, budget calculations, rendering branches and unreachable tests. Keep useful pure widget tests. Version any changed storage format and document compatibility. Leave prior data untouched. Update the standalone guide with the supported controls and commands.
 
@@ -92,7 +93,12 @@ Port surviving legacy assertions to the shared implementation before deleting du
 
 ## Validation and exit criteria
 
-On 2026-12-14 the debug build passed seven CLI checks in an isolated profile. After a context rewrite all five transcript modes omitted the removed message, which was still available at revision 6. The live window showed the same revision 11 in Conversation, Rich and JSON. Rich showed copy controls without a composer or execution controls. This sample used CLI-authored messages. The inline approval was exercised in B. A live pending review and the notebook checks in C remain outstanding.
+On 2026-12-14 the debug build passed seven CLI checks in an isolated profile. After a context rewrite all five transcript modes omitted the removed message, which was still available at revision 6. The live window showed the same revision 11 in Conversation, Rich and JSON. Rich showed copy controls without a composer or execution controls. This sample used CLI-authored messages. A second isolated check with local Ornith exercised a real tool proposal on 2026-12-14.
+
+- Revision 8 showed the inline builder below `echo parity`. Rich and JSON both showed revision 8 without a live editor. Opening a notebook, switching tabs and restoring its old chat route left the original three chats unchanged.
+- A fresh CLI approved the proposal once. An explicitly assigned notebook ran one step. The command returned a saved result. After releasing the notebook driver, revision 14 asked for disclosure. The CLI approved it and advanced the chat to Idle at revision 18. All chats and Conversation showed the completed chat, one result and the correct answer.
+- An egui-owned run showed collapsed logs and tool details. A separate run showed a partial reply and stopped on CLI cancellation. A saved image draft displayed a thumbnail and stayed separate from the next message. An untitled chat received an automatic title after the first answer.
+- The sign-in test exercises the window callback and closed credential replacement without interactive authentication. Live checks used an isolated profile with local inference and a pure shell command.
 
 **A — Domain.** Add tests with `chat_parity` in their names. Run from the repository root and check that each new test actually ran. Offline Cargo alone does not prevent service access.
 

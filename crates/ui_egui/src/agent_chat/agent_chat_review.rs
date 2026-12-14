@@ -19,7 +19,6 @@ use eframe::egui::Ui;
 use eframe::egui::Vec2;
 use jiff::Timestamp;
 use teamy_cancellation::CancellationScope;
-use tokio::sync::oneshot::Sender;
 
 /// One decision tied to a particular tool or command in an active turn.
 pub(super) struct AgentChatReview {
@@ -32,14 +31,9 @@ pub(super) struct AgentChatReview {
     pub offer_scoped_permits: bool,
     pub scope_context: OperationAuthorizationScopeContext,
     pub response: AgentChatReviewResponseDraft,
-    pub answer: Sender<AgentChatReviewReply>,
 }
 
 impl AgentChatReview {
-    pub(super) fn has_deferred_permits(&self) -> bool {
-        !self.deferred_stages.is_empty()
-    }
-
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
@@ -245,7 +239,6 @@ mod tests {
     use eframe::egui::accesskit::Role;
     use eframe::egui::accesskit::TreeId;
     use teamy_cancellation::CancellationToken;
-    use tokio::sync::oneshot;
 
     fn click_label(
         ctx: &Context,
@@ -295,7 +288,7 @@ mod tests {
             .with_thread_id("thread-post-run")
             .with_turn_id("turn-1")
             .with_tool_call_id("call-1");
-        let (answer, _rx) = oneshot::channel();
+
         let mut review = AgentChatReview {
             title: "Permit command for future calls",
             summary: "Tool result #0 · Shared".to_owned(),
@@ -306,7 +299,6 @@ mod tests {
             offer_scoped_permits: true,
             scope_context,
             response: AgentChatReviewResponseDraft::default(),
-            answer,
         };
         let result = AgentChatToolResult {
             index: 0,
@@ -354,7 +346,7 @@ mod tests {
             .with_thread_id("thread-post-run-deny")
             .with_turn_id("turn-1")
             .with_tool_call_id("call-1");
-        let (answer, _rx) = oneshot::channel();
+
         let mut review = AgentChatReview {
             title: "Permit command for future calls",
             summary: "Tool result #0 · Shared".to_owned(),
@@ -365,7 +357,6 @@ mod tests {
             offer_scoped_permits: true,
             scope_context,
             response: AgentChatReviewResponseDraft::default(),
-            answer,
         };
         let result = AgentChatToolResult {
             index: 0,

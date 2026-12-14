@@ -31,6 +31,16 @@ impl ChatEvent {
     }
     pub(super) fn visible_to(mut self, origin: ExecutionOrigin) -> Self {
         if origin == ExecutionOrigin::Agent
+            && matches!(
+                self.change,
+                ChatChange::Progress(
+                    super::ChatProgress::Bound(_) | super::ChatProgress::Revalidated(_)
+                )
+            )
+        {
+            self.change = ChatChange::Progress(super::ChatProgress::PrivateBinding);
+        }
+        if origin == ExecutionOrigin::Agent
             && let ChatChange::Progress(
                 super::ChatProgress::Finished(outcome)
                 | super::ChatProgress::Limited { outcome, .. },
@@ -40,11 +50,12 @@ impl ChatEvent {
         }
         self
     }
+    // Version 4 adds per-chat configuration and suspended concrete stages.
     // Version 3 allows the per-chat sharing override to be absent. Version 2
     // always recorded a number, which decodes as an explicit override.
-    pub const VERSION: u32 = 3;
+    pub const VERSION: u32 = 4;
 
     pub(super) fn supported_schema(&self) -> bool {
-        matches!(self.schema_version, 2 | Self::VERSION)
+        matches!(self.schema_version, 2 | 3 | Self::VERSION)
     }
 }

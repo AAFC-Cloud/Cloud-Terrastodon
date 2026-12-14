@@ -1,7 +1,4 @@
-use super::agent_chat_reply_stopped::AgentChatReplyStopped;
-use eyre::Result;
-
-/// Authorization for a reviewed operation and whether the turn should continue.
+/// Decision for a reviewed operation and whether the turn should continue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum AgentChatReviewDecision<T = ()> {
     Approve(T),
@@ -26,17 +23,6 @@ impl<T> AgentChatReviewDecision<T> {
         match self {
             Self::Approve(_) => None,
             Self::DenyAndContinue { reason } | Self::DenyAndStop { reason } => reason.as_deref(),
-        }
-    }
-
-    pub(super) fn into_outcome(self) -> Result<Result<T, Option<String>>> {
-        match self {
-            Self::Approve(value) => Ok(Ok(value)),
-            Self::DenyAndContinue { reason } => Ok(Err(normalize_deny_reason(reason))),
-            Self::DenyAndStop { reason } => Err(AgentChatReplyStopped {
-                reason: normalize_deny_reason(reason),
-            }
-            .into()),
         }
     }
 }

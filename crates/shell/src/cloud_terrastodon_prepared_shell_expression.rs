@@ -464,6 +464,7 @@ impl CloudTerrastodonPreparedShellExpression {
                         .wrap_err_with(|| {
                             format!("Binding shell stage {} (`{}`)", index + 1, stage.command)
                         })?;
+                    bound.global_args = stage.global_args.clone();
                     command
                         .prepare_stage(&mut bound, index + 1, executor, tool_results.as_ref())
                         .await?;
@@ -473,7 +474,21 @@ impl CloudTerrastodonPreparedShellExpression {
                     if executor.origin() == ExecutionOrigin::Agent {
                         let reviewer = reviewer
                             .ok_or_else(|| eyre!("agent pipeline input requires review"))?;
-                        reviewer.approve(&bound, executor).await?;
+                        let arguments = match &command {
+                            ShellStageCommand::Foreign(_) => vec![
+                                value
+                                    .peek_facet()
+                                    .and_then(|v| v.innermost_peek().as_str())
+                                    .ok_or_else(|| eyre!("Missing bound text"))?
+                                    .to_owned(),
+                            ],
+                            _ => command
+                                .bound_arguments(&bound.command)?
+                                .into_iter()
+                                .map(|v| v.into_string().map_err(|_| eyre!("Invalid command text")))
+                                .collect::<Result<Vec<_>>>()?,
+                        };
+                        reviewer.approve(&bound, arguments, executor).await?;
                         executor.cancellation().bail_if_cancelled()?;
                     }
                     Cow::Owned(bound)

@@ -17,6 +17,7 @@ pub(super) struct ChatReview<'a> {
     pub call: &'a ChatToolCall,
     pub thread: crate::AgentChatThreadId,
     result_index: usize,
+    next_input: std::sync::atomic::AtomicUsize,
 }
 
 impl<'a> ChatReview<'a> {
@@ -27,7 +28,7 @@ impl<'a> ChatReview<'a> {
         call: &'a ChatToolCall,
     ) -> Result<Self> {
         let thread = chat.status.chat_id;
-        let policy = rules.load()?;
+        let policy = chat.policy(rules)?;
         let log = OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?
             .for_job(executor.cancellation());
         let scope = chat.review_scope(call.id);
@@ -45,6 +46,9 @@ impl<'a> ChatReview<'a> {
             call,
             thread,
             // Number by durable proposal order, even after a host restart.
+            next_input: std::sync::atomic::AtomicUsize::new(
+                call.binding.as_ref().map_or(0, |b| b.index + 1),
+            ),
             result_index: chat
                 .calls
                 .iter()
@@ -81,7 +85,7 @@ impl<'a> ChatReview<'a> {
         let variables = results.variables.lock().await;
         let context = crate::CloudTerrastodonShellContext::agent_chat(true, false)
             .with(crate::ShellContextKind::ShellWorkspace);
-        let prepared = expression
+        let mut prepared = expression
             .prepare_in(
                 &executor,
                 Some(results),
@@ -94,6 +98,9 @@ impl<'a> ChatReview<'a> {
                 context,
             )
             .await?;
+        if let Some(binding) = &self.call.binding {
+            binding.resume(&mut prepared, &executor, results).await?;
+        }
         prepared.ensure_chat_thread_access(Some(self.thread))?;
         let evaluations = prepared
             .stages()
@@ -105,21 +112,33 @@ impl<'a> ChatReview<'a> {
     pub fn check(&self, stages: &[AgentShellStageEvaluation]) -> Result<bool> {
         ensure!(
             self.call.stages.len() == stages.len()
-                && self.call.stages.iter().zip(stages).all(|(p, s)| {
-                    let a = &p.review.stage;
-                    let b = &s.stage;
-                    p.arguments == b.canonical_arguments
-                        && p.identity == b.resolved_scope
-                        && p.effects == b.subspace_snapshot()
-                        && a.command == b.command
-                        && a.invocation == b.invocation
-                        && a.will_execute == b.will_execute
-                        && a.needs_pipeline_input == b.needs_pipeline_input
-                }),
+                && self
+                    .call
+                    .stages
+                    .iter()
+                    .zip(stages)
+                    .skip(self.call.binding.as_ref().map_or(0, |b| b.index))
+                    .all(|(p, s)| {
+                        let a = &p.review.stage;
+                        let b = &s.stage;
+                        p.arguments == b.canonical_arguments
+                            && p.identity == b.resolved_scope
+                            && p.effects == b.subspace_snapshot()
+                            && a.command == b.command
+                            && a.operation_name == b.operation_name
+                            && a.global_args == b.global_args
+                            && a.invocation == b.invocation
+                            && a.will_execute == b.will_execute
+                            && a.needs_pipeline_input == b.needs_pipeline_input
+                    }),
             "Invocation changed during review. Request fresh inference."
         );
         let mut ask = self.policy.rule(&AgentApprovalTarget::ShellTool) == Rule::Ask;
-        for item in stages.iter().filter(|s| s.stage.will_execute) {
+        for item in stages
+            .iter()
+            .skip(self.call.binding.as_ref().map_or(0, |b| b.index))
+            .filter(|s| s.stage.will_execute && !s.stage.needs_pipeline_input)
+        {
             match item.evaluation.effective_rule {
                 Rule::Deny => {
                     eyre::bail!("Denied by command policy for {}", item.stage.command);
@@ -166,10 +185,12 @@ impl<'a> ChatReview<'a> {
         prepared: CloudTerrastodonPreparedShellExpression,
         stages: &[AgentShellStageEvaluation],
         results: &ShellToolResults,
+        host: Option<&dyn ChatHost>,
     ) -> Result<(String, Option<u64>)> {
         for (index, item) in stages
             .iter()
             .enumerate()
+            .skip(self.call.binding.as_ref().map_or(0, |b| b.index))
             .filter(|(_, s)| s.stage.will_execute && !s.stage.needs_pipeline_input)
         {
             ensure!(
@@ -183,16 +204,30 @@ impl<'a> ChatReview<'a> {
                 self.issue_permit(item)?;
             }
         }
-        let mut variables = results.variables.lock().await;
-        let output = prepared
-            .invoke_in(
-                &self.executor,
-                self.rules,
-                crate::shell_variable_access::ShellVariableAccess::Writable(&mut variables),
-                Some(self.thread),
-                Some(self),
-            )
-            .await?;
+        let output = if let Some(sign_in) = prepared.agent_account_sign_in() {
+            let stage = &stages[0].stage;
+            let executor = self.stage_executor(stage, &self.executor)?;
+            let request =
+                stage.to_decision_request(executor.origin(), executor.scope_context().clone());
+            executor.evaluate_authorization_request(&request).await?;
+            host.ok_or_else(|| eyre!("Open the chat in egui to sign in"))?
+                .sign_in(sign_in)
+                .await?;
+            cloud_terrastodon_app::CliOutput::facet(String::from(
+                "Sign-in started. Ask the user to complete it in the app or browser and confirm before retrying.",
+            ))
+        } else {
+            let mut variables = results.variables.lock().await;
+            prepared
+                .invoke_in(
+                    &self.executor,
+                    self.rules,
+                    crate::shell_variable_access::ShellVariableAccess::Writable(&mut variables),
+                    Some(self.thread),
+                    Some(self),
+                )
+                .await?
+        };
         let rendered = output
             .render(None, false, self.executor.cancellation())?
             .unwrap_or_default();
@@ -208,15 +243,51 @@ impl ShellInvocationApproval for ChatReview<'_> {
     fn approve<'b>(
         &'b self,
         stage: &'b AgentShellStage,
+        arguments: Vec<String>,
         _: &'b CloudTerrastodonExecutor,
     ) -> ExecutionFuture<'b, ()> {
         Box::pin(async move {
-            let evaluation = self.evaluate(stage)?;
+            use std::sync::atomic::Ordering;
+            let start = self.next_input.load(Ordering::Relaxed);
+            let index = self
+                .call
+                .stages
+                .iter()
+                .enumerate()
+                .skip(start)
+                .find(|(_, s)| s.review.stage.needs_pipeline_input)
+                .map(|(i, _)| i)
+                .ok_or_else(|| eyre!("Unplanned concrete input"))?;
+            self.next_input.store(index + 1, Ordering::Relaxed);
             ensure!(
-                evaluation.evaluation.effective_rule == Rule::Allow,
-                "Input-bound stage {} requires a separate concrete approval",
-                stage.command
+                self.call.stages[index].review.stage.command == stage.command,
+                "Unexpected input-bound command"
             );
+            let policy = self
+                .rules
+                .chats()
+                .snapshot(self.thread)?
+                .policy(self.rules)?;
+            let evaluation = stage.evaluate_with_log(
+                &policy,
+                self.executor.scope_context(),
+                Some(&self.log),
+                Timestamp::now(),
+            )?;
+            match evaluation.evaluation.effective_rule {
+                Rule::Deny => {
+                    eyre::bail!("Denied concrete command {}", stage.command);
+                }
+                Rule::Ask => {
+                    return Err(ChatBinding {
+                        index,
+                        stage: evaluation.into(),
+                        arguments,
+                    }
+                    .into());
+                }
+                Rule::Allow => {}
+            }
             self.issue_permit(&evaluation)
         })
     }

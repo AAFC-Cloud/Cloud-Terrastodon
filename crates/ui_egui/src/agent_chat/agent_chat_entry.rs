@@ -6,7 +6,7 @@ use super::estimate_text_tokens::estimate_text_tokens;
 use eframe::egui::TextureHandle;
 use teamy_tracing::DiagnosticReport;
 
-/// One visible transcript entry owned by a window-local thread.
+/// Fixture for isolated transcript layout tests.
 pub(super) struct AgentChatEntry {
     pub label: &'static str,
     pub text: String,

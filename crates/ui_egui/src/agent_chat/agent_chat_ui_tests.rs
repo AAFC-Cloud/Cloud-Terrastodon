@@ -1,26 +1,17 @@
 use super::agent_chat_attachment::AgentChatAttachment;
+use super::agent_chat_composer::AgentChatComposer;
 use super::agent_chat_composer::show_composer;
 use super::agent_chat_composer::show_composer_panel;
 use super::agent_chat_entry::AgentChatEntry;
-use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
-use super::agent_chat_thread::AgentChatThread;
 use super::agent_chat_token_rate::AgentChatTokenRate;
 use super::agent_chat_tool_logs::AgentChatToolLogs;
 use super::agent_chat_tool_result::AgentChatToolResult;
 use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
-use super::agent_chat_transcript::conversation_text;
-use super::agent_chat_transcript_mode::AgentChatTranscriptMode;
 use super::agent_chat_ui::show_agent_chat_header_bar;
 use cloud_terrastodon_app::CliOutput;
-use cloud_terrastodon_cache::WorkCache;
 use cloud_terrastodon_ollama_types::OllamaImage;
-use cloud_terrastodon_ollama_types::OllamaModel;
-use cloud_terrastodon_ollama_types::OllamaServerUrl;
 use cloud_terrastodon_shell::AgentApprovalPolicy;
-use cloud_terrastodon_shell::AgentChatSettings;
-use cloud_terrastodon_shell::AgentChatThreadTitleStore;
-use cloud_terrastodon_shell::AgentModelDefaults;
-use cloud_terrastodon_shell::AgentPromptStore;
+
 use eframe::egui::Color32;
 use eframe::egui::ColorImage;
 use eframe::egui::Context;
@@ -53,140 +44,11 @@ use teamy_tracing::capture::LogRecord;
 use teamy_tracing::capture::LogSpan;
 use teamy_tracing::capture::LogValue;
 
-fn thread() -> (WorkCache, AgentChatThread) {
-    let model: OllamaModel = facet_json::from_str(
-        r#"{"name":"test:latest","model":"test:latest","modified_at":"2026-01-01T00:00:00Z","size":1024,"digest":"test"}"#,
-    )
-    .unwrap();
-    let cache = WorkCache::temporary().unwrap();
-    let store = AgentChatThreadTitleStore::new(cache.root().join("chat-titles"));
-    let thread = AgentChatThread::new_in_store(
-        OllamaServerUrl::local().unwrap(),
-        model,
-        None,
-        &store,
-        &AgentPromptStore::new(cache.root().join("agent-chat")),
-    )
-    .unwrap();
-    (cache, thread)
-}
-
-#[test]
-fn thread_limits_inherit_model_defaults_until_overridden() -> eyre::Result<()> {
-    let (_cache, mut thread) = thread();
-    let model = thread.model.name.as_str().to_owned();
-    let mut policy = AgentApprovalPolicy::default();
-    assert_eq!(thread.inherited_context_tokens(Some(&policy)), None);
-    assert_eq!(thread.effective_context_tokens(Some(&policy)), None);
-    thread.model_maximum = Some(262_144);
-    assert_eq!(
-        thread.effective_context_tokens(Some(&policy)),
-        Some(262_144)
-    );
-    assert_eq!(
-        thread.inherited_max_result_tokens(Some(&policy)),
-        (
-            AgentChatSettings::default().max_result_tokens,
-            "global default"
-        )
-    );
-
-    policy.set_model_defaults(
-        &model,
-        AgentModelDefaults {
-            context_tokens: Some(8_192),
-            max_result_tokens: Some(512),
-        },
-    );
-    assert_eq!(thread.inherited_context_tokens(Some(&policy)), Some(8_192));
-    assert_eq!(thread.effective_context_tokens(Some(&policy)), Some(8_192));
-    assert_eq!(
-        thread.context_usage(Some(&policy)).requested_context_tokens,
-        Some(8_192)
-    );
-    assert_eq!(
-        thread.inherited_max_result_tokens(Some(&policy)),
-        (512, "model default")
-    );
-    assert_eq!(thread.effective_max_result_tokens(Some(&policy)), 512);
-
-    thread.context_tokens_override = Some(32_768);
-    thread.max_result_tokens_override = Some(2_048);
-    policy.set_model_defaults(
-        &model,
-        AgentModelDefaults {
-            context_tokens: Some(16_384),
-            max_result_tokens: Some(1_024),
-        },
-    );
-    assert_eq!(thread.inherited_context_tokens(Some(&policy)), Some(16_384));
-    assert_eq!(thread.effective_context_tokens(Some(&policy)), Some(32_768));
-    assert_eq!(
-        thread.inherited_max_result_tokens(Some(&policy)),
-        (1_024, "model default")
-    );
-    assert_eq!(thread.effective_max_result_tokens(Some(&policy)), 2_048);
-    Ok(())
-}
-
-#[test]
-fn refinement_starts_with_generated_help_and_its_own_draft() -> eyre::Result<()> {
-    let (cache, mut source) = thread();
-    source.draft = "Original draft".into();
-    source
-        .entries
-        .push(AgentChatEntry::new("You", "Original message"));
-    let prompt_store = AgentPromptStore::new(cache.root().join("agent-chat"));
-    let updated_prompt = "Follow the new instructions.\nKeep multiline text.";
-    prompt_store.save(updated_prompt)?;
-    let invocation = "echo '```'";
-    let refinement = CancellationToken::new().with_scope(|scope| {
-        source.refinement_thread(
-            AgentChatRuleRefinement {
-                command: "echo".into(),
-                invocation: invocation.into(),
-            },
-            &scope,
-            &prompt_store,
-        )
-    })?;
-
-    assert_eq!(refinement.model.name, source.model.name);
-    assert_eq!(refinement.title, "Refine permissions · echo");
-    assert!(refinement.entries.is_empty());
-    assert!(!source.system_prompt_preview(None).contains(updated_prompt));
-    assert!(
-        refinement
-            .system_prompt_preview(None)
-            .starts_with(updated_prompt)
-    );
-    assert!(
-        refinement
-            .draft
-            .contains(&format!("````\n{invocation}\n````"))
-    );
-    assert!(
-        refinement
-            .draft
-            .contains(r#"agent rule test -- "echo '```'""#)
-    );
-    assert!(
-        refinement
-            .draft
-            .contains("Generated output from `agent rule help list`")
-    );
-    assert!(refinement.draft.contains("--exact-arguments"));
-    assert!(refinement.draft.contains("--action"));
-    assert_eq!(source.draft, "Original draft");
-    assert_eq!(source.entries[0].text, "Original message");
-    Ok(())
-}
-
 #[test]
 fn composer_preserves_shift_enter_and_sends_on_enter() {
     let context = Context::default();
-    let (_cache, mut thread) = thread();
-    let frame = |thread: &mut AgentChatThread, events, focus| {
+    let mut thread = AgentChatComposer::default();
+    let frame = |thread: &mut AgentChatComposer, events, focus| {
         let mut send = false;
         let mut output = context.run_ui(
             RawInput {
@@ -199,9 +61,7 @@ fn composer_preserves_shift_enter_and_sends_on_enter() {
                     ui.memory_mut(|memory| memory.request_focus(id));
                 }
                 send = CancellationToken::new()
-                    .with_scope(|scope| {
-                        eyre::Ok(show_composer(ui, thread, &scope, &mut None, &mut None))
-                    })
+                    .with_scope(|_| eyre::Ok(show_composer(ui, thread)))
                     .unwrap();
             },
         );
@@ -232,7 +92,7 @@ fn composer_preserves_shift_enter_and_sends_on_enter() {
 #[test]
 fn composer_padding_click_focuses_across_press_and_release_frames_and_accepts_typing() {
     let context = Context::default();
-    let (_cache, mut thread) = thread();
+    let mut thread = AgentChatComposer::default();
     let (rect, draft_id, _) = run_composer_frame(&context, &mut thread, vec![], true);
     // Click inside the outer rounded composer's top-left padding (outside the text line itself).
     let padding_click = Pos2::new(rect.min.x + 4.0, rect.min.y + 4.0);
@@ -287,7 +147,7 @@ fn composer_padding_click_focuses_across_press_and_release_frames_and_accepts_ty
 #[test]
 fn composer_attachment_gap_click_retains_focus_and_accepts_typing() {
     let context = Context::default();
-    let (_cache, mut thread) = thread();
+    let mut thread = AgentChatComposer::default();
     let thumbnail = context.load_texture(
         "test-attachment-thumbnail",
         ColorImage::filled([1, 1], Color32::WHITE),
@@ -334,7 +194,7 @@ fn composer_attachment_gap_click_retains_focus_and_accepts_typing() {
 #[test]
 fn composer_border_tracks_focus_and_os_window_focus() {
     let context = Context::default();
-    let (_cache, mut thread) = thread();
+    let mut thread = AgentChatComposer::default();
     let style = context.global_style();
     let focused_color = style.visuals.selection.stroke.color;
     let unfocused_color = style.visuals.widgets.noninteractive.bg_stroke.color;
@@ -381,7 +241,7 @@ fn composer_border_tracks_focus_and_os_window_focus() {
 
 fn run_composer_frame(
     context: &Context,
-    thread: &mut AgentChatThread,
+    thread: &mut AgentChatComposer,
     events: Vec<Event>,
     focused: bool,
 ) -> (Rect, Id, FullOutput) {
@@ -399,9 +259,7 @@ fn run_composer_frame(
                 .scope(|ui| {
                     draft_id = Some(ui.make_persistent_id("agent-chat-draft"));
                     let _ = CancellationToken::new()
-                        .with_scope(|scope| {
-                            eyre::Ok(show_composer(ui, thread, &scope, &mut None, &mut None))
-                        })
+                        .with_scope(|_| eyre::Ok(show_composer(ui, thread)))
                         .unwrap();
                 })
                 .response
@@ -487,101 +345,6 @@ fn image_paste_is_routed_once_when_winit_forwards_only_the_key_release() {
     assert!(!frame(vec![v(false)], false));
     assert!(frame(vec![v(false)], false));
     assert_eq!(draft, "v");
-}
-
-#[test]
-fn transcript_export_preserves_errors_and_strips_terminal_formatting() -> eyre::Result<()> {
-    let (_cache, mut thread) = thread();
-    thread.entries.push(AgentChatEntry::new(
-        "Tool",
-        "\x1b[31mCommand rejected\x1b[0m",
-    ));
-    thread.record_error(DiagnosticReport::new(eyre::eyre!(
-        "prompt exceeds model context"
-    )));
-    thread.preview = "Partial **reply**".into();
-
-    let export = CancellationToken::new().with_scope(|scope| {
-        conversation_text(&thread, AgentChatTranscriptMode::Summaries, None, &scope)
-    })?;
-    assert!(export.starts_with("## Tool\n\nCommand rejected\n\n## Error\n\n"));
-    assert!(export.contains("prompt exceeds model context"));
-    assert!(export.ends_with("## Assistant\n\nPartial **reply**"));
-    assert!(!export.contains('\x1b'));
-    Ok(())
-}
-
-#[test]
-fn transcript_export_includes_full_private_results_only_when_selected() -> eyre::Result<()> {
-    let (_cache, mut thread) = thread();
-    thread
-        .entries
-        .push(AgentChatEntry::tool_result(AgentChatToolResult {
-            index: 3,
-            status: AgentChatToolResultStatus::TooLarge {
-                allowance_tokens: 512,
-                actual_tokens: 1024,
-                actual_tokens_capped: false,
-                runner_headroom_tokens: 4096,
-            },
-            model_text: Some(
-                "The command succeeded. Tool result #3 was withheld because its JSON exceeds the current 2048-byte allowance."
-                    .to_owned(),
-            ),
-            estimated_response_tokens: None,
-            execution_duration: None,
-            output: CliOutput::facet(["a".repeat(32 * 1024), "last row".to_owned()]),
-        }));
-
-    CancellationToken::new().with_scope(|scope| {
-        let summary = conversation_text(&thread, AgentChatTranscriptMode::Summaries, None, &scope)?;
-        assert!(summary.contains("Tool result #3 · Withheld from model"));
-        assert!(!summary.contains("last row"));
-
-        let shapes = conversation_text(&thread, AgentChatTranscriptMode::Shapes, None, &scope)?;
-        assert!(shapes.contains("\"name\": \"item\""));
-        assert!(shapes.contains("\"type_name\": \"String\""));
-        assert!(!shapes.contains("last row"));
-
-        let full = conversation_text(&thread, AgentChatTranscriptMode::Results, None, &scope)?;
-        let data = full
-            .split_once("\n\n```json\n")
-            .and_then(|(_, json)| json.strip_suffix("\n```"))
-            .unwrap();
-        let rows: Vec<String> = facet_json::from_str(data)?;
-        assert_eq!(rows[0].len(), 32 * 1024);
-        assert_eq!(rows[1], "last row");
-        Ok(())
-    })
-}
-
-#[test]
-fn prompt_omits_title_task_and_tracks_cli_renames() -> eyre::Result<()> {
-    let (cache, mut thread) = thread();
-    let id = thread.id();
-    let prompt = thread.system_prompt_preview(None);
-    assert!(!prompt.contains("agent thread rename"));
-    assert!(!prompt.contains("{thread_id}"));
-
-    let mut policy = AgentApprovalPolicy::default();
-    policy.settings.read_only = true;
-    let read_only = thread.system_prompt_preview(Some(&policy));
-    assert!(read_only.contains(&id.to_string()));
-    assert!(!read_only.contains("agent thread rename"));
-
-    let cli = AgentChatThreadTitleStore::new(cache.root().join("chat-titles"));
-    cli.rename(id, &"New from CLI".parse()?)?;
-    thread.refresh_title()?;
-    assert_eq!(thread.title, "New from CLI");
-    assert!(
-        !thread
-            .system_prompt_preview(None)
-            .contains("agent thread rename")
-    );
-    thread.rename("Manual title".into())?;
-    assert!(cli.name_automatically(id, &"Too late".parse()?).is_err());
-    assert_eq!(thread.title, "Manual title");
-    Ok(())
 }
 
 #[test]
@@ -834,85 +597,6 @@ fn failed_tool_command_and_tool_error_offer_one_click_combined_copy() -> eyre::R
 }
 
 #[test]
-fn message_selection_supports_shift_range_and_model_sent_export() -> eyre::Result<()> {
-    let (_cache, mut thread) = thread();
-    thread
-        .entries
-        .push(AgentChatEntry::new("You", "First question"));
-    thread
-        .entries
-        .push(AgentChatEntry::assistant("First answer".to_owned()));
-    thread
-        .entries
-        .push(AgentChatEntry::tool_command("echo hi".to_owned()));
-    thread.entries.push(AgentChatEntry::new(
-        "Tool",
-        "Command failed\nLocal-only error summary",
-    ));
-    thread
-        .entries
-        .push(AgentChatEntry::tool_result(AgentChatToolResult {
-            index: 0,
-            status: AgentChatToolResultStatus::Withheld,
-            model_text: Some(
-                "The command succeeded. The user kept tool result #0 private.".to_owned(),
-            ),
-            estimated_response_tokens: Some(15),
-            execution_duration: None,
-            output: CliOutput::facet("secret-value".to_owned()),
-        }));
-    thread
-        .entries
-        .push(AgentChatEntry::assistant("Final reply".to_owned()));
-
-    thread.set_selection_mode(true);
-    thread.toggle_entry_selection(2, false);
-    thread.toggle_entry_selection(5, true);
-    assert_eq!(
-        thread.selected_entries.iter().copied().collect::<Vec<_>>(),
-        vec![2, 3, 4, 5]
-    );
-
-    CancellationToken::new().with_scope(|scope| {
-        let selected_model_sent = conversation_text(
-            &thread,
-            AgentChatTranscriptMode::ModelSent,
-            Some(&thread.selected_entries),
-            &scope,
-        )?;
-        assert!(!selected_model_sent.contains("First question"));
-        assert!(!selected_model_sent.contains("Local-only error summary"));
-        assert!(!selected_model_sent.contains("secret-value"));
-        assert!(selected_model_sent.contains("echo hi"));
-        assert!(
-            selected_model_sent
-                .contains("The command succeeded. The user kept tool result #0 private.")
-        );
-        assert!(selected_model_sent.contains("Final reply"));
-        eyre::Ok(())
-    })?;
-
-    thread.set_selection_mode(false);
-    assert!(thread.selected_entries.is_empty());
-    Ok(())
-}
-
-#[test]
-fn raw_ollama_json_exports_valid_request_payload() -> eyre::Result<()> {
-    use cloud_terrastodon_ollama_types::OllamaChatBody;
-    use cloud_terrastodon_ollama_types::OllamaMessageRole;
-
-    let (_cache, thread) = thread();
-    let json = thread.raw_ollama_json(None, false)?;
-    let body: OllamaChatBody = facet_json::from_str(&json)?;
-    assert_eq!(body.model, thread.model.name);
-    assert_eq!(body.messages.len(), 1);
-    assert_eq!(body.messages[0].role, OllamaMessageRole::System);
-    assert!(body.tools.is_empty());
-    Ok(())
-}
-
-#[test]
 fn assistant_and_tool_command_entries_display_token_counts() -> eyre::Result<()> {
     use super::agent_chat_bubble_palette::AgentChatBubblePalette;
     use super::agent_chat_transcript::show_entry;
@@ -971,95 +655,12 @@ fn assistant_and_tool_command_entries_display_token_counts() -> eyre::Result<()>
 }
 
 #[test]
-fn chat_table_opens_the_thread_from_title_text_and_empty_row_space() {
-    use crate::chat_view::ChatView;
-    use crate::portal_tab_open::PortalTabOpen;
-    use crate::portal_tab_target::PortalTabTarget;
-    let context = Context::default();
-    let (_cache, thread) = thread();
-    let frame = |events: Vec<Event>| {
-        let mut destination = None;
-        let mut output = context.run_ui(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 500.0))),
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                ui.style_mut().interaction.selectable_labels = true;
-                destination = super::agent_chat_ui::show_chat_table(ui, &[&thread]);
-            },
-        );
-        output.textures_delta.clear();
-        (destination, text_shape_rects(&output))
-    };
-    frame(vec![]);
-    let title = find_text_rect(&frame(vec![]).1, &thread.title).unwrap();
-    for pos in [
-        title.center(),
-        Pos2::new(title.right() + 50.0, title.center().y),
-    ] {
-        frame(vec![pointer_move(pos), pointer_press(pos)]);
-        let (open, _) = frame(vec![pointer_release(pos)]);
-        assert_eq!(
-            open,
-            Some(PortalTabOpen::Current(PortalTabTarget::Chat {
-                id: thread.id(),
-                view: ChatView::Conversation,
-            })),
-            "click at {pos:?}"
-        );
-    }
-}
-
-#[test]
-fn limits_popup_stays_open_while_changing_inheritance() {
-    let context = Context::default();
-    let (_cache, mut thread) = thread();
-    let mut frame = |events: Vec<Event>| {
-        let mut output = context.run_ui(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0))),
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                super::agent_chat_thread_limits::show_thread_limits(
-                    ui,
-                    &mut thread,
-                    None,
-                    Some(262_144),
-                )
-            },
-        );
-        output.textures_delta.clear();
-        text_shape_rects(&output)
-    };
-    let mut texts = frame(vec![]);
-    for label in ["Limits", "Inherit model default", "Inherit default"] {
-        let pos = find_text_rect(&texts, label)
-            .unwrap_or_else(|| panic!("missing {label} in {texts:?}"))
-            .center();
-        frame(vec![pointer_move(pos), pointer_press(pos)]);
-        frame(vec![pointer_release(pos)]);
-        frame(vec![]);
-        texts = frame(vec![]);
-        assert!(
-            find_text_rect(&texts, "Tool result share limit").is_some(),
-            "closed after {label}"
-        );
-    }
-    assert_eq!(thread.context_tokens_override, Some(262_144));
-    assert!(thread.max_result_tokens_override.is_some());
-}
-
-#[test]
 fn chat_header_divider_aligns_with_navigation_in_both_widths() {
     use crate::chat_view::ChatView;
     use crate::portal_page::PortalPage;
     use crate::portal_tab_target::PortalTabTarget;
     use crate::sidebar_state::SidebarState;
-    let (_cache, mut thread) = thread();
+
     for mut sidebar in [SidebarState::expanded(), SidebarState::icons_only()] {
         let context = Context::default();
         let mut output = context.run_ui(
@@ -1069,15 +670,8 @@ fn chat_header_divider_aligns_with_navigation_in_both_widths() {
             },
             |ui| {
                 CancellationToken::new()
-                    .with_scope(|scope| {
-                        show_agent_chat_header_bar(
-                            ui,
-                            sidebar,
-                            Some(&mut thread),
-                            None,
-                            None,
-                            &scope,
-                        );
+                    .with_scope(|_| {
+                        show_agent_chat_header_bar(ui, sidebar, true);
                         eyre::Ok(())
                     })
                     .unwrap();
@@ -1087,7 +681,7 @@ fn chat_header_divider_aligns_with_navigation_in_both_widths() {
                     &mut sidebar,
                     0,
                     &PortalTabTarget::Chat {
-                        id: thread.id(),
+                        id: cloud_terrastodon_shell::AgentChatThreadId::new(),
                         view: ChatView::Conversation,
                     },
                 );
@@ -1112,90 +706,10 @@ fn chat_header_divider_aligns_with_navigation_in_both_widths() {
 }
 
 #[test]
-fn header_bar_places_thread_metadata_and_controls_in_the_agent_chat_row() -> eyre::Result<()> {
-    use eframe::egui::Pos2;
-    use eframe::egui::Rect;
-    use eframe::egui::Shape;
-    use eframe::egui::Vec2;
-
-    let context = Context::default();
-    let (_cache, mut thread) = thread();
-    thread.title = "Inspect resource groups".to_owned();
-    let mut header_rect = Rect::NOTHING;
-    let mut output = context.run_ui(
-        RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 400.0))),
-            ..Default::default()
-        },
-        |ui| {
-            let start_y = ui.cursor().top();
-            CancellationToken::new()
-                .with_scope(|scope| {
-                    show_agent_chat_header_bar(
-                        ui,
-                        crate::sidebar_state::SidebarState::expanded(),
-                        Some(&mut thread),
-                        None,
-                        None,
-                        &scope,
-                    );
-                    eyre::Ok(())
-                })
-                .unwrap();
-            let end_y = ui.cursor().top();
-            header_rect = Rect::from_min_max(Pos2::new(0.0, start_y), Pos2::new(1100.0, end_y));
-        },
-    );
-    output.textures_delta.clear();
-
-    let find_text_rect = |needle: &str| {
-        fn walk(shape: &Shape, needle: &str) -> Option<Rect> {
-            match shape {
-                Shape::Text(text) if text.galley.text().contains(needle) => {
-                    Some(text.visual_bounding_rect())
-                }
-                Shape::Vec(children) => children.iter().find_map(|child| walk(child, needle)),
-                _ => None,
-            }
-        }
-        output
-            .shapes
-            .iter()
-            .find_map(|clipped| walk(&clipped.shape, needle))
-    };
-
-    let heading = find_text_rect("Agent Chat").expect("Agent Chat heading");
-    let title = find_text_rect("Inspect resource groups").expect("thread title");
-    let model = find_text_rect("test:latest").expect("thread model status");
-    let options = find_text_rect("Chat options").expect("Chat options button");
-    let copy = find_text_rect("Copy conversation").expect("Copy conversation button");
-
-    assert!(
-        header_rect.height() <= 60.0,
-        "combined header should stay a single compact row, got {header_rect:?}"
-    );
-    for rect in [heading, title, model, options, copy] {
-        assert!(
-            rect.top() >= header_rect.top() && rect.bottom() <= header_rect.bottom() + 2.0,
-            "element {rect:?} should sit inside compact header {header_rect:?}"
-        );
-    }
-    let metadata_mid_y = (title.top() + model.bottom()) * 0.5;
-    assert!(
-        (metadata_mid_y - heading.center().y).abs() <= 6.0,
-        "title/status stack (mid_y={metadata_mid_y}) should align vertically with Agent Chat heading ({heading:?})"
-    );
-    assert!(heading.right() < title.left());
-    assert!(title.right() < options.left());
-    assert!(options.right() < copy.left());
-    Ok(())
-}
-
-#[test]
 fn composer_tracks_first_input_timestamp_and_clears_when_draft_empties() {
     let context = Context::default();
-    let (_cache, mut thread) = thread();
-    let frame = |thread: &mut AgentChatThread, events, focus| {
+    let mut thread = AgentChatComposer::default();
+    let frame = |thread: &mut AgentChatComposer, events, focus| {
         let mut output = context.run_ui(
             RawInput {
                 events,
@@ -1207,9 +721,7 @@ fn composer_tracks_first_input_timestamp_and_clears_when_draft_empties() {
                     ui.memory_mut(|memory| memory.request_focus(id));
                 }
                 let _ = CancellationToken::new()
-                    .with_scope(|scope| {
-                        eyre::Ok(show_composer(ui, thread, &scope, &mut None, &mut None))
-                    })
+                    .with_scope(|_| eyre::Ok(show_composer(ui, thread)))
                     .unwrap();
             },
         );
@@ -1436,7 +948,7 @@ fn tool_command_header_actions_and_view_modes_do_not_overlap_across_widths() -> 
     use super::agent_chat_pipeline_review::AgentChatPipelineReview;
     use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
     use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
-    use cloud_terrastodon_shell::AgentApprovalPolicy;
+
     use cloud_terrastodon_shell::AgentApprovalRule;
     use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
     use eframe::egui::Visuals;
@@ -1685,7 +1197,7 @@ fn find_filled_rect(output: &FullOutput, fill: Color32) -> Option<Rect> {
 
 fn run_composer_panel_frame(
     context: &Context,
-    thread: &mut AgentChatThread,
+    thread: &mut AgentChatComposer,
     pane_size: Vec2,
     pixels_per_point: f32,
     events: Vec<Event>,
@@ -1707,13 +1219,10 @@ fn run_composer_panel_frame(
     let mut output = context.run_ui(input, |ui| {
         let before = ui.available_rect_before_wrap();
         let _ = CancellationToken::new()
-            .with_scope(|scope| {
+            .with_scope(|_| {
                 eyre::Ok(show_composer_panel(
                     ui,
                     thread,
-                    &scope,
-                    &mut None,
-                    &mut None,
                     Margin {
                         right: 16,
                         ..Margin::ZERO
@@ -1783,7 +1292,7 @@ fn has_full_width_horizontal_separator(output: &FullOutput, min_width: f32) -> b
 #[test]
 fn composer_panel_expands_for_multiline_draft_without_scrolling_or_separator() {
     let context = Context::default();
-    let (_cache, mut thread) = thread();
+    let mut thread = AgentChatComposer::default();
     let pane_size = Vec2::new(600.0, 600.0);
 
     let (empty_height, _) = run_composer_panel_frame(&context, &mut thread, pane_size, 2.0, vec![]);
@@ -1840,7 +1349,7 @@ fn composer_panel_expands_for_multiline_draft_without_scrolling_or_separator() {
 #[test]
 fn composer_panel_recovers_after_dpi_and_height_shrink_back_to_main_monitor() {
     let context = Context::default();
-    let (_cache, mut thread) = thread();
+    let mut thread = AgentChatComposer::default();
     thread.draft = concat!(
         "each project inside the Team D-Man organization.\n",
         " /fɹɜ˞itʃpɹɑdʒɛktɪ̃nsaɪdðətʰĩmtĩmænɔɹɡənəzeɪʃən/\n",
@@ -1911,7 +1420,7 @@ fn composer_panel_recovers_after_dpi_and_height_shrink_back_to_main_monitor() {
 #[test]
 fn composer_panel_caps_very_long_draft_and_shrinks_back_when_cleared() {
     let context = Context::default();
-    let (_cache, mut thread) = thread();
+    let mut thread = AgentChatComposer::default();
     let pane_size = Vec2::new(600.0, 500.0);
 
     let (empty_height, _) = run_composer_panel_frame(&context, &mut thread, pane_size, 1.0, vec![]);
@@ -2111,7 +1620,7 @@ fn pending_approval_response_builder_has_no_overlap_or_width_growth() -> eyre::R
     use super::agent_chat_pipeline_review::AgentChatPipelineReview;
     use super::agent_chat_transcript::show_entry;
     use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
-    use cloud_terrastodon_shell::AgentApprovalPolicy;
+
     use cloud_terrastodon_shell::AgentApprovalRule;
     use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
     use eframe::egui::Event;

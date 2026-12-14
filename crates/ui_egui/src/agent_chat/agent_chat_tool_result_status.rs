@@ -10,8 +10,6 @@ pub(super) enum AgentChatToolResultStatus {
         actual_tokens_capped: bool,
         runner_headroom_tokens: u64,
     },
-    Unavailable,
-    Cancelled,
 }
 
 impl AgentChatToolResultStatus {
@@ -21,8 +19,6 @@ impl AgentChatToolResultStatus {
             Self::Shared => "Shared with model",
             Self::Withheld => "Kept private",
             Self::TooLarge { .. } => "Withheld · too large for model",
-            Self::Unavailable => "Sharing unavailable",
-            Self::Cancelled => "Sharing cancelled",
         }
     }
 }

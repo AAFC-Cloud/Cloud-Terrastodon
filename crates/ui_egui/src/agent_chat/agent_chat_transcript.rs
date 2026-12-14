@@ -1,22 +1,22 @@
 use super::agent_chat_bubble_palette::AgentChatBubblePalette;
 use super::agent_chat_bubble_style::AgentChatBubbleStyle;
 use super::agent_chat_composer::show_thumbnail;
+#[cfg(test)]
 use super::agent_chat_entry::AgentChatEntry;
 use super::agent_chat_message_body::plain_message_text;
 use super::agent_chat_message_body::show_markdown;
 use super::agent_chat_message_body::show_terminal_text;
 use super::agent_chat_terminal_style::AgentChatTerminalStyle;
-use super::agent_chat_thread::AgentChatThread;
 use super::agent_chat_token_rate::AgentChatTokenRate;
 use super::agent_chat_tool_logs::AgentChatToolLogs;
+#[cfg(test)]
 use super::agent_chat_tool_result::AgentChatToolResult;
+#[cfg(test)]
 use super::agent_chat_transcript_action::AgentChatTranscriptAction;
-use super::agent_chat_transcript_mode::AgentChatTranscriptMode;
 use super::estimate_text_tokens::estimate_text_tokens;
 use crate::format_token_count::format_token_count;
+#[cfg(test)]
 use crate::portal_tab_open::PortalTabOpen;
-use cloud_terrastodon_app::OutputFormat;
-use cloud_terrastodon_shell::ShellShapeType;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::Color32;
@@ -33,102 +33,12 @@ use eframe::egui::TextStyle;
 use eframe::egui::TextureHandle;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
-use eyre::Result;
-use std::collections::BTreeSet;
+#[cfg(test)]
 use teamy_cancellation::CancellationScope;
 use teamy_tracing::DiagnosticReport;
 use teamy_tracing::gui::DiagnosticReportView;
 
 const BUBBLE_MARGIN: Margin = Margin::symmetric(12, 9);
-
-pub(super) fn conversation_text(
-    thread: &AgentChatThread,
-    mode: AgentChatTranscriptMode,
-    selected: Option<&BTreeSet<usize>>,
-    scope: &CancellationScope,
-) -> Result<String> {
-    let mut transcript = String::new();
-    for (index, entry) in thread.entries.iter().enumerate() {
-        scope.bail_if_cancelled()?;
-        if selected.is_some_and(|indices| !indices.contains(&index)) {
-            continue;
-        }
-        if mode == AgentChatTranscriptMode::ModelSent
-            && (matches!(entry.label, "Error" | "Stopped")
-                || (entry.label == "Tool" && entry.model_text.is_none()))
-        {
-            continue;
-        }
-        append_heading(&mut transcript, entry.label);
-        if let Some(review) = &entry.pipeline_review {
-            if mode == AgentChatTranscriptMode::ModelSent {
-                transcript.push_str(&plain_message_text(&entry.text));
-            } else {
-                review.write_transcript(&mut transcript);
-                transcript.truncate(transcript.trim_end_matches('\n').len());
-            }
-        } else if let Some(result) = &entry.tool_result {
-            if mode == AgentChatTranscriptMode::ModelSent {
-                if let Some(sent) = &result.model_text {
-                    transcript.push_str(sent);
-                } else {
-                    transcript.push_str(&format!("(Not sent to model · {})", result.summary()));
-                }
-            } else {
-                transcript.push_str(&result.summary());
-                let result_json = match mode {
-                    AgentChatTranscriptMode::Summaries => Ok(None),
-                    AgentChatTranscriptMode::Results => {
-                        result.output.render(Some(OutputFormat::Json), false, scope)
-                    }
-                    AgentChatTranscriptMode::Shapes => {
-                        if let Some(value) = result.output.peek_facet() {
-                            ShellShapeType::describe(value.shape(), 3, scope)
-                                .and_then(|shapes| Ok(Some(facet_json::to_string_pretty(&shapes)?)))
-                        } else {
-                            transcript.push_str("\n\nShape unavailable.");
-                            Ok(None)
-                        }
-                    }
-                    AgentChatTranscriptMode::ModelSent => unreachable!(),
-                };
-                match result_json {
-                    Ok(Some(json)) => {
-                        transcript.push_str("\n\n```json\n");
-                        transcript.push_str(&json);
-                        transcript.push_str("\n```");
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        scope.bail_if_cancelled()?;
-                        transcript.push_str("\n\nCould not render tool result\n\n");
-                        transcript.push_str(&plain_message_text(&format!("{error:#}")));
-                    }
-                }
-            }
-        } else if mode == AgentChatTranscriptMode::ModelSent
-            && let Some(sent) = &entry.model_text
-        {
-            transcript.push_str(sent);
-        } else {
-            transcript.push_str(&plain_message_text(&entry.text));
-        }
-    }
-    if selected.is_none() && !thread.preview.is_empty() {
-        append_heading(&mut transcript, "Assistant");
-        transcript.push_str(&plain_message_text(&thread.preview));
-    }
-    Ok(transcript)
-}
-
-fn append_heading(transcript: &mut String, label: &str) {
-    if !transcript.is_empty() {
-        transcript.push_str("\n\n");
-    }
-    transcript.push_str("## ");
-    transcript.push_str(label);
-    transcript.push_str("\n\n");
-}
 
 /// Width needed to lay out `labels` as a single row of framed buttons,
 /// including their padding, the spacing between them, and the gap that
@@ -296,6 +206,7 @@ fn system_prompt_preview_snippet(prompt: &str) -> (String, bool) {
     }
 }
 
+#[cfg(test)]
 fn preceding_tool_command(before: &[AgentChatEntry]) -> Option<&str> {
     for entry in before.iter().rev() {
         if entry.label == "Tool command" {
@@ -308,6 +219,7 @@ fn preceding_tool_command(before: &[AgentChatEntry]) -> Option<&str> {
     None
 }
 
+#[cfg(test)]
 fn following_tool_outcome(
     after: &[AgentChatEntry],
 ) -> (Option<&str>, Option<&AgentChatToolResult>) {
@@ -325,6 +237,7 @@ fn following_tool_outcome(
     (paired_error, paired_result)
 }
 
+#[cfg(test)]
 pub(super) fn show_entry(
     ui: &mut Ui,
     before: &[AgentChatEntry],
@@ -718,7 +631,7 @@ fn preferred_bubble_width(
     (measured + horizontal_chrome).clamp(min_width, max_width)
 }
 
-fn show_aligned_bubble<R>(
+pub(super) fn show_aligned_bubble<R>(
     ui: &mut Ui,
     alignment: Align,
     bubble_width: f32,

@@ -1,25 +1,11 @@
 use super::agent_chat::AgentChat;
 use super::agent_chat_attachment::AgentChatAttachment;
-use super::agent_chat_bubble_palette::AgentChatBubblePalette;
-use super::agent_chat_composer::attach_dropped_images;
-use super::agent_chat_composer::show_composer_panel;
 use super::agent_chat_model_load::AgentChatModelLoad;
 use super::agent_chat_model_status::show_model_status;
 use super::agent_chat_prompt_ui::show_system_prompt;
-use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
 use super::agent_chat_rule_reviews::show_rule_reviews;
 use super::agent_chat_rule_reviews::show_shell_rule_authoring;
-use super::agent_chat_thread::AgentChatThread;
-use super::agent_chat_thread_limits::show_thread_limits;
-use super::agent_chat_thread_options::show_thread_options;
-use super::agent_chat_token_rate::AgentChatTokenRate;
-use super::agent_chat_transcript::conversation_text;
-use super::agent_chat_transcript::show_entry;
-use super::agent_chat_transcript::show_message;
-use super::agent_chat_transcript::show_system_prompt_bubble;
-use super::agent_chat_transcript_action::AgentChatTranscriptAction;
-use super::agent_chat_transcript_mode::AgentChatTranscriptMode;
-use super::estimate_text_tokens::estimate_text_tokens;
+
 use crate::app::MyApp;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::chat_view::ChatView;
@@ -36,15 +22,11 @@ use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
 use crate::sidebar_state::SidebarState;
 use cloud_terrastodon_ollama_types::OllamaModel;
 use cloud_terrastodon_ollama_types::OllamaModelCapability;
-use cloud_terrastodon_shell::AgentApprovalPolicy;
 use cloud_terrastodon_shell::AgentApprovalRule;
 use cloud_terrastodon_shell::AgentApprovalTarget;
 use cloud_terrastodon_shell::AgentChatSettings;
-use cloud_terrastodon_shell::AgentChatThreadTitleStore;
 use cloud_terrastodon_shell::AgentModelDefaults;
 use cloud_terrastodon_shell::AgentShellCommand;
-use cloud_terrastodon_shell::CommandProfileId;
-use cloud_terrastodon_shell::NotebookId;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::CentralPanel;
@@ -66,360 +48,49 @@ use eframe::egui::text::LayoutJob;
 use eframe::egui::text::TextFormat;
 use egui_extras::Column;
 use std::path::PathBuf;
-use teamy_cancellation::CancellationScope;
 use teamy_tracing::gui::DiagnosticReportView;
-
-pub(crate) fn show_paired_agent_chat_pane(
-    app: &mut MyApp,
-    ui: &mut Ui,
-    notebook_id: NotebookId,
-    notebook_title: &str,
-    agent_profile_id: &CommandProfileId,
-) {
-    show_chat_pane(
-        app,
-        ui,
-        Some((notebook_id, notebook_title, agent_profile_id)),
-    );
-}
-
-fn show_chat_pane(
-    app: &mut MyApp,
-    ui: &mut Ui,
-    pairing: Option<(NotebookId, &str, &CommandProfileId)>,
-) {
-    let notebook_id = pairing.map(|(id, _, _)| id);
-    if app.agent_chat.rules.is_none() && app.agent_chat.rules_error.is_none() {
-        app.agent_chat.reload_approvals();
-    }
-    if !app.agent_chat.models.was_requested() {
-        app.load_agent_chat_models(ui.ctx(), AgentChatModelLoad::Initial);
-    }
-    let dropped_images = AgentChatAttachment::take_dropped_images(ui.ctx(), ui.max_rect());
-    let tab = app.tabs.active_id();
-    let picker_id = ui.make_persistent_id(("agent-model-picker", tab, notebook_id));
-    let mut picking_model = ui.data(|data| data.get_temp::<bool>(picker_id).unwrap_or(false));
-
-    let thread_indices: Vec<usize> = app
-        .agent_chat
-        .threads
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, thread)| (thread.notebook_id == notebook_id).then_some(idx))
-        .collect();
-    let selected_index = app
-        .agent_chat
-        .selected
-        .get(&tab)
-        .copied()
-        .filter(|idx| thread_indices.contains(idx))
-        .or_else(|| thread_indices.first().copied())
-        .or_else(|| {
-            if picking_model {
-                None
-            } else {
-                let (id, title, profile) = pairing?;
-                app.agent_chat.ensure_paired_thread(id, title, profile)
-            }
-        });
-    if let Some(index) = selected_index {
-        app.agent_chat.selected.insert(tab, index);
-        if let Some((_, _, profile)) = pairing
-            && let Some(thread) = app.agent_chat.threads.get_mut(index)
-        {
-            thread.profile_id = profile.clone();
-        }
-    }
-
-    ui.horizontal_wrapped(|ui| {
-        if !thread_indices.is_empty()
-            && let Some(active) = selected_index
-        {
-            let active_title = app
-                .agent_chat
-                .threads
-                .get(active)
-                .map_or("Thread", |thread| thread.title.as_str());
-            ComboBox::from_id_salt(("paired-agent-thread-select", notebook_id))
-                .selected_text(active_title)
-                .show_ui(ui, |ui| {
-                    for &idx in &thread_indices {
-                        if let Some(thread) = app.agent_chat.threads.get(idx) {
-                            let label = if thread.needs_review() {
-                                format!("{} (approval)", thread.title)
-                            } else {
-                                thread.title.clone()
-                            };
-                            if ui.selectable_label(idx == active, label).clicked() {
-                                app.agent_chat.selected.insert(tab, idx);
-                                picking_model = false;
-                            }
-                        }
-                    }
-                });
-        }
-        if let Some(index) = selected_index {
-            let model_maximum_context = app
-                .agent_chat
-                .threads
-                .get(index)
-                .and_then(|thread| app.agent_chat.models.model_maximum_context(&thread.model));
-            let rules = app.agent_chat.rules.as_ref();
-            if let Some(thread) = app.agent_chat.threads.get_mut(index) {
-                ui.checkbox(&mut thread.show_turn_meter, "Turn meter")
-                    .on_hover_text(
-                        "Append a concise [turn | context | elapsed] line to tool outputs",
-                    );
-                show_thread_options(ui, thread);
-                show_thread_limits(ui, thread, rules, model_maximum_context);
-                show_thread_copy_menu(ui, thread, rules, app.executor.cancellation());
-            }
-        }
-        if selected_index.is_some()
-            && ui
-                .add(
-                    Button::new(if picking_model {
-                        "Back to chat"
-                    } else if pairing.is_some() {
-                        "Switch model"
-                    } else {
-                        "+ New chat"
-                    })
-                    .frame_when_inactive(false),
-                )
-                .clicked()
-        {
-            picking_model = !picking_model;
-        }
-    });
-    ui.separator();
-
-    if picking_model || selected_index.is_none() {
-        let mut pending_images = dropped_images;
-        if let Some(mut thread) = show_chat_model_picker(ui, app, pairing, &mut pending_images) {
-            attach_dropped_images(ui, &mut thread, pending_images);
-            let index = app.agent_chat.threads.len();
-            app.agent_chat.threads.push(thread);
-            app.agent_chat.selected.insert(tab, index);
-            picking_model = false;
-            ui.ctx().request_repaint();
-        }
-        ui.data_mut(|data| data.insert_temp(picker_id, picking_model));
-        return;
-    }
-    ui.data_mut(|data| data.insert_temp(picker_id, picking_model));
-
-    let Some(index) = selected_index else {
-        return;
-    };
-
-    if !dropped_images.is_empty()
-        && let Some(thread) = app.agent_chat.threads.get_mut(index)
-    {
-        attach_dropped_images(ui, thread, dropped_images);
-    }
-
-    if let Some(thread) = app.agent_chat.threads.get(index) {
-        show_thread_status(ui, thread, app.agent_chat.rules.as_ref());
-        ui.add_space(4.0);
-    }
-
-    show_chat_conversation(app, ui, index, notebook_id);
-}
-
-fn show_chat_conversation(
-    app: &mut MyApp,
-    ui: &mut Ui,
-    index: usize,
-    notebook_id: Option<NotebookId>,
-) {
-    let mut navigation = None;
-    let refinement = ui
-        .push_id(("paired-agent-chat-thread", notebook_id, index), |ui| {
-            show_thread(app, ui, index, &mut navigation)
-        })
-        .inner;
-    if let Some(refinement) = refinement {
-        app.open_agent_chat_rule_refinement(index, refinement, ui.ctx());
-    }
-    if let Some(open) = navigation {
-        open.apply(app);
-    }
-}
-
 fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
     let mut open = None;
     match target {
         PortalTabTarget::ChatCreate => {
-            let mut images = AgentChatAttachment::take_dropped_images(ui.ctx(), ui.max_rect());
-            if let Some(mut thread) = show_chat_model_picker(ui, app, None, &mut images) {
-                attach_dropped_images(ui, &mut thread, images);
-                thread.model_maximum = app.agent_chat.models.model_maximum_context(&thread.model);
-                let rules = app.agent_chat.approval_store();
-                match super::durable_chat::create(
-                    &rules,
-                    thread.model.name,
-                    thread.title,
-                    thread.attachments.into_iter().map(|a| a.image).collect(),
-                ) {
-                    Ok(target) => open = Some(target),
+            let key = ui.make_persistent_id("create-images");
+            let mut images = ui
+                .data_mut(|d| d.remove_temp::<Vec<PathBuf>>(key))
+                .unwrap_or_default();
+            images.extend(AgentChatAttachment::take_dropped_images(
+                ui.ctx(),
+                ui.max_rect(),
+            ));
+            if let Some(model) = show_chat_model_picker(ui, app, &mut images) {
+                let create = || {
+                    eyre::ensure!(images.len() <= 4, "At most four images may be attached");
+                    let attachments = images
+                        .iter()
+                        .map(|path| AgentChatAttachment::from_file(ui.ctx(), path).map(|a| a.image))
+                        .collect::<eyre::Result<Vec<_>>>()?;
+                    super::durable_chat::create(
+                        &app.agent_chat.approval_store(),
+                        model.name,
+                        "New chat".into(),
+                        attachments,
+                    )
+                };
+                match create() {
+                    Ok(target) => {
+                        images.clear();
+                        open = Some(target);
+                    }
                     Err(e) => {
                         ui.colored_label(ui.visuals().error_fg_color, format!("{e:#}"));
                     }
                 }
             }
+            ui.data_mut(|d| d.insert_temp(key, images));
         }
         PortalTabTarget::Chat { id, view } => {
-            let Some(index) = app
-                .agent_chat
-                .threads
-                .iter()
-                .position(|t| t.id() == id && t.notebook_id.is_none())
-            else {
-                if let Err(e) = super::durable_chat::show(app, ui, id, view) {
-                    ui.colored_label(ui.visuals().error_fg_color, format!("{e:#}"));
-                }
-                return;
-            };
-            app.agent_chat.selected.insert(app.tabs.active_id(), index);
-            let rules = app.agent_chat.rules.as_ref();
-            let thread = &mut app.agent_chat.threads[index];
-            if view != ChatView::Conversation {
-                ui.heading(view.label());
-                ui.add_space(8.0);
-            }
-            match view {
-                ChatView::Drafts => {
-                    ui.label(&thread.draft);
-                }
-                ChatView::Conversation => {
-                    let images = AgentChatAttachment::take_dropped_images(ui.ctx(), ui.max_rect());
-                    if !images.is_empty() {
-                        attach_dropped_images(ui, thread, images);
-                    }
-                    show_chat_conversation(app, ui, index, None);
-                }
-                ChatView::Limits => {
-                    super::agent_chat_thread_limits::show_limits(
-                        ui,
-                        thread,
-                        rules,
-                        thread.model_maximum,
-                    );
-                }
-                ChatView::Settings => {
-                    ui.checkbox(
-                        &mut thread.show_turn_meter,
-                        "Include turn, context and elapsed time in tool responses",
-                    );
-                    ui.weak("The agent can request edits to working context through tool-result commands. The conversation retains the original tool calls and results.");
-                    ui.separator();
-                    ui.strong("Chat title");
-                    let pending = thread.pending_title.is_some();
-                    if ui
-                        .add_enabled(
-                            !pending && thread.turn.is_none() && thread.history().is_some(),
-                            Button::new(if pending {
-                                "Generating title…"
-                            } else {
-                                "Recompute title"
-                            }),
-                        )
-                        .clicked()
-                    {
-                        thread.request_title(&app.executor, &app.work_tracker, ui.ctx(), rules);
-                    }
-                    ui.weak("Uses a separate request to this model with recent messages. You can also rename the chat in Chat options.");
-                    if let Some(error) = &thread.title_error {
-                        ui.colored_label(ui.visuals().error_fg_color, error);
-                    }
-                }
-                ChatView::Permissions => {
-                    ui.strong("Command profile");
-                    let profile = thread.resolved_profile();
-                    ui.weak(&profile.description);
-                    super::agent_chat_composer::show_profile(ui, thread);
-                    ui.separator();
-                    ui.strong("Temporary read access");
-                    ui.weak("Under Command defaults, allow built-in commands whose entire action tree only reads. Saved denials, explicit prompts and output sharing limits still apply.");
-                    let now = jiff::Timestamp::now();
-                    if thread.profile_id == CommandProfileId::manual() {
-                        if let Some(end) = thread.reads_until.filter(|&end| end > now) {
-                            ui.label(format!("Reads permitted until {end}"));
-                            if ui
-                                .add_enabled(
-                                    thread.turn.is_none(),
-                                    Button::new("Revoke read access"),
-                                )
-                                .clicked()
-                            {
-                                thread.reads_until = None;
-                            }
-                        } else if ui
-                            .add_enabled(
-                                thread.turn.is_none(),
-                                Button::new("Permit reads for 15 minutes"),
-                            )
-                            .clicked()
-                        {
-                            thread.reads_until = Some(now + std::time::Duration::from_secs(900));
-                        }
-                    } else if profile.read_only_subspaces_permitted {
-                        ui.label("This profile already permits reads. Choose Command defaults for temporary access.");
-                    } else {
-                        ui.label("Choose Command defaults to enable temporary reads.");
-                    }
-                    ui.separator();
-                    super::agent_chat_composer::show_active_permits(ui, thread, true);
-                    if ui.button("All rules and profiles").clicked() {
-                        open = Some(PortalTabTarget::Page(PortalPage::AgentChatTools));
-                    }
-                }
-                ChatView::History => {
-                    use super::agent_chat_result_preview_format::AgentChatResultPreviewFormat as Preview;
-                    use cloud_terrastodon_app::{CliOutput, OutputFormat};
-                    let Some(history) = thread.history() else {
-                        ui.weak("Send a message to see the Ollama conversation here.");
-                        return;
-                    };
-                    ui.weak("Inspect the messages, tools and settings in the model context. The conversation keeps local results even when they are shortened or removed here.");
-                    let picker = ui.make_persistent_id(("chat-history", id));
-                    let mut format = ui.data(|d| {
-                        d.get_temp::<Preview>(picker)
-                            .unwrap_or(Preview::Output(OutputFormat::Json))
-                    });
-                    ui.horizontal(|ui| {
-                        for choice in [
-                            Preview::Output(OutputFormat::Json),
-                            Preview::Output(OutputFormat::FacetPretty),
-                            Preview::Tree,
-                            Preview::Table,
-                        ] {
-                            ui.selectable_value(&mut format, choice, choice.label());
-                        }
-                        if ui.button("Copy JSON").clicked()
-                            && let Ok(json) = thread.raw_ollama_json(rules, true)
-                        {
-                            ui.ctx().copy_text(json);
-                        }
-                    });
-                    ui.data_mut(|d| d.insert_temp(picker, format));
-                    let mut navigation = None;
-                    let preview = picker.with(thread.history_revision);
-                    super::agent_chat_tool_result::AgentChatToolResult::show_cli_output_in_format(
-                        ui,
-                        &CliOutput::facet(history.clone()),
-                        preview,
-                        format,
-                        None,
-                        app.executor.cancellation(),
-                        true,
-                        &mut navigation,
-                    );
-                    if let Some(nav) = navigation {
-                        nav.apply(app);
-                    }
-                }
+            app.agent_chat.selected.insert(app.tabs.active_id(), id);
+            if let Err(e) = super::durable_chat::show(app, ui, id, view) {
+                ui.colored_label(ui.visuals().error_fg_color, format!("{e:#}"));
             }
         }
         _ => {
@@ -429,22 +100,13 @@ fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
                     open = Some(PortalTabTarget::ChatCreate);
                 }
             });
-            let stored = super::durable_chat::inventory(app, ui).unwrap_or_else(|e| {
-                ui.colored_label(ui.visuals().error_fg_color, format!("{e:#}"));
-                0
-            });
-            let threads = app
-                .agent_chat
-                .threads
-                .iter()
-                .filter(|thread| thread.notebook_id.is_none())
-                .rev()
-                .collect::<Vec<_>>();
-            if threads.is_empty() && stored == 0 {
-                ui.weak("Create a chat to start a conversation in this session.");
-            } else if !threads.is_empty() {
-                if let Some(destination) = show_chat_table(ui, &threads) {
-                    destination.apply(app);
+            match super::durable_chat::inventory(app, ui) {
+                Ok(0) => {
+                    ui.weak("Create a chat to start a conversation.");
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    ui.colored_label(ui.visuals().error_fg_color, format!("{e:#}"));
                 }
             }
         }
@@ -454,98 +116,15 @@ fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
     }
 }
 
-pub(super) fn show_chat_table(ui: &mut Ui, threads: &[&AgentChatThread]) -> Option<PortalTabOpen> {
-    // The entire row is a navigation target. Selectable labels intercept pointer presses.
-    ui.scope(|ui| {
-        ui.style_mut().interaction.selectable_labels = false;
-        let mut destination = None;
-        show_inventory_table(ui, |table| {
-            table
-                .id_salt("standalone-chats")
-                .sense(eframe::egui::Sense::click())
-                .column(Column::initial(300.0).clip(true))
-                .column(Column::initial(180.0).clip(true))
-                .column(Column::initial(64.0))
-                .column(Column::remainder())
-                .header(28.0, |mut header| {
-                    for name in ["Title", "Model", "Turns", "Status"] {
-                        header.col(|ui| {
-                            ui.strong(name);
-                        });
-                    }
-                })
-                .body(|body| {
-                    body.rows(30.0, threads.len(), |mut row| {
-                        let thread = threads[row.index()];
-                        row.col(|ui| {
-                            ui.add(
-                                Label::new(
-                                    RichText::new(&thread.title)
-                                        .color(ui.visuals().hyperlink_color),
-                                )
-                                .truncate(),
-                            )
-                            .on_hover_text(&thread.title);
-                        });
-                        row.col(|ui| {
-                            ui.label(thread.model.name.as_str());
-                        });
-                        row.col(|ui| {
-                            ui.label(thread.turn_count.to_string());
-                        });
-                        row.col(|ui| {
-                            ui.label(if thread.needs_review() {
-                                "Approval needed"
-                            } else if thread.turn.is_some() {
-                                "Running"
-                            } else {
-                                "Idle"
-                            });
-                        });
-                        let response = row
-                            .response()
-                            .on_hover_cursor(eframe::egui::CursorIcon::PointingHand);
-                        destination = PortalTabOpen::from_navigation_response(&response, || {
-                            PortalTabTarget::Chat {
-                                id: thread.id(),
-                                view: ChatView::Conversation,
-                            }
-                        })
-                        .or(destination.take());
-                    })
-                });
-        });
-
-        destination
-    })
-    .inner
-}
-
 pub(crate) fn show_agent_chat(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
     let page = target.page();
     if app.agent_chat.rules.is_none() && app.agent_chat.rules_error.is_none() {
         app.agent_chat.reload_approvals();
     }
     let awaiting_review = app.agent_chat.awaiting_rule_review_count();
-    let active = match &target {
-        PortalTabTarget::Chat { id, .. } => app
-            .agent_chat
-            .threads
-            .iter_mut()
-            .find(|t| t.id() == *id && t.notebook_id.is_none()),
-        _ => None,
-    };
-    let maximum = active.as_ref().and_then(|thread| thread.model_maximum);
     let pane = app.tabs.active_pane();
     let mut sidebar = app.tabs.pane_resource_navigation(pane);
-    show_agent_chat_header_bar(
-        ui,
-        sidebar,
-        active,
-        app.agent_chat.rules.as_ref(),
-        maximum,
-        app.executor.cancellation(),
-    );
+    show_agent_chat_header_bar(ui, sidebar, matches!(target, PortalTabTarget::Chat { .. }));
     let destination = show_agent_chat_navigation(ui, page, &mut sidebar, awaiting_review, &target);
     app.tabs.set_pane_resource_navigation(pane, sidebar);
     match destination {
@@ -724,24 +303,11 @@ pub(super) fn show_agent_chat_navigation(
 fn show_chat_model_picker(
     ui: &mut Ui,
     app: &mut MyApp,
-    pairing: Option<(NotebookId, &str, &CommandProfileId)>,
     pending_images: &mut Vec<PathBuf>,
-) -> Option<AgentChatThread> {
-    let notebook_id = pairing.map(|(id, _, _)| id);
-    ui.strong(if pairing.is_some() {
-        "Choose a model for this Notebook's Agent Chat"
-    } else {
-        "Choose a model to start a new chat"
-    });
-    let error_id = ui.make_persistent_id(("create-paired-thread-error", notebook_id));
-    if let Some(error) = ui.data(|data| data.get_temp::<String>(error_id)) {
-        ui.colored_label(ui.visuals().error_fg_color, error);
-    }
+) -> Option<OllamaModel> {
+    ui.strong("Choose a model to start a new chat");
     show_model_status(ui, app);
-    let prompt_store = app.agent_chat.approval_store().prompt_store();
-    let decision_log = app.agent_chat.decision_log();
     let catalogue = &app.agent_chat.models;
-    let server = catalogue.server.as_ref()?;
     if !pending_images.is_empty() {
         ui.horizontal_wrapped(|ui| {
             let count = pending_images.len();
@@ -760,63 +326,20 @@ fn show_chat_model_picker(
     }
     ui.add_space(6.0);
     ScrollArea::vertical()
-        .id_salt(("paired-model-cards", notebook_id))
+        .id_salt("model-cards")
         .show(ui, |ui| {
             let gap = 8.0;
             let width = ui.available_width();
             let columns = ((width + gap) / (180.0 + gap)).floor().clamp(1.0, 3.0) as usize;
             let card_width = ((width + gap) / columns as f32 - gap).min(280.0);
-            Grid::new(("paired-model-grid", notebook_id))
+            Grid::new("model-grid")
                 .num_columns(columns)
                 .spacing([gap, gap])
                 .show(ui, |ui| {
                     let mut selected = None;
                     for (index, model) in catalogue.models.iter().enumerate() {
                         if show_model_card(ui, model, card_width, !pending_images.is_empty()) {
-                            let created = if let Some((id, title, profile)) = pairing {
-                                AgentChatThread::new_paired_for_notebook(
-                                    id,
-                                    title.to_owned(),
-                                    profile.clone(),
-                                    server.clone(),
-                                    model.clone(),
-                                    catalogue.loaded_context_length(&model.name),
-                                    &prompt_store,
-                                    decision_log.clone(),
-                                )
-                            } else {
-                                AgentChatThread::new_in_store_with_log(
-                                    server.clone(),
-                                    model.clone(),
-                                    catalogue.loaded_context_length(&model.name),
-                                    &AgentChatThreadTitleStore::app_home(),
-                                    &prompt_store,
-                                    decision_log.clone(),
-                                )
-                            };
-                            match created {
-                                Ok(mut thread) => {
-                                    if pairing.is_none() {
-                                        thread.title = format!(
-                                            "Chat {} · {}",
-                                            app.agent_chat.threads.len() + 1,
-                                            model.name
-                                        );
-                                    }
-                                    ui.data_mut(|data| data.remove::<String>(error_id));
-                                    selected = Some(thread);
-                                }
-                                Err(error) => {
-                                    let error = capture_gui_failure(
-                                        error,
-                                        "Could not create Agent Chat thread",
-                                    );
-                                    ui.data_mut(|data| {
-                                        data.insert_temp(error_id, format!("{:#}", error.report));
-                                    });
-                                    ui.ctx().request_repaint();
-                                }
-                            }
+                            selected = Some(model.clone());
                         }
                         if (index + 1) % columns == 0 {
                             ui.end_row();
@@ -868,266 +391,10 @@ fn show_model_card(ui: &mut Ui, model: &OllamaModel, width: f32, needs_vision: b
         .clicked()
 }
 
-fn show_thread(
-    app: &mut MyApp,
-    ui: &mut Ui,
-    index: usize,
-    navigation: &mut Option<PortalTabOpen>,
-) -> Option<AgentChatRuleRefinement> {
-    const SCROLLBAR_GUTTER: Margin = Margin {
-        right: 16,
-        ..Margin::ZERO
-    };
-
-    let palette = AgentChatBubblePalette::for_visuals(ui.visuals());
-    let rules = app.agent_chat.rules.as_ref();
-    let system_prompt = app
-        .agent_chat
-        .threads
-        .get(index)?
-        .system_prompt_preview(rules);
-    let thread = app.agent_chat.threads.get_mut(index)?;
-    if thread.selection_mode {
-        let selected_count = thread.selected_entries.len();
-        Frame::NONE
-            .fill(ui.visuals().faint_bg_color)
-            .corner_radius(6)
-            .inner_margin(Margin::symmetric(8, 5))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if selected_count == 0 {
-                        ui.weak("Select messages to copy · Shift+click to select a range");
-                    } else {
-                        let noun = if selected_count == 1 {
-                            "message"
-                        } else {
-                            "messages"
-                        };
-                        ui.strong(format!("{selected_count} {noun} selected"));
-                    }
-                    let copy_selected_mode = ui
-                        .add_enabled_ui(selected_count > 0, |ui| {
-                            ui.menu_button("Copy selected", |ui| {
-                                let mode = show_transcript_copy_modes(ui);
-                                if mode.is_some() {
-                                    ui.close();
-                                }
-                                mode
-                            })
-                            .inner
-                            .flatten()
-                        })
-                        .inner;
-                    if let Some(mode) = copy_selected_mode {
-                        match conversation_text(
-                            thread,
-                            mode,
-                            Some(&thread.selected_entries),
-                            app.executor.cancellation(),
-                        ) {
-                            Ok(text) => ui.ctx().copy_text(text),
-                            Err(error) => thread.record_error(capture_gui_failure(
-                                error,
-                                "Could not copy selected Agent Chat messages",
-                            )),
-                        }
-                    }
-                    if ui
-                        .add_enabled(
-                            !thread.entries.is_empty(),
-                            Button::new("Select all").frame_when_inactive(false),
-                        )
-                        .clicked()
-                    {
-                        thread.select_all_entries();
-                    }
-                    if ui
-                        .add_enabled(
-                            selected_count > 0,
-                            Button::new("Clear").frame_when_inactive(false),
-                        )
-                        .clicked()
-                    {
-                        thread.clear_selection();
-                    }
-                    if ui
-                        .add(Button::new("Done").frame_when_inactive(false))
-                        .clicked()
-                    {
-                        thread.set_selection_mode(false);
-                    }
-                });
-            });
-        ui.add_space(6.0);
-    }
-
-    let mut composer_refinement = None;
-    let send = show_composer_panel(
-        ui,
-        thread,
-        app.executor.cancellation(),
-        navigation,
-        &mut composer_refinement,
-        SCROLLBAR_GUTTER,
-    );
-    if send {
-        thread.start_from_ui(
-            &app.executor,
-            app.account_authentication_updates.subscribe(),
-            &app.work_cache,
-            &app.work_tracker,
-            app.log_toast_cursor,
-            ui.ctx(),
-        );
-    }
-
-    let mut promotions = Vec::new();
-    let transcript_refinement = ScrollArea::vertical()
-        .id_salt("agent-chat-transcript")
-        .content_margin(SCROLLBAR_GUTTER)
-        .stick_to_bottom(true)
-        .min_scrolled_height(0.0)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.push_id("system-prompt", |ui| {
-                show_system_prompt_bubble(ui, &system_prompt, &palette);
-            });
-            ui.add_space(12.0);
-            let mut refinement = None;
-            let selection_mode = thread.selection_mode;
-            for entry_index in 0..thread.entries.len() {
-                let mut toggle_selection = None;
-                let selected = selection_mode && thread.selected_entries.contains(&entry_index);
-                let (before, rest) = thread.entries.split_at_mut(entry_index);
-                let Some((entry, after)) = rest.split_first_mut() else {
-                    break;
-                };
-                let clicked = ui
-                    .push_id(entry_index, |ui| {
-                        if selection_mode {
-                            ui.horizontal_top(|ui| {
-                                let mut checked = selected;
-                                let checkbox = ui.checkbox(&mut checked, "").on_hover_text(
-                                    "Select message to copy (Shift+click for range)",
-                                );
-                                if checkbox.clicked() {
-                                    let shift_held = ui.input(|input| input.modifiers.shift);
-                                    toggle_selection = Some((entry_index, shift_held));
-                                }
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(ui.available_width().max(1.0), 0.0),
-                                    Layout::top_down(Align::Min),
-                                    |ui| {
-                                        show_entry(
-                                            ui,
-                                            before,
-                                            entry,
-                                            after,
-                                            &palette,
-                                            app.executor.cancellation(),
-                                            navigation,
-                                        )
-                                    },
-                                )
-                                .inner
-                            })
-                            .inner
-                        } else {
-                            show_entry(
-                                ui,
-                                before,
-                                entry,
-                                after,
-                                &palette,
-                                app.executor.cancellation(),
-                                navigation,
-                            )
-                        }
-                    })
-                    .inner;
-                if let Some((index, shift_held)) = toggle_selection {
-                    thread.toggle_entry_selection(index, shift_held);
-                }
-                match clicked {
-                    Some(AgentChatTranscriptAction::Refine(request)) => {
-                        refinement = refinement.or(Some(request));
-                    }
-                    Some(AgentChatTranscriptAction::Promote {
-                        stage_index,
-                        permission,
-                    }) => {
-                        promotions.push((entry_index, stage_index, permission));
-                    }
-                    None => {}
-                }
-                ui.add_space(12.0);
-            }
-            if !thread.preview.is_empty() {
-                let preview_tokens = estimate_text_tokens(&thread.preview);
-                let preview_rate = thread.preview_started_at.and_then(|started| {
-                    AgentChatTokenRate::from_estimated(preview_tokens, started.elapsed())
-                });
-                ui.push_id(thread.entries.len(), |ui| {
-                    show_message(
-                        ui,
-                        "Assistant",
-                        &thread.preview,
-                        &[],
-                        Some(preview_tokens),
-                        preview_rate,
-                        &palette,
-                        true,
-                    );
-                });
-            }
-            refinement
-        })
-        .inner;
-    let demo_account = app.executor.account_scope().map(|scope| scope.account_id());
-    let mut rules_changed = false;
-    for (entry_index, stage_index, permission) in promotions {
-        match thread.apply_post_run_promotion(demo_account, &permission) {
-            Ok(saved_rule) => {
-                rules_changed |= saved_rule;
-                if let Some(review) = thread
-                    .entries
-                    .get_mut(entry_index)
-                    .and_then(|entry| entry.pipeline_review.as_mut())
-                {
-                    review.apply_stage_promotion(stage_index, permission);
-                }
-            }
-            Err(error) => {
-                if let Some(review) = thread
-                    .entries
-                    .get_mut(entry_index)
-                    .and_then(|entry| entry.pipeline_review.as_mut())
-                {
-                    review.record_stage_error(
-                        stage_index,
-                        capture_gui_failure(error, "Could not save authorization"),
-                    );
-                }
-            }
-        }
-    }
-    if rules_changed {
-        app.agent_chat.reload_approvals();
-    }
-    composer_refinement.or(transcript_refinement)
-}
-
-pub(super) fn show_agent_chat_header_bar(
-    ui: &mut Ui,
-    sidebar: SidebarState,
-    thread: Option<&mut AgentChatThread>,
-    rules: Option<&AgentApprovalPolicy>,
-    model_maximum_context: Option<u64>,
-    scope: &CancellationScope,
-) {
+pub(super) fn show_agent_chat_header_bar(ui: &mut Ui, sidebar: SidebarState, active: bool) {
     const HEADER_ROW_HEIGHT: f32 = 38.0;
 
-    let expanded = sidebar.expanded || sidebar.collapsed_vertically || thread.is_none();
+    let expanded = sidebar.expanded || sidebar.collapsed_vertically || !active;
     Frame::NONE
         .inner_margin(Margin {
             right: 12,
@@ -1146,7 +413,7 @@ pub(super) fn show_agent_chat_header_bar(
                     Panel::left(ui.make_persistent_id("chat-brand"))
                         .exact_size(chat_navigation_width(expanded))
                         .resizable(false)
-                        .show_separator_line(thread.is_some())
+                        .show_separator_line(active)
                         .frame(Frame::NONE)
                         .show(ui, |ui| {
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -1160,173 +427,13 @@ pub(super) fn show_agent_chat_header_bar(
                                 }
                             });
                         });
-                    if let Some(thread) = thread {
-                        ui.add_space(12.0);
-                        if !expanded {
-                            title(ui);
-                        }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            show_thread_copy_menu(ui, thread, rules, scope);
-                            show_thread_limits(ui, thread, rules, model_maximum_context);
-                            show_thread_options(ui, thread);
-                            let remaining_width = ui.available_width().max(80.0);
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(remaining_width, HEADER_ROW_HEIGHT),
-                                Layout::top_down(Align::Min),
-                                |ui| {
-                                    ui.set_max_width(remaining_width);
-                                    ui.spacing_mut().item_spacing.y = 1.0;
-                                    ui.add(
-                                        Label::new(
-                                            RichText::new(&thread.title).strong().size(15.0),
-                                        )
-                                        .truncate(),
-                                    )
-                                    .on_hover_text(&thread.title);
-                                    show_thread_status(ui, thread, rules);
-                                },
-                            );
-                        });
+                    if !expanded {
+                        ui.add_space(12.);
+                        title(ui);
                     }
                 },
             );
         });
-}
-
-fn show_thread_copy_menu(
-    ui: &mut Ui,
-    thread: &mut AgentChatThread,
-    rules: Option<&AgentApprovalPolicy>,
-    scope: &CancellationScope,
-) {
-    let has_messages = !thread.entries.is_empty() || !thread.preview.is_empty();
-    let mut copy_mode = None;
-    let mut copy_raw_json = None;
-    ui.menu_button("Copy conversation", |ui| {
-        ui.add_enabled_ui(has_messages, |ui| {
-            copy_mode = show_transcript_copy_modes(ui);
-        });
-        ui.separator();
-        if ui
-            .button("Copy raw Ollama JSON (messages)")
-            .on_hover_text("Copies the latest /api/chat request JSON without tool definitions")
-            .clicked()
-        {
-            copy_raw_json = Some(false);
-        }
-        if ui
-            .button("Copy raw Ollama JSON (full request)")
-            .on_hover_text("Copies the latest /api/chat request JSON including advertised tools")
-            .clicked()
-        {
-            copy_raw_json = Some(true);
-        }
-        if copy_mode.is_some() || copy_raw_json.is_some() {
-            ui.close();
-        }
-    });
-    if let Some(mode) = copy_mode {
-        match conversation_text(thread, mode, None, scope) {
-            Ok(text) => ui.ctx().copy_text(text),
-            Err(error) => thread.record_error(capture_gui_failure(
-                error,
-                "Could not copy Agent Chat conversation",
-            )),
-        }
-    }
-    if let Some(include_tools) = copy_raw_json {
-        match thread.raw_ollama_json(rules, include_tools) {
-            Ok(json) => ui.ctx().copy_text(json),
-            Err(error) => thread.record_error(capture_gui_failure(
-                error,
-                "Could not copy raw Ollama conversation JSON",
-            )),
-        }
-    }
-}
-
-fn show_transcript_copy_modes(ui: &mut Ui) -> Option<AgentChatTranscriptMode> {
-    [
-        (
-            "Copy with model-sent tool text",
-            "Includes the exact tool text sent to Ollama and omits local-only notices",
-            AgentChatTranscriptMode::ModelSent,
-        ),
-        (
-            "Copy with tool results",
-            "Includes private and oversized results as JSON",
-            AgentChatTranscriptMode::Results,
-        ),
-        (
-            "Copy with result shapes",
-            "Includes field names and types",
-            AgentChatTranscriptMode::Shapes,
-        ),
-        (
-            "Copy with result summaries",
-            "Includes tool result numbers and status",
-            AgentChatTranscriptMode::Summaries,
-        ),
-    ]
-    .into_iter()
-    .find_map(|(label, tooltip, mode)| {
-        ui.button(label)
-            .on_hover_text(tooltip)
-            .clicked()
-            .then_some(mode)
-    })
-}
-
-fn show_thread_status(ui: &mut Ui, thread: &AgentChatThread, policy: Option<&AgentApprovalPolicy>) {
-    let usage = thread.context_usage(policy);
-    let mut status = format!("{} · {}", thread.model.name, capabilities(&thread.model));
-    let mut detail = match (usage.last_used_tokens, usage.loaded_context_tokens) {
-        (Some(used), Some(capacity)) => Some((
-            format!(
-                "Runner context {} / {} tokens",
-                format_token_count(used),
-                format_token_count(capacity)
-            ),
-            "Prompt and generated tokens for the last response, out of the context Ollama allocated for the runner.",
-        )),
-        (None, Some(capacity)) => Some((
-            format!("Runner context {} tokens", format_token_count(capacity)),
-            "Context allocated by Ollama for the loaded model.",
-        )),
-        (Some(used), None) => Some((
-            format!("Last response {} tokens", format_token_count(used)),
-            "Prompt and generated tokens reported by Ollama for the last response.",
-        )),
-        (None, None) => None,
-    };
-    if let Some(requested) = usage.requested_context_tokens {
-        match &mut detail {
-            Some((text, _)) if usage.loaded_context_tokens != Some(requested) => {
-                text.push_str(&format!(" · next turn {}", format_token_count(requested)));
-            }
-            Some(_) => {}
-            None => {
-                detail = Some((
-                    format!("Target context {} tokens", format_token_count(requested)),
-                    "Context window requested for the next turn from the thread or model default.",
-                ));
-            }
-        }
-    }
-    if let Some((context, _)) = &detail {
-        status.push_str(" · ");
-        status.push_str(context);
-    }
-    let response = ui.add(
-        Label::new(RichText::new(&status).weak().size(12.0))
-            .truncate()
-            .show_tooltip_when_elided(false),
-    );
-    let tooltip = match detail {
-        Some((_, explanation)) => format!("{status}\n{explanation}"),
-        None => status,
-    };
-    response.on_hover_text(tooltip);
 }
 
 fn show_models(ui: &mut Ui, app: &mut MyApp) {

@@ -13,14 +13,35 @@ use teamy_tracing::gui::DiagnosticReportView;
 
 pub(super) fn show_system_prompt(ui: &mut Ui, chat: &mut AgentChat, tab: PortalTabId) {
     ui.heading("System prompt");
+    let store = chat.approval_store().chats();
+    let inventory = ui.make_persistent_id("prompt-chat-list");
+    let rows = if let Some((at, rows)) = ui.data(|d| {
+        d.get_temp::<(
+            std::time::Instant,
+            Vec<cloud_terrastodon_shell::agent_chat::ChatStatus>,
+        )>(inventory)
+    }) && at.elapsed() < std::time::Duration::from_millis(500)
+    {
+        rows
+    } else {
+        let rows = match store.list() {
+            Ok(rows) => rows,
+            Err(e) => {
+                ui.label(format!("{e:#}"));
+                return;
+            }
+        };
+        ui.data_mut(|d| d.insert_temp(inventory, (std::time::Instant::now(), rows.clone())));
+        rows
+    };
     let view_id = ui.make_persistent_id("system-prompt-rendered");
-    let mut rendered = !chat.threads.is_empty()
+    let mut rendered = !rows.is_empty()
         && ui
             .data(|data| data.get_temp::<bool>(view_id))
             .unwrap_or_default();
     ui.horizontal(|ui| {
         ui.selectable_value(&mut rendered, false, "Template");
-        ui.add_enabled_ui(!chat.threads.is_empty(), |ui| {
+        ui.add_enabled_ui(!rows.is_empty(), |ui| {
             ui.selectable_value(&mut rendered, true, "Rendered");
         })
         .response
@@ -28,18 +49,31 @@ pub(super) fn show_system_prompt(ui: &mut Ui, chat: &mut AgentChat, tab: PortalT
     });
     ui.data_mut(|data| data.insert_temp(view_id, rendered));
 
-    if rendered && let Some(index) = choose_thread(ui, chat, tab) {
+    if rendered && let Some(index) = choose_thread(ui, chat, tab, &rows) {
         if chat.rules.is_none() && chat.rules_error.is_none() {
             chat.reload_approvals();
         }
-        let thread = &chat.threads[index];
-        let prompt = thread.system_prompt_preview(chat.rules.as_ref());
+        let thread = &rows[index];
+        let key = ui.make_persistent_id(("prompt-text", thread.chat_id, thread.revision));
+        let prompt = if let Some(text) = ui.data(|d| d.get_temp::<String>(key)) {
+            text
+        } else {
+            let text = match store.snapshot(thread.chat_id) {
+                Ok(chat) => chat.model_system_prompt(),
+                Err(e) => {
+                    ui.label(format!("{e:#}"));
+                    return;
+                }
+            };
+            ui.data_mut(|d| d.insert_temp(key, text.clone()));
+            text
+        };
         if ui.button("Copy prompt").clicked() {
             ui.ctx().copy_text(prompt.clone());
         }
         ui.separator();
         ScrollArea::vertical()
-            .id_salt(("rendered-prompt", thread.id()))
+            .id_salt(("rendered-prompt", thread.chat_id))
             .show(ui, |ui| show_prompt_text(ui, &prompt));
         return;
     }
@@ -162,30 +196,34 @@ fn show_prompt_text(ui: &mut Ui, prompt: &str) {
     );
 }
 
-fn choose_thread(ui: &mut Ui, chat: &mut AgentChat, tab: PortalTabId) -> Option<usize> {
+fn choose_thread(
+    ui: &mut Ui,
+    chat: &mut AgentChat,
+    tab: PortalTabId,
+    rows: &[cloud_terrastodon_shell::agent_chat::ChatStatus],
+) -> Option<usize> {
     let selected = chat
         .selected
         .get(&tab)
-        .copied()
-        .filter(|index| *index < chat.threads.len())
-        .or_else(|| chat.threads.len().checked_sub(1))?;
+        .and_then(|id| rows.iter().position(|row| row.chat_id == *id))
+        .or_else(|| rows.len().checked_sub(1))?;
     let mut choice = selected;
     ui.horizontal_wrapped(|ui| {
         let label = ui.label("Thread");
         ComboBox::from_id_salt("system-prompt-thread")
-            .selected_text(&chat.threads[selected].title)
+            .selected_text(&rows[selected].title)
             .truncate()
             .show_ui(ui, |ui| {
-                for (index, thread) in chat.threads.iter().enumerate().rev() {
+                for (index, thread) in rows.iter().enumerate().rev() {
                     ui.selectable_value(&mut choice, index, &thread.title)
-                        .on_hover_text(thread.id().to_string());
+                        .on_hover_text(thread.chat_id.to_string());
                 }
             })
             .response
             .labelled_by(label.id);
     });
     if choice != selected {
-        chat.selected.insert(tab, choice);
+        chat.selected.insert(tab, rows[choice].chat_id);
     }
     Some(choice)
 }

@@ -2287,6 +2287,7 @@ mod tests {
             fn approve<'a>(
                 &'a self,
                 stage: &'a AgentShellStage,
+                _arguments: Vec<String>,
                 _executor: &'a CloudTerrastodonExecutor,
             ) -> ExecutionFuture<'a, ()> {
                 Box::pin(async move {

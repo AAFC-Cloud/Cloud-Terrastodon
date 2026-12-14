@@ -22,6 +22,9 @@ pub enum ChatProgress {
     Rejected(String),
     Execution(ChatGate),
     Dispatched,
+    Bound(ChatBinding),
+    PrivateBinding,
+    Revalidated(Vec<ChatReviewStage>),
     Finished(ChatOutcome),
     Limited {
         outcome: ChatOutcome,
@@ -29,6 +32,12 @@ pub enum ChatProgress {
     },
     Disclosure(ChatGate),
     Replied(ChatMessage),
+    /// Persist the actual decision, since limits may change after disclosure.
+    WithheldForSize {
+        reply: ChatMessage,
+        allowance: u64,
+        headroom: u64,
+    },
     Review {
         call: ChatCallId,
         revision: u64,

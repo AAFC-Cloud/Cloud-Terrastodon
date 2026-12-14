@@ -17,6 +17,11 @@ use std::fmt;
 pub struct OllamaImage(#[facet(sensitive)] String);
 
 impl OllamaImage {
+    pub fn bytes(&self) -> Result<Vec<u8>> {
+        STANDARD
+            .decode(&self.0)
+            .wrap_err("decoding Ollama attachment")
+    }
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         ensure!(!bytes.is_empty(), "Ollama image has no data");
         Ok(Self(STANDARD.encode(bytes)))

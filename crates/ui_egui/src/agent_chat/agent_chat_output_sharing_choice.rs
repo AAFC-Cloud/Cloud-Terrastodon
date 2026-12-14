@@ -29,17 +29,6 @@ impl AgentChatOutputSharingChoice {
         }
     }
 
-    /// Combine two per-call output-sharing choices monotonically so a request
-    /// to review output before sharing always wins over automatic sharing.
-    pub(super) const fn stricter(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::ReviewBeforeSharing, _) | (_, Self::ReviewBeforeSharing) => {
-                Self::ReviewBeforeSharing
-            }
-            (Self::ShareAutomatically, Self::ShareAutomatically) => Self::ShareAutomatically,
-        }
-    }
-
     pub(super) const fn label(self) -> &'static str {
         match self {
             Self::ShareAutomatically => "Share output",

@@ -8,6 +8,7 @@ pub trait ShellInvocationApproval: Sync {
     fn approve<'a>(
         &'a self,
         stage: &'a AgentShellStage,
+        _arguments: Vec<String>,
         executor: &'a CloudTerrastodonExecutor,
     ) -> ExecutionFuture<'a, ()>;
 

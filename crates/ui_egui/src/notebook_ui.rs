@@ -1,4 +1,3 @@
-use crate::agent_chat::show_paired_agent_chat_pane;
 use crate::app::MyApp;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::icons::page_icon;
@@ -220,7 +219,7 @@ fn show_notebooks_list(app: &mut MyApp, ui: &mut Ui) {
     app.notebooks.ensure_summaries_loaded();
     ui.heading("Notebooks");
     ui.weak(
-        "Each Notebook keeps an append-only event history, separate Human & Agent permissions, and a paired Agent Chat view.",
+        "Each Notebook keeps an append-only event history, with separate Human & Agent permissions.",
     );
     ui.add_space(8.0);
 
@@ -339,7 +338,7 @@ fn show_notebooks_list(app: &mut MyApp, ui: &mut Ui) {
     }
 }
 
-/// Render a single persisted Notebook with resource-style blades, including its paired Agent Chat blade.
+/// Render a single persisted Notebook with resource-style blades.
 pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: NotebookView) {
     if app.notebooks.open_or_load(id).is_none() {
         ui.heading("Notebook unavailable");
@@ -357,16 +356,11 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
         workspace.sync_from_store(&store);
     }
 
-    let (title, revision, agent_profile_id) = {
-        let Some(workspace) = app.notebooks.open.get(&id) else {
-            return;
-        };
-        (
-            workspace.title.clone(),
-            workspace.revision,
-            workspace.agent_profile_id.clone(),
-        )
+    let Some(workspace) = app.notebooks.open.get(&id) else {
+        return;
     };
+    let title = workspace.title.clone();
+    let revision = workspace.revision;
 
     let awaiting_review = app.agent_chat.awaiting_rule_review_count();
     let rules_label = if awaiting_review == 0 {
@@ -468,22 +462,8 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
     }
 
     CentralPanel::default()
-        .frame(
-            Frame::NONE.inner_margin(if view == NotebookView::AgentChat {
-                Margin::symmetric(12, 10)
-            } else {
-                Margin::symmetric(16, 12)
-            }),
-        )
+        .frame(Frame::NONE.inner_margin(Margin::symmetric(16, 12)))
         .show(ui, |ui| {
-            if view == NotebookView::AgentChat {
-                show_paired_agent_chat_pane(app, ui, id, &title, &agent_profile_id);
-                if let Some(workspace) = app.notebooks.open.get_mut(&id) {
-                    workspace.sync_from_store(&store);
-                }
-                return;
-            }
-
             let mut renamed = false;
             if let Some(workspace) = app.notebooks.open.get_mut(&id) {
                 if view == NotebookView::Editor {
@@ -516,7 +496,6 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
 
             match view {
                 NotebookView::Editor => show_notebook_editor(app, ui, id),
-                NotebookView::AgentChat => {}
                 NotebookView::Permissions => show_notebook_permissions(app, ui, id),
                 NotebookView::History => show_notebook_history(app, ui, id),
                 NotebookView::Variables => {

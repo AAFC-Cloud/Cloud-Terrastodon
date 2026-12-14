@@ -92,7 +92,7 @@ impl AgentArgs {
                 );
                 args.invoke_with_store(scope, store, origin)
             }
-            AgentCommand::Thread(args) => args.invoke(scope, origin),
+            AgentCommand::Thread(args) => args.invoke(store, origin),
         }
     }
 

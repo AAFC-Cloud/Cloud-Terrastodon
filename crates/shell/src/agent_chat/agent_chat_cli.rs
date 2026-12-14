@@ -13,6 +13,12 @@ pub struct AgentChatArgs {
 #[derive(Debug, Facet)]
 #[repr(u8)]
 pub enum AgentChatCommand {
+    /// Rename a chat.
+    Rename(AgentChatRenameArgs),
+    /// Select a model for future turns.
+    Model(AgentChatModelArgs),
+    /// Set the chat command profile. Omit --permit-reads to revoke temporary reads.
+    Permissions(AgentChatPermissionsArgs),
     /// Create an idle chat in the current profile.
     Create(AgentChatCreateArgs),
     /// List durable chats in this profile.
@@ -61,6 +67,9 @@ pub enum AgentChatCommand {
 impl AgentChatArgs {
     pub(crate) fn prepare(&self) -> Result<&'static AgentShellCommand> {
         match &self.command {
+            AgentChatCommand::Rename(a) => AgentShellCommand::for_args(a),
+            AgentChatCommand::Model(a) => AgentShellCommand::for_args(a),
+            AgentChatCommand::Permissions(a) => AgentShellCommand::for_args(a),
             AgentChatCommand::Create(a) => AgentShellCommand::for_args(a),
             AgentChatCommand::List(a) => AgentShellCommand::for_args(a),
             AgentChatCommand::Status(a) => AgentShellCommand::for_args(a),
@@ -87,6 +96,9 @@ impl AgentChatArgs {
     }
     pub(crate) fn shape(&self) -> &'static facet::Shape {
         match &self.command {
+            AgentChatCommand::Rename(_) => <ChatStatus as Facet>::SHAPE,
+            AgentChatCommand::Model(_) => <ChatStatus as Facet>::SHAPE,
+            AgentChatCommand::Permissions(_) => <ChatStatus as Facet>::SHAPE,
             AgentChatCommand::Create(_a) => <ChatStatus as Facet>::SHAPE,
             AgentChatCommand::List(_a) => <Vec<ChatStatus> as Facet>::SHAPE,
             AgentChatCommand::Status(_a) => <ChatDriverStatus as Facet>::SHAPE,
@@ -134,6 +146,37 @@ impl AgentChatArgs {
     ) -> Result<CliOutput> {
         let store = rules.chats();
         match self.command {
+            AgentChatCommand::Rename(a) => Ok(CliOutput::facet(
+                store
+                    .append(a.chat_id, None, origin, {
+                        if origin == ExecutionOrigin::Agent {
+                            eyre::ensure!(
+                                executor.and_then(|e| e.scope_context().thread_id.as_deref())
+                                    == Some(a.chat_id.to_string().as_str()),
+                                "Only the active chat may be renamed"
+                            );
+                        }
+                        ChatChange::Renamed(a.title)
+                    })?
+                    .status,
+            )),
+            AgentChatCommand::Model(a) => Ok(CliOutput::facet(
+                store
+                    .append(a.chat_id, None, origin, { ChatChange::Model(a.model) })?
+                    .status,
+            )),
+            AgentChatCommand::Permissions(a) => Ok(CliOutput::facet(
+                store
+                    .append(a.chat_id, None, origin, {
+                        ChatChange::Permissions {
+                            profile: crate::CommandProfileId::new(a.profile)?,
+                            reads_until: a.permit_reads.then(|| {
+                                jiff::Timestamp::now() + std::time::Duration::from_secs(900)
+                            }),
+                        }
+                    })?
+                    .status,
+            )),
             AgentChatCommand::Create(a) => Ok(CliOutput::facet(
                 store.create(
                     a.model,

@@ -1,10 +1,12 @@
 use super::agent_chat_attachment::AgentChatAttachment;
-use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
-use super::agent_chat_thread::AgentChatThread;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::portal_tab_open::PortalTabOpen;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_shell::CommandProfile;
+use cloud_terrastodon_shell::{
+    CommandProfileId,
+    agent_chat::{ChatChange, ChatSnapshot},
+};
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::Color32;
@@ -34,79 +36,36 @@ use eframe::egui::scroll_area::ScrollSource;
 use jiff::Timestamp;
 use std::path::PathBuf;
 use std::time::Instant;
-use teamy_cancellation::CancellationScope;
 use teamy_tracing::gui::escape_display;
 
+/// A window-local editor. Only a successful append clears its input.
+#[derive(Default)]
+pub(super) struct AgentChatComposer {
+    pub draft: String,
+    pub draft_started_at: Option<Instant>,
+    pub attachments: Vec<AgentChatAttachment>,
+    pub vision: bool,
+    pub steer: bool,
+    pub save: bool,
+    pub error: Option<teamy_tracing::DiagnosticReport>,
+}
+impl AgentChatComposer {
+    const MAX_ATTACHMENTS: usize = 4;
+    fn record_error(&mut self, report: teamy_tracing::DiagnosticReport) {
+        self.error = Some(report);
+    }
+}
 const COMPOSER_PANEL_VERTICAL_MARGIN: f32 = 16.0;
 const COMPOSER_STROKE_HEADROOM: f32 = 2.0;
 const COMPOSER_TOOLBAR_RESERVED_HEIGHT: f32 = 40.0;
 
 pub(super) fn show_composer_panel(
     ui: &mut Ui,
-    thread: &mut AgentChatThread,
-    scope: &CancellationScope,
-    navigation: &mut Option<PortalTabOpen>,
-    refinement: &mut Option<AgentChatRuleRefinement>,
+    thread: &mut AgentChatComposer,
     scrollbar_gutter: Margin,
 ) -> bool {
     let pane_height = ui.available_height();
     let panel_id = ui.make_persistent_id("agent-chat-composer");
-    if thread.turn.is_some() {
-        let approval_pending = thread
-            .turn
-            .as_ref()
-            .is_some_and(|turn| turn.review.is_some());
-        let deferred_permit_review_pending = thread
-            .turn
-            .as_ref()
-            .and_then(|turn| turn.review.as_ref())
-            .is_some_and(|review| review.has_deferred_permits());
-        let result_review_pending = thread
-            .turn
-            .as_ref()
-            .and_then(|turn| turn.review.as_ref())
-            .is_some_and(|review| review.tool_result_index.is_some());
-        let review_height: f32 = if deferred_permit_review_pending {
-            440.0
-        } else if result_review_pending {
-            372.0
-        } else if approval_pending {
-            226.0
-        } else {
-            46.0
-        };
-        return Panel::bottom(panel_id)
-            .exact_size(review_height.min(pane_height * 0.72))
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(Frame::NONE.inner_margin(Margin::symmetric(0, 8)))
-            .show(ui, |ui| {
-                ScrollArea::vertical()
-                    .id_salt("agent-chat-composer-content")
-                    .scroll_source(ScrollSource {
-                        scroll_bar: true,
-                        drag: DragScroll::Never,
-                        mouse_wheel: true,
-                    })
-                    .content_margin(scrollbar_gutter)
-                    .min_scrolled_height(0.0)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        show_composer_with_limit(
-                            ui,
-                            thread,
-                            scope,
-                            navigation,
-                            refinement,
-                            review_height,
-                        )
-                        .0
-                    })
-                    .inner
-            })
-            .inner;
-    }
-
     let max_panel_height = (pane_height * 0.50)
         .clamp(150.0, 420.0)
         .min((pane_height * 0.72).max(96.0));
@@ -116,7 +75,7 @@ pub(super) fn show_composer_panel(
         220.0_f32
     }
     .min(max_panel_height);
-    let measured_height_id = panel_id.with(("measured-card-height", thread.id()));
+    let measured_height_id = panel_id.with(("measured-card-height", ui.id()));
     let previous_panel_height = ui
         .data(|data| data.get_temp::<f32>(measured_height_id))
         .map_or(min_panel_height, |card_height| {
@@ -135,14 +94,7 @@ pub(super) fn show_composer_panel(
             bottom: 8,
         }))
         .show(ui, |ui| {
-            show_composer_with_limit(
-                ui,
-                thread,
-                scope,
-                navigation,
-                refinement,
-                max_composer_height,
-            )
+            show_composer_with_limit(ui, thread, max_composer_height)
         })
         .inner;
     let next_panel_height =
@@ -158,71 +110,16 @@ pub(super) fn show_composer_panel(
 }
 
 #[cfg(test)]
-pub(super) fn show_composer(
-    ui: &mut Ui,
-    thread: &mut AgentChatThread,
-    scope: &CancellationScope,
-    navigation: &mut Option<PortalTabOpen>,
-    refinement: &mut Option<AgentChatRuleRefinement>,
-) -> bool {
+pub(super) fn show_composer(ui: &mut Ui, thread: &mut AgentChatComposer) -> bool {
     let max_height = ui.available_height().max(120.0);
-    show_composer_with_limit(ui, thread, scope, navigation, refinement, max_height).0
+    show_composer_with_limit(ui, thread, max_height).0
 }
 
 fn show_composer_with_limit(
     ui: &mut Ui,
-    thread: &mut AgentChatThread,
-    scope: &CancellationScope,
-    navigation: &mut Option<PortalTabOpen>,
-    refinement: &mut Option<AgentChatRuleRefinement>,
+    thread: &mut AgentChatComposer,
     max_composer_height: f32,
 ) -> (bool, f32) {
-    if let Some(turn) = &mut thread.turn {
-        if let Some(review) = &mut turn.review {
-            let result = review.tool_result_index.and_then(|index| {
-                thread
-                    .entries
-                    .iter()
-                    .rev()
-                    .filter_map(|entry| entry.tool_result.as_ref())
-                    .find(|result| result.index == index)
-            });
-            let reply = Frame::NONE
-                .fill(Color32::from_rgb(255, 249, 237))
-                .stroke(Stroke::new(1.0, Color32::from_rgb(217, 183, 120)))
-                .corner_radius(4)
-                .inner_margin(8)
-                .show(ui, |ui| {
-                    review.show(ui, result, scope, navigation, refinement)
-                })
-                .inner;
-            if let Some(reply) = reply {
-                thread.decide(reply);
-            }
-        }
-        let cancelled = thread
-            .turn
-            .as_ref()
-            .is_some_and(|turn| turn.cancellation.is_cancelled());
-        ui.horizontal(|ui| {
-            if !thread.needs_review() {
-                ui.spinner();
-                ui.label(if cancelled {
-                    "Stopping…"
-                } else {
-                    "Working…"
-                });
-            }
-            if ui
-                .add_enabled(!cancelled, Button::new("Stop").frame_when_inactive(false))
-                .clicked()
-            {
-                thread.cancel();
-            }
-        });
-        return (false, 0.0);
-    }
-
     let draft_id = ui.make_persistent_id("agent-chat-draft");
     let keyboard_send = ui.memory(|memory| memory.has_focus(draft_id))
         && ui.input_mut(|input| {
@@ -363,13 +260,10 @@ fn show_composer_with_limit(
         }
         edit_response = Some(edit);
         if AgentChatAttachment::take_paste_shortcut(ui, draft_id) {
-            let available = AgentChatThread::MAX_ATTACHMENTS - thread.attachments.len();
+            let available = AgentChatComposer::MAX_ATTACHMENTS - thread.attachments.len();
             match AgentChatAttachment::from_clipboard(ui.ctx(), available).and_then(|images| {
                 if !images.is_empty() {
-                    eyre::ensure!(
-                        thread.supports_vision(),
-                        "this model does not advertise vision"
-                    );
+                    eyre::ensure!(thread.vision, "this model does not advertise vision");
                     thread.attachments.extend(images);
                 }
                 Ok(())
@@ -417,8 +311,10 @@ fn show_composer_with_limit(
                             )
                             .on_hover_text("Enter to send · Shift+Enter for a new line")
                             .clicked();
-                        show_profile(ui, thread);
-                        show_active_permits(ui, thread, false);
+                        thread.steer = ui.add_enabled(can_send, Button::new("Steer")).clicked();
+                        thread.save = ui
+                            .add_enabled(can_send, Button::new("Save draft"))
+                            .clicked();
                         can_send && (send || keyboard_send)
                     },
                 )
@@ -466,52 +362,74 @@ fn show_composer_with_limit(
     (send, desired_card_height)
 }
 
-pub(super) fn show_profile(ui: &mut Ui, thread: &mut AgentChatThread) {
-    let current_profile = thread.resolved_profile();
-    let available_profiles = CommandProfile::built_in_agent_profiles().unwrap_or_else(|_| {
-        let mut profiles = vec![CommandProfile::always_ask()];
-        if let Ok(read_only) = CommandProfile::read_only() {
-            profiles.push(read_only);
-        }
-        profiles
-    });
+pub(super) fn show_permissions(
+    ui: &mut Ui,
+    app: &mut super::durable_page::DurablePage<'_>,
+    chat: &ChatSnapshot,
+) -> eyre::Result<Option<ChatChange>> {
+    let mut edit = None;
+    let now = Timestamp::now();
+    let mut profile = chat.profile.clone();
+    let active = CommandProfile::resolve_built_in(&profile)?
+        .ok_or_else(|| eyre::eyre!("Unknown profile"))?;
+    let profiles = CommandProfile::built_in_agent_profiles()?;
+    ui.strong("Command profile");
     ComboBox::from_id_salt("agent-chat-command-profile")
-        .selected_text(format!("Profile · {}", current_profile.name))
+        .selected_text(&active.name)
         .show_ui(ui, |ui| {
-            for profile in &available_profiles {
+            for p in profiles {
                 if ui
-                    .selectable_value(&mut thread.profile_id, profile.id.clone(), &profile.name)
-                    .on_hover_text(&profile.description)
+                    .selectable_value(&mut profile, p.id, &p.name)
+                    .on_hover_text(p.description)
                     .changed()
                 {
-                    thread.reads_until = None;
+                    edit = Some(ChatChange::Permissions {
+                        profile: profile.clone(),
+                        reads_until: None,
+                    });
                 }
             }
-        })
-        .response
-        .on_hover_text(&current_profile.description);
-}
-
-pub(super) fn show_active_permits(ui: &mut Ui, thread: &mut AgentChatThread, show_empty: bool) {
-    let now = Timestamp::now();
-    let scope_context =
-        OperationAuthorizationScopeContext::default().with_thread_id(thread.id().to_string());
-    let permits = match thread
-        .decision_log
-        .active_permits_for_scope(&scope_context, now)
-    {
-        Ok(permits) if permits.is_empty() => {
-            if show_empty {
-                ui.weak("No active permits for this chat.");
+        });
+    ui.weak(&active.description);
+    if profile == CommandProfileId::manual() {
+        ui.weak("Only action trees containing exclusively read effects qualify. Explicit prompts, denials and output sharing rules still apply.");
+        if let Some(end) = chat.reads_until.filter(|end| *end > now) {
+            ui.label(format!("Reads permitted until {end}"));
+            if ui.button("Revoke read access").clicked() {
+                edit = Some(ChatChange::Permissions {
+                    profile,
+                    reads_until: None,
+                });
             }
-            return;
+        } else if ui.button("Permit reads for 15 minutes").clicked() {
+            edit = Some(ChatChange::Permissions {
+                profile,
+                reads_until: Some(now + std::time::Duration::from_secs(900)),
+            });
         }
-        Ok(permits) => permits,
-        Err(error) => {
-            ui.weak(format!("{error:#}"));
-            return;
-        }
-    };
+    }
+    if ui.button("All rules and profiles").clicked() {
+        app.navigation = Some(PortalTabOpen::Current(
+            crate::portal_tab_target::PortalTabTarget::Page(
+                crate::portal_page::PortalPage::AgentChatTools,
+            ),
+        ));
+    }
+    let log = cloud_terrastodon_execution::OperationAuthorizationDecisionLog::open_shared(
+        app.rules.decision_log_path(),
+    )?;
+    let mut scope_context = OperationAuthorizationScopeContext::default()
+        .with_thread_id(chat.status.chat_id.to_string());
+    if !chat.status.state.terminal()
+        && let Some(call) = chat.calls.last()
+    {
+        scope_context = chat.review_scope(call.id);
+    }
+    let permits = log.active_permits_for_scope(&scope_context, now)?;
+    if permits.is_empty() {
+        ui.weak("No active permits for this chat.");
+        return Ok(edit);
+    }
     let mut revoke = None;
     ui.menu_button(format!("Active permits · {}", permits.len()), |ui| {
         ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
@@ -546,33 +464,26 @@ pub(super) fn show_active_permits(ui: &mut Ui, thread: &mut AgentChatThread, sho
     })
     .response
     .on_hover_text("Inspect or revoke active permits covering this thread");
-    if let Some((permit_id, cancel)) = revoke
-        && let Err(error) = thread.decision_log.revoke_with_cancellation(
+    if let Some((permit_id, cancel)) = revoke {
+        log.revoke_with_cancellation(
             permit_id,
             Timestamp::now(),
-            Some("Revoked from Agent Chat composer".to_owned()),
+            Some("Revoked from Agent Chat".into()),
             cancel,
-        )
-    {
-        thread.record_error(capture_gui_failure(
-            error,
-            "Could not revoke authorization permit",
-        ));
+        )?;
     }
+    Ok(edit)
 }
 
-pub(super) fn attach_dropped_images(ui: &Ui, thread: &mut AgentChatThread, paths: Vec<PathBuf>) {
+pub(super) fn attach_dropped_images(ui: &Ui, thread: &mut AgentChatComposer, paths: Vec<PathBuf>) {
     if paths.is_empty() {
         return;
     }
     let result = (|| {
-        eyre::ensure!(
-            thread.supports_vision(),
-            "this model does not advertise vision"
-        );
+        eyre::ensure!(thread.vision, "this model does not advertise vision");
         for path in paths {
             eyre::ensure!(
-                thread.attachments.len() < AgentChatThread::MAX_ATTACHMENTS,
+                thread.attachments.len() < AgentChatComposer::MAX_ATTACHMENTS,
                 "at most four images may be attached to each message"
             );
             thread

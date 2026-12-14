@@ -11,6 +11,12 @@ pub enum ChatChange {
         system_prompt: String,
     },
     Enqueued(QueuedMessage),
+    Renamed(crate::AgentChatThreadTitle),
+    Model(OllamaModelName),
+    Permissions {
+        profile: crate::CommandProfileId,
+        reads_until: Option<jiff::Timestamp>,
+    },
     Delivered(ChatMessageId),
     Edit(super::ChatEdit),
     Commit {

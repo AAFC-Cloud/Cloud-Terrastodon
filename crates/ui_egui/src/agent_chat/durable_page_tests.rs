@@ -57,7 +57,9 @@ async fn chat_parity_standalone_review_and_read_only_history() -> Result<()> {
             let reopened = AgentApprovalStore::new(dir.path().into());
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
+            let updates=chat.live.sender.clone();
             let mut frame = |view, events| {
+                assert!(chat.live.poll(&teamy_tracing::capture::LogBuffer::new()).is_empty());
                 let mut run = None;
                 let mut output = ctx.run_ui(
                     egui::RawInput {
@@ -98,6 +100,15 @@ async fn chat_parity_standalone_review_and_read_only_history() -> Result<()> {
                     options: None,
                     tools: ChatStore::tools(&rules)?,
                 }))?;
+                if batch==0{
+                    let rev=store.snapshot(id)?.status.revision;
+                    for fragment in ["live ","response"]{
+                        updates.send(super::chat_update::ChatUpdate::Delta(id,rev,fragment.into())).unwrap();
+                    }
+                    ctx.memory_mut(|m|m.data.clear());
+                    let tree=frame(ChatView::Conversation,vec![]).0.accesskit_update.unwrap();
+                    assert!(tree.nodes.iter().any(|(_,n)|n.label().or(n.value()).is_some_and(|v|v.contains("live response"))));
+                }
                 let mut assistant =
                     OllamaMessage::new(OllamaMessageRole::Assistant, format!("batch {batch}"));
                 assistant.tool_calls.push(OllamaToolCall {
@@ -172,6 +183,7 @@ async fn chat_parity_standalone_review_and_read_only_history() -> Result<()> {
                     .filter(|(_, n)| n.label() == Some(needle) || n.value() == Some(needle))
                     .collect::<Vec<_>>()
             };
+            assert!(tree.nodes.iter().any(|(_,n)|n.label().or(n.value()).is_some_and(|v|v.contains("Tool result #0"))));
             let submits = nodes("Submit");
             let copy=nodes("Copy conversation")[0].0;
             let copied=frame(ChatView::Conversation,vec![egui::Event::AccessKitActionRequest(ActionRequest{
@@ -214,4 +226,109 @@ async fn chat_parity_standalone_review_and_read_only_history() -> Result<()> {
             Ok(())
         })
         .await
+}
+
+#[tokio::test]
+async fn chat_parity_window_sign_in_reports_launch_and_refreshes_closed_credentials() -> Result<()>
+{
+    use super::window_chat_host::WindowChatHost;
+    use cloud_terrastodon_auth::{CloudTerrastodonAccountStore, CredentialAuthenticationProvider};
+    use cloud_terrastodon_auth_cli::AgentAccountSignIn;
+    use cloud_terrastodon_auth_types::{
+        AuthenticationSelection, AzureBearerAuthSource, AzureBearerAuthenticationSelection,
+    };
+    use tokio::sync::{mpsc, watch};
+    let cache = WorkCache::temporary()?;
+    let store = CloudTerrastodonAccountStore::new(cache.root().join("accounts"))?;
+    let initial = Arc::new(CredentialAuthenticationProvider::from_store(store.clone()));
+    let (tx, authentication) = watch::channel(initial.clone());
+    let (updates, mut received) = mpsc::unbounded_channel();
+    let host = WindowChatHost {
+        id: cloud_terrastodon_shell::AgentChatThreadId::new(),
+        ctx: egui::Context::default(),
+        authentication,
+        updates,
+    };
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        CancellationToken::new().with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(cache, initial.clone(), scope.clone());
+            initial.close_and_drain(&scope).await?;
+            let replacement = Arc::new(CredentialAuthenticationProvider::from_store(store));
+            let (fresh, ()) = tokio::join!(host.refresh(&executor), async {
+                tokio::task::yield_now().await;
+                tx.send_replace(replacement);
+            });
+            fresh?.admit(&AuthenticationSelection::Anonymous)?;
+            let request = AgentAccountSignIn::new(
+                AzureBearerAuthenticationSelection {
+                    account_id: "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa".parse()?,
+                    tenant_id: "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb".parse()?,
+                    auth_source: AzureBearerAuthSource::AzureCli,
+                },
+                true,
+                true,
+            )?;
+            for decision in [Ok(()), Err("Another account operation is running.")] {
+                let (result, ()) = tokio::join!(host.sign_in(request), async {
+                    let Some(super::chat_update::ChatUpdate::SignIn(event)) = received.recv().await
+                    else {
+                        panic!("Missing sign-in request")
+                    };
+                    event.started.send(decision).unwrap();
+                });
+                assert_eq!(
+                    result.map_err(|e| e.to_string()),
+                    decision.map_err(str::to_owned)
+                );
+            }
+            Ok(())
+        }),
+    )
+    .await?
+}
+
+#[test]
+fn chat_parity_reopened_draft_displays_its_saved_attachment() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(dir.path().into());
+    let store = rules.chats();
+    let id = store
+        .create("local".parse()?, "Draft".into(), String::new(), User)?
+        .chat_id;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(16, 8).write_to(&mut png, image::ImageFormat::Png)?;
+    let mut message = OllamaMessage::new(OllamaMessageRole::User, "draft caption");
+    message.images.push(OllamaImage::from_bytes(png.get_ref())?);
+    let draft = ChatDraft::new(User, message);
+    store.append(
+        id,
+        None,
+        User,
+        ChatChange::Edit(ChatEdit::DraftCreated(draft.clone())),
+    )?;
+    let reopened = AgentApprovalStore::new(dir.path().into())
+        .chats()
+        .snapshot(id)?;
+    assert!(reopened.queue.is_empty());
+    let saved = &reopened.edits.drafts[0];
+    assert_eq!(saved.id(), draft.id());
+    assert_eq!(saved.message.message.content, "draft caption");
+    let ctx = egui::Context::default();
+    let mut texture = None;
+    for _ in 0..2 {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let images =
+                super::agent_chat_attachment::AgentChatAttachment::thumbnails(ui, &saved.message);
+            assert_eq!(images.len(), 1);
+            if let Some(id) = texture {
+                assert_eq!(images[0].id(), id);
+            }
+            texture = Some(images[0].id());
+            ui.image(&images[0]);
+        });
+        output.textures_delta.clear();
+    }
+    assert!(texture.is_some());
+    Ok(())
 }

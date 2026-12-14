@@ -139,6 +139,10 @@ impl AgentChatAttachment {
         let mut bytes = Vec::new();
         file.take(Self::MAX_IMAGE_BYTES as u64 + 1)
             .read_to_end(&mut bytes)?;
+        Self::from_bytes(ctx, bytes)
+    }
+
+    fn from_bytes(ctx: &Context, bytes: Vec<u8>) -> Result<Self> {
         ensure!(bytes.len() <= Self::MAX_IMAGE_BYTES, "image exceeds 16 MiB");
         let format = image::guess_format(&bytes)?;
         ensure!(
@@ -150,6 +154,33 @@ impl AgentChatAttachment {
         Self::check_dimensions(u64::from(width), u64::from(height))?;
         let source = ImageReader::with_format(Cursor::new(&bytes), format).decode()?;
         Self::from_image(ctx, &bytes, source)
+    }
+
+    pub(super) fn thumbnails(
+        ui: &mut Ui,
+        message: &cloud_terrastodon_shell::agent_chat::ChatMessage,
+    ) -> Vec<TextureHandle> {
+        if message.message.images.is_empty() {
+            return vec![];
+        }
+        let key = ui.make_persistent_id(("chat-thumbnails", message.id, message.created_at));
+        if let Some(handles) = ui.data(|d| d.get_temp::<Vec<TextureHandle>>(key)) {
+            return handles;
+        }
+        let mut handles = vec![];
+        for image in &message.message.images {
+            match image
+                .bytes()
+                .and_then(|bytes| Self::from_bytes(ui.ctx(), bytes))
+            {
+                Ok(a) => handles.push(a.thumbnail),
+                Err(e) => {
+                    ui.weak(format!("Attachment unavailable · {e}"));
+                }
+            }
+        }
+        ui.data_mut(|d| d.insert_temp(key, handles.clone()));
+        handles
     }
 
     pub(super) fn take_dropped_images(ctx: &Context, pane_rect: Rect) -> Vec<PathBuf> {

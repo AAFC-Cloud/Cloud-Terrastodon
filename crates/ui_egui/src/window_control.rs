@@ -92,6 +92,10 @@ impl MyApp {
                     );
                     let view = match route {
                         "" => ChatView::Conversation,
+                        "drafts" => ChatView::Drafts,
+                        "permissions" => ChatView::Permissions,
+                        "settings" => ChatView::Settings,
+                        "limits" => ChatView::Limits,
                         "context" => ChatView::History,
                         "context/json" | "context/rich" => {
                             ctx.data_mut(|d| {
@@ -107,6 +111,21 @@ impl MyApp {
                         }
                     };
                     PortalTabTarget::Chat { id, view }
+                } else if let Some(route) = page.strip_prefix("notebook/") {
+                    use crate::notebook_view::NotebookView;
+                    let (id, route) = route.split_once('/').unwrap_or((route, ""));
+                    let id = id.parse()?;
+                    self.notebooks.store().snapshot(id, None)?;
+                    match route {
+                        "" | "editor" | "agent-chat" => NotebookView::Editor,
+                        "permissions" => NotebookView::Permissions,
+                        "history" => NotebookView::History,
+                        "variables" => NotebookView::Variables,
+                        _ => {
+                            bail!("Unknown notebook view {route}");
+                        }
+                    }
+                    .target(id)
                 } else {
                     PortalTabTarget::Page(match page.as_str() {
                         "home" => PortalPage::Home,

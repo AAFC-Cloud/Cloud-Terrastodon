@@ -299,7 +299,7 @@ Use [ ] for pending, [~] for started, [x] for verified and [!] for blocked. Reco
 
 Verified 2026-12-14. The pending_message_survives_reopen_racing_delivery_and_torn_tail test passed. Separate debug executable invocations created a chat, enqueued a message and read it back with message list, status and list using an isolated profile. Revision 2 had one pending message and no inference.
 
-Trace [agent dispatch](../crates/shell/src/agent_cli.rs), [live IDs](../crates/shell/src/agent_chat_thread_id.rs), [title ownership](../crates/shell/src/agent_chat_thread_title_store.rs) and [notebook storage](../crates/shell/src/notebook_store.rs). Start with a typed create → enqueue → reopen test in an isolated profile. Implement prefixed IDs, versioned events, ordered replay and guarded appends. Expose `agent chat create`, `list`, `show`, `send`, `message list` and `status` through shared CLI and shell registrations. Keep turn execution separate.
+Trace [agent dispatch](../crates/shell/src/agent_cli.rs), [live IDs](../crates/shell/src/agent_chat_thread_id.rs), [title changes](../crates/shell/src/agent_chat/chat_snapshot.rs) and [notebook storage](../crates/shell/src/notebook_store.rs). Start with a typed create → enqueue → reopen test in an isolated profile. Implement prefixed IDs, versioned events, ordered replay and guarded appends. Expose `agent chat create`, `list`, `show`, `send`, `message list` and `status` through shared CLI and shell registrations. Keep turn execution separate.
 
 **Verify** with two processes. Create and send, exit, then list the same pending message from another process without contacting Ollama. Check a stale concurrent append, a torn final record and an unsupported schema. No previously committed message can disappear or be delivered twice.
 
@@ -307,7 +307,7 @@ Trace [agent dispatch](../crates/shell/src/agent_cli.rs), [live IDs](../crates/s
 
 Verified 2026-12-14. Isolated CLI steps and the live diagnostic crossed the execution and disclosure boundaries. The replay test covers a batch of three calls, a stale decision, an agent decision, exclusive ownership, a denied disclosure, an interrupted dispatch and supersession of the other two calls. The focused suite also covers replacing a proposal before validation.
 
-Extract the host-independent state machine from [OllamaConversation](../crates/ollama/src/ollama_conversation.rs), [OllamaPendingTurn](../crates/ollama/src/ollama_pending_turn.rs) and [the tool handler](../crates/ui_egui/src/agent_chat/agent_chat_tool_handler.rs). Implement blocking step, repeated wait, approval yield, pause, cancellation and supersession. Persist pending decisions and bind them to exact invocations. Preserve the distinction between execution permission and output disclosure.
+Extract the host-independent state machine from [OllamaConversation](../crates/ollama/src/ollama_conversation.rs), [OllamaPendingTurn](../crates/ollama/src/ollama_pending_turn.rs) and [the shared driver](../crates/shell/src/agent_chat/chat_driver.rs). Implement blocking step, repeated wait, approval yield, pause, cancellation and supersession. Persist pending decisions and bind them to exact invocations. Preserve the distinction between execution permission and output disclosure.
 
 **Verify** the blocking loop and three-call scenarios above through the production execution path. Use typed fixtures for state transitions and existing test boundaries for deterministic inputs. Exercise approval, denial, interrupted dispatch and disclosure without rerunning work. Check the focused Ollama and review tests below.
 
@@ -328,7 +328,7 @@ ct agent chat pause $chat
 
 A persistent headless driver runs the same executable with `wait --follow --no-yield`. The profile event file and the OS lock coordinate independent processes. A pending approval outlives every process. Live variables stay in the owning process. Pausing this headless driver releases the lease and ends that process. Use `resume` and explicitly start a new driver to continue.
 
-Connect [the egui thread](../crates/ui_egui/src/agent_chat/agent_chat_thread.rs) and CLI to one profile-scoped runtime. Use [local window RPC](../crates/shell/src/agent_window.rs) as a reference for Vox connections. Keep window navigation separate from chat operations. Add tool inspection, exact request history and versioned export. Remove the superseded live-thread paths once their callers use the new schema.
+Connect [the standalone page](../crates/ui_egui/src/agent_chat/durable_chat.rs) and CLI to one profile-scoped runtime. Use [local window RPC](../crates/shell/src/agent_window.rs) as a reference for Vox connections. Keep window navigation separate from chat operations. Add tool inspection, exact request history and versioned export. Remove the superseded live-thread paths once their callers use the new schema.
 
 **Verify** by creating an isolated headless chat, joining from egui while a CLI owns it, resolving a pending decision and exporting both views. Compare call IDs, results, disclosures and request contents. Check one owner, exactly one execution, and no extra execution after losing an observer. Repeat with the GUI as owner.
 
@@ -349,6 +349,27 @@ ct agent chat transcript $chat --request --omit-tools
 The default mode is `model`. Request JSON uses the last recorded request at or before that revision. It can predate the assistant reply. A missing request produces an error. Use `agent chat export` for the full event log. Agents only receive disclosed result text. Shapes require the process that owns the live values.
 
 Use `agent chat limits show` to inspect the effective allowance. A result that exceeds it yields a notice without any of the result content. Follow the notice in the same shell to inspect the saved shape or request a smaller selection. The number names a result in that chat and can have gaps. The result text survives restart, while the live pipeline value expires.
+
+#### Standalone controls and storage
+
+Open **Agent Chat → Chats** to create a chat or open its title. A chat has its own shell session. Opening a notebook never creates a chat. To let a notebook step a specific chat, assign it with `ct agent chat driver set $chat $notebook`, then run `agent chat step CHAT_ID` in that notebook. Use `ct agent chat driver reset $chat` to release it.
+
+- **Conversation** shows live text, token rates, tool stages, diagnostics and expandable logs. Review a proposed command directly under it. An input-dependent stage can pause again with the concrete arguments. Earlier completed stages stay complete. A disclosure review determines what the model receives.
+- **Drafts** lists saved messages, including attachments, and the queue. Edit a draft and save or discard to release its lock. Queue it, reorder queued messages or return one to drafts. Saving a draft does not start inference.
+- **Permissions** selects the chat profile. Command defaults can permit read-only action trees for 15 minutes. Reapply the profile without that option to end the grant early. Existing denials still apply. A chat cannot grant itself a new profile.
+- **Settings** selects the model, renames the chat or requests a fresh title. A chat named `New chat` gets a separate tool-free title request after its first answer. Explicit titles win over a late suggestion.
+- **Model context** uses the selected revision for Rich, JSON and copy. Rich is read-only. **Limits** controls context and disclosure allowances.
+
+```powershell
+ct agent chat rename $chat 'Pipeline review'
+ct agent chat model $chat $model
+ct agent chat permissions $chat --profile built-in:manual --permit-reads
+ct agent chat permissions $chat --profile built-in:manual
+ct agent window navigate "chat/$chat/permissions"
+ct agent window navigate "chat/$chat/context/rich"
+```
+
+New events use schema 4. The reader accepts versions 2 and 3 in the same history. Existing records stay intact. New records can capture the chat profile, title, model, elapsed time, output budget and input review checkpoint. Typed tool values and live diagnostics remain in memory. Reopening a saved result displays its recorded text without executing it. Old notebook chat routes open the notebook editor.
 
 ### [x] 1.4 Diagnose the Azure DevOps pipeline listing
 
@@ -414,7 +435,7 @@ cargo build
 ## Earlier window-control verification
 
 ```powershell
-cargo test --locked --offline --message-format short -p cloud_terrastodon_ui_egui -p cloud_terrastodon_ollama -p cloud_terrastodon_shell --lib -- agent_chat_ui_tests:: agent_chat_tool_logs:: notebook_cell_logs:: chat_resource_breadcrumbs an_invalid_projection_returns_field_names_before_pipeline_approval ollama_conversation::tests:: mods_page_ portal_workspace:: agent_tool_result_budget:: chat_profile_checks agent_window:: agent_repo:: ollama_context:: agent_shell_command::tests:: window_capture:: cli_proposals_and_reviews prompt_commands_use shell_rule_test_checks
+cargo test --locked --offline --message-format short -p cloud_terrastodon_ui_egui -p cloud_terrastodon_ollama -p cloud_terrastodon_shell --lib -- agent_chat_ui_tests:: agent_chat_tool_logs:: notebook_cell_logs:: chat_resource_breadcrumbs an_invalid_projection_returns_field_names_before_pipeline_approval ollama_conversation::tests:: mods_page_ portal_workspace:: chat_parity chat_profile_checks agent_window:: agent_repo:: ollama_context:: agent_shell_command::tests:: window_capture:: cli_proposals_and_reviews prompt_commands_use shell_rule_test_checks
 cargo build --locked --offline
 ```
 

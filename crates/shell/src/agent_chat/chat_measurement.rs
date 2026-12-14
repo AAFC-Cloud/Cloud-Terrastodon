@@ -9,6 +9,8 @@ pub struct ChatMeasurement {
     pub model_maximum: Option<u64>,
     pub loaded_context: Option<u64>,
     pub prompt_tokens: Option<u64>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub eval_nanos: Option<u64>,
     pub generated_tokens: Option<u64>,
 }
 
@@ -20,6 +22,9 @@ impl ChatMeasurement {
         let mut result = Self {
             prompt_tokens: response.prompt_eval_count,
             generated_tokens: response.eval_count,
+            eval_nanos: response
+                .eval_duration
+                .and_then(|d| d.as_nanos().try_into().ok()),
             ..Self::default()
         };
         if let Ok(server) = OllamaServerUrl::local() {
