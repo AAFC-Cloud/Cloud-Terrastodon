@@ -16,7 +16,7 @@ pub struct AgentRepoArgs {
 pub enum AgentRepoCommand {
     /// Show the configured source root.
     Show(crate::AgentRepoShowArgs),
-    /// Choose the trusted Cloud Terrastodon checkout.
+    /// Choose the CT checkout or record a named Git location without granting file access.
     Set(crate::AgentRepoSetArgs),
     /// Read numbered Rust source lines under crates/ (defaults to 80, maximum 300).
     Read(crate::AgentRepoReadArgs),
@@ -37,14 +37,26 @@ impl AgentRepoArgs {
         origin: ExecutionOrigin,
     ) -> Result<CliOutput> {
         let text = match self.command {
-            AgentRepoCommand::Show(_) => store.checkout()?.display().to_string(),
+            AgentRepoCommand::Show(args) => match args.name {
+                Some(name) => store.repo_location(&name)?,
+                None => store.checkout()?,
+            }
+            .display()
+            .to_string(),
             AgentRepoCommand::Set(args) => {
                 ensure!(
                     origin == ExecutionOrigin::User,
                     "Only the user may select a checkout"
                 );
-                store.set_checkout(&args.path)?;
-                store.checkout()?.display().to_string()
+                if let Some(name) = args.name {
+                    store
+                        .set_repo_location(&name, &args.path)?
+                        .display()
+                        .to_string()
+                } else {
+                    store.set_checkout(&args.path)?;
+                    store.checkout()?.display().to_string()
+                }
             }
             AgentRepoCommand::Read(args) => crate::agent_repo::source(
                 &store.checkout()?,

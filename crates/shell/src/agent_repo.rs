@@ -3,6 +3,17 @@ use eyre::ensure;
 use std::path::Path;
 use std::path::PathBuf;
 
+pub(crate) fn git_root(path: &Path) -> Result<PathBuf> {
+    let root = path.canonicalize()?;
+    let git = root.join(".git");
+    ensure!(
+        git.is_file() || git.is_dir(),
+        "Expected a Git checkout or worktree at {}",
+        root.display()
+    );
+    Ok(root)
+}
+
 pub(crate) fn checkout(path: &Path) -> Result<PathBuf> {
     let root = path.canonicalize()?;
     ensure!(
@@ -58,6 +69,17 @@ mod tests {
         let store = crate::AgentApprovalStore::new(dir.path().to_owned());
         assert!(store.checkout().is_err());
         assert!(store.set_checkout(dir.path()).is_err());
+        assert!(store.set_repo_location("sfm", dir.path()).is_err());
+        let worktree = dir.path().join("example");
+        std::fs::create_dir(&worktree)?;
+        std::fs::write(
+            worktree.join(".git"),
+            "gitdir: ../main/.git/worktrees/example",
+        )?;
+        assert!(store.set_repo_location("../bad", &worktree).is_err());
+        store.set_repo_location("sfm", &worktree)?;
+        assert_eq!(store.repo_location("SFM")?, worktree.canonicalize()?);
+        assert!(store.checkout().is_err());
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         store.set_checkout(&root)?;
         let selected = store.checkout()?;
