@@ -71,6 +71,11 @@ impl AgentChatReview {
             || persisted.is_some()
             || result
                 .is_some_and(|result| result.status == AgentChatToolResultStatus::AwaitingApproval);
+        if has_result {
+            for note in &self.notes {
+                ui.weak(*note);
+            }
+        }
         if let Some(text) = persisted {
             ScrollArea::vertical()
                 .id_salt("persisted-output")

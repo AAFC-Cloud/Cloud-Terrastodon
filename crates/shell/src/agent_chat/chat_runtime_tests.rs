@@ -713,6 +713,59 @@ fn durable_review_replays_only_complete_batches_and_rejects_stale_or_agent_decis
 }
 
 #[tokio::test]
+async fn parse_rejection_only_waits_for_disclosure_under_forced_review() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(dir.path().into());
+    let store = rules.chats();
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            for forced in [false, true] {
+                let id = store
+                    .create("local".parse()?, "Parse error".into(), String::new(), User)?
+                    .chat_id;
+                if forced {
+                    store.append(
+                        id,
+                        None,
+                        User,
+                        ChatChange::Permissions {
+                            profile: crate::CommandProfileId::built_in_always_ask(),
+                            reads_until: None,
+                        },
+                    )?;
+                }
+                propose_commands(&store, id, &["help list --short | find -v test"])?;
+                let results = store.session(id)?;
+                for _ in 0..2 {
+                    store
+                        .drive(id, &rules, &executor, &results, ChatDriveMode::Step)
+                        .await?;
+                }
+                let snapshot = store.snapshot(id)?;
+                assert!(matches!(
+                    &snapshot.calls[0].outcome,
+                    ChatOutcome::Rejected(reason) if reason.contains("Parsing shell stage 2")
+                ));
+                if forced {
+                    assert!(matches!(
+                        snapshot.status.state,
+                        ChatState::AwaitingDisclosure { .. }
+                    ));
+                } else {
+                    assert!(matches!(snapshot.status.state, ChatState::Replying(_)));
+                }
+            }
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn chat_parity_forced_approval_reviews_the_tool_command_and_result_separately() -> Result<()>
 {
     let dir = tempfile::tempdir()?;

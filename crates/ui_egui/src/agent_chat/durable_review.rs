@@ -57,9 +57,23 @@ impl DurableReview {
                 }
             }
             return Ok(Self::Disclosure(AgentChatReview {
-                title: "Share tool result with the model?",
+                title: if matches!(call.outcome, ChatOutcome::Rejected(_)) {
+                    "Share the rejection with the model?"
+                } else {
+                    "Share tool result with the model?"
+                },
                 summary: String::new(),
-                notes: vec![],
+                notes: if policy.settings.force_approval {
+                    vec![
+                        "Forced review applies to sharing results and errors, even when a command could not run.",
+                    ]
+                } else if matches!(call.outcome, ChatOutcome::Rejected(_)) {
+                    vec![
+                        "This decision only shares the diagnostic. It does not authorize execution.",
+                    ]
+                } else {
+                    vec![]
+                },
                 tool_result_index: None,
                 awaiting_output_disclosure: true,
                 deferred_stages,
@@ -245,7 +259,12 @@ impl DurableReview {
             None => AgentChatPipelineReview::recorded(
                 call,
                 chat.review_scope(call.id),
-                !chat.policy(app.rules)?.settings.force_approval,
+                app.agent_chat
+                    .rules
+                    .as_ref()
+                    .is_some_and(|policy| !policy.settings.force_approval)
+                    && cloud_terrastodon_shell::CommandProfile::resolve_built_in(&chat.profile)?
+                        .is_some_and(|p| !p.force_ask),
             ),
         };
         let result = super::durable_chat::typed_result(app, chat, call)?;
