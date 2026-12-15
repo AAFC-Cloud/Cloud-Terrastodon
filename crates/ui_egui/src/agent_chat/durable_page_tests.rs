@@ -32,6 +32,15 @@ async fn chat_parity_standalone_review_and_read_only_history() -> Result<()> {
         panic!("Create must open a standalone conversation")
     };
     assert_eq!(store.list()?[0].chat_id, id);
+    let prompt = store.snapshot(id)?.model_system_prompt();
+    for command in [
+        "context create",
+        "context edit",
+        "context diff",
+        "context commit",
+    ] {
+        assert!(prompt.contains(command));
+    }
     let results = store.session(id)?;
     CancellationToken::new()
         .with_async_scope(async |scope| {
@@ -58,6 +67,7 @@ async fn chat_parity_standalone_review_and_read_only_history() -> Result<()> {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
             let updates=chat.live.sender.clone();
+            let revision_key=std::cell::Cell::new(egui::Id::NULL);
             let mut frame = |view, events| {
                 assert!(chat.live.poll(&teamy_tracing::capture::LogBuffer::new()).is_empty());
                 let mut run = None;
@@ -71,19 +81,29 @@ async fn chat_parity_standalone_review_and_read_only_history() -> Result<()> {
                         ..Default::default()
                     },
                     |ui| {
+                        revision_key.set(ui.make_persistent_id(("revision",id)));
                         let mut page = DurablePage {
+mods:None,
                             agent_chat: &mut chat,
                             rules: &reopened,
                             scope: executor.cancellation(),
                             navigation: None,
                         };
-                        run = render(&mut page, ui, id, view).unwrap();
+                        run = render(&mut page, ui, reopened.chats().shared_snapshot(id).unwrap(), view).unwrap();
                     },
                 );
                 output.textures_delta.clear();
                 (output.platform_output, run)
             };
             assert_eq!(frame(ChatView::History, vec![]).1, None);
+            // Scrubbing an ordinary conversation must not drive its queued message.
+            ctx.data_mut(|data|{data.insert_temp(revision_key.get(),1_u64);});
+            let (archive,run)=frame(ChatView::Conversation,vec![]);
+            assert_eq!(run,None);
+            let archive=archive.accesskit_update.unwrap();
+            assert!(archive.nodes.iter().any(|(_,n)|n.label().or(n.value())==Some("Archive · read only")));
+            assert!(!archive.nodes.iter().any(|(_,n)|matches!(n.label(),Some("Run"|"Send"|"Submit"))));
+            ctx.data_mut(|data|data.remove::<u64>(revision_key.get()));
             store.append(id, None, User, ChatChange::Delivered(msg.id))?;
             let mut current = ChatCallId::default();
             for batch in 0..2 {
@@ -184,6 +204,8 @@ async fn chat_parity_standalone_review_and_read_only_history() -> Result<()> {
                     .collect::<Vec<_>>()
             };
             assert!(tree.nodes.iter().any(|(_,n)|n.label().or(n.value()).is_some_and(|v|v.contains("Tool result #0"))));
+            assert!(!nodes("System prompt").is_empty());
+            assert!(!nodes("Rich").is_empty() && !nodes("JSON").is_empty());
             let submits = nodes("Submit");
             let copy=nodes("Copy conversation")[0].0;
             let copied=frame(ChatView::Conversation,vec![egui::Event::AccessKitActionRequest(ActionRequest{

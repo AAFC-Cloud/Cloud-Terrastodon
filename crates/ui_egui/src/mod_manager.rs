@@ -125,6 +125,72 @@ impl ModManager {
         self.snapshot.as_ref()
     }
 
+    fn update_builtins(ui: &mut Ui, snapshot: &Snapshot, busy: bool, edits: &mut Vec<Change>) {
+        let updates = snapshot.builtin_updates().collect::<Vec<_>>();
+        let update = ui.add_enabled(
+            !busy && !updates.is_empty(),
+            Button::new("Update built-ins").corner_radius(6),
+        );
+        if updates.is_empty() {
+            update.on_disabled_hover_text(
+                "No selected built-ins need to move to this Cloud Terrastodon build.",
+            );
+        } else if update
+            .on_hover_ui(|ui| {
+                ui.strong("Permit and activate on this Cloud Terrastodon build");
+                for (_, row) in &updates {
+                    ui.label(&row.id);
+                }
+                ui.weak("Keeps previous permits. Disabled and external mods stay unchanged.");
+            })
+            .clicked()
+        {
+            for (previous, current) in updates {
+                // Deactivate also guards against a concurrent selection change.
+                edits.push(Change::Deactivate(previous.to_owned()));
+                edits.push(Change::Permit(current.key.clone()));
+                edits.push(Change::Activate(current.key.clone()));
+            }
+        }
+    }
+    /// Sending requires the same active help route that the model uses for discovery.
+    pub(crate) fn chat_ready(&mut self, ui: &mut Ui) -> (bool, bool) {
+        if !cloud_terrastodon_shell::host_catalogue_enabled() {
+            return (true, false);
+        }
+        self.poll();
+        self.refresh(ui);
+        let busy = self.pending.is_some();
+        if let Some(snapshot) = &self.snapshot
+            && snapshot.active().any(|(_, descriptor)| {
+                descriptor
+                    .commands
+                    .iter()
+                    .any(|cmd| cmd.spellings().any(|name| name == "help"))
+            })
+        {
+            return (true, false);
+        }
+        if self.snapshot.is_none() && self.error.is_none() {
+            ui.weak("Checking the help command…");
+            return (false, false);
+        }
+        let mut edits = vec![];
+        let mut open = false;
+        ui.horizontal_wrapped(|ui|{
+            if let Some(error)=&self.error{ui.colored_label(ui.visuals().error_fg_color,error);}
+            if let Some(snapshot)=&self.snapshot {
+                ui.colored_label(ui.visuals().warn_fg_color,"No active mod provides help. Update built-ins or enable the shell mod before sending.");
+                Self::update_builtins(ui,snapshot,busy,&mut edits);
+            }
+            open=ui.button("Go to Mods").clicked();
+        });
+        if !edits.is_empty() {
+            self.submit(ui, move |store| store.change(&edits));
+        }
+        (false, open)
+    }
+
     pub fn show_version(&mut self, ui: &mut Ui, key: &str) {
         self.poll();
         self.refresh(ui);
@@ -197,34 +263,7 @@ impl ModManager {
                 .on_hover_text("Inspect known sources and matching names on PATH")
                 .clicked();
             if let Some(snapshot) = &self.snapshot {
-                let updates = snapshot.builtin_updates().collect::<Vec<_>>();
-                let update = ui.add_enabled(
-                    !busy && !updates.is_empty(),
-                    Button::new("Update built-ins").corner_radius(6),
-                );
-                if updates.is_empty() {
-                    update.on_disabled_hover_text(
-                        "No selected built-ins need to move to this Cloud Terrastodon build.",
-                    );
-                } else if update
-                    .on_hover_ui(|ui| {
-                        ui.strong("Permit and activate on this Cloud Terrastodon build");
-                        for (_, row) in &updates {
-                            ui.label(&row.id);
-                        }
-                        ui.weak(
-                            "Keeps previous permits. Disabled and external mods stay unchanged.",
-                        );
-                    })
-                    .clicked()
-                {
-                    for (previous, current) in updates {
-                        // Deactivate also guards against a concurrent selection change.
-                        edits.push(Change::Deactivate(previous.to_owned()));
-                        edits.push(Change::Permit(current.key.clone()));
-                        edits.push(Change::Activate(current.key.clone()));
-                    }
-                }
+                Self::update_builtins(ui, snapshot, busy, &mut edits);
                 let active = snapshot.rows.iter().filter(|row| row.active).count();
                 ui.weak(format!(
                     "{active} active   /   {} builds",

@@ -86,6 +86,8 @@ fn composer_preserves_shift_enter_and_sends_on_enter() {
         vec![Event::Text("second line".into()), enter(Modifiers::NONE)],
         false,
     ));
+    thread.sending_blocked = true;
+    assert!(!frame(&mut thread, vec![enter(Modifiers::NONE)], true));
     assert_eq!(thread.draft, "first line\nsecond line");
 }
 
@@ -655,7 +657,7 @@ fn assistant_and_tool_command_entries_display_token_counts() -> eyre::Result<()>
 }
 
 #[test]
-fn chat_header_divider_aligns_with_navigation_in_both_widths() {
+fn chat_header_has_only_the_navigation_divider_in_both_widths() {
     use crate::chat_view::ChatView;
     use crate::portal_page::PortalPage;
     use crate::portal_tab_target::PortalTabTarget;
@@ -671,7 +673,13 @@ fn chat_header_divider_aligns_with_navigation_in_both_widths() {
             |ui| {
                 CancellationToken::new()
                     .with_scope(|_| {
-                        show_agent_chat_header_bar(ui, sidebar, true);
+                        show_agent_chat_header_bar(
+                            ui,
+                            Some((
+                                "Test chat",
+                                cloud_terrastodon_shell::AgentChatThreadId::new(),
+                            )),
+                        );
                         eyre::Ok(())
                     })
                     .unwrap();
@@ -700,8 +708,7 @@ fn chat_header_divider_aligns_with_navigation_in_both_widths() {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        assert_eq!(dividers.len(), 2, "{dividers:?}");
-        assert!((dividers[0] - dividers[1]).abs() < 0.5, "{dividers:?}");
+        assert_eq!(dividers.len(), 1, "{dividers:?}");
     }
 }
 

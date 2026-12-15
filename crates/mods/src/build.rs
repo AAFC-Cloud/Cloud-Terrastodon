@@ -74,7 +74,7 @@ impl Build {
         } else {
             ensure!(
                 current_host == self.digest,
-                "this version of Cloud Terrastodon is absent"
+                "unavailable in this version of Cloud Terrastodon"
             );
         }
         Ok(())

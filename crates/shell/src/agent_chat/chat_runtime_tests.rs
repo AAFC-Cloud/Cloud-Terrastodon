@@ -679,6 +679,13 @@ fn durable_review_replays_only_complete_batches_and_rejects_stale_or_agent_decis
             allow: false,
         }),
     )?;
+    assert_eq!(snapshot.last_change, "Result withheld");
+    let past = store.at(id, Some(disclosure))?;
+    assert_eq!(past.last_change, "Sharing approval requested");
+    assert!(matches!(
+        past.status.state,
+        ChatState::AwaitingDisclosure { .. }
+    ));
     let reply = snapshot.calls[0].reply("withheld");
     let mut incomplete = advance(P::Replied(reply))?;
     assert_eq!(incomplete.messages.len(), 1);

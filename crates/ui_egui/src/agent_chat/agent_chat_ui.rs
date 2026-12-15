@@ -27,7 +27,6 @@ use cloud_terrastodon_shell::AgentApprovalTarget;
 use cloud_terrastodon_shell::AgentChatSettings;
 use cloud_terrastodon_shell::AgentModelDefaults;
 use cloud_terrastodon_shell::AgentShellCommand;
-use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::CentralPanel;
 use eframe::egui::ComboBox;
@@ -37,7 +36,6 @@ use eframe::egui::Frame;
 use eframe::egui::Grid;
 use eframe::egui::Image;
 use eframe::egui::Label;
-use eframe::egui::Layout;
 use eframe::egui::Margin;
 use eframe::egui::Panel;
 use eframe::egui::RichText;
@@ -101,7 +99,7 @@ fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
                 }
             });
             match super::durable_chat::inventory(app, ui) {
-                Ok(0) => {
+                Ok(Some(0)) => {
                     ui.weak("Create a chat to start a conversation.");
                 }
                 Ok(_) => {}
@@ -124,7 +122,15 @@ pub(crate) fn show_agent_chat(app: &mut MyApp, ui: &mut Ui, target: PortalTabTar
     let awaiting_review = app.agent_chat.awaiting_rule_review_count();
     let pane = app.tabs.active_pane();
     let mut sidebar = app.tabs.pane_resource_navigation(pane);
-    show_agent_chat_header_bar(ui, sidebar, matches!(target, PortalTabTarget::Chat { .. }));
+    let chat = if let PortalTabTarget::Chat { id, .. } = &target {
+        Some((
+            app.agent_chat.chat_title(*id).unwrap_or("Loading chat…"),
+            *id,
+        ))
+    } else {
+        None
+    };
+    show_agent_chat_header_bar(ui, chat);
     let destination = show_agent_chat_navigation(ui, page, &mut sidebar, awaiting_review, &target);
     app.tabs.set_pane_resource_navigation(pane, sidebar);
     match destination {
@@ -239,19 +245,10 @@ pub(super) fn show_agent_chat_navigation(
                 "Agent Chat navigation",
             );
             if let PortalTabTarget::Chat { id, view } = target {
-                let mut open = navigation_tile(
-                    ui,
-                    "All chats",
-                    page_icon(PortalPage::AgentChat),
-                    false,
-                    show_labels,
-                    || PortalTabTarget::Page(PortalPage::AgentChat),
-                );
-                ui.separator();
+                let mut open = None;
                 for (tab, icon) in [
                     (ChatView::Conversation, PortalPage::AgentChat),
                     (ChatView::Drafts, PortalPage::AgentChatPrompt),
-                    (ChatView::History, PortalPage::History),
                     (ChatView::Permissions, PortalPage::AgentChatTools),
                     (ChatView::Settings, PortalPage::AgentChatPrompt),
                     (ChatView::Limits, PortalPage::AgentChatModels),
@@ -260,22 +257,14 @@ pub(super) fn show_agent_chat_navigation(
                         ui,
                         tab.label(),
                         page_icon(icon),
-                        *view == tab,
+                        *view == tab
+                            || (*view == ChatView::History && tab == ChatView::Conversation),
                         show_labels,
                         || PortalTabTarget::Chat { id: *id, view: tab },
                     )
                     .or(open);
                 }
-                ui.separator();
-                return navigation_tile(
-                    ui,
-                    "New chat",
-                    page_icon(PortalPage::AgentChat),
-                    false,
-                    show_labels,
-                    || PortalTabTarget::ChatCreate,
-                )
-                .or(open);
+                return open;
             }
             [
                 (PortalPage::AgentChat, "Chats"),
@@ -391,48 +380,33 @@ fn show_model_card(ui: &mut Ui, model: &OllamaModel, width: f32, needs_vision: b
         .clicked()
 }
 
-pub(super) fn show_agent_chat_header_bar(ui: &mut Ui, sidebar: SidebarState, active: bool) {
-    const HEADER_ROW_HEIGHT: f32 = 38.0;
-
-    let expanded = sidebar.expanded || sidebar.collapsed_vertically || !active;
+pub(super) fn show_agent_chat_header_bar(
+    ui: &mut Ui,
+    chat: Option<(&str, cloud_terrastodon_shell::AgentChatThreadId)>,
+) {
     Frame::NONE
-        .inner_margin(Margin {
-            right: 12,
-            top: 4,
-            bottom: 4,
-            ..Margin::ZERO
-        })
+        .inner_margin(Margin::symmetric(12, 4))
         .show(ui, |ui| {
-            ui.allocate_ui_with_layout(
-                Vec2::new(ui.available_width(), HEADER_ROW_HEIGHT),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    let title = |ui: &mut Ui| {
-                        ui.label(RichText::new("Agent Chat").strong().size(22.0));
-                    };
-                    Panel::left(ui.make_persistent_id("chat-brand"))
-                        .exact_size(chat_navigation_width(expanded))
-                        .resizable(false)
-                        .show_separator_line(active)
-                        .frame(Frame::NONE)
-                        .show(ui, |ui| {
-                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                ui.add_space(if expanded { 12.0 } else { 7.0 });
-                                ui.add(
-                                    Image::new(page_icon(PortalPage::AgentChat))
-                                        .fit_to_exact_size(Vec2::splat(30.0)),
-                                );
-                                if expanded {
-                                    title(ui);
-                                }
-                            });
-                        });
-                    if !expanded {
-                        ui.add_space(12.);
-                        title(ui);
+            ui.horizontal(|ui| {
+                ui.add(
+                    Image::new(page_icon(PortalPage::AgentChat))
+                        .fit_to_exact_size(Vec2::splat(30.0)),
+                );
+                ui.vertical(|ui| {
+                    let title = chat.map_or("Agent Chat", |(title, _)| title);
+                    ui.add(
+                        eframe::egui::Label::new(RichText::new(title).strong().size(22.))
+                            .truncate(),
+                    )
+                    .on_hover_text(title);
+                    if let Some((_, id)) = chat {
+                        let text = id.to_string();
+                        if ui.link(&text).on_hover_text("Copy chat ID").clicked() {
+                            ui.ctx().copy_text(text);
+                        }
                     }
-                },
-            );
+                });
+            });
         });
 }
 

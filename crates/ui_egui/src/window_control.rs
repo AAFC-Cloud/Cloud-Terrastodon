@@ -82,12 +82,7 @@ impl MyApp {
                     let id = id.parse()?;
                     ensure!(
                         self.agent_chat.chat_title(id).is_some()
-                            || self
-                                .agent_chat
-                                .approval_store()
-                                .chats()
-                                .snapshot(id)
-                                .is_ok(),
+                            || self.agent_chat.approval_store().chats().exists(id),
                         "Unknown chat"
                     );
                     let view = match route {

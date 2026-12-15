@@ -6,6 +6,8 @@ use facet::Facet;
 /// Projection of the chat at a particular event revision.
 #[derive(Clone, Debug, Facet)]
 pub struct ChatSnapshot {
+    #[facet(skip)]
+    pub last_change: String,
     /// Delivery starts a new turn. Steers and rewrites cannot change its scope.
     #[facet(default)]
     pub turn_started_at_revision: Option<u64>,
@@ -83,6 +85,7 @@ impl ChatSnapshot {
             "Invalid chat creation revision or schema"
         );
         let mut chat = Self {
+            last_change: first.change.describe(&ChatState::Idle).to_owned(),
             turn_started_at_revision: None,
             request_revision: None,
             measurements: Default::default(),
@@ -122,6 +125,7 @@ impl ChatSnapshot {
             "Invalid chat event sequence at revision {}",
             event.revision
         );
+        let description = event.change.describe(&self.status.state);
         match &event.change {
             ChatChange::Created { .. } => {
                 bail!("Chat already exists");
@@ -225,6 +229,13 @@ impl ChatSnapshot {
                 self.status.paused = false;
             }
         }
+        self.last_change = match &event.change {
+            ChatChange::Progress(super::ChatProgress::Replied(_)) if self.batch.is_none() => {
+                "Tool exchange added to context"
+            }
+            _ => description,
+        }
+        .to_owned();
         self.status.revision = event.revision;
         self.status.pending = self.queue.len();
         Ok(())

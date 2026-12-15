@@ -14,26 +14,15 @@ use teamy_tracing::gui::DiagnosticReportView;
 pub(super) fn show_system_prompt(ui: &mut Ui, chat: &mut AgentChat, tab: PortalTabId) {
     ui.heading("System prompt");
     let store = chat.approval_store().chats();
-    let inventory = ui.make_persistent_id("prompt-chat-list");
-    let rows = if let Some((at, rows)) = ui.data(|d| {
-        d.get_temp::<(
-            std::time::Instant,
-            Vec<cloud_terrastodon_shell::agent_chat::ChatStatus>,
-        )>(inventory)
-    }) && at.elapsed() < std::time::Duration::from_millis(500)
-    {
-        rows
-    } else {
-        let rows = match store.list() {
-            Ok(rows) => rows,
-            Err(e) => {
-                ui.label(format!("{e:#}"));
-                return;
-            }
-        };
-        ui.data_mut(|d| d.insert_temp(inventory, (std::time::Instant::now(), rows.clone())));
-        rows
+    let inventory = match super::durable_chat::load_inventory(ui, store.clone()) {
+        Ok(Some(inventory)) => inventory,
+        Ok(None) => return,
+        Err(error) => {
+            ui.label(format!("{error:#}"));
+            return;
+        }
     };
+    let rows = &inventory.rows;
     let view_id = ui.make_persistent_id("system-prompt-rendered");
     let mut rendered = !rows.is_empty()
         && ui
@@ -49,7 +38,7 @@ pub(super) fn show_system_prompt(ui: &mut Ui, chat: &mut AgentChat, tab: PortalT
     });
     ui.data_mut(|data| data.insert_temp(view_id, rendered));
 
-    if rendered && let Some(index) = choose_thread(ui, chat, tab, &rows) {
+    if rendered && let Some(index) = choose_thread(ui, chat, tab, rows) {
         if chat.rules.is_none() && chat.rules_error.is_none() {
             chat.reload_approvals();
         }

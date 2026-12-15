@@ -359,7 +359,8 @@ pub(super) fn show_message_with_pairing(
     let mut plain = ui
         .data(|data| data.get_temp::<bool>(plain_id))
         .unwrap_or_default();
-    let model_text_differs = model_text.is_some_and(|sent| sent != plain_message_text(text));
+    let model_text_differs =
+        model_text.is_some_and(|sent| sent != text && sent != plain_message_text(text));
     let mut showing_model_text = model_text_differs
         && ui
             .data(|data| data.get_temp::<bool>(model_view_id))
@@ -501,7 +502,32 @@ pub(super) fn show_message_with_pairing(
                 }
             },
         );
-        if showing_model_text && let Some(sent) = model_text {
+        let displayed = if showing_model_text {
+            model_text.unwrap_or(text)
+        } else {
+            text
+        };
+        if label == "Tool" && diagnostic.is_none() && displayed.len() > 8192 {
+            // Copy still uses the complete result, even for single-line JSON.
+            let lines = tool_lines(displayed);
+            ScrollArea::both()
+                .max_height(320.)
+                .auto_shrink([false, true])
+                .show_rows(
+                    ui,
+                    ui.text_style_height(&eframe::egui::TextStyle::Monospace),
+                    lines.len(),
+                    |ui, range| {
+                        for line in &lines[range] {
+                            ui.add(
+                                Label::new(RichText::new(plain_message_text(line)).monospace())
+                                    .extend()
+                                    .selectable(true),
+                            );
+                        }
+                    },
+                );
+        } else if showing_model_text && let Some(sent) = model_text {
             ui.add(Label::new(sent).wrap().selectable(true));
         } else if plain {
             ui.add(Label::new(plain_message_text(text)).wrap().selectable(true));
@@ -545,6 +571,28 @@ pub(super) fn show_message_with_pairing(
         }
     });
     ui.data_mut(|data| data.insert_temp(rect_id, bubble_rect));
+}
+
+fn tool_lines(text: &str) -> Vec<&str> {
+    let mut lines = vec![];
+    for mut line in text.lines() {
+        while line.len() > 1024 {
+            let end = line.floor_char_boundary(1024);
+            lines.push(&line[..end]);
+            line = &line[end..];
+        }
+        lines.push(line);
+    }
+    lines
+}
+
+#[test]
+fn long_tool_rows_do_not_split_unicode_or_skip_blank_lines() {
+    let line = "💡".repeat(600);
+    let text = format!("a{line}\n\nend");
+    let rows = tool_lines(&text);
+    assert_eq!(rows[..3].concat(), format!("a{line}"));
+    assert_eq!(&rows[3..], &["", "end"]);
 }
 
 fn token_metrics_tooltip(
@@ -596,6 +644,7 @@ fn preferred_bubble_width(
         .max(available.min(260.0))
         .min(available);
     if streaming
+        || text.len() > 8192
         || has_diagnostic
         || !thumbnails.is_empty()
         || matches!(label, "Tool command" | "Error")

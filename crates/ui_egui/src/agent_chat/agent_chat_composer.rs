@@ -41,6 +41,7 @@ use teamy_tracing::gui::escape_display;
 /// A window-local editor. Only a successful append clears its input.
 #[derive(Default)]
 pub(super) struct AgentChatComposer {
+    pub sending_blocked: bool,
     pub draft: String,
     pub draft_started_at: Option<Instant>,
     pub attachments: Vec<AgentChatAttachment>,
@@ -275,7 +276,8 @@ fn show_composer_with_limit(
                 )),
             }
         }
-        let can_send = !thread.draft.trim().is_empty() || !thread.attachments.is_empty();
+        let has_content = !thread.draft.trim().is_empty() || !thread.attachments.is_empty();
+        let can_send = has_content && !thread.sending_blocked;
         let toolbar = Frame::NONE
             .inner_margin(Margin {
                 left: 10,
@@ -313,7 +315,7 @@ fn show_composer_with_limit(
                             .clicked();
                         thread.steer = ui.add_enabled(can_send, Button::new("Steer")).clicked();
                         thread.save = ui
-                            .add_enabled(can_send, Button::new("Save draft"))
+                            .add_enabled(has_content, Button::new("Save draft"))
                             .clicked();
                         can_send && (send || keyboard_send)
                     },
