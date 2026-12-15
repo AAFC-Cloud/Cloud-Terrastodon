@@ -30,6 +30,8 @@ mod stream_pipeline;
 mod stream_show_command;
 mod variable_unset_command;
 pub use pause_command::with_pause_handler;
+pub use shell_stream::can_force_terminate;
+pub use shell_stream::force_terminate;
 pub use shell_stream::stream_arrival_times;
 pub use shell_stream::stream_is_result;
 pub use shell_stream::stream_len;
@@ -37,7 +39,6 @@ pub use shell_stream::stream_progress;
 pub use shell_stream::stream_snapshot;
 pub use shell_stream::subscribe;
 pub use shell_stream::with_stream_handler;
-pub use shell_stream::{can_force_terminate, force_terminate};
 mod account_command;
 mod foreign_invocation;
 pub mod foreign_shape;
@@ -137,10 +138,6 @@ mod cloud_terrastodon_shell_expression;
 mod command_profile;
 mod command_profile_id;
 mod command_profile_policy;
-mod context_add_command;
-mod context_list_command;
-mod context_remove_command;
-mod context_show_command;
 mod count_command;
 mod debug_command;
 mod deny_command;
@@ -298,11 +295,6 @@ mod warn_command;
 mod where_command;
 mod where_variant_command;
 
-#[doc(hidden)]
-pub use cloud_terrastodon_registry as __registry;
-#[doc(hidden)]
-pub use cloud_terrastodon_registry::__linkme;
-
 pub use account_command::AccountCommand;
 pub use account_command::AccountSubcommand;
 pub use agent_approval_entry::AgentApprovalEntry;
@@ -346,15 +338,15 @@ pub use as_command::AsCommand;
 pub use as_format::AsFormat;
 pub use cloud_terrastodon_ctmp::ShellContextKind;
 pub use cloud_terrastodon_prepared_shell_expression::CloudTerrastodonPreparedShellExpression;
+#[doc(hidden)]
+pub use cloud_terrastodon_registry as __registry;
+#[doc(hidden)]
+pub use cloud_terrastodon_registry::__linkme;
 pub use cloud_terrastodon_shell_context::CloudTerrastodonShellContext;
 pub use cloud_terrastodon_shell_expression::CloudTerrastodonShellExpression;
 pub use command_profile::CommandProfile;
 pub use command_profile_id::CommandProfileId;
 pub use command_profile_policy::CommandProfilePolicy;
-pub use context_add_command::ContextAddCommand;
-pub use context_list_command::ContextListCommand;
-pub use context_remove_command::ContextRemoveCommand;
-pub use context_show_command::ContextShowCommand;
 pub use deny_command::DenyCommand;
 pub use echo_command::EchoCommand;
 pub use help_command::HelpCommand;

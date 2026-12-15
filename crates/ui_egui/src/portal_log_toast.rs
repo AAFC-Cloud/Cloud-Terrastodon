@@ -14,41 +14,6 @@ pub(crate) struct PortalLogToast {
     hovered: bool,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::Arc;
-    use std::time::SystemTime;
-
-    #[test]
-    fn toast_countdown_resumes_from_the_remaining_time_after_hover() {
-        let record = LogRecord {
-            timestamp: SystemTime::UNIX_EPOCH,
-            level: LogLevel::Info,
-            target: Arc::from("test"),
-            message: Arc::from("Example notification"),
-            fields: Vec::new(),
-            spans: Vec::new(),
-            file: None,
-            line: None,
-        };
-        let now = Instant::now();
-        let mut toast = PortalLogToast::from_record(7, &record, now).unwrap();
-
-        toast.tick(now + Duration::from_secs(2), false);
-        let progress = toast.progress();
-        assert!(progress < 1.0);
-        toast.tick(now + Duration::from_secs(2), true);
-        toast.tick(now + Duration::from_secs(8), true);
-        toast.tick(now + Duration::from_secs(12), false);
-        assert_eq!(toast.progress(), progress);
-        assert!(toast.is_visible());
-
-        toast.tick(now + Duration::from_secs(15), false);
-        assert!(!toast.is_visible());
-    }
-}
-
 impl PortalLogToast {
     const LIFETIME: Duration = Duration::from_secs(5);
 
@@ -94,5 +59,40 @@ impl PortalLogToast {
 
     pub fn dismiss(&mut self) {
         self.remaining = Duration::ZERO;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::time::SystemTime;
+
+    #[test]
+    fn toast_countdown_resumes_from_the_remaining_time_after_hover() {
+        let record = LogRecord {
+            timestamp: SystemTime::UNIX_EPOCH,
+            level: LogLevel::Info,
+            target: Arc::from("test"),
+            message: Arc::from("Example notification"),
+            fields: Vec::new(),
+            spans: Vec::new(),
+            file: None,
+            line: None,
+        };
+        let now = Instant::now();
+        let mut toast = PortalLogToast::from_record(7, &record, now).unwrap();
+
+        toast.tick(now + Duration::from_secs(2), false);
+        let progress = toast.progress();
+        assert!(progress < 1.0);
+        toast.tick(now + Duration::from_secs(2), true);
+        toast.tick(now + Duration::from_secs(8), true);
+        toast.tick(now + Duration::from_secs(12), false);
+        assert_eq!(toast.progress(), progress);
+        assert!(toast.is_visible());
+
+        toast.tick(now + Duration::from_secs(15), false);
+        assert!(!toast.is_visible());
     }
 }

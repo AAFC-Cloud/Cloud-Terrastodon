@@ -427,28 +427,27 @@ impl CloudTerrastodonPreparedShellExpression {
                 .skip(first_command);
             let mut pending = crate::stream_pipeline::StreamPipeline::default();
             for (mut command, (index, stage)) in commands.into_iter().zip(stages) {
-                if let Some(live) = input.as_ref().and_then(crate::shell_stream::handle) {
-                    if !pending.can_queue(command.shell_command())
-                        && (!pending.is_empty()
-                            || !matches!(
-                                command.shell_command(),
-                                Some(
-                                    ShellCommand::Variable(_)
-                                        | ShellCommand::Snapshot(_)
-                                        | ShellCommand::Cancel(_)
-                                )
-                            ))
-                    {
-                        let publish = matches!(
+                if let Some(live) = input.as_ref().and_then(crate::shell_stream::handle)
+                    && !pending.can_queue(command.shell_command())
+                    && (!pending.is_empty()
+                        || !matches!(
                             command.shell_command(),
-                            Some(ShellCommand::Background(_) | ShellCommand::Variable(_))
-                        );
-                        input = Some(
-                            pending
-                                .drain(live, executor, variables.read(), publish)
-                                .await?,
-                        );
-                    }
+                            Some(
+                                ShellCommand::Variable(_)
+                                    | ShellCommand::Snapshot(_)
+                                    | ShellCommand::Cancel(_)
+                            )
+                        ))
+                {
+                    let publish = matches!(
+                        command.shell_command(),
+                        Some(ShellCommand::Background(_) | ShellCommand::Variable(_))
+                    );
+                    input = Some(
+                        pending
+                            .drain(live, executor, variables.read(), publish)
+                            .await?,
+                    );
                 }
                 executor.cancellation().bail_if_cancelled()?;
                 let stage = if stage.needs_pipeline_input {

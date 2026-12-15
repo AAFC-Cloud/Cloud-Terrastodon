@@ -20,187 +20,6 @@ pub struct ShellShapeType {
 
 cloud_terrastodon_registry::register_thing!(ShellShapeType);
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use teamy_cancellation::CancellationToken;
-
-    #[test]
-    fn describes_empty_lists_by_type_and_hides_sensitive_fields() -> Result<()> {
-        #[derive(Facet)]
-        struct Row {
-            #[facet(rename = "displayName")]
-            name: String,
-            #[facet(sensitive)]
-            secret: String,
-        }
-
-        CancellationToken::new().with_scope(|scope| {
-            let sequence = <Vec<Row>>::SHAPE;
-            let shallow = ShellShapeType::describe(sequence, 1, &scope)?;
-            assert_eq!(shallow.len(), 1);
-            assert_eq!(shallow[0].members[0].name, "item");
-            assert!(shallow[0].members[0].described_type(&shallow).is_none());
-            let expanded = ShellShapeType::describe(sequence, 2, &scope)?;
-            assert_eq!(expanded.len(), 2);
-            let element = expanded[0].members[0].described_type(&expanded).unwrap();
-            let [visible] = element.members.as_slice() else {
-                panic!("expected only the visible field");
-            };
-            assert_eq!(visible.name, "displayName");
-            assert_eq!(visible.type_name, String::SHAPE.type_name().to_string());
-            Ok(())
-        })
-    }
-
-    #[test]
-    fn expandable_members_link_to_distinct_shapes_with_the_same_display_name() -> Result<()> {
-        mod first {
-            #[derive(facet::Facet)]
-            pub(super) struct SharedName {
-                pub alpha: String,
-            }
-        }
-
-        mod second {
-            #[derive(facet::Facet)]
-            pub(super) struct SharedName {
-                pub beta: bool,
-            }
-        }
-
-        #[derive(Facet)]
-        struct Pair {
-            first: first::SharedName,
-            second: second::SharedName,
-        }
-
-        CancellationToken::new().with_scope(|scope| {
-            let types = ShellShapeType::describe(Pair::SHAPE, 2, &scope)?;
-            let [first, second] = types[0].members.as_slice() else {
-                panic!("expected both fields of Pair");
-            };
-            assert_eq!(first.type_name, second.type_name);
-            assert_eq!(
-                first.described_type(&types).unwrap().members[0].name,
-                "alpha"
-            );
-            assert_eq!(
-                second.described_type(&types).unwrap().members[0].name,
-                "beta"
-            );
-            assert_eq!(
-                facet_json::to_string(first)?,
-                r#"{"name":"first","type_name":"SharedName"}"#
-            );
-            Ok(())
-        })
-    }
-
-    #[test]
-    fn unwraps_arc_and_other_transparent_pointers_without_pointee_hops() -> Result<()> {
-        use std::borrow::Cow;
-        use std::collections::BTreeMap;
-        use std::rc::Rc;
-        use std::sync::Arc;
-
-        #[derive(Clone, Facet)]
-        struct Leaf {
-            label: String,
-        }
-
-        #[derive(Facet)]
-        struct Record {
-            shared: Arc<Leaf>,
-            boxed: Box<Leaf>,
-            counted: Rc<Leaf>,
-            borrowed: Cow<'static, Leaf>,
-            optional: Option<Arc<Leaf>>,
-            grouped: BTreeMap<String, Vec<Arc<Leaf>>>,
-        }
-
-        CancellationToken::new().with_scope(|scope| {
-            // Default depth 2 on Vec<Arc<Record>> exposes Record's fields directly.
-            let list = ShellShapeType::describe(<Vec<Arc<Record>>>::SHAPE, 2, &scope)?;
-            assert_eq!(list.len(), 2);
-            assert_eq!(list[0].type_name, "Vec<Record>");
-            assert_eq!(list[0].members.len(), 1);
-            assert_eq!(list[0].members[0].name, "item");
-            assert_eq!(list[0].members[0].type_name, "Record");
-            let record = list[0].members[0].described_type(&list).unwrap();
-            assert_eq!(record.type_name, "Record");
-            assert!(
-                record
-                    .members
-                    .iter()
-                    .all(|member| member.name != "pointee" && !member.type_name.contains("Arc<"))
-            );
-            let member_type = |name: &str| {
-                record
-                    .members
-                    .iter()
-                    .find(|member| member.name == name)
-                    .map(|member| member.type_name.as_str())
-            };
-            assert_eq!(member_type("shared"), Some("Leaf"));
-            assert_eq!(member_type("boxed"), Some("Leaf"));
-            assert_eq!(member_type("counted"), Some("Leaf"));
-            assert_eq!(member_type("borrowed"), Some("Leaf"));
-            assert_eq!(member_type("optional"), Some("Option<Leaf>"));
-            assert_eq!(member_type("grouped"), Some("BTreeMap<String, Vec<Leaf>>"));
-
-            // Root Arc<Record> unwraps immediately at depth 1 and deduplicates with Record.
-            let root_arc = ShellShapeType::describe(<Arc<Record>>::SHAPE, 1, &scope)?;
-            assert_eq!(root_arc.len(), 1);
-            assert_eq!(root_arc[0].type_name, "Record");
-            assert!(root_arc[0].members.iter().any(|m| m.name == "shared"));
-
-            // Depth 3 on Vec<Arc<Record>> reaches Leaf's fields without wasting a hop on Arc.
-            let deep = ShellShapeType::describe(<Vec<Arc<Record>>>::SHAPE, 3, &scope)?;
-            let deep_record = deep[0].members[0].described_type(&deep).unwrap();
-            let shared_member = deep_record
-                .members
-                .iter()
-                .find(|member| member.name == "shared")
-                .unwrap();
-            let leaf = shared_member.described_type(&deep).unwrap();
-            assert_eq!(leaf.type_name, "Leaf");
-            assert_eq!(leaf.members.len(), 1);
-            assert_eq!(leaf.members[0].name, "label");
-
-            // List and projection helpers also unwrap transparent pointer items and fields.
-            let described_list = ShellShapeType::describe_list(<Arc<Leaf>>::SHAPE, 2, &scope)?;
-            assert_eq!(described_list[0].type_name, "Vec<Leaf>");
-            assert_eq!(described_list[0].members[0].type_name, "Leaf");
-            assert_eq!(
-                described_list[0].members[0]
-                    .described_type(&described_list)
-                    .unwrap()
-                    .members[0]
-                    .name,
-                "label"
-            );
-
-            let projected = ShellShapeType::describe_projection(
-                vec![("leaf".to_owned(), <Arc<Leaf>>::SHAPE)],
-                false,
-                2,
-                &scope,
-            )?;
-            assert_eq!(projected[0].members[0].type_name, "Leaf");
-            assert_eq!(
-                projected[0].members[0]
-                    .described_type(&projected)
-                    .unwrap()
-                    .members[0]
-                    .name,
-                "label"
-            );
-            eyre::Ok(())
-        })
-    }
-}
-
 impl ShellShapeType {
     /// Describe the static type and its member types to the requested depth.
     pub fn describe(
@@ -395,10 +214,9 @@ impl ShellShapeType {
                 Self::display_type_name_inner(array.t(), visited),
                 array.n,
             ),
-            Def::Slice(slice) => format!(
-                "[{}]",
-                Self::display_type_name_inner(slice.t(), visited),
-            ),
+            Def::Slice(slice) => {
+                format!("[{}]", Self::display_type_name_inner(slice.t(), visited),)
+            }
             _ => shape.type_name().to_string(),
         };
         visited.remove(shape);
@@ -465,5 +283,187 @@ impl ShellShapeType {
                 .collect(),
             _ => Vec::new(),
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use teamy_cancellation::CancellationToken;
+
+    #[test]
+    fn describes_empty_lists_by_type_and_hides_sensitive_fields() -> Result<()> {
+        #[derive(Facet)]
+        struct Row {
+            #[facet(rename = "displayName")]
+            name: String,
+            #[facet(sensitive)]
+            secret: String,
+        }
+
+        CancellationToken::new().with_scope(|scope| {
+            let sequence = <Vec<Row>>::SHAPE;
+            let shallow = ShellShapeType::describe(sequence, 1, &scope)?;
+            assert_eq!(shallow.len(), 1);
+            assert_eq!(shallow[0].members[0].name, "item");
+            assert!(shallow[0].members[0].described_type(&shallow).is_none());
+            let expanded = ShellShapeType::describe(sequence, 2, &scope)?;
+            assert_eq!(expanded.len(), 2);
+            let element = expanded[0].members[0].described_type(&expanded).unwrap();
+            let [visible] = element.members.as_slice() else {
+                panic!("expected only the visible field");
+            };
+            assert_eq!(visible.name, "displayName");
+            assert_eq!(visible.type_name, String::SHAPE.type_name().to_string());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn expandable_members_link_to_distinct_shapes_with_the_same_display_name() -> Result<()> {
+        mod first {
+            #[derive(facet::Facet)]
+            pub(super) struct SharedName {
+                pub alpha: String,
+            }
+        }
+
+        mod second {
+            #[derive(facet::Facet)]
+            pub(super) struct SharedName {
+                pub beta: bool,
+            }
+        }
+
+        #[derive(Facet)]
+        struct Pair {
+            first: first::SharedName,
+            second: second::SharedName,
+        }
+
+        CancellationToken::new().with_scope(|scope| {
+            let types = ShellShapeType::describe(Pair::SHAPE, 2, &scope)?;
+            let [first, second] = types[0].members.as_slice() else {
+                panic!("expected both fields of Pair");
+            };
+            assert_eq!(first.type_name, second.type_name);
+            assert_eq!(
+                first.described_type(&types).unwrap().members[0].name,
+                "alpha"
+            );
+            assert_eq!(
+                second.described_type(&types).unwrap().members[0].name,
+                "beta"
+            );
+            assert_eq!(
+                facet_json::to_string(first)?,
+                r#"{"name":"first","type_name":"SharedName"}"#
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn unwraps_arc_and_other_transparent_pointers_without_pointee_hops() -> Result<()> {
+        use std::borrow::Cow;
+        use std::collections::BTreeMap;
+        use std::rc::Rc;
+        use std::sync::Arc;
+
+        #[derive(Clone, Facet)]
+        struct Leaf {
+            label: String,
+        }
+
+        #[derive(Facet)]
+        struct Record {
+            shared: Arc<Leaf>,
+            boxed: Box<Leaf>,
+            counted: Rc<Leaf>,
+            borrowed: Cow<'static, Leaf>,
+            optional: Option<Arc<Leaf>>,
+            grouped: BTreeMap<String, Vec<Arc<Leaf>>>,
+        }
+
+        CancellationToken::new().with_scope(|scope| {
+            // Default depth 2 on Vec<Arc<Record>> exposes Record's fields directly.
+            let list = ShellShapeType::describe(<Vec<Arc<Record>>>::SHAPE, 2, &scope)?;
+            assert_eq!(list.len(), 2);
+            assert_eq!(list[0].type_name, "Vec<Record>");
+            assert_eq!(list[0].members.len(), 1);
+            assert_eq!(list[0].members[0].name, "item");
+            assert_eq!(list[0].members[0].type_name, "Record");
+            let record = list[0].members[0].described_type(&list).unwrap();
+            assert_eq!(record.type_name, "Record");
+            assert!(
+                record
+                    .members
+                    .iter()
+                    .all(|member| member.name != "pointee" && !member.type_name.contains("Arc<"))
+            );
+            let member_type = |name: &str| {
+                record
+                    .members
+                    .iter()
+                    .find(|member| member.name == name)
+                    .map(|member| member.type_name.as_str())
+            };
+            assert_eq!(member_type("shared"), Some("Leaf"));
+            assert_eq!(member_type("boxed"), Some("Leaf"));
+            assert_eq!(member_type("counted"), Some("Leaf"));
+            assert_eq!(member_type("borrowed"), Some("Leaf"));
+            assert_eq!(member_type("optional"), Some("Option<Leaf>"));
+            assert_eq!(member_type("grouped"), Some("BTreeMap<String, Vec<Leaf>>"));
+
+            // Root Arc<Record> unwraps immediately at depth 1 and deduplicates with Record.
+            let root_arc = ShellShapeType::describe(<Arc<Record>>::SHAPE, 1, &scope)?;
+            assert_eq!(root_arc.len(), 1);
+            assert_eq!(root_arc[0].type_name, "Record");
+            assert!(root_arc[0].members.iter().any(|m| m.name == "shared"));
+
+            // Depth 3 on Vec<Arc<Record>> reaches Leaf's fields without wasting a hop on Arc.
+            let deep = ShellShapeType::describe(<Vec<Arc<Record>>>::SHAPE, 3, &scope)?;
+            let deep_record = deep[0].members[0].described_type(&deep).unwrap();
+            let shared_member = deep_record
+                .members
+                .iter()
+                .find(|member| member.name == "shared")
+                .unwrap();
+            let leaf = shared_member.described_type(&deep).unwrap();
+            assert_eq!(leaf.type_name, "Leaf");
+            assert_eq!(leaf.members.len(), 1);
+            assert_eq!(leaf.members[0].name, "label");
+
+            // List and projection helpers also unwrap transparent pointer items and fields.
+            let described_list = ShellShapeType::describe_list(<Arc<Leaf>>::SHAPE, 2, &scope)?;
+            assert_eq!(described_list[0].type_name, "Vec<Leaf>");
+            assert_eq!(described_list[0].members[0].type_name, "Leaf");
+            assert_eq!(
+                described_list[0].members[0]
+                    .described_type(&described_list)
+                    .unwrap()
+                    .members[0]
+                    .name,
+                "label"
+            );
+
+            let projected = ShellShapeType::describe_projection(
+                vec![("leaf".to_owned(), <Arc<Leaf>>::SHAPE)],
+                false,
+                2,
+                &scope,
+            )?;
+            assert_eq!(projected[0].members[0].type_name, "Leaf");
+            assert_eq!(
+                projected[0].members[0]
+                    .described_type(&projected)
+                    .unwrap()
+                    .members[0]
+                    .name,
+                "label"
+            );
+            eyre::Ok(())
+        })
     }
 }

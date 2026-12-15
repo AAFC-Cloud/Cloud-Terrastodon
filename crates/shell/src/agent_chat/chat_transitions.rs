@@ -1,7 +1,10 @@
 use super::*;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_ollama_types::OllamaMessageRole as Role;
-use eyre::{Result, bail, ensure, eyre};
+use eyre::Result;
+use eyre::bail;
+use eyre::ensure;
+use eyre::eyre;
 
 impl ChatSnapshot {
     pub fn review_scope(
@@ -270,7 +273,8 @@ impl ChatSnapshot {
                                     combined.push(*i);
                                 }
                             }
-                            use crate::AgentApprovalRule::{Ask, Deny};
+                            use crate::AgentApprovalRule::Ask;
+                            use crate::AgentApprovalRule::Deny;
                             *after = match (*before, *after) {
                                 (Deny, _) | (_, Deny) => Deny,
                                 (Ask, _) | (_, Ask) => Ask,
@@ -328,7 +332,7 @@ impl ChatSnapshot {
                     "Invalid pipeline binding"
                 );
                 *stage = binding.stage.clone();
-                call.binding = Some(binding.clone());
+                call.binding = Some((**binding).clone());
                 call.outcome = ChatOutcome::Validated;
                 call.execution = G::Pending { revision: rev };
                 S::AwaitingApproval {

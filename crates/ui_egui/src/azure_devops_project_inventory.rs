@@ -142,10 +142,9 @@ impl AzureDevOpsProjectInventory {
                 ))
             })
             .and_then(Loadable::as_loaded_mut)
+            && let Some(index) = Self::superseded_row(items, updated)
         {
-            if let Some(index) = Self::superseded_row(items, updated) {
-                items[index].item = Arc::clone(updated);
-            }
+            items[index].item = Arc::clone(updated);
         }
         let shared_rows = self
             .backlog_rows

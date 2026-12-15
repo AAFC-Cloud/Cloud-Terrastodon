@@ -1,13 +1,18 @@
 use super::chat_review::ChatReview;
 use super::*;
-use crate::{
-    AgentApprovalRule as Rule, AgentApprovalStore, AgentApprovalTarget as Target,
-    AgentChatThreadId, ShellToolResults,
-};
-use cloud_terrastodon_execution::{CloudTerrastodonExecutor, ExecutionOrigin};
-use cloud_terrastodon_ollama::{OllamaChatRequest, OllamaModelListRequest};
+use crate::AgentApprovalRule as Rule;
+use crate::AgentApprovalStore;
+use crate::AgentApprovalTarget as Target;
+use crate::AgentChatThreadId;
+use crate::ShellToolResults;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_ollama::OllamaChatRequest;
+use cloud_terrastodon_ollama::OllamaModelListRequest;
 use cloud_terrastodon_ollama_types::*;
-use eyre::{Result, ensure, eyre};
+use eyre::Result;
+use eyre::ensure;
+use eyre::eyre;
 use std::time::Duration;
 use tracing::Instrument;
 
@@ -391,7 +396,7 @@ impl ChatStore {
                                     },
                                     Ok((value, None)) => P::Finished(ChatOutcome::Succeeded(value)),
                                     Err(e) => match e.downcast::<ChatBinding>() {
-                                        Ok(binding) => P::Bound(binding),
+                                        Ok(binding) => P::Bound(Box::new(binding)),
                                         Err(e) => {
                                             if let Some(host) = host {
                                                 host.tool_error(cid, &e);

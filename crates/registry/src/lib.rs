@@ -124,6 +124,7 @@ pub use registry_function_entry::RegistryFunctionEntry;
 #[doc(hidden)]
 pub use related_value_registrations::RelatedValueRegistrations;
 pub use runtime_value::RuntimeFromBoxedFn;
+pub use runtime_value::RuntimeIntoSharedFn;
 pub use runtime_value::RuntimeToBoxedFn;
 pub use runtime_value::RuntimeValue;
 pub use runtime_value::borrow_pointer_runtime;

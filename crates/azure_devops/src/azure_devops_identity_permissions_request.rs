@@ -151,8 +151,8 @@ impl Operation for AzureDevOpsIdentityPermissionsRequest {
                 .member_of
                 .iter()
                 .flatten()
+                .filter(|&parent| *parent != identity.descriptor)
                 .cloned()
-                .filter(|parent| *parent != identity.descriptor)
                 .collect::<BTreeSet<_>>();
             let descriptors = parent_groups
                 .iter()

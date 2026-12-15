@@ -440,11 +440,11 @@ mod tests {
                         );
                         eyre::Ok(())
                     };
-                    tokio::try_join!(mapper, consumer)?;
+                    executor.join2(|_| mapper, |_| consumer).await?;
                     eyre::Ok(())
                 };
                 tokio::time::timeout(Duration::from_secs(10), async {
-                    tokio::try_join!(producer, readers)?;
+                    executor.join2(|_| producer, |_| readers).await?;
                     eyre::Ok(())
                 })
                 .await?

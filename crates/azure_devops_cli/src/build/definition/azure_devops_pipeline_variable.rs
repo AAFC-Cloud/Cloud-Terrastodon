@@ -16,26 +16,6 @@ pub struct AzureDevOpsPipelineVariable {
     pub directory_object: Option<Arc<EntraDirectoryObject>>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_secret_guid_is_never_a_directory_lookup_candidate() {
-        let mut variable = AzureDevOpsBuildDefinitionVariable {
-            value: Some("00000000-0000-0000-0000-000000000001".to_owned()),
-            is_secret: Some(true),
-            allow_override: None,
-        };
-        assert_eq!(AzureDevOpsPipelineVariable::directory_id(&variable), None);
-        variable.is_secret = Some(false);
-        assert_eq!(
-            AzureDevOpsPipelineVariable::directory_id(&variable),
-            Some(Uuid::from_u128(1))
-        );
-    }
-}
-
 impl AzureDevOpsPipelineVariable {
     /// IDs are candidate lookups only. A GUID can also be an unrelated value.
     pub fn directory_ids(definition: &AzureDevOpsBuildDefinition) -> Vec<Uuid> {
@@ -55,20 +35,38 @@ impl AzureDevOpsPipelineVariable {
             .variables
             .iter()
             .flat_map(|variables| variables.iter())
-            .map(|(name, variable)| {
-                Self {
-                    name: name.clone(),
-                    value: variable.visible_value().map(str::to_owned),
-                    is_secret: variable.is_secret == Some(true),
-                    allow_override: variable.allow_override,
-                    directory_object: Self::directory_id(variable)
-                        .and_then(|id| objects?.get(&id).cloned()),
-                }
+            .map(|(name, variable)| Self {
+                name: name.clone(),
+                value: variable.visible_value().map(str::to_owned),
+                is_secret: variable.is_secret == Some(true),
+                allow_override: variable.allow_override,
+                directory_object: Self::directory_id(variable)
+                    .and_then(|id| objects?.get(&id).cloned()),
             })
             .collect()
     }
 
     fn directory_id(variable: &AzureDevOpsBuildDefinitionVariable) -> Option<Uuid> {
         variable.visible_value()?.parse().ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_secret_guid_is_never_a_directory_lookup_candidate() {
+        let mut variable = AzureDevOpsBuildDefinitionVariable {
+            value: Some("00000000-0000-0000-0000-000000000001".to_owned()),
+            is_secret: Some(true),
+            allow_override: None,
+        };
+        assert_eq!(AzureDevOpsPipelineVariable::directory_id(&variable), None);
+        variable.is_secret = Some(false);
+        assert_eq!(
+            AzureDevOpsPipelineVariable::directory_id(&variable),
+            Some(Uuid::from_u128(1))
+        );
     }
 }

@@ -11,12 +11,17 @@ use crate::app::MyApp;
 use crate::chat_view::ChatView;
 use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_execution::ExecutionOrigin::User;
-use cloud_terrastodon_ollama_types::{OllamaMessage, OllamaMessageRole};
-use cloud_terrastodon_shell::{AgentChatThreadId, agent_chat::*};
-use eframe::egui::{self, ScrollArea, Ui};
+use cloud_terrastodon_ollama_types::OllamaMessage;
+use cloud_terrastodon_ollama_types::OllamaMessageRole;
+use cloud_terrastodon_shell::AgentChatThreadId;
+use cloud_terrastodon_shell::agent_chat::*;
+use eframe::egui::ScrollArea;
+use eframe::egui::Ui;
+use eframe::egui::{self};
 use eyre::Result;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use std::time::Instant;
 
 pub(super) fn create(
     rules: &cloud_terrastodon_shell::AgentApprovalStore,
@@ -466,7 +471,8 @@ pub(super) fn render(
                     })
                     .inner?
             } else {
-                use super::agent_chat_composer::{attach_dropped_images, show_composer_panel};
+                use super::agent_chat_composer::attach_dropped_images;
+                use super::agent_chat_composer::show_composer_panel;
                 let vision = app
                     .agent_chat
                     .models
@@ -538,9 +544,9 @@ pub(super) fn render(
         ChatView::History => {
             if ui.button("Copy history through this revision").clicked() {
                 let history = store.history(id)?;
-                ui.ctx().copy_text(facet_json::to_string_pretty(
-                    &history[..rev as usize].to_vec(),
-                )?);
+                let end = (rev as usize).min(history.len());
+                ui.ctx()
+                    .copy_text(facet_json::to_string_pretty(&history[..end].to_vec())?);
             }
             let snapshot_key = key.with("snapshot");
             let snapshot = if rev == status.revision {
@@ -947,7 +953,7 @@ fn show_transcript(
     let batch = chat.batch.iter().filter(|_| live).map(|m| {
         (
             m,
-            &chat.calls[chat.calls.len() - m.message.tool_calls.len()..],
+            &chat.calls[chat.calls.len().saturating_sub(m.message.tool_calls.len())..],
         )
     });
     for (m, records) in chat.messages.iter().map(|m| (m, &[][..])).chain(batch) {

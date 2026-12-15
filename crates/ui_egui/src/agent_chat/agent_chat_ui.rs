@@ -1,11 +1,10 @@
-use super::agent_chat::AgentChat;
 use super::agent_chat_attachment::AgentChatAttachment;
 use super::agent_chat_model_load::AgentChatModelLoad;
 use super::agent_chat_model_status::show_model_status;
 use super::agent_chat_prompt_ui::show_system_prompt;
 use super::agent_chat_rule_reviews::show_rule_reviews;
 use super::agent_chat_rule_reviews::show_shell_rule_authoring;
-
+use super::agent_chat_state::AgentChat;
 use crate::app::MyApp;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::chat_view::ChatView;

@@ -141,7 +141,7 @@ mod tests {
 
         assert_eq!(
             AzureDevOpsOrganizationListArgs::filter_by_tenant(all.clone(), first_tenant),
-            [first_org.clone()]
+            std::slice::from_ref(&first_org)
         );
         assert_eq!(
             AzureDevOpsOrganizationListArgs::filter_by_namespace(

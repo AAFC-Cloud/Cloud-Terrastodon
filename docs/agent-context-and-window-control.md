@@ -21,8 +21,6 @@ In Permissions, **Read-only + Workspace Core** permits built-in reads and approv
 
 Model context shows the Ollama payload, including the results shared with the model. The conversation shows the local record. A successful account lookup says nothing about whether an earlier project query worked. Preparation failures are labelled for the model and no successful lookup implicitly removes them.
 
-- `tool-result context-list` lists IDs and short previews. `tool-result context-show 3` reads the text of one exchange.
-- `tool-result context-add "Found the required identity"` inserts a working note. `tool-result context-remove 3` removes a complete exchange or note. Both operations are writes subject to approval. Edits apply between a completed tool batch and the next request. Current calls cannot edit their own replies.
 - `tool-result list` and `tool-result show 0` use a separate index for saved local results. Inspect smaller projections when a result exceeds the sharing budget.
 
 ## Desktop commands

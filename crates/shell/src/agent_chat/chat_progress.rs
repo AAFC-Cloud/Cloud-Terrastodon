@@ -22,7 +22,7 @@ pub enum ChatProgress {
     Rejected(String),
     Execution(ChatGate),
     Dispatched,
-    Bound(ChatBinding),
+    Bound(Box<ChatBinding>),
     PrivateBinding,
     Revalidated(Vec<ChatReviewStage>),
     Finished(ChatOutcome),

@@ -1,14 +1,21 @@
 use crate::mod_store;
 use cloud_terrastodon_ctmp::Manifest;
-use cloud_terrastodon_ctmp_vox::{ProviderClient, Status, StreamLink, initiator_on};
-use cloud_terrastodon_execution::{CloudTerrastodonExecutor, ExecutionOrigin};
+use cloud_terrastodon_ctmp_vox::ProviderClient;
+use cloud_terrastodon_ctmp_vox::Status;
+use cloud_terrastodon_ctmp_vox::StreamLink;
+use cloud_terrastodon_ctmp_vox::initiator_on;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_mods::Build;
-use eyre::{Result, ensure, eyre};
+use eyre::Result;
+use eyre::ensure;
+use eyre::eyre;
 use jiff::Timestamp;
 use std::fs::File;
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::process::{Child, Command};
+use tokio::process::Child;
+use tokio::process::Command;
 use tokio::sync::Mutex;
 
 /// One bounded warm connection. Taking the session out of the slot before any
@@ -68,8 +75,11 @@ impl ProviderSession {
         call: cloud_terrastodon_ctmp::StdioCall,
         many: bool,
     ) -> Result<Vec<Result<String, String>>> {
-        use cloud_terrastodon_ctmp_vox::{AudioClient, AudioEvent, channel};
-        use tokio::io::{AsyncBufReadExt, BufReader};
+        use cloud_terrastodon_ctmp_vox::AudioClient;
+        use cloud_terrastodon_ctmp_vox::AudioEvent;
+        use cloud_terrastodon_ctmp_vox::channel;
+        use tokio::io::AsyncBufReadExt;
+        use tokio::io::BufReader;
         ensure!(
             build.manifest.protocol == cloud_terrastodon_ctmp::PROTOCOL,
             "unsupported CTMP version"
@@ -137,7 +147,7 @@ impl ProviderSession {
             );
             eyre::Ok(())
         };
-        let drain = async {
+        let drain = move |executor: CloudTerrastodonExecutor| async move {
             let mut cancelling = false;
             let mut lines = BufReader::new(stderr).lines();
             let mut logging = true;
@@ -177,7 +187,7 @@ impl ProviderSession {
             }
             eyre::Ok(results)
         };
-        let (_, results) = tokio::try_join!(invoke, drain)?;
+        let (_, results) = executor.join2(|_| invoke, drain).await?;
         if !executor.cancellation().is_cancelled() {
             Self::authorize(executor, key)?;
         }

@@ -1,4 +1,4 @@
-use super::agent_chat::AgentChat;
+use super::agent_chat_state::AgentChat;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::portal_tab_id::PortalTabId;
 use cloud_terrastodon_shell::AGENT_CHAT_SYSTEM_PROMPT_TEMPLATE;

@@ -89,7 +89,7 @@ fn main() -> eyre::Result<()> {
             .children
             .iter_mut()
             .find(|c| c.name == "recent")
-            .unwrap();
+            .ok_or_else(|| eyre::eyre!("rain-gauge has no recent command"))?;
         recent.navigation = Some(cloud_terrastodon_ctmp::Navigation {
             id: "readings".into(),
             label: "Recent rainfall".into(),

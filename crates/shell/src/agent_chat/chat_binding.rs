@@ -1,12 +1,13 @@
 use super::ChatReviewStage;
+use crate::CloudTerrastodonPreparedShellExpression;
+use crate::CloudTerrastodonShellExpression;
+use crate::ShellToolResults;
 use crate::shell_execution_plan::ShellExecutionPlan;
 use crate::shell_pipeline_source::ShellPipelineSource;
 use crate::shell_stage_command::ShellStageCommand;
-use crate::{
-    CloudTerrastodonPreparedShellExpression, CloudTerrastodonShellExpression, ShellToolResults,
-};
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use eyre::{Result, ensure};
+use eyre::Result;
+use eyre::ensure;
 use facet::Facet;
 
 /// A concrete stage stopped before admission. Registered commands retain
@@ -62,12 +63,18 @@ impl ChatBinding {
             ensure!(position >= first, "Suspended stage is no longer executable");
             commands.drain(..position - first);
             *source = ShellPipelineSource::Input(None);
-            let original = &prepared.stages[self.index];
+            let original = prepared
+                .stages
+                .get(self.index)
+                .ok_or_else(|| eyre::eyre!("Suspended stage {} is missing", self.index))?;
             ensure!(
                 original.needs_pipeline_input,
                 "Stage no longer accepts pipeline input"
             );
-            let mut bound = match &mut commands[0] {
+            let Some(command) = commands.first_mut() else {
+                eyre::bail!("Missing suspended command");
+            };
+            let mut bound = match command {
                 ShellStageCommand::Foreign(call) => {
                     let [text] = self.arguments.as_slice() else {
                         eyre::bail!("Expected provider text");
@@ -93,10 +100,16 @@ impl ChatBinding {
                 }
             };
             bound.global_args = original.global_args.clone();
-            commands[0]
+            let Some(command) = commands.first_mut() else {
+                eyre::bail!("Missing suspended command");
+            };
+            command
                 .prepare_stage(&mut bound, position + 1, executor, Some(results))
                 .await?;
-            prepared.stages[self.index] = bound;
+            let Some(original) = prepared.stages.get_mut(self.index) else {
+                eyre::bail!("Suspended stage {} is missing", self.index);
+            };
+            *original = bound;
             // Keep absolute indices for review. The executor uses the local
             // statement's stage range after all checks have passed.
             *stage_count = self.index + (*stage_count - position);

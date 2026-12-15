@@ -416,11 +416,11 @@ async fn exact_management_grants() -> Result<()> {
         .await
 }
 
-use cloud_terrastodon_execution::{
-    ExecutionFuture, OperationAuthorizationDecision as Decision,
-    OperationAuthorizationDecisionRequest, OperationAuthorizationDenyDetails,
-    OperationAuthorizationPolicy,
-};
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::OperationAuthorizationDecision as Decision;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
+use cloud_terrastodon_execution::OperationAuthorizationDenyDetails;
+use cloud_terrastodon_execution::OperationAuthorizationPolicy;
 struct Policy(Decision);
 impl OperationAuthorizationPolicy for Policy {
     fn evaluate<'a>(
@@ -441,7 +441,10 @@ async fn serve_ollama_reply(
     listener: tokio::net::TcpListener,
     transcript: &'static str,
 ) -> Result<()> {
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::AsyncBufReadExt;
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+    use tokio::io::BufReader;
     for endpoint in ["GET /api/tags", "POST /api/chat"] {
         let (mut socket, _) = listener.accept().await?;
         let mut reader = BufReader::new(&mut socket);
@@ -755,7 +758,7 @@ async fn admitted_companion_calls() -> Result<()> {
                             assert_eq!(errors.len(), 1);
                             assert!(errors[0].as_string().unwrap().as_str().contains(reason));
                         } else {
-                            let denied = result.err().expect("changed argument must be denied");
+                            let denied = result.expect_err("changed argument must be denied");
                             assert!(format!("{denied:#}").contains("does not match"), "{denied:#}");
                         }
                     }

@@ -101,7 +101,7 @@ impl OllamaChatRequest {
                                 }
                                 bail!("Ollama chat failed: {}", error.message_for_display());
                             }
-                            OllamaChatFrame::Response(frame) => frame,
+                            OllamaChatFrame::Response(frame) => *frame,
                         };
                         ensure!(
                             complete.is_none(),

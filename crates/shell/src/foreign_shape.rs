@@ -152,7 +152,10 @@ impl ForeignShape {
             );
         }
         let row = if projected.len() == 1 {
-            projected.pop_first().unwrap().1
+            let Some((_, value)) = projected.pop_first() else {
+                eyre::bail!("expected one projected field");
+            };
+            value
         } else {
             self.insert(Thing::Record(projected))
         };

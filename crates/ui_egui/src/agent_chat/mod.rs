@@ -1,4 +1,3 @@
-mod agent_chat;
 mod agent_chat_account_sign_in;
 mod agent_chat_attachment;
 mod agent_chat_bubble_palette;
@@ -21,6 +20,8 @@ mod agent_chat_output_sharing_choice;
 mod agent_chat_permit_argument_match_choice;
 mod agent_chat_permit_call_budget_choice;
 mod agent_chat_permit_draft;
+#[path = "agent_chat.rs"]
+mod agent_chat_state;
 mod chat_update;
 mod chat_updates;
 mod durable_chat;
@@ -66,7 +67,7 @@ mod agent_chat_ui;
 mod agent_chat_ui_tests;
 mod estimate_text_tokens;
 
-pub(crate) use agent_chat::AgentChat;
 pub(crate) use agent_chat_attachment::AgentChatAttachment;
 pub(crate) use agent_chat_message_body::show_markdown;
+pub(crate) use agent_chat_state::AgentChat;
 pub(crate) use agent_chat_ui::show_agent_chat;

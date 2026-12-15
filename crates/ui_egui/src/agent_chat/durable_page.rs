@@ -1,4 +1,4 @@
-use super::agent_chat::AgentChat;
+use super::agent_chat_state::AgentChat;
 use crate::portal_tab_open::PortalTabOpen;
 use cloud_terrastodon_shell::AgentApprovalStore;
 use teamy_cancellation::CancellationScope;

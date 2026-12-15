@@ -1,3 +1,4 @@
+use crate::SharedFacetValue;
 use crate::borrowed_pointer_kind_for_shape;
 use crate::describe_shape;
 use crate::runtime_display_value::RuntimeDisplayValue;
@@ -17,6 +18,7 @@ use std::ptr::NonNull;
 
 pub type RuntimeFromBoxedFn = fn(Box<dyn Any + Send>) -> eyre::Result<RuntimeValue>;
 pub type RuntimeToBoxedFn = fn(RuntimeValue) -> eyre::Result<Box<dyn Any + Send>>;
+pub type RuntimeIntoSharedFn = fn(RuntimeValue) -> eyre::Result<Box<dyn SharedFacetValue>>;
 
 /// An owning, type-erased Facet allocation.
 ///

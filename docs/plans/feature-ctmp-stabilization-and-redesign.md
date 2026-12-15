@@ -1,0 +1,270 @@
+# Feature CTMP Stabilization & Redesign Plan
+
+**Status:** Active  
+**Primary root:** Repository root (`.`), working branch `feature/ctmp`  
+**Starting checkpoint:** `eb0adcf958fbe251339fe70165a4d974e0235167`  
+**Companion fork checkout (local dev override):** `../figue` on `teamy-main` (`a310c4ee6`, `teamy-figue 6.0.0-rc.10`)  
+**Last updated:** 2026-12-15
+
+## Status markers
+- `[ ]` Not started
+- `[~]` In progress
+- `[x]` Complete
+- `[!]` Blocked (include exact blocker, last evidence, and unblock condition)
+
+---
+
+## 1. Purpose and scope
+
+Stabilize the 44-commit `feature/ctmp` sprint (`79292170..eb0adcf9`) into a fast, lint-clean, trustworthy daily driver (**Track 1**), then design and build the next architectural layer through explicit state-machine specs before coding (**Track 2**).
+
+### In scope — Track 1 (Immediate Stabilization; zero open design questions)
+1. **Local `teamy-figue` positional-enum `--help` fix:** print enum variants in terminal help for positional enum arguments (fixing `get-path` and future `tutor`), consumed via local `[patch.crates-io]` while deferring crates.io publication until Track 1–2 settle.
+2. **Clippy & hygiene gate restoration:** fix the blocking Clippy violations that slipped in because `check-all.ps1` was not run (`type_complexity`, production `.unwrap()`, unchecked persisted-data indexing, disallowed `tokio::try_join!`), delete dead `tool-result context-*` / `OllamaContext` / duplicate `agent thread rename`, and remove the accidental personal-project line from the shipped system prompt.
+3. **Zero render-thread disk I/O:** remove every synchronous disk read, NDJSON replay, and lock acquisition from `egui::Ui` draw paths; eliminate the untracked 3-second background catalogue polling thread; fix quadratic `.ndjson` growth and per-pixel slider journal writes.
+4. **P0 security, authorization, and state-machine fixes:** fix `as --max-tokens <N>` override clamping, port the 27 deleted behavioral tests from `agent_chat_tool_handler_tests.rs`, enforce agent chat read scoping and withheld-reason redaction, fix stacked-policy 1-use permit burn, lock `decision-log.ndjson`, fix deferred-commit steer races and cancellation classification, port `OllamaConversation` resilience guards, and harden Vox window rendezvous.
+5. **High-friction daily-driver UX truth fixes:** fix false `"· Truncated for model"` badges, persist 1-frame vanishing errors across all 5 call sites, release `ChatDraftLock` on tab/view exit, make `OperationPage` per-tab, restore visible system prompt and Chats `Created` column, fix stuck revision/tab navigation state, and stop layout jitter in live timers and the activity bar.
+
+### Out of scope for Track 1 (Explicitly deferred to Track 2 `/grill-me` specs)
+- **Do NOT add ad-hoc permission hacks or bespoke one-off commands in Track 1.** Capability ownership, pipeline-input authorization, `open`/`read`/`substring`, `repo`/`get-path` redesign, reflected UI control, expression-driven left navigation, and companion desktop-app / audio state machines wait for explicit Track 2 design specs before implementation.
+- **Do NOT publish `teamy-figue` yet.** Hold off publishing until we have inspected the fix live and collected any additional Figue changes from Track 1–2 so we avoid double publishes.
+- **Do NOT commit directly to `main` or modify unrelated local worktrees.** All Cloud Terrastodon work stays on `feature/ctmp`; Figue work stays on a feature branch off `teamy-main`.
+- **No live Azure, Azure DevOps, or network calls in automated tests.**
+
+---
+
+## 2. Confirmed decisions and constraints
+
+### Architecture & design intent (captured from user review)
+- **Zero render-thread disk I/O is a hard invariant:** `egui::Ui` draw paths must read cached in-memory snapshots updated asynchronously off the UI thread, never hit disk or acquire cross-process file locks synchronously.
+- **Hold off publishing `teamy-figue`:** use a local `[patch.crates-io]` override pointing at the sibling `figue` checkout during development per [docs/UPDATING_FACET.md](../UPDATING_FACET.md), verify live in CT, and batch any follow-up Figue tweaks before cutting a registry release. Remove the local patch and pin the published version before releasing CT.
+- **Strip unrelated personal-project references from shipped prompts:** `"where is the SFM source code?"` in `crates/shell/src/agent_chat_system_prompt_template.rs` was a voice slip (Super Factory Manager) and must be removed immediately.
+- **Composable shell primitives over one-off commands (Track 2):**
+  - CT's source checkout is Cloud Terrastodon's repo, not the agent's repo (`agent repo` is the wrong namespace).
+  - Instead of bespoke `agent repo read`, design generic composable primitives: `open <path>` returning a file handle in `ShellVariables` (governed by file permissions), piped into `read` (lines/chars/bytes) and polymorphic `substring` (in-memory strings + seekable handles with explicit variable-encoding semantics).
+  - Re-evaluate whether `get-path` / `AppDir` should stay an enum or become a trait over unit types (especially if runtime-configured paths like the repo checkout are fallible on machines without a local checkout).
+- **Figue `--help` enum discoverability:** closed-set CLI arguments (`get-path`, future `tutor`) must enumerate all accepted values directly in `--help` via Figue reflection, never opaque strings validated afterward.
+- **Expressive authorization over `ask_by_default` crutches (Track 2):**
+  - Support caller-relative predicates in rule evaluation (e.g. matching target chat parameter against active caller chat).
+  - Support Cap'n Proto-style resource capability/ownership tracking (if Chat 1 creates Draft A and Chat 2 creates Draft B in a shared bucket, Chat 1 can edit/commit Draft A without touching Draft B).
+  - Capture pipeline inputs alongside Figue positional/named parameters in authorization requests, and track variable provenance (`ValueProvenance`).
+- **Do NOT artificially restrict reflected UI state (Track 2):** agents should be able to inspect and drive live UI state including scroll offsets and hover/focus (e.g., *"scroll halfway down the list"*). Pair Facet-reflected per-tab UI state (excluding pure GPU/render caches) with Omnibar shell expressions (`... | table --search ...`) and expression-driven, mod-contributed left-navigation entries returning icons/targets.
+- **Primary lifecycles as explicit state machines (Track 2):** audio volume/gain, pause/resume, interruptibility (reporting where playback stopped), and **attach-to-running desktop `Teamy Transcriber` / `Teamy TTS` vs. spawn-on-demand** (detaching cleanly without terminating the user's open desktop app) are primary cases, not afterthought edge cases.
+
+### Engineering & delegation invariants
+- Follow [AGENTS.md](../../AGENTS.md) and `teamy-docs/src/teamystyle.md`: one type per file, no `serde`/`chrono`, no `.unwrap()`/`.expect()` outside tests, no `tokio::try_join!`/`futures::try_join!`, explicit `use` imports, `#[cfg_attr(debug_assertions, facet(deny_unknown_fields))]` on wire models.
+- **Never delete behavioral tests during a refactor** without porting their assertions onto the replacement engine first.
+- **Build-speed & disk-space discipline:** workers iterate with fast targeted checks (`cargo clippy -p <crate> --no-deps --all-targets -- -D warnings` and focused package tests) using consistent feature flags rather than looping workspace-wide `--all-features` builds, reserving workspace-wide validation for phase gates.
+- **Supervision split to preserve high-value orchestrator tokens:**
+  - **Orchestrator (Antigravity):** plan maintenance, `/grill-me` design specs, tightly scoped work-order prompts, `git diff` review against invariants, `check-all.ps1` gatekeeping, and coherent `git commit` batches.
+  - **Heavy feature/refactor worker (Astra via `codex exec`):** multi-file Rust/UI/state-machine implementations (e.g. Phase 1.3 async UI snapshots, Phase 1.4 engine/authorization fixes, Phase 1.5 UI truth fixes) invoked with explicit file scopes, forbidden shortcuts, and mandatory `cargo clippy ... -- -D warnings` + tests.
+  - **Guarded surgical worker (Pi via `pi --safe-delegate --no-mcp --mode json --name ...`):** isolated single-crate or mechanical tasks (e.g. Phase 1.1 `figue` fix, Phase 1.2 Clippy/dead-code cleanup, Phase 1.4 test porting). Follow the `pi-delegation` skill strictly (named session, `--mode json`, closed/piped stdin, never `-ne`).
+
+---
+
+## 3. Open questions (deferred to Track 2 grills)
+
+1. **Authorization v2:** exact representation of caller context, minted resource capabilities (drafts, file handles, streams), pipeline-input matching, and `ValueProvenance` in `OperationAuthorizationDecisionRequest` and rule expressions.
+2. **Composable Shell I/O:** file-handle lifetime/closing in `ShellVariables`, UTF-8 char vs. byte addressing on `read` / `substring`, path-permission scoping, and `repo` vs. fallible `get-path` / `AppDir` trait modeling.
+3. **Reflected UI & Navigation:** exact boundary between Omnibar expressions, expression-driven left-nav registration (including mods), and Facet-reflected per-tab UI state mutations (scroll/hover/focus/inputs).
+4. **Companion Apps & Audio Playback:** explicit state machine for attach-vs-spawn rendezvous with desktop `Teamy Transcriber` / `Teamy TTS`, plus playback queue/volume/pause/interrupt/spoken-offset contract.
+
+---
+
+## 4. References
+
+- Repo conventions & validation: [AGENTS.md](../../AGENTS.md), [check-all.ps1](../../check-all.ps1), [.clippy.toml](../../.clippy.toml)
+- Facet/Figue local patching & release rules: [docs/UPDATING_FACET.md](../UPDATING_FACET.md)
+- Existing CTMP / Agent Chat / Notebook plans: [docs/ctmp-implementation-plan.md](../ctmp-implementation-plan.md), [docs/agent-context-and-window-control.md](../agent-context-and-window-control.md), [docs/agent-chat-roadmap-plan.md](../agent-chat-roadmap-plan.md), [docs/plans/notebook-composition.md](notebook-composition.md)
+- Historical test reference for porting deleted behavioral tests: `git show 45e6c457^:crates/shell/src/agent_chat_tool_handler_tests.rs`
+
+---
+
+## 5. Track 1 — Immediate Stabilization Phases
+
+### [x] 1.1 Fix positional enum `--help` in `teamy-figue` and wire local dev patch
+
+**Completion notes (2026-12-15):**
+- Implemented in sibling `figue` checkout on branch `feat/teamy/positional-enum-help` at commit `1ef8e7d` (`figue/src/help.rs`, `figue/tests/integration/help.rs`): positional enum arguments now print `[Required]` / `[Default: ...]` and a wrapped `[possible values: ...]` line.
+- `figue` tests passed (`cargo test --all-features -- --test-threads=1`: 511 unit, 253 integration, 14 pathbuf, 2 runtime, 30 doctests) and `cargo clippy -p teamy-figue --lib -- -D warnings` passed.
+- Wired coherent 17-crate local `[patch.crates-io]` family override in root `Cargo.toml` (matching clean `facet` `f570b6e2e` and `facet-format` `1f4ea72` release commits) so `cargo tree --offline --locked -i teamy-facet-core` and `-i teamy-figue` resolve a single local identity (`Cargo.lock` diff strictly 34 removed registry `source`/`checksum` lines).
+- Verified live binary output: `cargo run --offline --locked --bin cloud_terrastodon -- get-path --help` prints `[possible values: commands, imports, processed, temp, config, tenants, work-items]`. Publication intentionally deferred until Track 1–2 settle.
+
+**Delegation:** Pi (`--safe-delegate`) in the sibling `figue` checkout (can run in parallel with Phase 1.2 in CT).
+
+**Work:**
+- Create a feature branch in `../figue` from `teamy-main` (`a310c4ee6`).
+- Update terminal help rendering in `figue/src/help.rs` (`write_arg_help_with_names`, positional branch around lines 2908–2913) so positional arguments whose `cli_value_schema().enum_variants()` is `Some(variants)` display their accepted values clearly (matching named enum options at lines 2938–2939 and HTML help at lines 1345–1352).
+- Add focused unit/snapshot regression tests in `figue` covering required and optional positional enums.
+- Add a temporary local `[patch.crates-io]` override for `teamy-figue` in Cloud Terrastodon's root `Cargo.toml` per [docs/UPDATING_FACET.md](../UPDATING_FACET.md), refresh `Cargo.lock` once, and verify `cargo tree --offline --locked -i teamy-figue` resolves a single local identity.
+- Do **not** publish `teamy-figue` yet; record the local override clearly so it is replaced by a published pin before CT release.
+
+**Validation:**
+```pwsh
+# In ../figue:
+cargo clippy --all-targets -- -D warnings
+cargo test --all-features -- --test-threads=1
+
+# In Cloud Terrastodon:
+cargo tree --offline --locked -i teamy-figue
+cargo run --quiet --locked --bin cloud_terrastodon -- get-path --help
+```
+
+**Completion criteria:** `ct get-path --help` lists all `AppDir` variants (`Commands`, `Imports`, `Processed`, `Temp`, `Config`, `Tenants`, `WorkItems`), `figue` tests and Clippy pass, and `Cargo.lock` shows a single `teamy-figue` identity with no unrelated dependency churn.
+
+---
+
+### [x] 1.2 Restore workspace Clippy gate, remove production panics, and strip dead/accidental code
+
+**Completion notes (2026-12-15):**
+- Added `./check-all.ps1` gate instruction to `AGENTS.md`, added `RuntimeIntoSharedFn` in `crates/registry`, removed production/example `.unwrap()` calls (`operation_page.rs`, `foreign_shape.rs`, `rain_gauge.rs`), made persisted-data indexing bounds-safe (`durable_chat.rs`, `durable_review.rs`, `chat_binding.rs`), replaced `tokio::try_join!` with `CloudTerrastodonExecutor::join2` (`provider_session.rs`, `stream_pipeline.rs`), removed dead `tool-result context-*` commands and `ShellToolResults.context`, removed accidental `SFM` system-prompt line, added `keywords`/`categories` workspace inheritance on `crates/ctmp/Cargo.toml` and `crates/mods/Cargo.toml`, and cleared surfaced Clippy warnings across `mods`, `bmc_helix_types`, `ollama`, `ollama_types`, `azure_devops`, `azure_devops_cli`, `entrypoint`, `shell`, and `ui_egui`.
+- Validation passed: strict Clippy across workspace crates (excluding pre-existing broken `examples/group-management`), 474 lib tests (`registry` 11, `shell` 164, `ui_egui` 299), and full `cloud_terrastodon` binary build.
+
+**Delegation:** Pi (`--safe-delegate`) in Cloud Terrastodon, reviewed by Orchestrator before commit.
+
+**Work:**
+- Fix `crates/registry/src/thing.rs:25` (`clippy::type_complexity` via a named function-pointer `type` alias).
+- Remove production/example `.unwrap()` calls:
+  - `crates/ui_egui/src/operation_page.rs:227`
+  - `crates/shell/src/foreign_shape.rs:155`
+  - `crates/ctmp/examples/rain_gauge.rs:92`
+- Eliminate unchecked slice/vec indexing on persisted data:
+  - `crates/ui_egui/src/agent_chat/durable_chat.rs:542, 950`
+  - `crates/ui_egui/src/agent_chat/durable_review.rs:54`
+  - `crates/shell/src/agent_chat/chat_binding.rs:65-99`
+- Replace disallowed `tokio::try_join!` calls (`crates/shell/src/provider_session.rs:180`, `crates/shell/src/stream_pipeline.rs:443, 447`) with cooperative scoped joins (`execution::join2` or explicit linked child scopes that cancel and drain required work).
+- Remove dead/duplicate commands and accidental prompt text:
+  - Delete dead `tool-result context-{list,show,remove,add}` commands (`crates/shell/src/tool_result_command.rs:20-27`), unused `ShellToolResults.context`, and dead `OllamaContext` / `OllamaToolOutcome` (`crates/ollama/src/ollama_context.rs`), updating `docs/agent-context-and-window-control.md` accordingly.
+  - Remove duplicate `agent thread rename` (keeping `agent chat rename`).
+  - Remove the accidental `"where is the SFM source code?"` line from `crates/shell/src/agent_chat_system_prompt_template.rs:7`.
+- Fix any remaining workspace Clippy warnings surfaced once `crates/registry` passes so `check-all.ps1` is green again.
+
+**Validation:**
+```pwsh
+./check-all.ps1
+cargo test --lib -p cloud_terrastodon_registry -p cloud_terrastodon_shell -p cloud_terrastodon_ctmp -p cloud_terrastodon_mods
+```
+
+**Completion criteria:** `./check-all.ps1` (Serde check, workspace `cargo check`, `cargo fmt`, and `cargo clippy --workspace --all-targets --all-features -- -D warnings`) exits 0 cleanly, zero dead `tool-result context-*` commands remain registered, and no `SFM` reference exists in shipped prompts.
+
+---
+
+### [~] 1.3 Eliminate all synchronous render-thread disk I/O and background lock storms
+
+**Delegation:** Astra (`codex exec`) for the UI/store async caching refactor, reviewed carefully by Orchestrator (`git diff` + headless multi-frame test verification).
+
+**Work:**
+- Remove every synchronous disk read / NDJSON parse / OS lock acquisition from `egui::Ui` draw paths:
+  - `crates/ui_egui/src/notebook_ui.rs:356` (`NotebookWorkspace::sync_from_store` / `notebook_workspace.rs:154`) and `notebook_ui.rs:189` (`store.list()` inside menu)
+  - `crates/ui_egui/src/agent_chat/agent_chat_composer.rs:420-422` (`OperationAuthorizationDecisionLog::open_shared()`)
+  - `crates/ui_egui/src/agent_chat/durable_chat.rs:266, 540, 732` (`rules.load()`, full store/history loads, per-frame token re-estimation)
+  - `crates/ui_egui/src/agent_chat/agent_chat_prompt_ui.rs:135` (`store.load()`)
+  - `crates/ui_egui/src/window_control.rs:113, 155, 157`
+  - `crates/ui_egui/src/operation_page.rs:281`
+  - `crates/ui_egui/src/notebook_cell.rs:1245, 1291`
+- Feed UI views from cached snapshots invalidated/updated on explicit mutations or background refresh tasks (never blocking `update()`/`show()` on filesystem I/O).
+- Unify `app.mods` and `app.mod_tabs` onto one shared cached mod-catalogue state; eliminate the untracked 3-second `std::thread::spawn` polling loop (`crates/ui_egui/src/portal_navigation.rs:111-115`, `crates/ui_egui/src/mod_manager.rs:108-117, 503`).
+- Stop quadratic `.ndjson` growth in `ChatProgress::Requested` (avoid re-serializing full message history + base64 images on every turn; record compact request metadata/references) and switch `ChatStore` polling from full-file `read_to_end` every 200–300ms to incremental byte-offset tail reads (`crates/shell/src/agent_chat/chat_store.rs:168-203`, `durable_chat.rs:242-246`).
+- Debounce Limits slider writes in `durable_chat.rs:776-789` (commit on `drag_stopped() || lost_focus()`, not on every pixel `changed()`).
+- Reduce redundant `Store::snapshot()` calls in `crates/mods/src/store.rs:144-207` and `crates/shell/src/provider_session.rs:253-293` (6× per foreign invocation -> 1 snapshot passed through) and avoid re-hashing unchanged dependency inventories 4× on `mod add`.
+- Add headless multi-frame egui regression tests against `durable_chat::render` and notebook/composer views proving steady-state idle frames perform zero synchronous disk reads.
+
+**Validation:**
+```pwsh
+cargo clippy -p cloud_terrastodon_ui_egui -p cloud_terrastodon_shell -p cloud_terrastodon_mods --all-targets -- -D warnings
+cargo test --lib -p cloud_terrastodon_ui_egui -p cloud_terrastodon_shell -p cloud_terrastodon_mods
+```
+
+**Completion criteria:** No `egui::Ui` render path opens files, acquires OS locks, or replays NDJSON logs synchronously; idle frames do not spawn 3-second polling threads; Limits slider dragging writes once on commit; headless multi-frame tests pass.
+
+---
+
+### [ ] 1.4 Fix P0 security, authorization, chat state-machine bugs, and port deleted behavioral tests
+
+**Delegation:** Split cleanly — Astra (`codex exec`) for authorization/store/driver/Vox fixes; Pi (`--safe-delegate`) for porting the 27 deleted behavioral assertions from `45e6c457^:crates/shell/src/agent_chat_tool_handler_tests.rs` onto `chat_runtime_tests.rs`. Orchestrator reviews all diffs.
+
+**Work:**
+- **Fix `as --max-tokens <N>` ceiling regression (`crates/shell/src/agent_chat/chat_driver.rs:431-433`):** when `c.max_share_tokens` is `Some(requested)`, compute `usage.headroom_tokens.min(requested)` so an explicitly approved higher limit raises the default 4,096-token cap instead of clamping down to it.
+- **Port the 27 deleted behavioral tests** from `45e6c457^:crates/shell/src/agent_chat_tool_handler_tests.rs` onto `crates/shell/src/agent_chat/chat_runtime_tests.rs` (including `as --max-tokens` override + headroom clamp, invalid projection field hints before approval, permit reuse/exhaustion/revocation, deferred promotion, and `as text`).
+- **Scope agent chat reads & redact withheld text:**
+  - Enforce `chat_id == caller_thread_id` for `ExecutionOrigin::Agent` across all `agent chat` read subcommands; require explicit grant (not auto-allowed via `[Read]` profiles) for `agent chat list` and `agent chat draft list` (`command_profile.rs`, `agent_approval_policy.rs`, `agent_chat_cli.rs`).
+  - Redact `ChatProgress::Rejected(reason)` and `ChatProgress::Review { choice: Deny { reason, .. } }` in `ChatEvent::visible_to(Agent)` (`chat_event.rs:32-52`) unless disclosure resolved to `Allowed`.
+- **Fix stacked-policy 1-use permit burn (`crates/execution/src/cloud_terrastodon_executor.rs:524-579, 706-768`):** separate read-only policy evaluation from `PermitUsed` charging so a permit is only consumed after every stacked policy admits the invocation.
+- **Lock `decision-log.ndjson` (`crates/execution/src/operation_authorization_decision_log.rs:67-107, 741-791`):** mirror `ChatStore`'s exclusive OS file lock + tail reload + torn-tail recovery + `sync_data()` so concurrent CLI and GUI appends never corrupt or brick `open_shared()`.
+- **Fix chat driver state-machine bugs:**
+  - Deferred context commit steer race (`chat_transitions.rs:480-484`, `chat_snapshot.rs:243-260`): bind deferred commits to the active `tool_call_id` and emit an explicit `ContextCommitSuperseded` / `DeferredCommitAborted` event when steering supersedes a pending rewrite.
+  - Executor cancellation classification (`chat_driver.rs:279-301, 370-402`): detect `executor.cancellation().is_cancelled()` / `CancellationError` and persist `Interrupted`/`Cancelled` instead of `Failed` (and never enter `AwaitingDisclosure` on cancellation).
+  - Port `ensure_non_empty_final_reply` and tool-terminated interruption closure (preventing invalid `[Tool, User]` message sequences) from `ollama_conversation.rs` / `ollama_pending_turn.rs` into `ChatStore::drive` / `chat_transitions.rs`.
+- **Harden Vox window control rendezvous (`crates/shell/src/agent_window.rs`, `crates/shell/src/agent_window_cli.rs`, `crates/ui_egui/src/notebook_host.rs`, `crates/ctmp_vox/src/window_service.rs`):**
+  - Apply current-user-only Windows DACL on `.window` rendezvous files and unlink stale dead-PID files during discovery instead of burning the timeout on sequential 2s probes.
+  - Route `Ping` through the egui frame loop (not a disconnected Tokio task) so hung UI detection is truthful.
+  - Default agent navigation to new tabs (rejecting agent `--current` hijack and `notebook/*` unauthorized navigation) and gate `CellApprove` so arbitrary local callers cannot mint `ExecutionOrigin::User` approvals silently.
+
+**Validation:**
+```pwsh
+cargo clippy -p cloud_terrastodon_execution -p cloud_terrastodon_shell -p cloud_terrastodon_ctmp_vox -p cloud_terrastodon_ui_egui --all-targets -- -D warnings
+cargo test --lib -p cloud_terrastodon_execution -p cloud_terrastodon_shell -p cloud_terrastodon_ctmp_vox
+```
+
+**Completion criteria:** Every P0 defect above has a focused failing-before/passing-after unit or integration test, all 27 ported behavioral assertions pass on `ChatStore`, concurrent CLI+GUI decision-log appends succeed under test, and Clippy passes with `-D warnings`.
+
+---
+
+### [ ] 1.5 Fix high-friction daily-driver UX truth bugs and layout jitter
+
+**Delegation:** Astra (`codex exec`) or Pi (`--safe-delegate`), verified by Orchestrator via headless egui tests + visual smoke check.
+
+**Work:**
+- **Truthful tool-sharing labels (`crates/ui_egui/src/agent_chat/agent_chat_transcript.rs:446-455`):** distinguish `Withheld`, `Withheld for size (notice only)`, and `Sent to model` instead of showing `"· Truncated for model"` for every mismatch.
+- **Persist errors in all 5 one-frame-vanishing call sites:** `transcript_copy.rs:99-110`, `durable_chat.rs:624-628`, `portal_browser_toolbar.rs:125-131`, `agent_chat_tool_result.rs:374`, and `notebook_cell.rs:790`.
+- **Release `ChatDraftLock` cleanly (`durable_chat.rs:596-644`):** tie lock ownership to explicit active edit state that drops immediately on view/tab switch or close.
+- **Fix chat controls & navigation state:**
+  - Fix `Copy with command` silently copying only the current 32 KiB page (`agent_chat_tool_result.rs:378-384`).
+  - Disable `Step` and `Run` while `status.paused` is true and disable `Steer` when idle; show feedback/count badge on `Save draft`.
+  - Reset stuck `("revision", id)` / `json-tab` read-only state when clicking `Conversation` or navigating via Vox.
+  - Add `Created` timestamp column to Chats inventory (`durable_chat.rs:113-187`) and restore system prompt as first visible message in conversation.
+  - Replace global `MyApp::operation_page` (`app.rs:88`, `operation_page.rs:195-200`) with per-tab state so split panes work independently, suppress false `"provider version is inactive"` flashes while loading, and add a Cancel action.
+  - Replace raw `{:?}`/`{:#?}` Debug dumps and nanosecond UTC timestamps in user-facing panels with human-readable formatting (`durable_chat.rs`, `durable_review.rs`, `mod_details.rs`, `notebook_cell_approval.rs`, `agent_chat_composer.rs`).
+  - Fix horizontal jitter on live timers (tabular/monospace fixed-width slot) and eliminate the 36px composer bounce when the bottom activity bar appears/disappears (`portal_toasts.rs`, `notebook_cell.rs`, `mod_progress.rs`).
+  - Update `NavigationChanged` (`window_event_log.rs:20-38`) to key on full `PortalTabTarget` instead of bare title string.
+- **Upgrade UI tests:** add headless `durable_chat::render` tests (covering multi-frame error persistence, truthful labels, paused controls, and lock release) instead of relying solely on dead `#[cfg(test)] show_entry`.
+
+**Validation:**
+```pwsh
+./check-all.ps1
+cargo test --lib -p cloud_terrastodon_ui_egui
+```
+
+**Completion criteria:** All 5 error paths persist across multiple frames in headless tests, `ChatDraftLock` releases on tab switch, split `OperationPage` panes stay independent, truthful sharing badges render accurately, and `./check-all.ps1` passes.
+
+---
+
+## 6. Track 2 — Explicit State-Machine Design Grills (Before Implementation)
+
+Each Track 2 area starts with a dedicated `/grill-me` design session producing an explicit state-machine and contract spec before any worker writes code.
+
+### [ ] 2.1 Grill & specify Authorization Engine v2 (Capabilities, Caller Predicates, Pipeline Inputs & Provenance)
+- **Scope to settle:** caller-bound rule variables/predicates (`caller_chat_id`), Cap'n Proto-style resource capability ownership (drafts, file handles, streams created by Chat A vs. Chat B), capturing pipeline input arguments in `OperationAuthorizationDecisionRequest`, and `ValueProvenance` (`hide` / `show` / zero-trust data flow).
+- **Completion criteria:** Written spec + state transitions approved by user; ready for clean implementation without `ask_by_default` special-case hacks.
+
+### [ ] 2.2 Grill & specify Composable Shell I/O Primitives (`repo`, `open`, `read`, polymorphic `substring`, `tutor`)
+- **Scope to settle:** top-level `repo` vs. fallible `get-path` / `AppDir` trait redesign; `open <path>` file handles in `ShellVariables` and handle lifecycle/permissions; `read` + polymorphic `substring` (UTF-8 char vs. byte seeking on variable-width encodings); `tutor` topics enum/subcommands; binary-owned base prompt + user addendum split + restored passive per-turn meter.
+- **Completion criteria:** Written command contracts and encoding/permission invariants approved by user.
+
+### [ ] 2.3 Grill & specify Reflected UI Control, Expression-Driven Left Nav & Omnibar Unification
+- **Scope to settle:** how Facet-reflected per-tab UI state (explicitly including scroll offsets, hover/focus, selection, and text inputs while excluding GPU/render caches) composes with Omnibar shell expressions (`... | table --search ...`) and mod-contributed expression-driven left navigation.
+- **Completion criteria:** Written UI reflection & navigation contract approved by user.
+
+### [ ] 2.4 Grill & specify Voice & Companion App Lifecycles (`Teamy Transcriber` / `Teamy TTS`)
+- **Scope to settle:** explicit state machine for attaching to an already-running desktop companion app vs. spawning a managed instance on demand (and clean detach without killing the user's open app); querying and controlling the running `Teamy Transcriber` desktop app from notebooks/shell (read/toggle recording on/off state, list open documents and contents, and slice utterances occurring after a given timestamp using live runtime timestamps plus document-start timestamps / hourly chimes even when per-utterance timestamps are not persisted in the markdown transcript); audio playback state machine (volume/gain, pause/resume, interruptibility with spoken-offset reporting); stage-ordered `new`/`snapshot`, bounded linked-scope streaming `map`, `CancelCommand` pause/cancel UX, `ollama run` per-utterance `Result` emission, and generic schema-driven CTMP Vox dispatch.
+- **Completion criteria:** Explicit state diagrams and protocol contracts approved by user; ready for end-to-end conversational voice implementation.
+
+---
+
+## 7. Overall completion criteria (Track 1 Exit Gate)
+
+- `./check-all.ps1` passes cleanly (`0` errors, `0` warnings, `0` Serde dependencies).
+- Local `teamy-figue` override works offline/locked (`ct get-path --help` enumerates all `AppDir` variants) while holding off crates.io publication until Track 2 confirms no further Figue tweaks are needed.
+- Zero synchronous disk I/O occurs during steady-state egui rendering, verified by code audit and headless multi-frame tests.
+- All Track 1 P0 defects and the 27 ported behavioral tests pass offline with synthetic fixtures.
+- Every Track 1 slice is committed in coherent, Orchestrator-reviewed commits on `feature/ctmp` with completion notes recorded under each work item above.

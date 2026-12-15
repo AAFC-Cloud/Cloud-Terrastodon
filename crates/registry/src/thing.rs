@@ -2,6 +2,7 @@ use crate::InputDependency;
 use crate::KnownShapeInfo;
 use crate::RegistrationSite;
 use crate::RuntimeFromBoxedFn;
+use crate::RuntimeIntoSharedFn;
 use crate::RuntimeToBoxedFn;
 use crate::RuntimeValue;
 use crate::SharedFacetValue;
@@ -22,7 +23,7 @@ pub struct Thing {
     pub from_runtime: RuntimeFromBoxedFn,
     pub to_runtime: RuntimeToBoxedFn,
     pub registration_site: RegistrationSite,
-    into_shared: Option<fn(RuntimeValue) -> eyre::Result<Box<dyn SharedFacetValue>>>,
+    into_shared: Option<RuntimeIntoSharedFn>,
     // Only the explicitly registered value owns these finite companion entries.
     collections: &'static [Thing],
 }

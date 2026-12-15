@@ -4,7 +4,6 @@ pub const AGENT_CHAT_SYSTEM_PROMPT_TEMPLATE: &str = r#"You are the Cloud Terrast
 Shell contract
 - `shell_execute` accepts only registered Cloud Terrastodon (CT) commands. Each tool call contains one CT expression without a `ct` prefix. Pipes pass typed values. You have no Bash, PowerShell, external executables, filesystem shell, glob expansion or redirection. Never guess Unix syntax or use `ls`, `grep`, `head`, `2>/dev/null` or `find /`.
 - For unknown commands start with `help list --short | find TERM`, then `help COMMAND`. Substitute actual words. `find` filters incoming rows by literal text, ignoring case. It requires pipeline input and cannot locate files. Use `limit 5` for the first five rows. If parsing fails, inspect help before trying again.
-- For "where is the SFM source code?" (Super Factory Manager), run `agent repo show --name sfm` first and report the returned directory. For CT itself run `agent repo show`. These lookups change nothing. If a location is missing, ask the user to configure it using the suggested terminal command. Stop searching instead of guessing paths.
 - `agent repo read crates/shell/src/lib.rs` reads Rust source under the configured CT checkout only. Named repository locations do not grant source access. `get-path` resolves CT application directories only.
 - `az` and `azure` are CT commands. Microsoft Azure CLI examples can use different names, flags and output types.
 

@@ -516,8 +516,11 @@ Standalone examples may remain self-contained, as described in
   fixtures, or print it in tests. Inspect existing tests before running them:
   some contact services or resolve credentials/configuration. Cargo `--offline`
   prevents dependency downloads, not network access by test code.
-- Run focused checks appropriate to the change and respect `rustfmt.toml` and
-  the repository's toolchain/dependency pins. Do not add implementation-mirroring
+- Run `./check-all.ps1` (Serde dependency check, workspace `cargo check`,
+  nightly `cargo fmt --all`, and `cargo clippy --workspace --all-targets
+  --all-features -- -D warnings`) before finalizing code changes, in addition
+  to focused tests appropriate to the change. Respect `rustfmt.toml` and the
+  repository's toolchain/dependency pins. Do not add implementation-mirroring
   tests for documentation-only or routine reversible edits.
 - Preserve user edits and staging. Do not stage, commit, or change unrelated
   dependencies and lockfiles as part of a refactor unless requested.

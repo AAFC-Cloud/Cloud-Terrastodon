@@ -10,12 +10,14 @@ use super::durable_page::DurablePage;
 use crate::chat_view::ChatView;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
-use cloud_terrastodon_execution::{
-    ExecutionOrigin::User, OperationAuthorizationDecisionLog,
-    OperationAuthorizationDecisionResponse,
-};
-use cloud_terrastodon_ollama_types::{OllamaMessage, OllamaMessageRole};
-use cloud_terrastodon_shell::{AgentApprovalRule as Rule, AgentApprovalTarget, agent_chat::*};
+use cloud_terrastodon_execution::ExecutionOrigin::User;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
+use cloud_terrastodon_ollama_types::OllamaMessage;
+use cloud_terrastodon_ollama_types::OllamaMessageRole;
+use cloud_terrastodon_shell::AgentApprovalRule as Rule;
+use cloud_terrastodon_shell::AgentApprovalTarget;
+use cloud_terrastodon_shell::agent_chat::*;
 use eframe::egui::Ui;
 use eyre::Result;
 use tokio::sync::mpsc;
@@ -50,8 +52,11 @@ impl DurableReview {
             let mut deferred_stages = vec![];
             if let Some(ChatReviewChoice::Run { deferred, .. }) = &call.review {
                 for &index in deferred {
+                    let Some(stage) = call.stages.get(index) else {
+                        eyre::bail!("deferred stage {index} is missing");
+                    };
                     deferred_stages.push(AgentChatDeferredPermitStage::new(
-                        call.stages[index].restored().stage,
+                        stage.restored().stage,
                         &scope_context,
                     ));
                 }

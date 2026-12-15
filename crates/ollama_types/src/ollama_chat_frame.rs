@@ -8,7 +8,7 @@ use facet::Facet;
 #[repr(u8)]
 pub enum OllamaChatFrame {
     Error(OllamaErrorResponse),
-    Response(OllamaChatResponse),
+    Response(Box<OllamaChatResponse>),
 }
 
 cloud_terrastodon_registry::register_thing!(OllamaChatFrame);

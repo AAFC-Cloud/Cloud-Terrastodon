@@ -32,13 +32,10 @@ pub(crate) fn show_azure_devops_pipeline_variables(
     app.load_azure_devops_pipeline_variable_objects(id, graph_authentication, definition, false);
 
     let objects = app.azure.pipeline_variable_objects.get(&id);
-    match objects {
-        Some(Loadable::Failed { error, .. }) => {
-            ui.collapsing("Could not resolve Entra objects", |ui| {
-                DiagnosticReportView::new(error).show(ui);
-            });
-        }
-        _ => {}
+    if let Some(Loadable::Failed { error, .. }) = objects {
+        ui.collapsing("Could not resolve Entra objects", |ui| {
+            DiagnosticReportView::new(error).show(ui);
+        });
     }
     let rows = AzureDevOpsPipelineVariable::list(definition, objects.and_then(Loadable::as_loaded))
         .into_iter()

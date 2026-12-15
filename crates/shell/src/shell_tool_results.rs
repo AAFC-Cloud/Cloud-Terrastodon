@@ -15,7 +15,6 @@ use std::sync::MutexGuard;
 /// for the life of the conversation, including when sharing with the model is denied.
 #[derive(Clone, Default)]
 pub struct ShellToolResults {
-    pub context: Arc<cloud_terrastodon_ollama::OllamaContext>,
     /// Private to this live chat. No notebook or other thread receives these handles.
     pub(crate) variables: Arc<tokio::sync::Mutex<crate::ShellVariables>>,
     outputs: Arc<Mutex<SavedToolOutputs>>,

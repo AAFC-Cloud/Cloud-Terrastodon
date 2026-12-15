@@ -224,7 +224,10 @@ impl MyApp {
             return;
         }
         ui.monospace(address.to_string());
-        let draft = self.operation_page.draft.as_mut().unwrap();
+        let Some(draft) = self.operation_page.draft.as_mut() else {
+            ui.weak("No draft is available for this operation.");
+            return;
+        };
         if matches!(
             address.source.first().map(String::as_str),
             Some("azure" | "az")
@@ -262,10 +265,11 @@ impl MyApp {
             .apply(self);
             return;
         }
-        if self.operation_page.pending.is_none() && ui.button("Approve and run once").clicked() {
-            if let Err(error) = self.run_operation_page(ui, &owner, &address) {
-                self.operation_page.result = Some(Err(error));
-            }
+        if self.operation_page.pending.is_none()
+            && ui.button("Approve and run once").clicked()
+            && let Err(error) = self.run_operation_page(ui, &owner, &address)
+        {
+            self.operation_page.result = Some(Err(error));
         }
         self.operation_page.show_rows(ui, &address.table);
     }

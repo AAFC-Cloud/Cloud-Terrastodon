@@ -11,7 +11,6 @@ use super::agent_chat_ui::show_agent_chat_header_bar;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_ollama_types::OllamaImage;
 use cloud_terrastodon_shell::AgentApprovalPolicy;
-
 use eframe::egui::Color32;
 use eframe::egui::ColorImage;
 use eframe::egui::Context;
@@ -955,7 +954,6 @@ fn tool_command_header_actions_and_view_modes_do_not_overlap_across_widths() -> 
     use super::agent_chat_pipeline_review::AgentChatPipelineReview;
     use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
     use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
-
     use cloud_terrastodon_shell::AgentApprovalRule;
     use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
     use eframe::egui::Visuals;
@@ -1356,16 +1354,18 @@ fn composer_panel_expands_for_multiline_draft_without_scrolling_or_separator() {
 #[test]
 fn composer_panel_recovers_after_dpi_and_height_shrink_back_to_main_monitor() {
     let context = Context::default();
-    let mut thread = AgentChatComposer::default();
-    thread.draft = concat!(
-        "each project inside the Team D-Man organization.\n",
-        " /fɹɜ˞itʃpɹɑdʒɛktɪ̃nsaɪdðətʰĩmtĩmænɔɹɡənəzeɪʃən/\n",
-        "List the pipelines and\n",
-        " /lɪstðəpʰaɪplaɪnzænd/\n",
-        "work items and repositories.\n",
-        " /wɜ˞kaɪtəmzændɹɪpɑzətɔɹiz/\n",
-    )
-    .to_owned();
+    let mut thread = AgentChatComposer {
+        draft: concat!(
+            "each project inside the Team D-Man organization.\n",
+            " /fɹɜ˞itʃpɹɑdʒɛktɪ̃nsaɪdðətʰĩmtĩmænɔɹɡənəzeɪʃən/\n",
+            "List the pipelines and\n",
+            " /lɪstðəpʰaɪplaɪnzænd/\n",
+            "work items and repositories.\n",
+            " /wɜ˞kaɪtəmzændɹɪpɑzətɔɹiz/\n",
+        )
+        .to_owned(),
+        ..Default::default()
+    };
 
     // Start on main 200% DPI monitor.
     let main_size = Vec2::new(600.0, 600.0);
@@ -1476,7 +1476,8 @@ fn composer_panel_caps_very_long_draft_and_shrinks_back_when_cleared() {
 fn tool_error_after_scrolling_keeps_the_azure_denial_visible() {
     use super::agent_chat_bubble_palette::AgentChatBubblePalette;
     use super::agent_chat_transcript::show_entry;
-    use eframe::egui::{ScrollArea, Visuals};
+    use eframe::egui::ScrollArea;
+    use eframe::egui::Visuals;
 
     let context = Context::default();
     let palette = AgentChatBubblePalette::from_user_accent(Color32::BLUE, &Visuals::light());
@@ -1627,7 +1628,6 @@ fn pending_approval_response_builder_has_no_overlap_or_width_growth() -> eyre::R
     use super::agent_chat_pipeline_review::AgentChatPipelineReview;
     use super::agent_chat_transcript::show_entry;
     use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
-
     use cloud_terrastodon_shell::AgentApprovalRule;
     use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
     use eframe::egui::Event;

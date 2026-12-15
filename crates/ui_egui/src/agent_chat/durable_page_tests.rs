@@ -1,19 +1,21 @@
-use super::agent_chat::AgentChat;
+use super::agent_chat_state::AgentChat;
 use super::durable_chat::render;
 use super::durable_page::DurablePage;
 use crate::chat_view::ChatView;
 use cloud_terrastodon_azure::ArbitraryJson;
 use cloud_terrastodon_cache::WorkCache;
-use cloud_terrastodon_execution::{
-    AnonymousAuthenticationProvider, CloudTerrastodonExecutor,
-    ExecutionOrigin::{Agent, User},
-};
+use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutionOrigin::Agent;
+use cloud_terrastodon_execution::ExecutionOrigin::User;
 use cloud_terrastodon_ollama_types::*;
-use cloud_terrastodon_shell::{AgentApprovalStore, NotebookId, agent_chat::*};
-use eframe::egui::{
-    self,
-    accesskit::{Action, ActionRequest, TreeId},
-};
+use cloud_terrastodon_shell::AgentApprovalStore;
+use cloud_terrastodon_shell::NotebookId;
+use cloud_terrastodon_shell::agent_chat::*;
+use eframe::egui::accesskit::Action;
+use eframe::egui::accesskit::ActionRequest;
+use eframe::egui::accesskit::TreeId;
+use eframe::egui::{self};
 use eyre::Result;
 use std::sync::Arc;
 use teamy_cancellation::CancellationToken;
@@ -254,12 +256,14 @@ mods:None,
 async fn chat_parity_window_sign_in_reports_launch_and_refreshes_closed_credentials() -> Result<()>
 {
     use super::window_chat_host::WindowChatHost;
-    use cloud_terrastodon_auth::{CloudTerrastodonAccountStore, CredentialAuthenticationProvider};
+    use cloud_terrastodon_auth::CloudTerrastodonAccountStore;
+    use cloud_terrastodon_auth::CredentialAuthenticationProvider;
     use cloud_terrastodon_auth_cli::AgentAccountSignIn;
-    use cloud_terrastodon_auth_types::{
-        AuthenticationSelection, AzureBearerAuthSource, AzureBearerAuthenticationSelection,
-    };
-    use tokio::sync::{mpsc, watch};
+    use cloud_terrastodon_auth_types::AuthenticationSelection;
+    use cloud_terrastodon_auth_types::AzureBearerAuthSource;
+    use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
+    use tokio::sync::mpsc;
+    use tokio::sync::watch;
     let cache = WorkCache::temporary()?;
     let store = CloudTerrastodonAccountStore::new(cache.root().join("accounts"))?;
     let initial = Arc::new(CredentialAuthenticationProvider::from_store(store.clone()));

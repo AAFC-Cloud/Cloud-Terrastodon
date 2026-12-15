@@ -225,8 +225,8 @@ impl ShellPipelineShape {
             bail!("select cannot find {missing} on {source}. Selectable fields are {names}.");
         }
         Ok(Some(match selected.as_slice() {
-            [(_, shape)] if list => Self::List(*shape),
-            [(_, shape)] => Self::Serialized(*shape),
+            [(_, shape)] if list => Self::List(shape),
+            [(_, shape)] => Self::Serialized(shape),
             _ => Self::Projection {
                 fields: selected,
                 list,

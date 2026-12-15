@@ -19,21 +19,17 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 use tempfile::NamedTempFile;
 
+type VerifiedFiles = Vec<(PathBuf, u64, SystemTime)>;
+type VerifiedMod = (cloud_terrastodon_ctmp::Manifest, VerifiedFiles);
+type VerifiedMods = BTreeMap<String, VerifiedMod>;
+
 /// A single profile. The stable lock file survives atomic catalogue replacement.
 pub struct Store {
     directory: PathBuf,
     host: Build,
     // Positive observations only. Admission always rehashes the selected
     // executable and DLLs independent of these discovery hints.
-    verified: Mutex<
-        BTreeMap<
-            String,
-            (
-                cloud_terrastodon_ctmp::Manifest,
-                Vec<(PathBuf, u64, SystemTime)>,
-            ),
-        >,
-    >,
+    verified: Mutex<VerifiedMods>,
 }
 
 impl Store {

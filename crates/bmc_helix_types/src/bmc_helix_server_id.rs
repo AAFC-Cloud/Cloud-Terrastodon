@@ -41,7 +41,7 @@ impl FromStr for BmcHelixServerId {
             value.len() == digest.len() * 2 && value.bytes().all(|digit| digit.is_ascii_hexdigit()),
             "Helix server ID must be a 64-digit hexadecimal SHA-256 digest"
         );
-        for (byte, pair) in digest.iter_mut().zip(value.as_bytes().chunks_exact(2)) {
+        for (byte, pair) in digest.iter_mut().zip(value.as_bytes().as_chunks::<2>().0) {
             *byte = u8::from_str_radix(str::from_utf8(pair)?, 16)?;
         }
         Ok(Self(digest))
