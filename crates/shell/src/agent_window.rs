@@ -16,6 +16,106 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+#[cfg(windows)]
+fn protect_marker(file: &std::fs::File) -> std::io::Result<()> {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    use std::ptr::null_mut;
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn GetTokenInformation(
+            token: *mut c_void,
+            class: u32,
+            buffer: *mut c_void,
+            len: u32,
+            needed: *mut u32,
+        ) -> i32;
+        fn InitializeAcl(acl: *mut c_void, len: u32, revision: u32) -> i32;
+        fn AddAccessAllowedAce(acl: *mut c_void, revision: u32, mask: u32, sid: *mut c_void)
+        -> i32;
+        fn SetSecurityInfo(
+            handle: *mut c_void,
+            kind: u32,
+            info: u32,
+            owner: *mut c_void,
+            group: *mut c_void,
+            dacl: *mut c_void,
+            sacl: *mut c_void,
+        ) -> u32;
+    }
+    // TOKEN_USER starts with a SID pointer. Both aligned buffers have room
+    // for a maximum-size SID (68 bytes) plus their header and alignment.
+    let mut user = [0usize; 32];
+    let mut acl = [0u32; 32];
+    let mut needed = 0;
+    let dacl = acl.as_mut_ptr().cast();
+    // SAFETY: GetCurrentProcessToken is the Windows pseudo-handle -4.
+    // TokenUser's SID resides in user until AddAccessAllowedAce copies it.
+    // SetSecurityInfo borrows the ACL and the exclusively opened file handle.
+    unsafe {
+        if GetTokenInformation(
+            (-4isize) as *mut c_void,
+            1,
+            user.as_mut_ptr().cast(),
+            std::mem::size_of_val(&user) as u32,
+            &mut needed,
+        ) == 0
+            || InitializeAcl(dacl, std::mem::size_of_val(&acl) as u32, 2) == 0
+            || AddAccessAllowedAce(dacl, 2, 0x001f01ff, user[0] as *mut c_void) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SE_FILE_OBJECT, PROTECTED_DACL_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+        let status = SetSecurityInfo(
+            file.as_raw_handle(),
+            1,
+            0x80000004,
+            null_mut(),
+            null_mut(),
+            dacl,
+            null_mut(),
+        );
+        if status != 0 {
+            return Err(std::io::Error::from_raw_os_error(status as i32));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn dead_pid(pid: u32) -> bool {
+    use std::ffi::c_void;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn WaitForSingleObject(handle: *mut c_void, timeout: u32) -> u32;
+    }
+    // SAFETY: request only SYNCHRONIZE, own the returned handle, and poll
+    // without blocking. Access denied is inconclusive, not a stale process.
+    unsafe {
+        let handle = OpenProcess(0x00100000, 0, pid);
+        if handle.is_null() {
+            return std::io::Error::last_os_error().raw_os_error() == Some(87);
+        }
+        let process = OwnedHandle::from_raw_handle(handle);
+        WaitForSingleObject(process.as_raw_handle(), 0) == 0
+    }
+}
+#[cfg(unix)]
+fn dead_pid(pid: u32) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+    let Ok(pid) = i32::try_from(pid) else {
+        return true;
+    };
+    // SAFETY: signal zero probes existence without sending a signal. ESRCH is 3.
+    pid > 0
+        && unsafe { kill(pid, 0) } == -1
+        && std::io::Error::last_os_error().raw_os_error() == Some(3)
+}
+
 fn directory() -> PathBuf {
     AppDir::Temp.join("windows-v1")
 }
@@ -51,18 +151,33 @@ async fn serve(
 ) -> Result<()> {
     std::fs::create_dir_all(&dir)?;
     let secret = uuid::Uuid::new_v4().to_string();
-    let mut marker = tempfile::NamedTempFile::new_in(&dir)?;
+    let temporary = dir.join(uuid::Uuid::new_v4().to_string());
+    let mut options = std::fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Exclude other handles until the protected DACL is installed.
+        options.share_mode(0).access_mode(0x40000000 | 0x00040000);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut marker = options.open(&temporary)?;
+    let pending = tempfile::TempPath::try_from_path(temporary)?;
+    #[cfg(windows)]
+    protect_marker(&marker)?;
     marker.write_all(secret.as_bytes())?;
+    drop(marker);
     let path = dir.join(format!(
         "{}-{}.window",
         std::process::id(),
         uuid::Uuid::new_v4()
     ));
     let listener = rpc::LocalLinkAcceptor::bind(address(&path)?)?;
-    marker
-        .into_temp_path()
-        .persist_noclobber(&path)
-        .map_err(|e| e.error)?;
+    pending.persist_noclobber(&path).map_err(|e| e.error)?;
     let _lifetime = tempfile::TempPath::try_from_path(path.clone())?;
     #[cfg(unix)]
     let _socket = tempfile::TempPath::try_from_path(path.with_extension("sock"))?;
@@ -124,6 +239,10 @@ async fn dispatch(dir: PathBuf, pid: Option<u32>, action: WindowAction) -> Resul
             else {
                 continue;
             };
+            if dead_pid(id) {
+                let _ = std::fs::remove_file(&path);
+                continue;
+            }
             if pid.is_some_and(|p| p != id) {
                 continue;
             }
@@ -222,6 +341,16 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn discovery_unlinks_dead_process_markers() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let stale = dir.path().join("4294967295-stale.window");
+        std::fs::write(&stale, "stale")?;
+        dispatch(dir.path().into(), None, WindowAction::Ping).await?;
+        assert!(!stale.exists());
+        assert!(!dead_pid(std::process::id()));
+        Ok(())
+    }
+    #[tokio::test]
     async fn local_window_rpc_authenticates_and_routes_one_request() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let root = dir.path().to_owned();
@@ -252,6 +381,15 @@ mod tests {
                 Some(std::process::id()),
                 WindowAction::Chats,
             ));
+            let (ping, respond) = requests
+                .recv()
+                .await
+                .ok_or_else(|| eyre!("missing frame probe"))?;
+            assert!(matches!(ping, WindowAction::Ping));
+            assert!(!fetch.is_finished());
+            respond
+                .send(WindowReply::Text(std::process::id().to_string()))
+                .map_err(|_| eyre!("probe abandoned"))?;
             let (action, reply) = requests
                 .recv()
                 .await

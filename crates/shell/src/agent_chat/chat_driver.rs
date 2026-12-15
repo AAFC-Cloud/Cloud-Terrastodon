@@ -16,6 +16,20 @@ use eyre::eyre;
 use std::time::Duration;
 use tracing::Instrument;
 
+impl ChatProgress {
+    // A linked child can return a cancellation error while its parent remains live.
+    pub(super) fn cancellation(
+        scope: &teamy_cancellation::CancellationScope,
+        error: Option<&eyre::Report>,
+    ) -> Option<Self> {
+        (scope.is_cancelled()
+            || error.is_some_and(|e| {
+                e.downcast_ref::<teamy_cancellation::CancellationError>()
+                    .is_some()
+            }))
+        .then_some(Self::Cancelled)
+    }
+}
 impl ChatStore {
     pub fn tools(rules: &AgentApprovalStore) -> Result<Vec<OllamaToolDefinition>> {
         Self::tools_for(&rules.load()?)
@@ -285,24 +299,44 @@ impl ChatStore {
                         tokio::select! {
                             result = &mut receive => break result,
                             _ = tokio::time::sleep(Duration::from_millis(200)) => {
-                                executor.cancellation().bail_if_cancelled()?;
+                                if let Err(e) = executor.cancellation().bail_if_cancelled() {
+                                    break Err(e.into());
+                                }
                                 let current = self.shared_snapshot(id)?;
                                 if !matches!(current.status.state, S::Inferring) { return Ok(current.status.clone()); }
                             }
                         }
                     };
-                    match response {
-                        Ok(r) => P::Generated {
-                            measurement: Some(ChatMeasurement::capture(&r, executor).await),
-                            ids: r
-                                .message
-                                .tool_calls
-                                .iter()
-                                .map(|_| ChatCallId::default())
-                                .collect(),
-                            assistant: ChatMessage::new(ExecutionOrigin::Agent, r.message),
-                        },
-                        Err(e) => P::Failed(format!("{e:#}")),
+                    if let Some(stop) =
+                        P::cancellation(executor.cancellation(), response.as_ref().err())
+                    {
+                        stop
+                    } else {
+                        match response {
+                            Ok(r) if !r.done || r.message.role != OllamaMessageRole::Assistant => {
+                                P::Failed("Incomplete assistant response".into())
+                            }
+                            Ok(r)
+                                if r.message.tool_calls.is_empty()
+                                    && r.message.content.trim().is_empty() =>
+                            {
+                                P::Failed(format!(
+                                    "Ollama returned no visible reply (done_reason: {})",
+                                    r.done_reason.as_deref().unwrap_or("unknown")
+                                ))
+                            }
+                            Ok(r) => P::Generated {
+                                measurement: Some(ChatMeasurement::capture(&r, executor).await),
+                                ids: r
+                                    .message
+                                    .tool_calls
+                                    .iter()
+                                    .map(|_| ChatCallId::default())
+                                    .collect(),
+                                assistant: ChatMessage::new(ExecutionOrigin::Agent, r.message),
+                            },
+                            Err(e) => P::Failed(format!("{e:#}")),
+                        }
                     }
                 }
                 S::Inferring | S::Executing(_) => P::Interrupted,
@@ -389,21 +423,29 @@ impl ChatStore {
                                 if let Some(host) = host {
                                     host.tool_finished(cid);
                                 }
-                                match result {
-                                    Ok((value, Some(max_share_tokens))) => P::Limited {
-                                        outcome: ChatOutcome::Succeeded(value),
-                                        max_share_tokens,
-                                    },
-                                    Ok((value, None)) => P::Finished(ChatOutcome::Succeeded(value)),
-                                    Err(e) => match e.downcast::<ChatBinding>() {
-                                        Ok(binding) => P::Bound(Box::new(binding)),
-                                        Err(e) => {
-                                            if let Some(host) = host {
-                                                host.tool_error(cid, &e);
-                                            }
-                                            P::Finished(ChatOutcome::Failed(format!("{e:#}")))
+                                if let Some(stop) =
+                                    P::cancellation(executor.cancellation(), result.as_ref().err())
+                                {
+                                    stop
+                                } else {
+                                    match result {
+                                        Ok((value, Some(max_share_tokens))) => P::Limited {
+                                            outcome: ChatOutcome::Succeeded(value),
+                                            max_share_tokens,
+                                        },
+                                        Ok((value, None)) => {
+                                            P::Finished(ChatOutcome::Succeeded(value))
                                         }
-                                    },
+                                        Err(e) => match e.downcast::<ChatBinding>() {
+                                            Ok(binding) => P::Bound(Box::new(binding)),
+                                            Err(e) => {
+                                                if let Some(host) = host {
+                                                    host.tool_error(cid, &e);
+                                                }
+                                                P::Finished(ChatOutcome::Failed(format!("{e:#}")))
+                                            }
+                                        },
+                                    }
                                 }
                             }
                         },
@@ -433,9 +475,7 @@ impl ChatStore {
                     let allowed = c.disclosure != ChatGate::Denied
                         && policy.rule(&Target::ToolResult) != Rule::Deny;
                     let usage = chat.usage_with_policy(None, &policy)?;
-                    let cap = usage
-                        .effective_share_tokens
-                        .min(c.max_share_tokens.unwrap_or(u64::MAX));
+                    let cap = usage.share_allowance(c.max_share_tokens);
                     let reply = c.reply(c.model_text(results, cap, allowed)?);
                     if allowed
                         && c.local_text()
@@ -450,6 +490,12 @@ impl ChatStore {
                         P::Replied(reply)
                     }
                 }
+            };
+            // Measurement and tool completion callbacks may themselves observe cancellation.
+            let change = if expected.is_none() && executor.cancellation().is_cancelled() {
+                P::Cancelled
+            } else {
+                change
             };
             let completed = matches!(&change,P::Generated{ids,..} if ids.is_empty());
             let mut next = self.progress(id, expected, change)?;
@@ -492,13 +538,7 @@ impl ChatToolCall {
         allowed: bool,
     ) -> Result<String> {
         if !allowed {
-            return Ok(match &self.review {
-                Some(ChatReviewChoice::Deny {
-                    reason: Some(reason),
-                    ..
-                }) if self.disclosure == ChatGate::Denied => format!("Output withheld: {reason}"),
-                _ => "Output withheld by policy".into(),
-            });
+            return Ok("Output withheld by policy".into());
         }
         let text = self
             .local_text()

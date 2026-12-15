@@ -587,7 +587,7 @@ mod tests {
             "agent rule add",
             "agent rule list",
             "agent rule test",
-            "agent thread rename",
+            "agent chat rename",
             "as",
             "azure dev-ops build definition folder prune",
             "azure dev-ops build list",
@@ -777,7 +777,7 @@ mod tests {
             "agent rule add",
             "agent rule list",
             "agent rule test",
-            "agent thread rename",
+            "agent chat rename",
             "account login azure",
             "debug",
             "echo",
@@ -804,7 +804,7 @@ mod tests {
                 "variable unset",
             ]
         );
-        assert!(agent_normal.contains("agent thread rename"));
+        assert!(agent_normal.contains("agent chat rename"));
         assert!(agent_normal.contains("account login azure"));
         assert!(agent_normal.contains("echo"));
         for command in ["chars", "substring"] {
@@ -819,7 +819,7 @@ mod tests {
                 .copied()
                 .collect::<Vec<_>>(),
             [
-                "agent thread rename",
+                "agent chat rename",
                 "notebook cancel",
                 "notebook cell add",
                 "notebook cell cancel",
@@ -921,7 +921,7 @@ mod tests {
             "agent rule add",
             "agent rule list",
             "agent rule test",
-            "agent thread rename",
+            "agent chat rename",
             "azure entra group list",
             "azure tenant list",
             "debug",
@@ -984,7 +984,7 @@ mod tests {
         );
         assert_eq!(
             matching(AgentShellCommand::renames_chat_thread),
-            ["agent thread rename"]
+            ["agent chat rename"]
         );
 
         let for_each = AgentShellCommand::resolve("for-each")?;
@@ -1003,12 +1003,12 @@ mod tests {
         assert!(error.contains("agent rule add"), "{error}");
         assert!(error.contains("rule-refinement"), "{error}");
 
-        let thread_rename = AgentShellCommand::resolve("agent thread rename")?;
+        let thread_rename = AgentShellCommand::resolve("agent chat rename")?;
         let error = thread_rename
             .require_context(&CloudTerrastodonShellContext::agent_chat(false, false))
             .unwrap_err()
             .to_string();
-        assert!(error.contains("agent thread rename"), "{error}");
+        assert!(error.contains("agent chat rename"), "{error}");
         assert!(error.contains("agent-chat-thread"), "{error}");
 
         let tenant_list = AgentShellCommand::resolve("azure tenant list")?;

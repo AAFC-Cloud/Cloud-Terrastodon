@@ -19,8 +19,8 @@ use std::fs::File;
 use std::fs::OpenOptions;
 use std::io::BufRead;
 use std::io::BufReader;
-use std::io::ErrorKind;
 use std::io::Write;
+use std::io::{Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -46,6 +46,38 @@ pub(crate) async fn admission_scope<T>(
             work,
         )
         .await
+}
+
+tokio::task_local! {
+    static PENDING: (usize,std::cell::RefCell<Vec<(OperationAuthorizationDecisionLog,Uuid,bool)>>);
+}
+
+/// Keep the evaluation phase free of writes even for policies wrapping a log.
+/// No file or state lock crosses an await. Recheck each selected grant under
+/// its writer lock before charging, since another dispatcher may have won.
+pub(crate) async fn admit_stack(
+    request: &OperationAuthorizationDecisionRequest,
+    work: impl Future<Output = Result<(), crate::InvocationDenied>>,
+) -> Result<(), crate::InvocationDenied> {
+    admission_scope(request, async {
+        let pending = PENDING
+            .scope(
+                (std::ptr::from_ref(request).addr(), Default::default()),
+                async {
+                    work.await?;
+                    Ok::<_, crate::InvocationDenied>(PENDING.with(|(_, uses)| uses.take()))
+                },
+            )
+            .await?;
+        for (log, id, confirmation) in pending {
+            log.resolve_at(request, Timestamp::now(), true, confirmation, Some(id))
+                .map_err(|e| {
+                    crate::InvocationDenied::new(format!("Permit charge failed: {e:#}"))
+                })?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// Event-sourced, append-only authorization decision log with in-memory indexes
@@ -78,31 +110,7 @@ impl OperationAuthorizationDecisionLog {
             return Ok(log);
         };
         drop(logs);
-        let mut state = log.lock_state()?;
-        let disk = Self::open(path)?;
-        let fresh = disk.lock_state()?;
-        let mut events = fresh.entries.iter();
-        for entry in &state.entries {
-            let persisted = match entry {
-                OperationAuthorizationDecisionLogEntry::DecisionRecorded(response) => {
-                    response.is_persistent()
-                }
-                OperationAuthorizationDecisionLogEntry::PermitUsed { permit_id, .. }
-                | OperationAuthorizationDecisionLogEntry::PermitRevoked { permit_id, .. } => {
-                    state.is_permit_persistent(*permit_id)
-                }
-            };
-            if persisted {
-                eyre::ensure!(
-                    events.next() == Some(&Self::normalize_loaded_entry(entry.clone())),
-                    "Authorization history changed outside the append-only log. Reopen the host before reviewing another command."
-                );
-            }
-        }
-        for entry in events {
-            state.apply_entry(entry.clone());
-        }
-        drop(state);
+        log.reload(&mut *log.lock_state()?)?;
         Ok(log)
     }
 
@@ -117,52 +125,58 @@ impl OperationAuthorizationDecisionLog {
 
     /// Open a decision log backed by an NDJSON file at `path`.
     ///
-    /// If the file does not yet exist, starts empty and creates parent
-    /// directories lazily when the first persistent entry is written. Blank
-    /// lines are ignored; malformed lines or I/O errors fail fast with context.
+    /// Recover an unterminated tail. Corrupt committed records fail closed.
     pub fn open(path: PathBuf) -> Result<Self> {
-        let mut state = OperationAuthorizationDecisionLogState::default();
-        match File::open(&path) {
-            Ok(file) => {
-                let reader = BufReader::new(file);
-                for (index, line) in reader.lines().enumerate() {
-                    let line_number = index + 1;
-                    let line = line.wrap_err_with(|| {
-                        format!(
-                            "reading line {line_number} of operation authorization decision log `{}`",
-                            path.display()
-                        )
-                    })?;
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    let entry: OperationAuthorizationDecisionLogEntry =
-                        facet_json::from_str(trimmed).wrap_err_with(|| {
-                            format!(
-                                "parsing line {line_number} of operation authorization decision log `{}`",
-                                path.display()
-                            )
-                        })?;
-                    state.apply_entry(Self::normalize_loaded_entry(entry));
-                }
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(error).wrap_err_with(|| {
-                    format!(
-                        "opening operation authorization decision log `{}`",
-                        path.display()
-                    )
-                });
-            }
-        }
-
-        Ok(Self {
-            state: Arc::new(Mutex::new(state)),
+        let log = Self {
             path: Some(path),
-            job: None,
-        })
+            ..Self::in_memory()
+        };
+        log.reload(&mut *log.lock_state()?)?;
+        Ok(log)
+    }
+
+    // Always acquire the process mutex first. The returned handle owns the
+    // exclusive file lock through evaluation, append and index publication.
+    fn reload(&self, state: &mut OperationAuthorizationDecisionLogState) -> Result<Option<File>> {
+        let Some(path) = &self.path else {
+            return Ok(None);
+        };
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .wrap_err_with(|| format!("opening decision log {}", path.display()))?;
+        file.lock()?;
+        eyre::ensure!(
+            file.metadata()?.len() >= state.disk_offset,
+            "Authorization history truncated"
+        );
+        file.seek(SeekFrom::Start(state.disk_offset))?;
+        let mut reader = BufReader::new(&file);
+        let mut line = Vec::new();
+        while reader.read_until(b'\n', &mut line)? != 0 {
+            if !line.ends_with(b"\n") {
+                file.set_len(state.disk_offset)?;
+                file.sync_data()?;
+                break;
+            }
+            let trimmed = std::str::from_utf8(&line)?.trim();
+            if !trimmed.is_empty() {
+                let entry = facet_json::from_str(trimmed).wrap_err_with(|| {
+                    format!("parsing {} at offset {}", path.display(), state.disk_offset)
+                })?;
+                state.apply_entry(Self::normalize_loaded_entry(entry));
+            }
+            state.disk_offset += line.len() as u64;
+            line.clear();
+        }
+        file.seek(SeekFrom::Start(state.disk_offset))?;
+        Ok(Some(file))
     }
 
     /// Attach the cancellation scope of one job to its policy. The index only
@@ -181,7 +195,9 @@ impl OperationAuthorizationDecisionLog {
     pub fn record_decision(&self, response: OperationAuthorizationDecisionResponse) -> Result<()> {
         let persist = response.is_persistent();
         let mut state = self.lock_state()?;
-        self.append_entry_locked(
+        let file = self.reload(&mut state)?;
+        Self::append_entry_locked(
+            file,
             &mut state,
             OperationAuthorizationDecisionLogEntry::DecisionRecorded(response),
             persist,
@@ -199,8 +215,10 @@ impl OperationAuthorizationDecisionLog {
         used_at: Timestamp,
     ) -> Result<u64> {
         let mut state = self.lock_state()?;
+        let file = self.reload(&mut state)?;
         let persist = state.is_permit_persistent(permit_id);
-        self.append_entry_locked(
+        Self::append_entry_locked(
+            file,
             &mut state,
             OperationAuthorizationDecisionLogEntry::PermitUsed {
                 permit_id,
@@ -236,8 +254,10 @@ impl OperationAuthorizationDecisionLog {
         cancel_jobs: bool,
     ) -> Result<()> {
         let mut state = self.lock_state()?;
+        let file = self.reload(&mut state)?;
         let persist = state.is_permit_persistent(permit_id);
-        self.append_entry_locked(
+        Self::append_entry_locked(
+            file,
             &mut state,
             OperationAuthorizationDecisionLogEntry::PermitRevoked {
                 permit_id,
@@ -326,8 +346,7 @@ impl OperationAuthorizationDecisionLog {
         request: &OperationAuthorizationDecisionRequest,
         now: Timestamp,
     ) -> Result<OperationAuthorizationDecision> {
-        let state = self.lock_state()?;
-        self.evaluate_locked(&state, request, now, false)
+        self.resolve_at(request, now, false, false, None)
     }
 
     /// Return all active (unrevoked, unexpired, non-exhausted) permits whose
@@ -512,7 +531,7 @@ impl OperationAuthorizationDecisionLog {
         request: &OperationAuthorizationDecisionRequest,
         now: Timestamp,
     ) -> Result<OperationAuthorizationDecision> {
-        self.resolve_at(request, now, true, false)
+        self.resolve_at(request, now, true, false, None)
     }
 
     /// Always-ask profiles can use a fresh single-call confirmation issued
@@ -523,7 +542,7 @@ impl OperationAuthorizationDecisionLog {
         now: Timestamp,
         consume: bool,
     ) -> Result<OperationAuthorizationDecision> {
-        self.resolve_at(request, now, consume, true)
+        self.resolve_at(request, now, consume, true, None)
     }
 
     fn resolve_at(
@@ -532,9 +551,17 @@ impl OperationAuthorizationDecisionLog {
         now: Timestamp,
         consume: bool,
         confirmation_only: bool,
+        expected: Option<Uuid>,
     ) -> Result<OperationAuthorizationDecision> {
         let mut state = self.lock_state()?;
+        let file = self.reload(&mut state)?;
         let decision = self.evaluate_locked(&state, request, now, confirmation_only)?;
+        if let Some(id) = expected {
+            eyre::ensure!(
+                matches!(&decision,OperationAuthorizationDecision::Permit(p) if p.permit_id==id),
+                "Grant changed during admission"
+            );
+        }
         if !consume {
             return Ok(decision);
         }
@@ -542,8 +569,23 @@ impl OperationAuthorizationDecisionLog {
             if self.already_charged(request, permit.permit_id) {
                 return Ok(decision);
             }
+            if expected.is_none()
+                && PENDING
+                    .try_with(|(key, uses)| {
+                        if *key != std::ptr::from_ref(request).addr() {
+                            return false;
+                        }
+                        uses.borrow_mut()
+                            .push((self.clone(), permit.permit_id, confirmation_only));
+                        true
+                    })
+                    .unwrap_or(false)
+            {
+                return Ok(decision);
+            }
             let persist = permit.scope.is_persistent();
-            self.append_entry_locked(
+            Self::append_entry_locked(
+                file,
                 &mut state,
                 OperationAuthorizationDecisionLogEntry::PermitUsed {
                     permit_id: permit.permit_id,
@@ -739,52 +781,17 @@ impl OperationAuthorizationDecisionLog {
     }
 
     fn append_entry_locked(
-        &self,
+        mut file: Option<File>,
         state: &mut OperationAuthorizationDecisionLogState,
         entry: OperationAuthorizationDecisionLogEntry,
         persist: bool,
     ) -> Result<()> {
-        if persist && let Some(path) = &self.path {
-            if let Some(parent) = path.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                fs::create_dir_all(parent).wrap_err_with(|| {
-                    format!(
-                        "creating parent directory `{}` for operation authorization decision log",
-                        parent.display()
-                    )
-                })?;
-            }
-            let encoded = facet_json::to_string(&entry)
-                .wrap_err("encoding operation authorization decision log entry as JSON")?;
-            let mut file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .wrap_err_with(|| {
-                    format!(
-                        "opening operation authorization decision log `{}` for append",
-                        path.display()
-                    )
-                })?;
-            file.write_all(encoded.as_bytes()).wrap_err_with(|| {
-                format!(
-                    "writing entry to operation authorization decision log `{}`",
-                    path.display()
-                )
-            })?;
-            file.write_all(b"\n").wrap_err_with(|| {
-                format!(
-                    "writing newline to operation authorization decision log `{}`",
-                    path.display()
-                )
-            })?;
-            file.flush().wrap_err_with(|| {
-                format!(
-                    "flushing operation authorization decision log `{}`",
-                    path.display()
-                )
-            })?;
+        if persist && let Some(file) = file.as_mut() {
+            let mut encoded = facet_json::to_string(&entry)?;
+            encoded.push('\n');
+            file.write_all(encoded.as_bytes())?;
+            file.sync_data()?;
+            state.disk_offset += encoded.len() as u64;
         }
         state.apply_entry(entry);
         Ok(())
@@ -937,6 +944,105 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn stacked_denial_and_ask_preserve_single_use() -> Result<()> {
+        use crate::{CloudTerrastodonExecutor, TestAuthenticationProvider};
+        use cloud_terrastodon_cache::WorkCache;
+        use std::sync::Arc;
+        teamy_cancellation::CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let first = OperationAuthorizationDecisionLog::in_memory();
+                let second = OperationAuthorizationDecisionLog::in_memory();
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(TestAuthenticationProvider::offline("stack")?),
+                    scope,
+                )
+                .with_authorization_policy(Arc::new(first.clone()));
+                let op = "example::Once";
+                let now = Timestamp::now();
+                let mut permit = sample_permit(
+                    op,
+                    now,
+                    OperationAuthorizationScope::Global,
+                    read_snapshot(op),
+                );
+                permit.max_uses = Some(1);
+                let id = permit.permit_id;
+                first.record_decision(OperationAuthorizationDecisionResponse::permit(permit))?;
+                let request = sample_request(op, Some(read_snapshot(op)), Default::default());
+                let blocked = executor.with_authorization_policy(Arc::new(second.clone()));
+                assert!(
+                    blocked
+                        .evaluate_authorization_request(&request)
+                        .await
+                        .is_err()
+                );
+                second.record_decision(OperationAuthorizationDecisionResponse::Deny(
+                    OperationAuthorizationDenyDetails {
+                        decided_at: now,
+                        operation: op.into(),
+                        reason: "denied".into(),
+                        scope: OperationAuthorizationScope::Global,
+                        rule_id: None,
+                    },
+                ))?;
+                assert!(
+                    blocked
+                        .evaluate_authorization_request(&request)
+                        .await
+                        .is_err()
+                );
+                assert_eq!(first.usage_count(id)?, 0);
+                executor
+                    .with_authorization_policy(Arc::new(first.clone()))
+                    .evaluate_authorization_request(&request)
+                    .await?;
+                assert_eq!(first.usage_count(id)?, 1);
+                eyre::Ok(())
+            })
+            .await
+    }
+    #[test]
+    fn concurrent_handles_preserve_uses_and_recover_torn_tail() -> Result<()> {
+        use std::io::Write;
+        let dir = tempdir()?;
+        let path = dir.path().join("decision-log.ndjson");
+        let a = OperationAuthorizationDecisionLog::open_shared(path.clone())?;
+        let b = OperationAuthorizationDecisionLog::open(path.clone())?;
+        let now = base_time()?;
+        let permit = sample_permit(
+            "read",
+            now,
+            OperationAuthorizationScope::Global,
+            read_snapshot("read"),
+        );
+        let id = permit.permit_id;
+        a.record_decision(OperationAuthorizationDecisionResponse::permit(permit))?;
+        std::thread::scope(|s| {
+            for log in [&a, &b] {
+                s.spawn(move || {
+                    for _ in 0..8 {
+                        log.record_use(id, "read", now).unwrap();
+                    }
+                });
+            }
+        });
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)?
+            .write_all(b"{\"partial\":")?;
+        assert_eq!(
+            OperationAuthorizationDecisionLog::open_shared(path.clone())?.usage_count(id)?,
+            16
+        );
+        b.record_use(id, "read", now)?;
+        assert_eq!(
+            OperationAuthorizationDecisionLog::open(path)?.usage_count(id)?,
+            17
+        );
+        Ok(())
+    }
     #[test]
     fn concurrent_dispatch_consumes_only_the_last_available_use() -> Result<()> {
         let log = OperationAuthorizationDecisionLog::in_memory();

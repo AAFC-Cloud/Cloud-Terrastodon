@@ -71,7 +71,10 @@ impl AgentWindowArgs {
             AgentWindowCommand::Navigate(args) => {
                 let pid = if origin == ExecutionOrigin::Agent {
                     ensure!(
-                        args.pid.is_none() && !args.page.starts_with("chat/"),
+                        args.pid.is_none()
+                            && !args.current
+                            && !args.page.starts_with("chat/")
+                            && !args.page.starts_with("notebook/"),
                         "An agent can only navigate local pages"
                     );
                     Some(std::process::id())
@@ -132,4 +135,29 @@ impl AgentWindowArgs {
         };
         Ok(crate::AgentPromptShowArgs::output(output))
     }
+}
+#[tokio::test]
+async fn agent_navigation_cannot_take_over_tabs() -> Result<()> {
+    teamy_cancellation::CancellationToken::new()
+        .with_async_scope(async |scope| {
+            for (page, current) in [("home", true), ("notebook/id", false), ("chat/id", false)] {
+                let args = AgentWindowArgs {
+                    command: AgentWindowCommand::Navigate(crate::AgentWindowNavigateArgs {
+                        page: page.into(),
+                        current,
+                        pid: None,
+                    }),
+                };
+                assert!(
+                    args.invoke(ExecutionOrigin::Agent, &scope)
+                        .await
+                        .err()
+                        .unwrap()
+                        .to_string()
+                        .contains("only navigate")
+                );
+            }
+            eyre::Ok(())
+        })
+        .await
 }

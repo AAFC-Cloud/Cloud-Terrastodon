@@ -69,7 +69,13 @@ impl ChatSnapshot {
         origin: cloud_terrastodon_execution::ExecutionOrigin,
     ) -> Self {
         if origin == cloud_terrastodon_execution::ExecutionOrigin::Agent {
+            self.edits.drafts.clear();
             for call in &mut self.calls {
+                if call.disclosure != super::ChatGate::Allowed
+                    && let Some(super::ChatReviewChoice::Deny { reason, .. }) = &mut call.review
+                {
+                    *reason = None;
+                }
                 let visible = call
                     .model_reply
                     .as_ref()
@@ -244,7 +250,20 @@ impl ChatSnapshot {
                 self.status.paused = false;
             }
         }
+        if let Some(reply) = &event.closing_reply {
+            self.messages.push(reply.clone());
+        }
+        if event.context_commit_superseded {
+            ensure!(
+                self.has_steer() && self.replacement.take().is_some(),
+                "Missing deferred replacement or steering input"
+            );
+            self.edits.last_context_commit = None;
+        }
         self.last_change = match &event.change {
+            _ if event.context_commit_superseded => {
+                "Steering superseded the deferred context commit"
+            }
             ChatChange::Progress(super::ChatProgress::Replied(_)) if self.batch.is_none() => {
                 "Tool exchange added to context"
             }

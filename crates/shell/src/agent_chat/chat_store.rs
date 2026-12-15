@@ -83,6 +83,8 @@ impl ChatStore {
         let id = AgentChatThreadId::new();
         let event = ChatEvent {
             schema_version: ChatEvent::VERSION,
+            context_commit_superseded: false,
+            closing_reply: None,
             chat_id: id,
             revision: 1,
             caller: ChatEvent::caller(),
@@ -337,8 +339,6 @@ impl ChatStore {
         // historical projection can reproduce the exact message sequence.
         let change = match change {
             ChatChange::Progress(super::ChatProgress::Requested(body)) => {
-                use cloud_terrastodon_ollama_types::OllamaMessage;
-                use cloud_terrastodon_ollama_types::OllamaMessageRole;
                 let messages = body.messages.as_slice();
                 let history = match messages.split_first() {
                     Some((first, rest))
@@ -361,11 +361,65 @@ impl ChatStore {
             }
             other => other,
         };
+        use super::{ChatDelivery, ChatEdit, ChatMessage, ChatProgress, ChatState};
+        use cloud_terrastodon_ollama_types::{OllamaMessage, OllamaMessageRole};
+        let caller = ChatEvent::caller();
+        if matches!(
+            change,
+            ChatChange::Commit { .. } | ChatChange::ReplaceContext(_)
+        ) && let ChatState::Executing(active) = chat.status.state
+        {
+            ensure!(
+                caller
+                    .as_ref()
+                    .is_some_and(|scope| scope.thread_id.as_deref()
+                        == Some(id.to_string().as_str())
+                        && scope.tool_call_id.as_deref() == Some(active.to_string().as_str())),
+                "Only the executing tool may defer a context replacement"
+            );
+        }
+        let context_commit_superseded = chat.replacement.is_some()
+            && matches!(
+                &change,
+                ChatChange::Enqueued(super::QueuedMessage {
+                    delivery: ChatDelivery::Steer,
+                    ..
+                }) | ChatChange::Edit(ChatEdit::QueueEnqueued {
+                    delivery: ChatDelivery::Steer,
+                    ..
+                })
+            );
+        let closing_reply = (matches!(
+            &change,
+            ChatChange::Progress(
+                ChatProgress::Cancelled
+                    | ChatProgress::Interrupted
+                    | ChatProgress::Failed(_)
+                    | ChatProgress::Review {
+                        choice: super::ChatReviewChoice::Deny { stop: true, .. },
+                        ..
+                    }
+            )
+        ) && chat
+            .messages
+            .last()
+            .is_some_and(|m| m.message.role == OllamaMessageRole::Tool))
+        .then(|| {
+            ChatMessage::new(
+                ExecutionOrigin::Agent,
+                OllamaMessage::new(
+                    OllamaMessageRole::Assistant,
+                    "Stopped before finishing the reply.",
+                ),
+            )
+        });
         let event = ChatEvent {
             schema_version: ChatEvent::VERSION,
+            context_commit_superseded,
+            closing_reply,
             chat_id: id,
             revision: revision + 1,
-            caller: ChatEvent::caller(),
+            caller,
             timestamp: Timestamp::now(),
             actor,
             change,
@@ -446,6 +500,8 @@ mod tests {
         // Write the original wire format directly to exercise legacy replay.
         let event = ChatEvent {
             schema_version: ChatEvent::VERSION,
+            context_commit_superseded: false,
+            closing_reply: None,
             chat_id: id,
             revision: 4,
             caller: None,

@@ -87,7 +87,7 @@ impl CloudTerrastodonPreparedShellExpression {
         }
     }
 
-    /// Require each title mutation to target the thread that owns this agent turn.
+    /// Check chat boundaries before any pipeline stage executes.
     pub fn ensure_chat_thread_access(&self, thread_id: Option<AgentChatThreadId>) -> Result<()> {
         if let ShellExecutionPlan::Pipeline {
             commands,
@@ -97,12 +97,9 @@ impl CloudTerrastodonPreparedShellExpression {
         {
             for command in commands {
                 if let Some(ShellCommand::Agent(args)) = command.shell_command()
-                    && let Some(target) = args.rename_thread_id()
+                    && let crate::AgentCommand::Chat(chat) = &args.command
                 {
-                    ensure!(
-                        thread_id == Some(target),
-                        "an agent can rename only its active chat thread"
-                    );
+                    chat.ensure_agent_access(thread_id)?;
                 }
             }
             for next in following {

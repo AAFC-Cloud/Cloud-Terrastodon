@@ -11,6 +11,189 @@ use eyre::Result;
 use std::sync::Arc;
 use teamy_cancellation::CancellationToken;
 
+#[tokio::test]
+async fn executor_cancellation_ends_inference_and_execution_without_disclosure() -> Result<()> {
+    use ChatProgress as P;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let dir = tempfile::tempdir()?;
+            let store = ChatStore::new(dir.path().into());
+            let id = store
+                .create("local".parse()?, "Test".into(), String::new(), User)?
+                .chat_id;
+            let call = propose_commands(&store, id, &["echo test"])?[0];
+            let advance = |p| store.append(id, None, Agent, ChatChange::Progress(p));
+            advance(P::Validated(vec![]))?;
+            advance(P::Execution(ChatGate::Allowed))?;
+            advance(P::Dispatched)?;
+            let error = CancellationToken::new()
+                .with_async_scope(async |child| {
+                    child.request_cancel("cancelled tool");
+                    let error = eyre::Report::from(child.bail_if_cancelled().unwrap_err())
+                        .wrap_err("tool stopped");
+                    let stopped = advance(P::cancellation(&child, None).unwrap())?;
+                    assert!(matches!(stopped.status.state, ChatState::Cancelled));
+                    assert!(matches!(
+                        stopped.call(call)?.outcome,
+                        ChatOutcome::Interrupted
+                    ));
+                    eyre::Ok(error)
+                })
+                .await?;
+            let mut inferring = ChatSnapshot::replay(&store.history(id)?[..4])?;
+            assert!(matches!(inferring.status.state, ChatState::Inferring));
+            let mut event = store.history(id)?[4].clone();
+            event.change = ChatChange::Progress(P::cancellation(&scope, Some(&error)).unwrap());
+            inferring.apply(&event)?;
+            assert!(matches!(inferring.status.state, ChatState::Cancelled));
+            eyre::Ok(())
+        })
+        .await
+}
+#[test]
+fn approved_max_tokens_can_raise_the_default_only_to_headroom() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = ChatStore::new(dir.path().into());
+    let id = store
+        .create("local".parse()?, "Test".into(), String::new(), User)?
+        .chat_id;
+    let chat = store.append(
+        id,
+        None,
+        User,
+        ChatChange::Limits(ChatLimits {
+            context_tokens: Some(100000),
+            share_tokens: Some(4096),
+        }),
+    )?;
+    let usage = chat.usage(None)?;
+    assert_eq!(usage.share_allowance(None), 4096);
+    assert_eq!(usage.share_allowance(Some(50000)), 50000);
+    assert_eq!(usage.share_allowance(Some(u64::MAX)), usage.headroom_tokens);
+    Ok(())
+}
+
+#[test]
+fn rejection_and_denial_reasons_stay_out_of_agent_history() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = ChatStore::new(dir.path().into());
+    let id = store
+        .create("local".parse()?, "Test".into(), String::new(), User)?
+        .chat_id;
+    let mut event = store.history(id)?.remove(0);
+    for progress in [
+        ChatProgress::Rejected("private text".into()),
+        ChatProgress::Review {
+            call: Default::default(),
+            revision: 1,
+            choice: ChatReviewChoice::Deny {
+                reason: Some("private text".into()),
+                stop: false,
+            },
+        },
+    ] {
+        event.change = ChatChange::Progress(progress);
+        assert!(facet_json::to_string(&event.clone().visible_to(User))?.contains("private text"));
+        assert!(!facet_json::to_string(&event.clone().visible_to(Agent))?.contains("private text"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_active_call_can_defer_and_steering_audits_supersession() -> Result<()> {
+    use ChatProgress as P;
+    let dir = tempfile::tempdir()?;
+    let store = ChatStore::new(dir.path().into());
+    let id = store
+        .create("local".parse()?, "Test".into(), String::new(), User)?
+        .chat_id;
+    let call = propose_commands(&store, id, &["echo test"])?[0];
+    let advance = |p| store.append(id, None, Agent, ChatChange::Progress(p));
+    advance(P::Validated(vec![]))?;
+    advance(P::Execution(ChatGate::Allowed))?;
+    let executing = advance(P::Dispatched)?;
+    let commit = || store.append(id, None, Agent, ChatChange::ReplaceContext(vec![]));
+    assert!(commit().is_err());
+    let scoped = |cid| {
+        super::chat_event::CALLER.scope(Some(executing.review_scope(cid)), async { commit() })
+    };
+    assert!(scoped(ChatCallId::default()).await.is_err());
+    assert!(scoped(call).await?.replacement.is_some());
+    let steer = ChatMessage::new(
+        User,
+        OllamaMessage::new(OllamaMessageRole::User, "change course"),
+    );
+    let steered = store.append(
+        id,
+        None,
+        User,
+        ChatChange::Enqueued(QueuedMessage {
+            delivery: ChatDelivery::Steer,
+            message: steer.clone(),
+        }),
+    )?;
+    assert!(steered.replacement.is_none());
+    assert!(store.history(id)?.last().unwrap().context_commit_superseded);
+    advance(P::Finished(ChatOutcome::Succeeded("ok".into())))?;
+    advance(P::Disclosure(ChatGate::Allowed))?;
+    advance(P::Replied(executing.call(call)?.reply("ok")))?;
+    let next = advance(P::Steered)?;
+    assert_eq!(next.messages.last().unwrap().id, steer.id);
+    assert_eq!(next.messages.len(), 4);
+    Ok(())
+}
+
+#[test]
+fn interrupted_and_failed_tool_turns_close_before_next_user() -> Result<()> {
+    use ChatProgress as P;
+    for stop in [P::Cancelled, P::Interrupted, P::Failed("no reply".into())] {
+        let dir = tempfile::tempdir()?;
+        let store = ChatStore::new(dir.path().into());
+        let id = store
+            .create("local".parse()?, "Test".into(), String::new(), User)?
+            .chat_id;
+        let call = propose_commands(&store, id, &["echo test"])?[0];
+        let advance = |p| store.append(id, None, Agent, ChatChange::Progress(p));
+        advance(P::Validated(vec![]))?;
+        advance(P::Execution(ChatGate::Allowed))?;
+        let executing = advance(P::Dispatched)?;
+        advance(P::Finished(ChatOutcome::Succeeded("ok".into())))?;
+        advance(P::Disclosure(ChatGate::Allowed))?;
+        let published = advance(P::Replied(executing.call(call)?.reply("ok")))?;
+        advance(P::Requested(OllamaChatBody {
+            model: "local".parse()?,
+            messages: published.messages.into_iter().map(|m| m.message).collect(),
+            tools: vec![],
+            stream: true,
+            options: None,
+        }))?;
+        for thinking in [None, Some("thinking".into())] {
+            let mut msg = OllamaMessage::new(OllamaMessageRole::Assistant, " ");
+            msg.thinking = thinking;
+            assert!(
+                advance(P::Generated {
+                    assistant: ChatMessage::new(Agent, msg),
+                    ids: vec![],
+                    measurement: None
+                })
+                .is_err()
+            );
+        }
+        let stopped = advance(stop)?;
+        let last = stopped.messages.last().unwrap();
+        assert_eq!(last.message.role, OllamaMessageRole::Assistant);
+        assert!(!last.message.content.is_empty());
+        assert_eq!(
+            ChatSnapshot::replay(&store.history(id)?)?
+                .messages
+                .last()
+                .unwrap()
+                .id,
+            last.id
+        );
+    }
+    Ok(())
+}
 #[test]
 fn chat_parity_profile_and_title_are_scoped_to_the_durable_chat() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -862,8 +1045,12 @@ async fn chat_parity_forced_approval_reviews_the_tool_command_and_result_separat
             );
             assert_eq!(
                 c.model_reply.as_ref().unwrap().message.content,
-                "Output withheld: local only"
-            );
+"Output withheld by policy"
+);
+assert!(matches!(&c.review,Some(ChatReviewChoice::Deny{reason:Some(reason),..}) if reason=="local only"));
+for event in store.history(id)?{
+assert!(!facet_json::to_string(&event.visible_to(Agent))?.contains("local only"));
+}
             assert_eq!(
                 store
                     .history(id)?

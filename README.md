@@ -157,7 +157,7 @@ results** includes the full JSON of retained results, including private results.
 **Copy with result shapes** includes field names and types for retained results.
 
 Use **Rename chat** in the thread menu, or copy its thread ID and run
-`ct agent thread rename <thread-id> "New title"` while the thread is open.
+`ct agent chat rename <chat-id> "New title"` while the thread is open.
 The first turn asks models with tool support to name their own thread when
 title changes are allowed. A title chosen by the user takes priority.
 Open **System prompt** in the Agent Chat navigation to edit the template for

@@ -19,6 +19,12 @@ pub struct ChatEvent {
     /// Captured outside the editable model messages. Never used to confer permission.
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub caller: Option<OperationAuthorizationScopeContext>,
+    /// Recorded atomically with the steering input that displaced a deferred commit.
+    #[facet(default)]
+    pub context_commit_superseded: bool,
+    /// Persist the synthetic message identity so historical requests replay exactly.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub closing_reply: Option<super::ChatMessage>,
     pub change: ChatChange,
 }
 impl ChatEvent {
@@ -30,6 +36,34 @@ impl ChatEvent {
             .filter(|scope| *scope != Default::default())
     }
     pub(super) fn visible_to(mut self, origin: ExecutionOrigin) -> Self {
+        // A later model reply records exactly what was ultimately shared.
+        if origin == ExecutionOrigin::Agent {
+            use super::{ChatEdit, ChatProgress, ChatReviewChoice};
+            match &mut self.change {
+                ChatChange::Progress(ChatProgress::Rejected(reason)) => {
+                    *reason = "Reason withheld".into()
+                }
+                ChatChange::Progress(ChatProgress::Review {
+                    choice: ChatReviewChoice::Deny { reason, .. },
+                    ..
+                }) => *reason = None,
+                // Older journals embedded a denied reviewer's note in the tool reply.
+                ChatChange::Progress(ChatProgress::Replied(reply))
+                    if reply.message.content.starts_with("Output withheld: ") =>
+                {
+                    reply.message.content = "Output withheld by policy".into()
+                }
+                ChatChange::Edit(
+                    ChatEdit::DraftCreated(draft) | ChatEdit::DraftUpdated { draft, .. },
+                ) => {
+                    draft.message.message = cloud_terrastodon_ollama_types::OllamaMessage::new(
+                        cloud_terrastodon_ollama_types::OllamaMessageRole::User,
+                        "Draft withheld",
+                    )
+                }
+                _ => {}
+            }
+        }
         if origin == ExecutionOrigin::Agent
             && matches!(
                 self.change,
@@ -50,12 +84,13 @@ impl ChatEvent {
         }
         self
     }
+    // Version 5 records supersession and interrupted turn closure.
     // Version 4 adds per-chat configuration and suspended concrete stages.
     // Version 3 allows the per-chat sharing override to be absent. Version 2
     // always recorded a number, which decodes as an explicit override.
-    pub const VERSION: u32 = 4;
+    pub const VERSION: u32 = 5;
 
     pub(super) fn supported_schema(&self) -> bool {
-        matches!(self.schema_version, 2 | 3 | Self::VERSION)
+        matches!(self.schema_version, 2..=Self::VERSION)
     }
 }

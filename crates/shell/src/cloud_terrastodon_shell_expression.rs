@@ -1491,7 +1491,7 @@ mod tests {
     #[test]
     fn agent_rename_requires_the_current_thread_and_write_admission() -> Result<()> {
         let thread_id = AgentChatThreadId::new();
-        let command = format!(r#"agent thread rename {thread_id} "A concise title""#);
+        let command = format!(r#"agent chat rename {thread_id} "A concise title""#);
         assert!(
             command
                 .parse::<CloudTerrastodonShellExpression>()?
@@ -1502,7 +1502,7 @@ mod tests {
             .parse::<CloudTerrastodonShellExpression>()?
             .review_notebook()?;
         assert_eq!(notebook_stages.len(), 1);
-        assert_eq!(notebook_stages[0].command, "agent thread rename");
+        assert_eq!(notebook_stages[0].command, "agent chat rename");
         let expression: CloudTerrastodonShellExpression = command.parse()?;
         let [stage]: [_; 1] = expression
             .commands

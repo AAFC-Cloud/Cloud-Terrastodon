@@ -156,6 +156,7 @@ impl MyApp {
             }
             WindowAction::Notebook { request } => {
                 let request: NotebookHostRequest = facet_json::from_str(&request)?;
+                crate::notebook_host::authorize_remote(&request)?;
                 let snapshot = notebooks.snapshot(request.notebook(), None)?;
                 let log =
                     cloud_terrastodon_execution::OperationAuthorizationDecisionLog::open_shared(
@@ -188,6 +189,7 @@ impl MyApp {
 
     fn window_action(&mut self, ctx: &Context, action: WindowAction) -> Result<String> {
         match action {
+            WindowAction::Ping => Ok(std::process::id().to_string()),
             WindowAction::Navigate { page, current } => {
                 let target = if let Some(id) = page.strip_prefix("chat/") {
                     let (id, route) = id.split_once('/').unwrap_or((id, ""));
@@ -262,7 +264,6 @@ impl MyApp {
             WindowAction::Chats
             | WindowAction::History { .. }
             | WindowAction::Notebook { .. }
-            | WindowAction::Ping
             | WindowAction::Capture { .. }
             | WindowAction::Events { .. } => {
                 bail!("Unexpected window action");

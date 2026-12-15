@@ -230,6 +230,8 @@ mod tests {
     fn created_event(chat_id: AgentChatThreadId) -> ChatEvent {
         ChatEvent {
             schema_version: ChatEvent::VERSION,
+            context_commit_superseded: false,
+            closing_reply: None,
             caller: None,
             chat_id,
             revision: 1,
@@ -246,6 +248,8 @@ mod tests {
     fn edit_event(chat_id: AgentChatThreadId, revision: u64) -> ChatEvent {
         ChatEvent {
             schema_version: ChatEvent::VERSION,
+            context_commit_superseded: false,
+            closing_reply: None,
             caller: None,
             chat_id,
             revision,
@@ -306,6 +310,8 @@ mod tests {
         for (index, text) in ["a", "b", "c"].into_iter().enumerate() {
             events.push(ChatEvent {
                 schema_version: ChatEvent::VERSION,
+                context_commit_superseded: false,
+                closing_reply: None,
                 caller: None,
                 chat_id,
                 revision: index as u64 + 2,
@@ -353,6 +359,8 @@ mod tests {
         for (index, text) in ["a", "b"].into_iter().enumerate() {
             events.push(ChatEvent {
                 schema_version: ChatEvent::VERSION,
+                context_commit_superseded: false,
+                closing_reply: None,
                 caller: None,
                 chat_id,
                 revision: index as u64 + 2,

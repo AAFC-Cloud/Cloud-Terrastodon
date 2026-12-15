@@ -145,6 +145,12 @@ impl ChatSnapshot {
                 self.measurements
                     .insert(assistant.id, self.measurement.clone());
                 ensure!(
+                    event.schema_version < 5
+                        || !ids.is_empty()
+                        || !assistant.message.content.trim().is_empty(),
+                    "Empty assistant reply"
+                );
+                ensure!(
                     assistant.message.role == Role::Assistant
                         && ids.len() == assistant.message.tool_calls.len(),
                     "Invalid assistant response"

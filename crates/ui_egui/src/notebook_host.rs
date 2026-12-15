@@ -9,6 +9,14 @@ use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
 
+pub(crate) fn authorize_remote(request: &NotebookHostRequest) -> Result<()> {
+    ensure!(
+        !matches!(request, NotebookHostRequest::CellApprove { .. }),
+        "Approve the cell interactively in the notebook window"
+    );
+    Ok(())
+}
+
 impl MyApp {
     /// Handle one typed Notebook host request from the window RPC listener.
     pub(crate) fn handle_notebook_host_request(
@@ -26,71 +34,8 @@ impl MyApp {
             .ok_or_else(|| eyre!("could not open notebook {notebook}"))?;
         workspace.remember_finished_run();
         let reply = match request {
-            NotebookHostRequest::CellApprove {
-                cell, run, source, ..
-            } => {
-                use cloud_terrastodon_shell::NotebookCellRunStatus;
-                let current = workspace.run_all.status(notebook);
-                let current = current
-                    .run
-                    .filter(|r| r.id == run)
-                    .ok_or_else(|| eyre!("Stale notebook run"))?;
-                ensure!(
-                    current.cells.iter().any(|c| c.cell_id == cell
-                        && c.source == source
-                        && c.status == NotebookCellRunStatus::WaitingForApproval),
-                    "No matching scheduled approval"
-                );
-                let profile = workspace.resolved_human_profile();
-                let target = workspace
-                    .cells
-                    .iter_mut()
-                    .find(|c| c.cell_uuid == cell)
-                    .ok_or_else(|| eyre!("Unknown cell"))?;
-                ensure!(
-                    target.source == source && target.synced_source == source,
-                    "Cell changed after scheduling"
-                );
-                let approval = target
-                    .pending_approval
-                    .as_mut()
-                    .ok_or_else(|| eyre!("Review the cell in the notebook first"))?;
-                ensure!(
-                    !approval.stages.is_empty()
-                        && approval
-                            .stages
-                            .iter()
-                            .all(|(_, invocation, _)| invocation == &source),
-                    "Approve dynamic or multi-stage requests in the notebook"
-                );
-                for (request, _, draft) in &mut approval.stages {
-                    *draft = crate::agent_chat::PermitDraft::for_cell(request);
-                }
-                approval.also_grant_agent = false;
-                let log = self
-                    .agent_chat
-                    .decision_log
-                    .clone()
-                    .ok_or_else(|| eyre!("Missing authorization log"))?;
-                approval.record_grants(&log)?;
-                let scope = approval.scope_context.clone();
-                target.pending_approval = None;
-                target.authorize_in_run(
-                    ctx,
-                    &workspace.variables,
-                    &self.executor,
-                    &self.work_cache,
-                    &self.work_tracker,
-                    scope,
-                    &profile,
-                    &log,
-                    false,
-                )?;
-                ctx.request_repaint();
-                accepted(
-                    "Reviewed cell approved once",
-                    workspace.run_all.status(notebook),
-                )
+            NotebookHostRequest::CellApprove { .. } => {
+                eyre::bail!("Approve the cell interactively in the notebook window");
             }
             NotebookHostRequest::Start { .. } => accepted(
                 "Notebook host session is ready",
@@ -230,5 +175,23 @@ fn accepted(message: impl Into<String>, status: NotebookSessionStatus) -> Notebo
     NotebookHostReply::Accepted {
         message: message.into(),
         status,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_requests_cannot_mint_cell_approvals() {
+        assert!(
+            authorize_remote(&NotebookHostRequest::CellApprove {
+                notebook: Default::default(),
+                run: Default::default(),
+                cell: Default::default(),
+                source: "echo test".into(),
+            })
+            .is_err()
+        );
     }
 }

@@ -65,6 +65,62 @@ pub enum AgentChatCommand {
     Message(AgentChatMessageArgs),
 }
 impl AgentChatArgs {
+    pub(crate) fn ensure_agent_access(
+        &self,
+        caller: Option<crate::AgentChatThreadId>,
+    ) -> Result<()> {
+        let target = match &self.command {
+            AgentChatCommand::List(_) | AgentChatCommand::Draft(_) => {
+                eyre::bail!("Chat inventory and unsent drafts are user-only");
+            }
+            AgentChatCommand::Rename(a) => a.chat_id,
+            AgentChatCommand::Status(a) => a.chat_id,
+            AgentChatCommand::Show(a) => a.chat_id,
+            AgentChatCommand::Export(a) => a.chat_id,
+            AgentChatCommand::Transcript(a) => a.chat_id,
+            AgentChatCommand::Driver(a) => match &a.command {
+                AgentChatDriverCommand::Show(a) => a.chat_id,
+                _ => return Ok(()),
+            },
+            AgentChatCommand::Event(a) => match &a.command {
+                AgentChatEventCommand::List(a) => a.chat_id,
+                AgentChatEventCommand::Watch(a) => a.chat_id,
+            },
+            AgentChatCommand::Limits(a) => match &a.command {
+                AgentChatLimitsCommand::Show(a) => a.chat_id,
+                AgentChatLimitsCommand::Watch(a) => a.chat_id,
+                _ => return Ok(()),
+            },
+            AgentChatCommand::Message(a) => match &a.command {
+                AgentChatMessageCommand::List(a) => a.chat_id,
+            },
+            AgentChatCommand::Context(a) => match &a.command {
+                AgentChatContextCommand::List(a) => a.chat_id,
+                AgentChatContextCommand::Show(a) => a.chat_id,
+                AgentChatContextCommand::Diff(a) => a.chat_id,
+                AgentChatContextCommand::Export(a) => a.chat_id,
+                _ => return Ok(()),
+            },
+            AgentChatCommand::Fork(a) => match &a.command {
+                AgentChatForkCommand::Show(a) => a.chat_id,
+                _ => return Ok(()),
+            },
+            AgentChatCommand::Tool(a) => match &a.command {
+                AgentChatToolCommand::List(a) => a.chat_id,
+                AgentChatToolCommand::Call(a) => match &a.command {
+                    AgentChatToolCallCommand::List(a) => a.chat_id,
+                    AgentChatToolCallCommand::Show(a) => a.chat_id,
+                    _ => return Ok(()),
+                },
+            },
+            _ => return Ok(()),
+        };
+        eyre::ensure!(
+            caller == Some(target),
+            "An agent can access only its active chat thread"
+        );
+        Ok(())
+    }
     pub(crate) fn prepare(&self) -> Result<&'static AgentShellCommand> {
         match &self.command {
             AgentChatCommand::Rename(a) => AgentShellCommand::for_args(a),
@@ -144,20 +200,19 @@ impl AgentChatArgs {
         executor: Option<&cloud_terrastodon_execution::CloudTerrastodonExecutor>,
         variables: Option<&crate::ShellVariables>,
     ) -> Result<CliOutput> {
+        if origin == ExecutionOrigin::Agent {
+            self.ensure_agent_access(
+                executor
+                    .and_then(|e| e.scope_context().thread_id.as_deref())
+                    .map(str::parse)
+                    .transpose()?,
+            )?;
+        }
         let store = rules.chats();
         match self.command {
             AgentChatCommand::Rename(a) => Ok(CliOutput::facet(
                 store
-                    .append(a.chat_id, None, origin, {
-                        if origin == ExecutionOrigin::Agent {
-                            eyre::ensure!(
-                                executor.and_then(|e| e.scope_context().thread_id.as_deref())
-                                    == Some(a.chat_id.to_string().as_str()),
-                                "Only the active chat may be renamed"
-                            );
-                        }
-                        ChatChange::Renamed(a.title)
-                    })?
+                    .append(a.chat_id, None, origin, ChatChange::Renamed(a.title))?
                     .status,
             )),
             AgentChatCommand::Model(a) => Ok(CliOutput::facet(

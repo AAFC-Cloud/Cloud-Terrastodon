@@ -16,7 +16,7 @@ pub struct CommandProfileId(String);
 impl CommandProfileId {
     /// Default Agent profile: permits read-only subspaces plus core workspace
     /// utilities (`variable set`, `trace`/`debug`/`info`/`warn`/`error`,
-    /// `agent thread rename`).
+    /// `agent chat rename`).
     pub const BUILT_IN_READ_ONLY_CORE: &str = "built-in:read-only-core";
 
     /// Default Human Notebook profile: permits read-only subspaces on manual
@@ -47,9 +47,9 @@ impl CommandProfileId {
             "command profile ID `{value}` cannot contain leading or trailing whitespace"
         );
         ensure!(
-            trimmed.chars().all(|ch| {
-                ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':' | '.')
-            }),
+            trimmed
+                .chars()
+                .all(|ch| { ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':' | '.') }),
             "command profile ID `{value}` may only contain ASCII alphanumerics, `-`, `_`, `:`, or `.`"
         );
         Ok(Self(value))

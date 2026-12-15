@@ -193,7 +193,10 @@ impl AgentApprovalPolicy {
                 .copied()
                 .unwrap_or_else(|| AgentApprovalTarget::command_default(command))
         });
-        if fallback_rule == AgentApprovalRule::Deny {
+        let request = stage.to_decision_request(ExecutionOrigin::Agent, scope_context.clone());
+        if !crate::CommandProfile::permits_chat_access(&request)
+            || fallback_rule == AgentApprovalRule::Deny
+        {
             return Ok(AgentCommandRuleEvaluation {
                 fallback_rule,
                 configured_rule: AgentApprovalRule::Deny,
@@ -208,7 +211,6 @@ impl AgentApprovalPolicy {
         }
 
         let engine = self.shell_rule_engine()?;
-        let request = stage.to_decision_request(ExecutionOrigin::Agent, scope_context.clone());
         let decision = futures::executor::block_on(
             CancellationToken::new()
                 .with_async_scope(async |scope| engine.evaluate_at(&request, now, &scope).await),
@@ -375,6 +377,42 @@ mod tests {
     use cloud_terrastodon_execution::OperationAuthorizationScope;
     use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 
+    #[test]
+    fn chat_reads_require_the_callers_chat_even_under_core() -> Result<()> {
+        let caller = crate::AgentChatThreadId::new();
+        let other = crate::AgentChatThreadId::new();
+        let scope =
+            OperationAuthorizationScopeContext::default().with_thread_id(caller.to_string());
+        let policy = AgentApprovalPolicy {
+            chat_profile: Some(crate::CommandProfileId::built_in_read_only_core()),
+            ..Default::default()
+        };
+        for (command, expected) in [
+            (
+                format!("agent chat show {caller}"),
+                AgentApprovalRule::Allow,
+            ),
+            (format!("agent chat show {other}"), AgentApprovalRule::Deny),
+            ("agent chat list".into(), AgentApprovalRule::Deny),
+            (
+                format!("agent chat draft list {caller}"),
+                AgentApprovalRule::Deny,
+            ),
+        ] {
+            let expr: CloudTerrastodonShellExpression = command.parse()?;
+            let stage = expr.single_stage()?;
+            assert_eq!(
+                stage
+                    .evaluate_with_log(&policy, &scope, None, Timestamp::now())?
+                    .evaluation
+                    .effective_rule,
+                expected,
+                "{command} {:?}",
+                stage.canonical_arguments
+            );
+        }
+        Ok(())
+    }
     #[test]
     fn chat_profile_checks_effects_expiry_and_explicit_gates() -> Result<()> {
         let read: CloudTerrastodonShellExpression =

@@ -1,11 +1,11 @@
 use crate::AgentApprovalRule;
 use crate::AgentChatSettings;
 use crate::AgentRuleId;
-use crate::AgentThreadRenameArgs;
 use crate::CommandProfileId;
 use crate::ShellRuleEngine;
 use crate::ShellRuleEntry;
 use crate::ShellRuleExpression;
+use crate::agent_chat::AgentChatRenameArgs;
 use crate::as_command::AsCommand;
 use crate::debug_command::DebugCommand;
 use crate::error_command::ErrorCommand;
@@ -54,7 +54,7 @@ pub struct CommandProfile {
 impl CommandProfile {
     /// Default Agent profile (`built-in:read-only-core`): permits `Effect::Read`
     /// subspaces plus core workspace commands (`variable set`, log messages,
-    /// `agent thread rename`).
+    /// `agent chat rename`).
     pub fn read_only_core() -> Result<Self> {
         static CACHE: OnceLock<CommandProfile> = OnceLock::new();
         if let Some(cached) = CACHE.get() {
@@ -72,7 +72,7 @@ impl CommandProfile {
             ("built-in:profile-core-error", ErrorCommand::SHAPE),
             (
                 "built-in:profile-core-agent-thread-rename",
-                AgentThreadRenameArgs::SHAPE,
+                AgentChatRenameArgs::SHAPE,
             ),
         ];
         let mut rules = Vec::with_capacity(core_shapes.len());
@@ -243,6 +243,58 @@ impl CommandProfile {
     }
 
     /// The sharing token ceiling requested by an `as` invocation, if any.
+    pub(crate) fn permits_chat_access(request: &OperationAuthorizationDecisionRequest) -> bool {
+        use crate::agent_chat::*;
+        if request.origin != ExecutionOrigin::Agent {
+            return true;
+        }
+        if [AgentChatListArgs::SHAPE, AgentChatDraftListArgs::SHAPE]
+            .into_iter()
+            .any(|shape| request.operation == canonical_operation_name(shape))
+        {
+            return false;
+        }
+        static SCOPED: std::sync::LazyLock<std::collections::HashSet<String>> =
+            std::sync::LazyLock::new(|| {
+                [
+                    AgentChatRenameArgs::SHAPE,
+                    AgentChatStatusArgs::SHAPE,
+                    AgentChatShowArgs::SHAPE,
+                    AgentChatExportArgs::SHAPE,
+                    AgentChatTranscriptArgs::SHAPE,
+                    AgentChatDriverShowArgs::SHAPE,
+                    AgentChatEventListArgs::SHAPE,
+                    AgentChatEventWatchArgs::SHAPE,
+                    AgentChatLimitsShowArgs::SHAPE,
+                    AgentChatLimitsWatchArgs::SHAPE,
+                    AgentChatMessageListArgs::SHAPE,
+                    AgentChatContextListArgs::SHAPE,
+                    AgentChatContextShowArgs::SHAPE,
+                    AgentChatContextDiffArgs::SHAPE,
+                    AgentChatContextExportArgs::SHAPE,
+                    AgentChatForkShowArgs::SHAPE,
+                    AgentChatToolListArgs::SHAPE,
+                    AgentChatToolCallListArgs::SHAPE,
+                    AgentChatToolCallShowArgs::SHAPE,
+                ]
+                .into_iter()
+                .map(canonical_operation_name)
+                .collect()
+            });
+        if !SCOPED.contains(&request.operation) {
+            return true;
+        }
+        let Some(caller) = request.scope_context.thread_id.as_deref() else {
+            return false;
+        };
+        request.canonical_arguments.as_ref().and_then(|a| {
+            a.as_value()
+                .as_object()?
+                .get("chat_id")?
+                .as_string()
+                .map(|s| s.as_str())
+        }) == Some(caller)
+    }
     fn as_max_tokens(request: &OperationAuthorizationDecisionRequest) -> Option<u64> {
         let value = request.canonical_arguments.as_ref()?.as_value();
         let max_tokens = value.as_object()?.get("max_tokens")?;
@@ -296,6 +348,18 @@ impl CommandProfile {
         now: Timestamp,
         cancellation: &CancellationScope,
     ) -> Result<OperationAuthorizationDecision> {
+        if !Self::permits_chat_access(request) {
+            return Ok(OperationAuthorizationDecision::Deny(
+                OperationAuthorizationDenyDetails {
+                    decided_at: now,
+                    operation: request.operation.clone(),
+                    reason: "Agents can read only their own chat and cannot inspect unsent drafts"
+                        .into(),
+                    scope: OperationAuthorizationScope::GlobalForOrigin(request.origin),
+                    rule_id: None,
+                },
+            ));
+        }
         let mut combined_rules = Vec::with_capacity(base_rules.len() + self.rules.len());
         combined_rules.extend(base_rules.iter().cloned());
         combined_rules.extend(self.rules.iter().cloned());

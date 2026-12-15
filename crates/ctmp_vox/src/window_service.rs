@@ -20,9 +20,6 @@ impl WindowControl for WindowService {
         if token != self.secret {
             return WindowReply::Error("Window authentication failed".into());
         }
-        if matches!(action, WindowAction::Ping) {
-            return WindowReply::Text(std::process::id().to_string());
-        }
         let (reply, response) = oneshot::channel();
         if self.queue.try_send((action, reply)).is_err() {
             return WindowReply::Error("Window busy or closed".into());

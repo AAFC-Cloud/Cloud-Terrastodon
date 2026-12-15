@@ -21,6 +21,13 @@ pub struct ChatUsage {
     pub response_reserve: u64,
     pub batch_reply_tokens: u64,
 }
+impl ChatUsage {
+    pub(super) fn share_allowance(&self, approved: Option<u64>) -> u64 {
+        approved.map_or(self.effective_share_tokens, |tokens| {
+            self.headroom_tokens.min(tokens)
+        })
+    }
+}
 impl ChatSnapshot {
     pub fn usage(&self, draft: Option<ChatContextDraftId>) -> Result<ChatUsage> {
         self.usage_with_policy(draft, &crate::AgentApprovalPolicy::default())

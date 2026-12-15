@@ -165,7 +165,7 @@ specific account, tenant, organization, project, or Helix server.
 | Helix work orders and exact-ID lookup | `ct helix work-order list` and `ct helix work-order show <work-order-id>` |
 | Helix Shared Ticket Console and ticket details | `ct helix ticket list` and `ct helix ticket show <record-id>` |
 | Agent Chat model inventory and metadata, local conversation, and server startup | `ct ollama model list`, `ct ollama model show <model>`, `ct ollama run <model>`, and `ct ollama server start` |
-| Agent Chat thread titles and system prompt template | `ct agent thread rename <thread-id> <title>` for an open thread, `ct agent prompt show`, `ct agent prompt set <prompt>` for future threads, and `ct agent prompt template` for the built-in version |
+| Agent Chat thread titles and system prompt template | `ct agent chat rename <chat-id> <title>` for an open thread, `ct agent prompt show`, `ct agent prompt set <prompt>` for future threads, and `ct agent prompt template` for the built-in version |
 | Agent Chat approval preferences | `ct ollama approvals list` and `ct ollama approvals set <target> <ask\|allow\|deny>` |
 | Agent Chat shipped and user rules, revision review, and pipeline evaluation | `ct agent rule list`, `ct agent rule add`, `ct agent rule review <id> --revision <revision> --decision <enable\|keep-disabled>`, and `ct agent rule test -- <command>` |
 | Agent Chat tool result limits, approvals, and read-only mode | `ct ollama approvals settings` with `--read-only` or `--allow-writes` to set the shell mode |

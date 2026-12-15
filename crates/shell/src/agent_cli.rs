@@ -1,10 +1,8 @@
 use crate::AgentApprovalStore;
-use crate::AgentChatThreadId;
 use crate::AgentPromptArgs;
 use crate::AgentRuleArgs;
 use crate::AgentRuleCommand;
 use crate::AgentShellCommand;
-use crate::AgentThreadArgs;
 use crate::ShellRuleExpression;
 use crate::shell_pipeline_shape::ShellPipelineShape;
 use cloud_terrastodon_app::CliOutput;
@@ -34,8 +32,6 @@ pub enum AgentCommand {
     Prompt(AgentPromptArgs),
     /// Work with approval rules for commands in Agent Chat pipelines.
     Rule(AgentRuleArgs),
-    /// Manage open Agent Chat threads.
-    Thread(AgentThreadArgs),
 }
 
 impl AgentArgs {
@@ -92,7 +88,6 @@ impl AgentArgs {
                 );
                 args.invoke_with_store(scope, store, origin)
             }
-            AgentCommand::Thread(args) => args.invoke(store, origin),
         }
     }
 
@@ -106,7 +101,6 @@ impl AgentArgs {
             AgentCommand::Window(args) => args.prepare(),
             AgentCommand::Prompt(args) => args.prepare(),
             AgentCommand::Rule(args) => args.prepare(rule_change),
-            AgentCommand::Thread(args) => args.prepare(),
         }
     }
 
@@ -119,18 +113,6 @@ impl AgentArgs {
             }
             AgentCommand::Prompt(args) => args.static_source_shape(),
             AgentCommand::Rule(args) => Some(args.static_source_shape()),
-            AgentCommand::Thread(args) => Some(args.static_source_shape()),
-        }
-    }
-
-    pub(crate) fn rename_thread_id(&self) -> Option<AgentChatThreadId> {
-        match &self.command {
-            AgentCommand::Thread(args) => Some(args.rename_thread_id()),
-            AgentCommand::Chat(_)
-            | AgentCommand::Prompt(_)
-            | AgentCommand::Rule(_)
-            | AgentCommand::Repo(_)
-            | AgentCommand::Window(_) => None,
         }
     }
 }

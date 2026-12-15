@@ -11,6 +11,7 @@ use uuid::Uuid;
 /// [`crate::OperationAuthorizationDecisionLog`].
 #[derive(Debug, Default)]
 pub(crate) struct OperationAuthorizationDecisionLogState {
+    pub disk_offset: u64,
     pub entries: Vec<OperationAuthorizationDecisionLogEntry>,
     pub decisions_by_operation: HashMap<String, Vec<OperationAuthorizationDecisionResponse>>,
     pub permits_by_id: HashMap<Uuid, OperationAuthorizationPermitDetails>,

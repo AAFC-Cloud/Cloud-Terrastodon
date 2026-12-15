@@ -521,7 +521,7 @@ impl CloudTerrastodonExecutor {
         }
         let now = Timestamp::now();
         let mut pending_asks: Vec<OperationAuthorizationAskDetails> = Vec::new();
-        crate::operation_authorization_decision_log::admission_scope(decision_request, async {
+        crate::operation_authorization_decision_log::admit_stack(decision_request, async {
             for policy in &self.authorization_policies {
                 let decision = if consume {
                     policy.evaluate(decision_request)
@@ -568,14 +568,14 @@ impl CloudTerrastodonExecutor {
                     }
                 }
             }
-            Ok::<(), InvocationDenied>(())
+            if let Some(ask) = pending_asks.into_iter().next() {
+                return Err(InvocationDenied::new(
+                    ask.format_diagnostic(&decision_request.operation),
+                ));
+            }
+            Ok(())
         })
         .await?;
-        if let Some(ask) = pending_asks.into_iter().next() {
-            return Err(InvocationDenied::new(
-                ask.format_diagnostic(&decision_request.operation),
-            ));
-        }
         Ok(())
     }
 
@@ -703,7 +703,7 @@ impl CloudTerrastodonExecutor {
             let now = Timestamp::now();
             let mut pending_asks: Vec<OperationAuthorizationAskDetails> = Vec::new();
 
-            crate::operation_authorization_decision_log::admission_scope(&decision_request, async {
+            crate::operation_authorization_decision_log::admit_stack(&decision_request, async {
                 for policy in &self.authorization_policies {
                     let decision = policy.evaluate(&decision_request).await.map_err(|error| {
                         InvocationDenied::new(format!(
@@ -760,12 +760,12 @@ impl CloudTerrastodonExecutor {
                     }
                 }
 
-                Ok::<(), InvocationDenied>(())
+                if let Some(ask) = pending_asks.into_iter().next() {
+                    return Err(InvocationDenied::new(ask.format_diagnostic(&operation)));
+                }
+                Ok(())
             })
             .await?;
-            if let Some(ask) = pending_asks.into_iter().next() {
-                return Err(InvocationDenied::new(ask.format_diagnostic(&operation)));
-            }
         }
 
         narrowed_parent_permits.extend(newly_granted_permits);
