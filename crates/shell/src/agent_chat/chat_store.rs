@@ -5,14 +5,15 @@ use cloud_terrastodon_ollama_types::OllamaModelName;
 use eyre::{Result, WrapErr, ensure};
 use jiff::Timestamp;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 /// A newline commits one event. The writer locks only for the compare-and-append.
 /// Readers ignore an unterminated tail, including a partial UTF-8 code point.
 #[derive(Debug, Clone)]
 pub struct ChatStore {
-    directory: PathBuf,
+    pub(super) directory: PathBuf,
 }
 
 impl ChatStore {
@@ -88,7 +89,7 @@ impl ChatStore {
         file.sync_data()?;
         Ok(())
     }
-    fn read(file: &File, id: AgentChatThreadId) -> Result<(Vec<ChatEvent>, u64)> {
+    fn read(file: impl Read, id: AgentChatThreadId, start: u64) -> Result<(Vec<ChatEvent>, u64)> {
         let mut events = Vec::new();
         let mut reader = BufReader::new(file);
         let mut line = vec![];
@@ -100,21 +101,23 @@ impl ChatStore {
                 break;
             }
             let event: ChatEvent = facet_json::from_str(std::str::from_utf8(&line)?.trim_end())
-                .wrap_err_with(|| format!("Reading {id} event {}", events.len() + 1))?;
+                .wrap_err_with(|| {
+                    format!("Reading {id} event {}", start + events.len() as u64 + 1)
+                })?;
             ensure!(
                 event.supported_schema(),
                 "Unsupported chat schema {} for {id}",
                 event.schema_version
             );
             ensure!(
-                event.chat_id == id && event.revision == events.len() as u64 + 1,
+                event.chat_id == id && event.revision == start + events.len() as u64 + 1,
                 "Corrupt event sequence for {id}"
             );
             events.push(event);
             committed += len as u64;
         }
         ensure!(
-            !events.is_empty(),
+            start > 0 || !events.is_empty(),
             "Chat {id} is missing its creation event"
         );
         Ok((events, committed))
@@ -146,10 +149,57 @@ impl ChatStore {
     pub fn history(&self, id: AgentChatThreadId) -> Result<Vec<ChatEvent>> {
         let file = File::open(self.path(id)).wrap_err_with(|| format!("Opening {id}"))?;
         file.lock_shared()?;
-        Ok(Self::read(&file, id)?.0)
+        Ok(Self::read(&file, id, 0)?.0)
     }
     pub fn snapshot(&self, id: AgentChatThreadId) -> Result<ChatSnapshot> {
-        ChatSnapshot::replay(&self.history(id)?)
+        Ok(self.shared_snapshot(id)?.as_ref().clone())
+    }
+    pub fn exists(&self, id: AgentChatThreadId) -> bool {
+        self.path(id).is_file()
+    }
+    pub fn shared_snapshot(&self, id: AgentChatThreadId) -> Result<Arc<ChatSnapshot>> {
+        let file = File::open(self.path(id)).wrap_err_with(|| format!("Opening {id}"))?;
+        file.lock_shared()?;
+        Ok(self.project(&file, id)?.0)
+    }
+
+    // Reuse a projection only for an identical, committed prefix. Length and
+    // modification time alone cannot validate a replay used for authorization.
+    fn project(&self, mut file: &File, id: AgentChatThreadId) -> Result<(Arc<ChatSnapshot>, u64)> {
+        type Entry = (PathBuf, Arc<Vec<u8>>, Arc<ChatSnapshot>);
+        static RECENT: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+        let path = self.path(id);
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        let cached = RECENT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|(p, _, _)| p == &path)
+            .cloned();
+        let (snapshot, offset) = if let Some((_, prefix, previous)) = cached
+            && let Some(tail) = bytes.strip_prefix(prefix.as_slice())
+        {
+            if !tail.contains(&b'\n') {
+                return Ok((previous, prefix.len() as u64));
+            }
+            let (events, len) = Self::read(tail, id, previous.status.revision)?;
+            let mut updated = previous.as_ref().clone();
+            for event in &events {
+                updated.apply(event)?;
+            }
+            (updated, prefix.len() as u64 + len)
+        } else {
+            let (events, len) = Self::read(bytes.as_slice(), id, 0)?;
+            (ChatSnapshot::replay(&events)?, len)
+        };
+        bytes.truncate(offset as usize);
+        let snapshot = Arc::new(snapshot);
+        let mut recent = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+        recent.retain(|(p, _, _)| p != &path);
+        recent.truncate(3);
+        recent.insert(0, (path, Arc::new(bytes), snapshot.clone()));
+        Ok((snapshot, offset))
     }
     pub fn at(&self, id: AgentChatThreadId, revision: Option<u64>) -> Result<ChatSnapshot> {
         let events = self.history(id)?;
@@ -164,21 +214,7 @@ impl ChatStore {
         )
     }
     pub fn list(&self) -> Result<Vec<ChatStatus>> {
-        if !self.directory.try_exists()? {
-            return Ok(vec![]);
-        }
-        let mut chats = vec![];
-        for entry in fs::read_dir(&self.directory)? {
-            let path = entry?.path();
-            if path.extension().is_some_and(|ext| ext == "ndjson")
-                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-                && let Ok(id) = stem.parse::<AgentChatThreadId>()
-            {
-                chats.push(self.snapshot(id)?.status);
-            }
-        }
-        chats.sort_by_cached_key(|chat| chat.chat_id.to_string());
-        Ok(chats)
+        Ok(self.inventory(None)?.rows)
     }
     pub fn append(
         &self,
@@ -249,8 +285,14 @@ impl ChatStore {
             .open(self.path(id))
             .wrap_err_with(|| format!("Opening {id}"))?;
         file.lock()?;
-        let (events, offset) = Self::read(&file, id)?;
-        let mut chat = ChatSnapshot::replay(&events)?;
+        let (current, offset) = self.project(&file, id)?;
+        let mut chat = current.as_ref().clone();
+        if matches!(change, ChatChange::Progress(super::ChatProgress::Cancelled))
+            && chat.status.state.terminal()
+            && expected.is_none()
+        {
+            return Ok(chat);
+        }
         let revision = chat.status.revision;
         if let Some(expected) = expected {
             ensure!(
@@ -329,6 +371,29 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn inventory_refresh_uses_creation_time_and_replay_checks_changed_prefixes() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let store = ChatStore::new(tmp.path().into());
+        let created = store.create(
+            "local".parse()?,
+            "before".into(),
+            String::new(),
+            ExecutionOrigin::User,
+        )?;
+        let id = created.chat_id;
+        let old = store.inventory(None)?;
+        store.append(id, None, ExecutionOrigin::User, ChatChange::Paused)?;
+        let current = store.inventory(Some(&old))?;
+        assert_eq!(current.rows[0].created_at, created.created_at);
+        assert!(current.rows[0].paused && !old.rows[0].paused);
+        let path = store.path(id);
+        let text = fs::read_to_string(&path)?;
+        fs::write(path, text.replace("before", "edited"))?;
+        assert_eq!(store.shared_snapshot(id)?.status.title, "edited");
+        assert_eq!(store.at(id, Some(1))?.status.revision, 1);
+        Ok(())
+    }
     #[test]
     fn independent_editors_hold_only_one_draft_and_stale_saves_fail() -> Result<()> {
         use crate::agent_chat::{ChatDraft, ChatEdit};

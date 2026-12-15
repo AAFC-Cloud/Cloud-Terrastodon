@@ -91,6 +91,7 @@ impl ChatSnapshot {
             driver: None,
             status: ChatStatus {
                 chat_id: first.chat_id,
+                created_at: first.timestamp,
                 title: title.clone(),
                 model: model.clone(),
                 revision: 1,

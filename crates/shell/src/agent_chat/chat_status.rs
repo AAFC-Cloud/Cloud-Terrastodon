@@ -6,6 +6,7 @@ use facet::Facet;
 #[derive(Clone, Debug, Facet)]
 pub struct ChatStatus {
     pub chat_id: AgentChatThreadId,
+    pub created_at: jiff::Timestamp,
     pub title: String,
     pub model: OllamaModelName,
     pub revision: u64,

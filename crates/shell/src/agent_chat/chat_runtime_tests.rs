@@ -250,6 +250,15 @@ fn chat_parity_turn_identity_survives_steering_and_context_replacement() -> Resu
         User,
         ChatChange::Progress(ChatProgress::Cancelled),
     )?;
+    let cancelled = store.snapshot(id)?;
+    let late = store.progress(
+        id,
+        Some(cancelled.status.revision - 1),
+        ChatProgress::Dispatched,
+    )?;
+    assert!(matches!(late.status.state, ChatState::Cancelled));
+    let late = store.progress(id, None, ChatProgress::Failed("late reply".into()))?;
+    assert_eq!(late.status.revision, cancelled.status.revision);
     let next = send(ChatDelivery::Queue)?;
     let second = store.append(id, None, User, ChatChange::Delivered(next))?;
     assert_ne!(second.review_scope(ChatCallId::default()).turn_id, turn);

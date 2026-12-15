@@ -57,6 +57,8 @@ mod chat_status;
 pub use chat_status::ChatStatus;
 mod chat_snapshot;
 pub use chat_snapshot::ChatSnapshot;
+mod chat_inventory;
+pub use chat_inventory::ChatInventory;
 mod chat_store;
 pub use chat_store::ChatStore;
 mod agent_chat_rename_cli;

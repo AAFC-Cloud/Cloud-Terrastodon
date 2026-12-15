@@ -128,7 +128,7 @@ impl ChatStore {
                 .map(|n| OllamaChatOptions { num_ctx: Some(n) }),
         })
     }
-    fn progress(
+    pub(super) fn progress(
         &self,
         id: AgentChatThreadId,
         revision: Option<u64>,
@@ -140,6 +140,16 @@ impl ChatStore {
             ExecutionOrigin::Agent,
             ChatChange::Progress(p),
         )
+        .or_else(|error| {
+            // A concurrent Cancel owns the terminal outcome, including when
+            // it landed between validation and dispatch or during inference.
+            if let Ok(current) = self.snapshot(id)
+                && matches!(current.status.state, ChatState::Cancelled)
+            {
+                return Ok(current);
+            }
+            Err(error)
+        })
     }
     pub async fn drive(
         &self,
@@ -245,7 +255,10 @@ impl ChatStore {
                 S::AwaitingInference { .. } if chat.has_steer() => P::Steered,
                 S::AwaitingInference { .. } => {
                     let body = Self::request(&chat, rules, executor).await?;
-                    self.progress(id, expected, P::Requested(body.clone()))?;
+                    let published = self.progress(id, expected, P::Requested(body.clone()))?;
+                    if matches!(published.status.state, S::Cancelled) {
+                        return Ok(published.status);
+                    }
                     expected = None;
                     let request = OllamaChatRequest {
                         server: OllamaServerUrl::local()?,
@@ -335,7 +348,10 @@ impl ChatStore {
                                         "Approved sign-in requires the Agent Chat window. Open this chat in egui and press Run."
                                     );
                                 }
-                                self.progress(id, expected, P::Dispatched)?;
+                                let published = self.progress(id, expected, P::Dispatched)?;
+                                if matches!(published.status.state, S::Cancelled) {
+                                    return Ok(published.status);
+                                }
                                 let span = host
                                     .map_or_else(tracing::Span::none, |host| host.tool_span(cid));
                                 expected = None;
