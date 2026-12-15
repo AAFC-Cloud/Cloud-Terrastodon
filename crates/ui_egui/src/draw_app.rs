@@ -165,7 +165,20 @@ impl MyApp {
         if standard_heading {
             let title = |app: &mut MyApp, ui: &mut Ui| {
                 let title = app.portal_tab_title(&target);
-                ui.label(RichText::new(title.as_ref()).strong().size(22.0));
+                let label = RichText::new(title.as_ref()).strong().size(22.0);
+                if matches!(target, PortalTabTarget::Page(PortalPage::ResourceGroups)) {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            eframe::egui::Image::new(crate::icons::page_icon(
+                                PortalPage::ResourceGroups,
+                            ))
+                            .fit_to_exact_size(eframe::egui::Vec2::splat(30.)),
+                        );
+                        ui.label(label);
+                    });
+                } else {
+                    ui.label(label);
+                }
             };
             if show_picker {
                 self.account_page_header(ui, title);
