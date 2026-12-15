@@ -1,7 +1,7 @@
 use super::ChatContextDraftId;
-use crate::agent_chat::{ChatMessage, ChatSnapshot};
+use crate::agent_chat::ChatMessage;
+use crate::agent_chat::ChatSnapshot;
 use cloud_terrastodon_execution::ExecutionOrigin;
-
 use eyre::Result;
 use facet::Facet;
 use jiff::Timestamp;
@@ -63,8 +63,10 @@ mod tests {
     use super::*;
     use crate::agent_chat::ChatMessage;
     use cloud_terrastodon_execution::ExecutionOrigin;
+    use cloud_terrastodon_ollama_types::OllamaMessage;
     use cloud_terrastodon_ollama_types::OllamaMessageRole;
-    use cloud_terrastodon_ollama_types::{OllamaMessage, OllamaToolCall, OllamaToolCallFunction};
+    use cloud_terrastodon_ollama_types::OllamaToolCall;
+    use cloud_terrastodon_ollama_types::OllamaToolCallFunction;
 
     fn call() -> ChatMessage {
         let mut message = OllamaMessage::new(OllamaMessageRole::Assistant, "");

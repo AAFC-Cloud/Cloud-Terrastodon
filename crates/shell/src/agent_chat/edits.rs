@@ -19,7 +19,8 @@ pub use chat_context_document::ChatContextDocument;
 
 #[path = "chat_context_draft.rs"]
 mod chat_context_draft;
-pub use chat_context_draft::{ChatContextDraft, validate_context_messages};
+pub use chat_context_draft::ChatContextDraft;
+pub use chat_context_draft::validate_context_messages;
 
 #[path = "chat_context_draft_id.rs"]
 mod chat_context_draft_id;
@@ -50,7 +51,8 @@ pub use chat_fork::ChatFork;
 
 #[path = "agent_chat_draft_cli.rs"]
 mod agent_chat_draft_cli;
-pub use agent_chat_draft_cli::{AgentChatDraftArgs, AgentChatDraftCommand};
+pub use agent_chat_draft_cli::AgentChatDraftArgs;
+pub use agent_chat_draft_cli::AgentChatDraftCommand;
 
 #[path = "agent_chat_draft_cancel_cli.rs"]
 mod agent_chat_draft_cancel_cli;
@@ -86,7 +88,8 @@ pub use agent_chat_draft_reorder_cli::AgentChatDraftReorderArgs;
 
 #[path = "agent_chat_context_cli.rs"]
 mod agent_chat_context_cli;
-pub use agent_chat_context_cli::{AgentChatContextArgs, AgentChatContextCommand};
+pub use agent_chat_context_cli::AgentChatContextArgs;
+pub use agent_chat_context_cli::AgentChatContextCommand;
 
 #[path = "agent_chat_context_commit_cli.rs"]
 mod agent_chat_context_commit_cli;
@@ -122,7 +125,8 @@ pub use agent_chat_context_show_cli::AgentChatContextShowArgs;
 
 #[path = "agent_chat_fork_cli.rs"]
 mod agent_chat_fork_cli;
-pub use agent_chat_fork_cli::{AgentChatForkArgs, AgentChatForkCommand};
+pub use agent_chat_fork_cli::AgentChatForkArgs;
+pub use agent_chat_fork_cli::AgentChatForkCommand;
 
 #[path = "agent_chat_fork_create_cli.rs"]
 mod agent_chat_fork_create_cli;

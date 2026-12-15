@@ -1,8 +1,15 @@
-use super::{ChatChange, ChatDraft, ChatEdit, ChatMessageId, ChatSnapshot, ChatStore};
+use super::ChatChange;
+use super::ChatDraft;
+use super::ChatEdit;
+use super::ChatMessageId;
+use super::ChatSnapshot;
+use super::ChatStore;
 use crate::AgentChatThreadId;
 use cloud_terrastodon_execution::ExecutionOrigin;
-use eyre::{Result, ensure};
-use std::fs::{File, OpenOptions};
+use eyre::Result;
+use eyre::ensure;
+use std::fs::File;
+use std::fs::OpenOptions;
 
 /// Scoped editor ownership. The OS releases the lock if the editor exits.
 pub struct ChatDraftLock {

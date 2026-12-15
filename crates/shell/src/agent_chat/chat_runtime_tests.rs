@@ -5,7 +5,8 @@ use cloud_terrastodon_azure::ArbitraryJson;
 use cloud_terrastodon_cache::WorkCache;
 use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutionOrigin::{Agent, User};
+use cloud_terrastodon_execution::ExecutionOrigin::Agent;
+use cloud_terrastodon_execution::ExecutionOrigin::User;
 use cloud_terrastodon_ollama_types::*;
 use eyre::Result;
 use std::sync::Arc;
@@ -630,10 +631,10 @@ async fn shell_text_slicing_keeps_large_results_local_when_sharing_is_limited() 
             let mut denied = record.clone();
             denied.disclosure = ChatGate::Denied;
             assert_eq!(
-                denied.model_text(&results, 0, false)?,
+                denied.model_text(&results, 0, 0, false)?,
                 "Output withheld by policy"
             );
-            let expired = record.model_text(&crate::ShellToolResults::default(), 0, true)?;
+            let expired = record.model_text(&crate::ShellToolResults::default(), 0, 4096, true)?;
             assert!(!expired.contains("tool-result show"));
             assert!(expired.contains("unavailable"));
             let live = crate::ShellToolResults::default();
@@ -644,7 +645,7 @@ async fn shell_text_slicing_keeps_large_results_local_when_sharing_is_limited() 
             )?;
             let mut long_text = record.clone();
             long_text.outcome = ChatOutcome::Succeeded("🌱".repeat(1000));
-            let notice = long_text.model_text(&live, 0, true)?;
+            let notice = long_text.model_text(&live, 0, 100_000, true)?;
             assert!(notice.contains("tool-result show 17 | substring --start 0 --length 100"));
             assert!(!notice.contains('🌱'));
             let sample = "tool-result show 17 | substring --start 0 --length 100"

@@ -2,8 +2,11 @@ use crate::AgentApprovalStore;
 use crate::agent_chat::*;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::ExecutionOrigin;
-use cloud_terrastodon_ollama_types::{OllamaMessage, OllamaMessageRole};
-use eyre::{Result, ensure, eyre};
+use cloud_terrastodon_ollama_types::OllamaMessage;
+use cloud_terrastodon_ollama_types::OllamaMessageRole;
+use eyre::Result;
+use eyre::ensure;
+use eyre::eyre;
 use facet::Facet;
 /// Change one message in a detached context. Omit the message ID to append a new message.
 #[derive(Debug, Facet)]

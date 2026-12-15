@@ -1,9 +1,11 @@
-use super::{ChatContextDraftId, chat_edit_cli_support::context_draft};
+use super::ChatContextDraftId;
+use super::chat_edit_cli_support::context_draft;
 use crate::AgentApprovalStore;
 use crate::agent_chat::ChatChange;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::ExecutionOrigin;
-use eyre::{Result, ensure};
+use eyre::Result;
+use eyre::ensure;
 use facet::Facet;
 
 /// Validate and publish a draft as the exact active context.

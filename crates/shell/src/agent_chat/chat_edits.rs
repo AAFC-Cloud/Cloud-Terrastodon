@@ -1,8 +1,15 @@
-use super::{
-    ChatContextCommit, ChatContextDraft, ChatContextDraftId, ChatDraft, ChatEdit, ChatFork,
-};
-use crate::agent_chat::{ChatEvent, ChatMessageId, ChatSnapshot, QueuedMessage};
-use eyre::{Result, ensure};
+use super::ChatContextCommit;
+use super::ChatContextDraft;
+use super::ChatContextDraftId;
+use super::ChatDraft;
+use super::ChatEdit;
+use super::ChatFork;
+use crate::agent_chat::ChatEvent;
+use crate::agent_chat::ChatMessageId;
+use crate::agent_chat::ChatSnapshot;
+use crate::agent_chat::QueuedMessage;
+use eyre::Result;
+use eyre::ensure;
 
 /// Durable draft and context metadata projected alongside the chat transcript.
 #[derive(Clone, Debug, Default, facet::Facet)]
@@ -219,12 +226,20 @@ impl ChatSnapshot {
 mod tests {
     use super::*;
     use crate::AgentChatThreadId;
-    use crate::agent_chat::{
-        ChatChange, ChatContextDraft, ChatContextDraftId, ChatDelivery, ChatDraft, ChatEdit,
-        ChatEvent, ChatFork, ChatMessage, ChatSnapshot, QueuedMessage,
-    };
+    use crate::agent_chat::ChatChange;
+    use crate::agent_chat::ChatContextDraft;
+    use crate::agent_chat::ChatContextDraftId;
+    use crate::agent_chat::ChatDelivery;
+    use crate::agent_chat::ChatDraft;
+    use crate::agent_chat::ChatEdit;
+    use crate::agent_chat::ChatEvent;
+    use crate::agent_chat::ChatFork;
+    use crate::agent_chat::ChatMessage;
+    use crate::agent_chat::ChatSnapshot;
+    use crate::agent_chat::QueuedMessage;
     use cloud_terrastodon_execution::ExecutionOrigin;
-    use cloud_terrastodon_ollama_types::{OllamaMessage, OllamaMessageRole};
+    use cloud_terrastodon_ollama_types::OllamaMessage;
+    use cloud_terrastodon_ollama_types::OllamaMessageRole;
     use jiff::Timestamp;
 
     fn created_event(chat_id: AgentChatThreadId) -> ChatEvent {

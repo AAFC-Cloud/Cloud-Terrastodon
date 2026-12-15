@@ -1,4 +1,5 @@
-use super::{ChatCallId, ChatMessageId};
+use super::ChatCallId;
+use super::ChatMessageId;
 use facet::Facet;
 
 #[derive(Clone, Debug, Facet)]

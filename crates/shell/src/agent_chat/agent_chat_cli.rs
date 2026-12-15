@@ -1,8 +1,10 @@
 use super::*;
-use crate::{AgentApprovalStore, AgentShellCommand};
+use crate::AgentApprovalStore;
+use crate::AgentShellCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::ExecutionOrigin;
-use cloud_terrastodon_ollama_types::{OllamaMessage, OllamaMessageRole};
+use cloud_terrastodon_ollama_types::OllamaMessage;
+use cloud_terrastodon_ollama_types::OllamaMessageRole;
 use eyre::Result;
 use facet::Facet;
 #[derive(Debug, Facet)]

@@ -1,5 +1,7 @@
 use super::ChatDraft;
-use super::{ChatEdit, ChatMessageId, chat_edit_cli_support::draft};
+use super::ChatEdit;
+use super::ChatMessageId;
+use super::chat_edit_cli_support::draft;
 use crate::AgentApprovalStore;
 use crate::agent_chat::ChatChange;
 use cloud_terrastodon_app::CliOutput;

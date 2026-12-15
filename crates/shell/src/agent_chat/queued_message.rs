@@ -1,4 +1,5 @@
-use super::{ChatDelivery, ChatMessage};
+use super::ChatDelivery;
+use super::ChatMessage;
 use facet::Facet;
 #[derive(Clone, Debug, Facet)]
 pub struct QueuedMessage {

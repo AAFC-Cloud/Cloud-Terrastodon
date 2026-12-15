@@ -1,5 +1,10 @@
-use super::{ChatContextCommit, ChatContextDraft, ChatContextDraftId, ChatDraft, ChatFork};
-use crate::agent_chat::{ChatDelivery, ChatMessageId};
+use super::ChatContextCommit;
+use super::ChatContextDraft;
+use super::ChatContextDraftId;
+use super::ChatDraft;
+use super::ChatFork;
+use crate::agent_chat::ChatDelivery;
+use crate::agent_chat::ChatMessageId;
 use facet::Facet;
 
 /// A local, append-only change to drafts, the delivery queue, or context metadata.

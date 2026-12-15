@@ -1,4 +1,7 @@
-use super::{ChatContextDraftId, ChatLimits, ChatMessage, ChatSnapshot};
+use super::ChatContextDraftId;
+use super::ChatLimits;
+use super::ChatMessage;
+use super::ChatSnapshot;
 use eyre::Result;
 use facet::Facet;
 
@@ -123,7 +126,9 @@ fn text_bytes(message: &cloud_terrastodon_ollama_types::OllamaMessage) -> Result
 
 #[test]
 fn image_payload_is_not_text() -> Result<()> {
-    use cloud_terrastodon_ollama_types::{OllamaImage, OllamaMessage, OllamaMessageRole};
+    use cloud_terrastodon_ollama_types::OllamaImage;
+    use cloud_terrastodon_ollama_types::OllamaMessage;
+    use cloud_terrastodon_ollama_types::OllamaMessageRole;
     let mut message = OllamaMessage::new(OllamaMessageRole::User, "test");
     let size = text_bytes(&message)?;
     message.images.push(OllamaImage::from_bytes(&[0; 1024])?);

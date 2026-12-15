@@ -1,4 +1,5 @@
-use crate::{ShellCommandContextRequirement, ShellContextKind};
+use crate::ShellCommandContextRequirement;
+use crate::ShellContextKind;
 use facet::Facet;
 /// Rename a chat.
 #[derive(Debug, Facet)]

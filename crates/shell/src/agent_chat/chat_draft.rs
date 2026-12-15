@@ -1,4 +1,5 @@
-use crate::agent_chat::{ChatMessage, ChatMessageId};
+use crate::agent_chat::ChatMessage;
+use crate::agent_chat::ChatMessageId;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_ollama_types::OllamaMessage;
 use facet::Facet;

@@ -1,9 +1,12 @@
-use super::{ChatDraft, ChatEdit, chat_edit_cli_support::load_images};
+use super::ChatDraft;
+use super::ChatEdit;
+use super::chat_edit_cli_support::load_images;
 use crate::AgentApprovalStore;
 use crate::agent_chat::ChatChange;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::ExecutionOrigin;
-use cloud_terrastodon_ollama_types::{OllamaMessage, OllamaMessageRole};
+use cloud_terrastodon_ollama_types::OllamaMessage;
+use cloud_terrastodon_ollama_types::OllamaMessageRole;
 use eyre::Result;
 use facet::Facet;
 use std::path::PathBuf;

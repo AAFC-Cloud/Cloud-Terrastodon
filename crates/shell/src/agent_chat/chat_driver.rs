@@ -355,7 +355,10 @@ impl ChatStore {
                             if let Some(host) = host {
                                 host.tool_error(cid, &e);
                             }
-                            P::Rejected(format!("Command could not be prepared: {e:#}"))
+                            P::Rejected(format!(
+                                "Command could not be prepared: {}",
+                                strip_ansi_escapes::strip_str(format!("{e:#}"))
+                            ))
                         }
                         Ok((_, stages)) if matches!(chat.status.state, S::Proposed(_)) => {
                             if call.binding.is_some() {
@@ -363,14 +366,16 @@ impl ChatStore {
                                     Ok(_) => {
                                         P::Revalidated(stages.into_iter().map(Into::into).collect())
                                     }
-                                    Err(e) => P::Rejected(format!("{e:#}")),
+                                    Err(e) => {
+                                        P::Rejected(strip_ansi_escapes::strip_str(format!("{e:#}")))
+                                    }
                                 }
                             } else {
                                 P::Validated(stages.into_iter().map(Into::into).collect())
                             }
                         }
                         Ok((prepared, stages)) => match review.check(&stages) {
-                            Err(e) => P::Rejected(format!("{e:#}")),
+                            Err(e) => P::Rejected(strip_ansi_escapes::strip_str(format!("{e:#}"))),
                             Ok(ask) if matches!(chat.status.state, S::Validated(_)) => {
                                 P::Execution(if ask {
                                     ChatGate::Pending { revision: rev + 1 }
@@ -476,7 +481,8 @@ impl ChatStore {
                         && policy.rule(&Target::ToolResult) != Rule::Deny;
                     let usage = chat.usage_with_policy(None, &policy)?;
                     let cap = usage.share_allowance(c.max_share_tokens);
-                    let reply = c.reply(c.model_text(results, cap, allowed)?);
+                    let reply =
+                        c.reply(c.model_text(results, cap, usage.headroom_tokens, allowed)?);
                     if allowed
                         && c.local_text()
                             .is_some_and(|text| text != reply.message.content)
@@ -535,6 +541,7 @@ impl ChatToolCall {
         &self,
         results: &ShellToolResults,
         cap: u64,
+        headroom: u64,
         allowed: bool,
     ) -> Result<String> {
         if !allowed {
@@ -548,7 +555,7 @@ impl ChatToolCall {
             return Ok(text.to_owned());
         }
         let mut notice = format!(
-            "Output withheld (about {tokens} tokens, {} bytes, allowance {cap} tokens).",
+            "Output withheld (about {tokens} tokens, {} bytes, allowance {cap} tokens). Runner context headroom is {headroom} tokens.",
             text.len()
         );
         let Some((index, output)) = results.for_call(self.id)? else {
@@ -571,6 +578,24 @@ impl ChatToolCall {
         } else {
             notice.push_str(" No typed shape available.");
         }
+        if tokens <= headroom {
+            notice.push_str(&format!(
+                " Request denser text with `{prefix} | as text`. To request the full output in this chat, run `{prefix} | as --max-tokens {}` (requires approval unless permitted).",
+                suggested_max_tokens(tokens)
+            ));
+        } else {
+            notice.push_str(
+                " It exceeds the remaining runner context headroom. Narrow it with `shape`, `where`, `select`, or `limit`, or increase the model or thread context window.",
+            );
+        }
         Ok(notice)
+    }
+}
+
+fn suggested_max_tokens(actual_tokens: u64) -> u64 {
+    if actual_tokens > 1_000 {
+        actual_tokens.div_ceil(1_000).saturating_mul(1_000)
+    } else {
+        actual_tokens.max(1)
     }
 }

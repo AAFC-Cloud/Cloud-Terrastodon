@@ -1,5 +1,6 @@
 use crate::AgentShellStageEvaluation;
-use cloud_terrastodon_execution::{CanonicalOperationArguments, ResolvedAuthenticationScope};
+use cloud_terrastodon_execution::CanonicalOperationArguments;
+use cloud_terrastodon_execution::ResolvedAuthenticationScope;
 use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
 use facet::Facet;
 #[derive(Clone, Debug, Facet)]

@@ -188,18 +188,20 @@ cargo test --lib -p cloud_terrastodon_ui_egui -p cloud_terrastodon_shell -p clou
 
 ---
 
-### [~] 1.4 Fix P0 security, authorization, chat state-machine bugs, and port deleted behavioral tests
+### [x] 1.4 Fix P0 security, authorization, chat state-machine bugs, and port deleted behavioral tests
 
-**Progress notes — Phase 1.4a complete (2026-12-15):**
-- Implemented via Astra (`codex exec`), audited (including Windows DACL + `OwnedHandle` safety check in `agent_window.rs` and test layout cleanup in `notebook_host.rs`):
+**Completion notes — Phase 1.4a (`f8f3884f`) & Phase 1.4b (2026-12-15):**
+- **Phase 1.4a (`f8f3884f`, Astra + Orchestrator audit):**
   - Fixed `as --max-tokens <N>` ceiling regression (`chat_driver.rs`, `chat_usage.rs`) so approved overrides raise the default share limit up to context headroom.
   - Enforced caller-chat read scoping (`agent_approval_policy.rs`, `agent_chat_cli.rs`, `command_profile.rs`), blocked agent access to unsent drafts, redacted withheld rejection/denial reasons in `ChatEvent::visible_to(Agent)`, and consolidated duplicate `agent thread rename` onto `agent chat rename`.
   - Fixed stacked-policy 1-use permit burn (`cloud_terrastodon_executor.rs`, `operation_authorization_decision_log.rs`) by deferring permit charging until all stacked policies admit.
   - Added exclusive OS file locking, incremental tail reload, torn-tail recovery, and `sync_data()` to `decision-log.ndjson`.
   - Bound deferred context commits to active executing calls, audited steering supersession (`context_commit_superseded`), fixed executor cancellation classification, rejected empty final assistant replies, and closed interrupted/failed tool turns cleanly (schema v5, backward-compatible with v2–4).
   - Hardened Vox window rendezvous: owner-only Windows DACL (`protect_marker`) + `0o600` on Unix, stale dead-PID `.window` cleanup, frame-loop `Ping`, agent navigation tab-hijack rejection, and remote `CellApprove` rejection.
-- Validation passed: strict Clippy (`-D warnings`) and 516 lib tests (`execution` 36, `shell` 175, `ctmp_vox` 1, `ui_egui` 304) including 11 new P0 regression tests.
-- Remaining in Phase 1.4: **Phase 1.4b** (porting the unported behavioral assertions from `45e6c457^:crates/ui_egui/src/agent_chat/agent_chat_tool_handler_tests.rs` onto `crates/shell/src/agent_chat/chat_runtime_tests.rs`).
+- **Phase 1.4b (Pi + Orchestrator audit):**
+  - Ported 21 unported behavioral tests from `45e6c457^:crates/ui_egui/src/agent_chat/agent_chat_tool_handler_tests.rs` into `crates/shell/src/agent_chat/chat_runtime_review_tests.rs` (16 tests) and `chat_runtime_shell_tests.rs` (5 tests); remaining scenarios were already covered in `chat_runtime_tests.rs` / `durable_page_tests.rs`.
+  - Porting uncovered and fixed two additional regressions in `crates/shell/src/agent_chat/chat_driver.rs`: stripping ANSI escape codes from `P::Rejected` diagnostics sent to the model, and restoring context-aware headroom guidance (`as text` / `as --max-tokens <suggested>` vs. narrowing instructions) in oversized output notices.
+- Validation passed: `cargo clippy --offline --locked -p cloud_terrastodon_shell --no-deps --all-targets -- -D warnings` (0 warnings) and `cargo test --offline --locked --lib -p cloud_terrastodon_shell` (196/196 passed in 2.43s).
 
 **Delegation:** Split cleanly — Astra (`codex exec`) for authorization/store/driver/Vox fixes; Pi (`--safe-delegate`) for porting the 27 deleted behavioral assertions from `45e6c457^:crates/shell/src/agent_chat_tool_handler_tests.rs` onto `chat_runtime_tests.rs`. Orchestrator reviews all diffs.
 
@@ -230,7 +232,7 @@ cargo test --lib -p cloud_terrastodon_execution -p cloud_terrastodon_shell -p cl
 
 ---
 
-### [ ] 1.5 Fix high-friction daily-driver UX truth bugs and layout jitter
+### [~] 1.5 Fix high-friction daily-driver UX truth bugs and layout jitter
 
 **Delegation:** Astra (`codex exec`) or Pi (`--safe-delegate`), verified by Orchestrator via headless egui tests + visual smoke check.
 

@@ -1,6 +1,10 @@
-use super::{ChatEdit, ChatMessageId, chat_edit_cli_support::draft};
+use super::ChatEdit;
+use super::ChatMessageId;
+use super::chat_edit_cli_support::draft;
 use crate::AgentApprovalStore;
-use crate::agent_chat::{ChatChange, ChatDelivery, ChatStatus};
+use crate::agent_chat::ChatChange;
+use crate::agent_chat::ChatDelivery;
+use crate::agent_chat::ChatStatus;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use eyre::Result;

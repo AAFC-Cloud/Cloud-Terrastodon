@@ -1,9 +1,13 @@
-use super::{ChatContextDocument, ChatContextDraft, ChatEdit, validate_context_messages};
+use super::ChatContextDocument;
+use super::ChatContextDraft;
+use super::ChatEdit;
+use super::validate_context_messages;
 use crate::AgentApprovalStore;
 use crate::agent_chat::ChatChange;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::ExecutionOrigin;
-use eyre::{Result, WrapErr};
+use eyre::Result;
+use eyre::WrapErr;
 use facet::Facet;
 use jiff::Timestamp;
 use std::path::PathBuf;

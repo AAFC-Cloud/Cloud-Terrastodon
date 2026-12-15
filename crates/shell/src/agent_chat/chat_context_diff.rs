@@ -1,5 +1,7 @@
-use super::{ChatContextDraft, ChatContextReplacement};
-use crate::agent_chat::{ChatMessage, ChatSnapshot};
+use super::ChatContextDraft;
+use super::ChatContextReplacement;
+use crate::agent_chat::ChatMessage;
+use crate::agent_chat::ChatSnapshot;
 use facet::Facet;
 use std::collections::HashSet;
 

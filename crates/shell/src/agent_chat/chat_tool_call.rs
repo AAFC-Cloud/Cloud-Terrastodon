@@ -1,5 +1,4 @@
 use super::*;
-
 use cloud_terrastodon_ollama_types::OllamaToolCall;
 use facet::Facet;
 #[derive(Clone, Debug, Facet)]
@@ -48,7 +47,8 @@ impl ChatToolCall {
         Ok(facet_json::from_str(arg.as_ref())?)
     }
     pub fn reply(&self, text: impl Into<String>) -> ChatMessage {
-        use cloud_terrastodon_ollama_types::{OllamaMessage, OllamaMessageRole};
+        use cloud_terrastodon_ollama_types::OllamaMessage;
+        use cloud_terrastodon_ollama_types::OllamaMessageRole;
         let mut msg = OllamaMessage::new(OllamaMessageRole::Tool, text);
         msg.tool_call_id = self.proposal.id.clone();
         msg.tool_name = Some(self.proposal.function.name.as_str().into());

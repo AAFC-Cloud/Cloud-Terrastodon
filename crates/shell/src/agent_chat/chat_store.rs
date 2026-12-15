@@ -361,8 +361,13 @@ impl ChatStore {
             }
             other => other,
         };
-        use super::{ChatDelivery, ChatEdit, ChatMessage, ChatProgress, ChatState};
-        use cloud_terrastodon_ollama_types::{OllamaMessage, OllamaMessageRole};
+        use super::ChatDelivery;
+        use super::ChatEdit;
+        use super::ChatMessage;
+        use super::ChatProgress;
+        use super::ChatState;
+        use cloud_terrastodon_ollama_types::OllamaMessage;
+        use cloud_terrastodon_ollama_types::OllamaMessageRole;
         let caller = ChatEvent::caller();
         if matches!(
             change,

@@ -1,5 +1,6 @@
 use facet::Facet;
-use std::{fmt, str::FromStr};
+use std::fmt;
+use std::str::FromStr;
 use uuid::Uuid;
 
 /// Stable identity for a detached context draft, independent of the chat revision it came from.

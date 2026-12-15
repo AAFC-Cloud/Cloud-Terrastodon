@@ -1,9 +1,12 @@
 use super::*;
 use cloud_terrastodon_execution::ExecutionOrigin;
-use eyre::{Result, ensure};
+use eyre::Result;
+use eyre::ensure;
 use facet::Facet;
-use std::io::{Read, Seek};
-use std::process::{Command, Stdio};
+use std::io::Read;
+use std::io::Seek;
+use std::process::Command;
+use std::process::Stdio;
 
 /// Start a persistent headless driver for a chat. Pause the chat to release it.
 #[derive(Debug, Facet)]

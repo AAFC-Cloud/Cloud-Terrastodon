@@ -1,7 +1,11 @@
-use super::{ChatStatus, ChatStore};
+use super::ChatStatus;
+use super::ChatStore;
 use crate::AgentChatThreadId;
 use eyre::Result;
-use std::{collections::HashMap, fs, path::PathBuf, time::SystemTime};
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+use std::time::SystemTime;
 
 /// Presentation cache only. Never use file metadata to validate a mutation.
 #[derive(Default)]

@@ -38,7 +38,9 @@ impl ChatEvent {
     pub(super) fn visible_to(mut self, origin: ExecutionOrigin) -> Self {
         // A later model reply records exactly what was ultimately shared.
         if origin == ExecutionOrigin::Agent {
-            use super::{ChatEdit, ChatProgress, ChatReviewChoice};
+            use super::ChatEdit;
+            use super::ChatProgress;
+            use super::ChatReviewChoice;
             match &mut self.change {
                 ChatChange::Progress(ChatProgress::Rejected(reason)) => {
                     *reason = "Reason withheld".into()

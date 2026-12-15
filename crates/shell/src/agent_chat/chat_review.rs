@@ -1,11 +1,18 @@
 use super::*;
-use crate::{
-    AgentApprovalPolicy, AgentApprovalRule as Rule, AgentApprovalStore, AgentApprovalTarget,
-    AgentShellStage, AgentShellStageEvaluation, CloudTerrastodonPreparedShellExpression,
-    CloudTerrastodonShellExpression, ShellInvocationApproval, ShellToolResults,
-};
+use crate::AgentApprovalPolicy;
+use crate::AgentApprovalRule as Rule;
+use crate::AgentApprovalStore;
+use crate::AgentApprovalTarget;
+use crate::AgentShellStage;
+use crate::AgentShellStageEvaluation;
+use crate::CloudTerrastodonPreparedShellExpression;
+use crate::CloudTerrastodonShellExpression;
+use crate::ShellInvocationApproval;
+use crate::ShellToolResults;
 use cloud_terrastodon_execution::*;
-use eyre::{Result, ensure, eyre};
+use eyre::Result;
+use eyre::ensure;
+use eyre::eyre;
 use jiff::Timestamp;
 use std::sync::Arc;
 

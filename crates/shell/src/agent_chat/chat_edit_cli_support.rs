@@ -1,8 +1,11 @@
-use crate::agent_chat::{
-    ChatContextDraft, ChatContextDraftId, ChatDraft, ChatMessageId, ChatSnapshot,
-};
+use crate::agent_chat::ChatContextDraft;
+use crate::agent_chat::ChatContextDraftId;
+use crate::agent_chat::ChatDraft;
+use crate::agent_chat::ChatMessageId;
+use crate::agent_chat::ChatSnapshot;
 use cloud_terrastodon_ollama_types::OllamaImage;
-use eyre::{Result, WrapErr};
+use eyre::Result;
+use eyre::WrapErr;
 use std::path::PathBuf;
 
 pub fn load_images(paths: &[PathBuf]) -> Result<Vec<OllamaImage>> {

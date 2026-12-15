@@ -1,7 +1,8 @@
 use crate::AgentApprovalStore;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use eyre::{Result, ensure};
+use eyre::Result;
+use eyre::ensure;
 use facet::Facet;
 
 /// Observe current and subsequent usage. Optionally emit only threshold crossings.
