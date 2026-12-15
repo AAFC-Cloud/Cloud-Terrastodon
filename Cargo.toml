@@ -566,3 +566,26 @@ unnecessary_safety_doc = "warn"
 unneeded_field_pattern = "warn"
 unused_result_ok = "warn"
 # module_inception = "allow"
+
+# Temporary local dev override while iterating on `feat/teamy/positional-enum-help`
+# in the sibling Figue checkout (patched with matching Facet/Format release trees so
+# every participating Facet/Figue package shares one identity); replace with published
+# pins before release per `docs/UPDATING_FACET.md`.
+[patch.crates-io]
+teamy-facet = { path = "G:/Programming/Repos/facet/facet" }
+teamy-facet-core = { path = "G:/Programming/Repos/facet/facet-core" }
+teamy-facet-error = { path = "G:/Programming/Repos/facet/facet-error" }
+teamy-facet-macro-parse = { path = "G:/Programming/Repos/facet/facet-macro-parse" }
+teamy-facet-macro-types = { path = "G:/Programming/Repos/facet/facet-macro-types" }
+teamy-facet-macros = { path = "G:/Programming/Repos/facet/facet-macros" }
+teamy-facet-macros-impl = { path = "G:/Programming/Repos/facet/facet-macros-impl" }
+teamy-facet-path = { path = "G:/Programming/Repos/facet/facet-path" }
+teamy-facet-pretty = { path = "G:/Programming/Repos/facet/facet-pretty" }
+teamy-facet-reflect = { path = "G:/Programming/Repos/facet/facet-reflect" }
+teamy-facet-solver = { path = "G:/Programming/Repos/facet/facet-solver" }
+teamy-facet-dessert = { path = "G:/Programming/Repos/facet-format/facet-dessert" }
+teamy-facet-format = { path = "G:/Programming/Repos/facet-format/facet-format" }
+teamy-facet-json = { path = "G:/Programming/Repos/facet-format/facet-json" }
+teamy-facet-value = { path = "G:/Programming/Repos/facet-format/facet-value" }
+teamy-figue = { path = "G:/Programming/Repos/figue/figue" }
+teamy-figue-attrs = { path = "G:/Programming/Repos/figue/figue-attrs" }
