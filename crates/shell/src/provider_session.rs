@@ -1,4 +1,3 @@
-use crate::mod_store;
 use cloud_terrastodon_ctmp::Manifest;
 use cloud_terrastodon_ctmp_vox::ProviderClient;
 use cloud_terrastodon_ctmp_vox::Status;
@@ -7,6 +6,7 @@ use cloud_terrastodon_ctmp_vox::initiator_on;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_mods::Build;
+use cloud_terrastodon_mods::Snapshot;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
@@ -29,12 +29,27 @@ pub(crate) struct ProviderSession {
     used: tokio::time::Instant,
 }
 
+type Admission<'a> = (
+    &'a Snapshot,
+    (u64, std::time::SystemTime, Option<std::time::SystemTime>),
+);
 static WARM: Mutex<Option<ProviderSession>> = Mutex::const_new(None);
 
 impl ProviderSession {
-    fn authorize(executor: &CloudTerrastodonExecutor, key: &str) -> Result<()> {
+    fn authorize(
+        admission: Admission<'_>,
+        executor: &CloudTerrastodonExecutor,
+        key: &str,
+    ) -> Result<()> {
         executor.cancellation().bail_if_cancelled()?;
-        mod_store()?.snapshot()?.require_active(key)?;
+        let (snapshot, stamp) = admission;
+        let store = crate::mod_store()?;
+        if store.catalogue_stamp()? == stamp {
+            snapshot.require_active(key)?;
+        } else {
+            // A concurrent revocation still takes effect before disclosing arguments.
+            store.snapshot()?.require_active(key)?;
+        }
         for permit in executor.active_permits() {
             ensure!(
                 !permit.is_expired_at(Timestamp::now())?,
@@ -69,6 +84,7 @@ impl ProviderSession {
     }
 
     pub(crate) async fn call(
+        admission: Admission<'_>,
         executor: &CloudTerrastodonExecutor,
         key: &str,
         build: Build,
@@ -103,7 +119,7 @@ impl ProviderSession {
                 command.env(name, value);
             }
         }
-        Self::authorize(executor, key)?;
+        Self::authorize(admission, executor, key)?;
         let mut child = command.stderr(Stdio::piped()).spawn()?;
         let stderr = child
             .stderr
@@ -132,7 +148,7 @@ impl ProviderSession {
             Manifest::decode(described.as_bytes())? == build.manifest,
             "CTMP registration mismatch"
         );
-        Self::authorize(executor, key)?;
+        Self::authorize(admission, executor, key)?;
         let (events, mut receiver) = channel::<AudioEvent>();
         let (cancel, cancel_rx) = channel::<bool>();
         let request = facet_json::to_string(&call)?;
@@ -189,7 +205,7 @@ impl ProviderSession {
         };
         let (_, results) = executor.join2(|_| invoke, drain).await?;
         if !executor.cancellation().is_cancelled() {
-            Self::authorize(executor, key)?;
+            Self::authorize(admission, executor, key)?;
         }
         Ok(results)
     }
@@ -220,13 +236,14 @@ impl ProviderSession {
     }
 
     async fn connect(
+        admission: Admission<'_>,
         executor: &CloudTerrastodonExecutor,
         key: &str,
         build: &Build,
         files: Vec<File>,
     ) -> Result<Self> {
         let mut cmd = Self::command(build, "--ctmp-serve")?;
-        Self::authorize(executor, key)?;
+        Self::authorize(admission, executor, key)?;
         let mut child = cmd.spawn()?;
         let link = StreamLink::new(
             child
@@ -254,6 +271,7 @@ impl ProviderSession {
     }
 
     pub(crate) async fn status(
+        admission: Admission<'_>,
         executor: &CloudTerrastodonExecutor,
         key: &str,
         build: Build,
@@ -264,13 +282,13 @@ impl ProviderSession {
         let (files, build) =
             tokio::task::spawn_blocking(move || Self::lock_bundle(&build).map(|f| (f, build)))
                 .await??;
-        Self::authorize(executor, key)?;
+        Self::authorize(admission, executor, key)?;
         let mut session = match slot.take() {
             Some(mut old) if old.key == key && old.principal == executor.origin() => {
                 ensure!(old.child.try_wait()?.is_none(), "provider exited");
                 old
             }
-            _ => Self::connect(executor, key, &build, files).await?,
+            _ => Self::connect(admission, executor, key, &build, files).await?,
         };
         // Describe includes no caller-controlled values. Require exact protocol,
         // linked registry and provider identity before disclosing any arguments.
@@ -283,13 +301,13 @@ impl ProviderSession {
             Manifest::decode(registration.as_bytes())? == build.manifest,
             "Vox registration mismatch"
         );
-        Self::authorize(executor, key)?;
+        Self::authorize(admission, executor, key)?;
         let result = session
             .client
             .status(command, arguments)
             .await
             .map_err(|e| eyre!("Vox status failed: {e:?}"))?;
-        Self::authorize(executor, key)?;
+        Self::authorize(admission, executor, key)?;
         session.used = tokio::time::Instant::now();
         let used = session.used;
         *slot = Some(session);

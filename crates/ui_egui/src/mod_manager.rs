@@ -9,13 +9,18 @@ use cloud_terrastodon_mods::Snapshot;
 use cloud_terrastodon_mods::Store;
 use cloud_terrastodon_shell::mod_store;
 use eframe::egui::Button;
+use eframe::egui::Color32;
+use eframe::egui::Frame;
 use eframe::egui::Id;
+use eframe::egui::RichText;
 use eframe::egui::Ui;
-use eframe::egui::{Color32, Frame, RichText, Vec2};
+use eframe::egui::Vec2;
 use eyre::Result;
 use std::collections::HashMap;
 use std::sync::mpsc;
+#[cfg(test)]
 use std::time::Duration;
+#[cfg(test)]
 use std::time::Instant;
 
 /// UI selections are keyed by the full mod and build identity. Sorting and
@@ -24,15 +29,17 @@ use std::time::Instant;
 pub(crate) struct ModManager {
     #[cfg(test)]
     test_store: Option<std::sync::Arc<Store>>,
-    snapshot: Option<Snapshot>,
+    pub(crate) snapshot: Option<std::sync::Arc<Snapshot>>,
+    generation: u64,
     checked: HashMap<Id, bool>,
     focus: Option<String>,
     wizard: Option<AddMod>,
     adding: bool,
+    added: bool,
     background: Option<mpsc::Receiver<Result<Snapshot>>>,
     error: Option<String>,
     pending: Option<mpsc::Receiver<Result<Snapshot>>>,
-    refreshed: Option<Instant>,
+    refreshed: bool,
     replace: Option<String>,
 }
 
@@ -47,7 +54,7 @@ impl ModManager {
         self.wizard = None;
         self.focus = Some(owner);
         self.checked.clear();
-        self.refreshed = None;
+        self.refreshed = false;
     }
 
     fn start(
@@ -77,12 +84,12 @@ impl ModManager {
     }
 
     fn accept(&mut self, result: Result<Snapshot>) {
-        self.refreshed = Some(Instant::now());
+        self.refreshed = true;
         match result {
             Ok(snapshot) => {
                 self.checked
                     .retain(|id, _| snapshot.rows.iter().any(|row| Id::new(&row.key) == *id));
-                self.snapshot = Some(snapshot);
+                self.snapshot = Some(std::sync::Arc::new(snapshot));
             }
             Err(error) => self.error = Some(format!("{error:#}")),
         }
@@ -98,6 +105,7 @@ impl ModManager {
 
     fn finish_action(&mut self, result: Result<Snapshot>) {
         if std::mem::take(&mut self.adding) && result.is_ok() {
+            self.added = true;
             self.wizard = None;
             self.focus = None;
             self.checked.clear();
@@ -106,14 +114,14 @@ impl ModManager {
     }
 
     fn refresh(&mut self, ui: &Ui) {
-        const INTERVAL: Duration = Duration::from_secs(3);
+        let generation = Store::generation();
         if self.pending.is_none()
             && self.background.is_none()
-            && self.refreshed.is_none_or(|t| t.elapsed() >= INTERVAL)
+            && (!self.refreshed || self.generation != generation)
         {
+            self.generation = generation;
             self.background = Some(self.start(ui, Store::snapshot));
         }
-        ui.ctx().request_repaint_after(INTERVAL);
     }
 
     pub fn inventory(&mut self, ui: &Ui) -> Option<&Snapshot> {
@@ -122,7 +130,7 @@ impl ModManager {
         }
         self.poll();
         self.refresh(ui);
-        self.snapshot.as_ref()
+        self.snapshot.as_deref()
     }
 
     fn update_builtins(ui: &mut Ui, snapshot: &Snapshot, busy: bool, edits: &mut Vec<Change>) {
@@ -208,10 +216,10 @@ impl ModManager {
             self.show_version(ui, key);
             return None;
         }
-        let was_adding = self.adding;
+
         self.poll();
         if matches!(target, PortalTabTarget::ModAdd) {
-            if was_adding && !self.adding && self.error.is_none() {
+            if std::mem::take(&mut self.added) {
                 return Some(PortalTabTarget::Page(PortalPage::Mods));
             }
             self.wizard.get_or_insert_with(|| AddMod::open(ui));
@@ -254,7 +262,7 @@ impl ModManager {
                 .add_enabled(!busy, Button::new("Refresh").corner_radius(6))
                 .clicked()
             {
-                self.refreshed = None;
+                self.refreshed = false;
                 self.error = None;
                 self.refresh(ui);
             }
@@ -492,38 +500,21 @@ fn legend(ui: &mut Ui) {
         });
 }
 
-// Disk inspection can involve large runtime bundles. Wake the UI once the
-// result is ready and let dropping the receiver discard an obsolete read.
-pub(crate) fn launch<T: Send + 'static>(
-    ui: &Ui,
-    task: impl FnOnce() -> Result<T> + Send + 'static,
-) -> mpsc::Receiver<Result<T>> {
-    let (tx, rx) = mpsc::channel();
-    let ctx = ui.ctx().clone();
-    std::thread::spawn(move || {
-        let _ = tx.send(task());
-        ctx.request_repaint();
-    });
-    rx
-}
-
-pub(crate) fn receive<T>(slot: &mut Option<mpsc::Receiver<Result<T>>>) -> Option<Result<T>> {
-    let result = match slot.as_ref()?.try_recv() {
-        Ok(result) => result,
-        Err(mpsc::TryRecvError::Disconnected) => Err(eyre::eyre!("Mod inspection stopped")),
-        Err(mpsc::TryRecvError::Empty) => return None,
-    };
-    *slot = None;
-    Some(result)
-}
-
+use crate::background_load::launch;
+use crate::background_load::receive;
 #[cfg(test)]
 mod tests {
     use super::*;
     use cloud_terrastodon_mods::InventoryRow;
-    use eframe::egui::{
-        Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, Vec2,
-    };
+    use eframe::egui::Context;
+    use eframe::egui::Event;
+    use eframe::egui::Modifiers;
+    use eframe::egui::PointerButton;
+    use eframe::egui::Pos2;
+    use eframe::egui::RawInput;
+    use eframe::egui::Rect;
+    use eframe::egui::Shape;
+    use eframe::egui::Vec2;
 
     fn draw_page(
         page: &mut ModManager,
@@ -531,7 +522,8 @@ mod tests {
         mut events: Vec<Event>,
         modifiers: Modifiers,
     ) -> eframe::egui::FullOutput {
-        page.refreshed = Some(Instant::now());
+        page.refreshed = true;
+        page.generation = Store::generation();
         events.insert(0, Event::ModifiersChanged(modifiers));
         let mut frame = context.run_ui(
             RawInput {
@@ -596,8 +588,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn mods_page_add_is_a_local_tab_visit() {
+    #[tokio::test]
+    async fn mods_page_add_is_a_local_tab_visit() {
         use crate::portal_tabs::PortalTabs;
         let mut tabs = PortalTabs::default();
         let list = PortalTabTarget::Page(PortalPage::Mods);
@@ -623,8 +615,8 @@ mod tests {
         text_pos(&frame, "Check for updates");
     }
 
-    #[test]
-    fn mods_page_background_refresh_keeps_add_input_focused() {
+    #[tokio::test]
+    async fn mods_page_background_refresh_keeps_add_input_focused() {
         let context = Context::default();
         let (tx, rx) = mpsc::channel();
         let mut page = ModManager {
@@ -673,8 +665,13 @@ mod tests {
     }
 
     fn fixture_host() -> cloud_terrastodon_mods::Build {
-        use cloud_terrastodon_ctmp::{Command, Manifest, ModDescriptor, PROTOCOL, digest};
-        use cloud_terrastodon_mods::{Build, Origin};
+        use cloud_terrastodon_ctmp::Command;
+        use cloud_terrastodon_ctmp::Manifest;
+        use cloud_terrastodon_ctmp::ModDescriptor;
+        use cloud_terrastodon_ctmp::PROTOCOL;
+        use cloud_terrastodon_ctmp::digest;
+        use cloud_terrastodon_mods::Build;
+        use cloud_terrastodon_mods::Origin;
         Build {
             origin: Origin::BuiltIn,
             digest: digest(b"fixture"),
@@ -695,8 +692,8 @@ mod tests {
     }
 
     #[cfg(windows)]
-    #[test]
-    fn mods_page_reviews_and_adds_a_managed_build_without_permitting_it() -> Result<()> {
+    #[tokio::test]
+    async fn mods_page_reviews_and_adds_a_managed_build_without_permitting_it() -> Result<()> {
         let root = tempfile::tempdir()?;
         let candidate = root.path().join("test provider.exe");
         std::fs::copy(std::env::current_exe()?, &candidate)?;
@@ -753,8 +750,8 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn mods_page_updates_selected_builtins_across_rebuilds() -> Result<()> {
+    #[tokio::test]
+    async fn mods_page_updates_selected_builtins_across_rebuilds() -> Result<()> {
         let root = tempfile::tempdir()?;
         let mut host = fixture_host();
         let selected = host.key("standard");
@@ -795,8 +792,8 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn mods_page_rejects_conflicts_and_replaces_atomically() -> Result<()> {
+    #[tokio::test]
+    async fn mods_page_rejects_conflicts_and_replaces_atomically() -> Result<()> {
         let root = tempfile::tempdir()?;
         let host = fixture_host();
         let key = |name: &str| host.key(name);
@@ -860,8 +857,8 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn mods_page_opens_the_clicked_build_and_groups_by_presence() -> Result<()> {
+    #[tokio::test]
+    async fn mods_page_opens_the_clicked_build_and_groups_by_presence() -> Result<()> {
         let root = tempfile::tempdir()?;
         let host = fixture_host();
         let store = Store::new(root.path().into(), host.clone())?;
@@ -895,8 +892,8 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn mods_page_uses_version_keys_for_sorted_shift_ranges() {
+    #[tokio::test]
+    async fn mods_page_uses_version_keys_for_sorted_shift_ranges() {
         let mut page = ModManager::default();
         let context = Context::default();
         let rows = ["zulu", "alpha", "bravo", "charlie"].map(|name| InventoryRow {

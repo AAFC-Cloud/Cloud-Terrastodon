@@ -7,6 +7,26 @@ use eframe::egui::ComboBox;
 use eframe::egui::Ui;
 
 pub(crate) fn show_demo_mode(app: &mut MyApp, ui: &mut Ui) {
+    if let Some(result) = crate::background_load::receive(&mut app.demo_inventory) {
+        let id = ui.make_persistent_id("demo-mode-error");
+        let context = ui.ctx().clone();
+        let tabs: Vec<_> = app.tabs.iter().map(|(_, tab, _)| tab.id).collect();
+        app.confirm_work_item_leave(tabs, move |app| {
+            match result.and_then(|(account, catalogue)| app.set_demo_account(account, catalogue)) {
+                Ok(()) => {
+                    context.data_mut(|d| d.remove::<String>(id));
+                    context.request_discard("demo mode changed");
+                }
+                Err(error) => {
+                    context.data_mut(|d| d.insert_temp(id, error.to_string()));
+                }
+            }
+        });
+    }
+    if app.demo_inventory.is_some() {
+        ui.spinner();
+        ui.disable();
+    }
     if let Some(id) = app.egui_config.demo_account {
         ui.label("Only the demo account and its associated tenant are available in this window and Agent Chat.");
         if let Some(account) = app
@@ -99,16 +119,12 @@ fn choose_demo_account(app: &mut MyApp, ui: &mut Ui) {
 }
 
 fn set_demo_account(app: &mut MyApp, ui: &Ui, account: Option<CloudTerrastodonAccountId>) {
-    let id = ui.make_persistent_id("demo-mode-error");
-    let context = ui.ctx().clone();
-    let tabs: Vec<_> = app.tabs.iter().map(|(_, tab, _)| tab.id).collect();
-    app.confirm_work_item_leave(tabs, move |app| match app.set_demo_account(account) {
-        Ok(()) => {
-            context.data_mut(|data| data.remove::<String>(id));
-            context.request_discard("demo mode changed");
-        }
-        Err(error) => {
-            context.data_mut(|data| data.insert_temp(id, error.to_string()));
-        }
-    });
+    let store = app.account_store.clone();
+    app.demo_inventory = Some(crate::background_load::launch(ui, move || {
+        let catalogue = match account {
+            Some(id) => store.load_for_account(id)?,
+            None => store.load()?,
+        };
+        Ok((account, catalogue))
+    }));
 }

@@ -24,7 +24,9 @@ use jiff::Timestamp;
 /// Render the Permissions blade for one persisted Notebook.
 pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_id: NotebookId) {
     let store = app.notebooks.store().clone();
-    let decision_log = app.agent_chat.decision_log();
+    let Some(decision_log) = app.agent_chat.decision_log(ui) else {
+        return;
+    };
     let scope = app.executor.cancellation().clone();
 
     let (
@@ -35,7 +37,7 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
         mut write_only,
         mut granted_only,
     ) = {
-        let Some(workspace) = app.notebooks.open_or_load(notebook_id) else {
+        let Some(workspace) = app.notebooks.open.get_mut(&notebook_id) else {
             ui.label("Notebook could not be loaded.");
             return;
         };
@@ -322,44 +324,37 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
             });
     });
 
-    let mut action_error = None;
-    if let Some(index) = grant_row_index
-        && let Some(row) = workspace.permissions_cache.row(index)
+    if let Some(result) = crate::background_load::receive(&mut workspace.permission_change)
+        && let Err(error) = result
     {
-        match row.grant_in_notebook(&decision_log, notebook_id) {
-            Ok(()) => ui.ctx().request_repaint(),
-            Err(error) => {
-                action_error = Some(capture_gui_failure(
-                    error,
-                    "Could not grant Notebook permission",
-                ));
-            }
+        workspace.last_error = Some(capture_gui_failure(
+            error,
+            "Could not update Notebook permission",
+        ));
+    }
+    if workspace.permission_change.is_none() {
+        if let Some(index) = grant_row_index
+            && let Some(row) = workspace.permissions_cache.row(index).cloned()
+        {
+            workspace.permission_change = Some(crate::background_load::launch(ui, move || {
+                row.grant_in_notebook(&decision_log, notebook_id)
+            }));
+        } else if let Some((permit_id, cancel)) = revoke_id {
+            workspace.permission_change = Some(crate::background_load::launch(ui, move || {
+                decision_log.revoke_with_cancellation(
+                    permit_id,
+                    Timestamp::now(),
+                    Some("Revoked from Notebook Permissions blade".to_owned()),
+                    cancel,
+                )?;
+                Ok(())
+            }));
         }
     }
-    if let Some((permit_id, cancel)) = revoke_id {
-        match decision_log.revoke_with_cancellation(
-            permit_id,
-            Timestamp::now(),
-            Some("Revoked from Notebook Permissions blade".to_owned()),
-            cancel,
-        ) {
-            Ok(()) => ui.ctx().request_repaint(),
-            Err(error) => {
-                action_error = Some(capture_gui_failure(
-                    error,
-                    "Could not revoke Notebook permission",
-                ));
-            }
-        }
-    }
-
     workspace.permissions_sort = sort;
     workspace.permissions_search = search;
     workspace.permissions_write_only = write_only;
     workspace.permissions_granted_only = granted_only;
-    if action_error.is_some() {
-        workspace.last_error = action_error;
-    }
 }
 
 fn sort_header(

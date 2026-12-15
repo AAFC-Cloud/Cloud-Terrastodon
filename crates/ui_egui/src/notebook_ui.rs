@@ -5,6 +5,7 @@ use crate::notebook_cell::NotebookCellAction;
 use crate::notebook_history_ui::show_notebook_history;
 use crate::notebook_permissions_row::NotebookPermissionsRow;
 use crate::notebook_permissions_ui::show_notebook_permissions;
+use crate::notebook_registry::NotebookRegistry;
 use crate::notebook_row::NotebookRow;
 use crate::notebook_run_all::NotebookRunAll;
 use crate::notebook_view::NotebookView;
@@ -17,11 +18,13 @@ use crate::reflected_value::ReflectedValue;
 use crate::scope_navigation::navigation_tile;
 use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
 use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
+use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_shell::AgentShellCommand;
 use cloud_terrastodon_shell::CloudTerrastodonShellContext;
 use cloud_terrastodon_shell::NotebookId;
 use cloud_terrastodon_shell::ShellNotebookCell;
 use cloud_terrastodon_shell::ShellVariables;
+use cloud_terrastodon_shell::agent_chat::ChatChange;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::CentralPanel;
@@ -141,7 +144,7 @@ pub(crate) fn show_notebooks_section(app: &mut MyApp, ui: &mut Ui, page: PortalP
 fn show_notebook_examples(app: &mut MyApp, ui: &mut Ui) {
     ui.heading("Example notebooks");
     ui.weak("Create an editable copy. Cells run only when you start them.");
-    let mut open_created = None;
+    let open_created = app.notebooks.completed(ui);
     eframe::egui::ScrollArea::vertical().show(ui, |ui| {
         for (title, description, source) in EXAMPLES {
             ui.add_space(12.0);
@@ -154,23 +157,11 @@ fn show_notebook_examples(app: &mut MyApp, ui: &mut Ui) {
                     .on_hover_text(format!("Create a notebook from the {title} template"))
                     .clicked()
                 {
-                    match facet_json::from_str::<Vec<ShellNotebookCell>>(source) {
-                        Ok(cells) => match app.notebooks.create_from_template(title, cells) {
-                            Ok(id) => open_created = Some(id),
-                            Err(error) => {
-                                app.notebooks.error = Some(capture_gui_failure(
-                                    error,
-                                    "Could not create notebook from template",
-                                ))
-                            }
-                        },
-                        Err(error) => {
-                            app.notebooks.error = Some(capture_gui_failure(
-                                error.into(),
-                                "Could not parse notebook template",
-                            ))
-                        }
-                    }
+                    let title = title.to_string();
+                    app.notebooks.start(ui, move |store| {
+                        let cells = facet_json::from_str::<Vec<ShellNotebookCell>>(source)?;
+                        NotebookRegistry::create(&store, title, cells)
+                    });
                 }
             });
         }
@@ -178,32 +169,46 @@ fn show_notebook_examples(app: &mut MyApp, ui: &mut Ui) {
         ui.add_space(16.0);
         ui.heading("Chat drivers");
         ui.weak("Choose a chat to assign to an editable notebook. The notebook advances it only when you run the cells.");
-        let store=app.agent_chat.approval_store().chats();
-        for (title,source) in [
-            ("Chat driver",include_str!("../assets/agent-driver.notebook.json")),
-            ("Pipeline skill",include_str!("../assets/agent-skill.notebook.json")),
-            ("Context monitor",include_str!("../assets/agent-monitor.notebook.json")),
-        ]{
-            ui.menu_button(format!("Create {title} and assign to…"), |ui|{
-                let result=(||->eyre::Result<()>{
-                    let chats=store.list()?;
-                    if chats.is_empty(){ui.weak("Create a chat in Agent Chat first.");}
-                    for status in chats{
-                        if ui.button(format!("{} · {}",status.title,status.chat_id)).clicked(){
-                            ui.close();
-                            let chat=store.snapshot(status.chat_id)?;
-                            eyre::ensure!(chat.driver.is_none(),"Release the current notebook driver first");
-                            let source=source.replace("CHAT_ID",&status.chat_id.to_string());
-                            let cells=facet_json::from_str::<Vec<ShellNotebookCell>>(&source)?;
-                            let id=app.notebooks.create_from_template(title,cells)?;
-                            open_created=Some(id);
-                            store.append(status.chat_id,Some(chat.status.revision),cloud_terrastodon_execution::ExecutionOrigin::User,cloud_terrastodon_shell::agent_chat::ChatChange::Driver(Some(id)))?;
-                            break;
-                        }
+        let store = app.agent_chat.approval_store().chats();
+        for (title, source) in [
+            ("Chat driver", include_str!("../assets/agent-driver.notebook.json")),
+            ("Pipeline skill", include_str!("../assets/agent-skill.notebook.json")),
+            ("Context monitor", include_str!("../assets/agent-monitor.notebook.json")),
+        ] {
+            ui.menu_button(format!("Create {title} and assign to…"), |ui| {
+                let inventory = match crate::agent_chat::load_inventory(ui, store.clone()) {
+                    Ok(Some(inventory)) => inventory,
+                    Ok(None) => return,
+                    Err(error) => {
+                        app.notebooks.error = Some(capture_gui_failure(error, "Could not list chats"));
+                        return;
                     }
-                    Ok(())
-                })();
-                if let Err(error)=result{app.notebooks.error=Some(capture_gui_failure(error,"Could not assign chat driver"));}
+                };
+                if inventory.rows.is_empty() {
+                    ui.weak("Create a chat in Agent Chat first.");
+                }
+                for status in &inventory.rows {
+                    let id = status.chat_id;
+                    if ui.button(format!("{} · {id}", status.title)).clicked() {
+                        ui.close();
+                        let store = store.clone();
+                        app.notebooks.start(ui, move |notebooks| {
+                            let chat = store.shared_snapshot(id)?;
+                            eyre::ensure!(chat.driver.is_none(), "Release the current notebook driver first");
+                            let source = source.replace("CHAT_ID", &id.to_string());
+                            let cells = facet_json::from_str::<Vec<ShellNotebookCell>>(&source)?;
+                            let created = NotebookRegistry::create(&notebooks, title.into(), cells)?;
+                            store.append(
+                                id,
+                                Some(chat.status.revision),
+                                ExecutionOrigin::User,
+                                ChatChange::Driver(Some(created.id)),
+                            )?;
+                            Ok(created)
+                        });
+                        break;
+                    }
+                }
             });
         }
         if let Some(error) = &app.notebooks.error {
@@ -216,14 +221,14 @@ fn show_notebook_examples(app: &mut MyApp, ui: &mut Ui) {
 }
 
 fn show_notebooks_list(app: &mut MyApp, ui: &mut Ui) {
-    app.notebooks.ensure_summaries_loaded();
+    app.notebooks.ensure_summaries_loaded(ui);
     ui.heading("Notebooks");
     ui.weak(
         "Each Notebook keeps an append-only event history, with separate Human & Agent permissions.",
     );
     ui.add_space(8.0);
 
-    let mut open_created = None;
+    let open_created = app.notebooks.completed(ui);
     ui.horizontal_wrapped(|ui| {
         let title_edit = ui.add(
             TextEdit::singleline(&mut app.notebooks.new_title_draft)
@@ -234,13 +239,18 @@ fn show_notebooks_list(app: &mut MyApp, ui: &mut Ui) {
             || (title_edit.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)));
         if create_clicked {
             let title = std::mem::take(&mut app.notebooks.new_title_draft);
-            match app.notebooks.create_notebook(title) {
-                Ok(id) => open_created = Some(id),
-                Err(error) => {
-                    app.notebooks.error =
-                        Some(capture_gui_failure(error, "Could not create notebook"));
-                }
-            }
+            let title = if title.trim().is_empty() {
+                format!("Notebook {}", app.notebooks.summaries.len() + 1)
+            } else {
+                title
+            };
+            app.notebooks.start(ui, move |store| {
+                NotebookRegistry::create(
+                    &store,
+                    title,
+                    vec![ShellNotebookCell::Code(String::new())],
+                )
+            });
         }
         ui.separator();
         if ui
@@ -263,7 +273,9 @@ fn show_notebooks_list(app: &mut MyApp, ui: &mut Ui) {
     }
 
     ui.add_space(8.0);
-    let decision_log = app.agent_chat.decision_log();
+    let Some(decision_log) = app.agent_chat.decision_log(ui) else {
+        return;
+    };
     let now = Timestamp::now();
     let rows: Vec<NotebookRow> = app
         .notebooks
@@ -340,7 +352,13 @@ fn show_notebooks_list(app: &mut MyApp, ui: &mut Ui) {
 
 /// Render a single persisted Notebook with resource-style blades.
 pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: NotebookView) {
-    if app.notebooks.open_or_load(id).is_none() {
+    let store = app.notebooks.store().clone();
+    app.notebooks.refresh_open(ui, id);
+    if !app.notebooks.open.contains_key(&id) {
+        if app.notebooks.error.is_none() {
+            ui.weak("Opening notebook…");
+            return;
+        }
         ui.heading("Notebook unavailable");
         if let Some(error) = &app.notebooks.error {
             DiagnosticReportView::new(error).show(ui);
@@ -349,11 +367,6 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
             PortalTabOpen::Current(PortalTabTarget::Page(PortalPage::Notebooks)).apply(app);
         }
         return;
-    }
-
-    let store = app.notebooks.store().clone();
-    if let Some(workspace) = app.notebooks.open.get_mut(&id) {
-        workspace.sync_from_store(&store);
     }
 
     let Some(workspace) = app.notebooks.open.get(&id) else {
@@ -513,6 +526,10 @@ pub(crate) fn poll_notebook_runs(app: &mut MyApp, ctx: &Context) {
     let store = app.notebooks.store().clone();
     let mut changed = false;
     for workspace in app.notebooks.open.values_mut() {
+        changed |= workspace.poll_writes();
+        if !workspace.writes.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(40));
+        }
         let mut completions = Vec::new();
         for (index, cell) in workspace.cells.iter_mut().enumerate() {
             if !cell.has_task() {
@@ -549,7 +566,10 @@ pub(crate) fn poll_notebook_runs(app: &mut MyApp, ctx: &Context) {
                             &app.work_tracker,
                             &workspace.id.to_string(),
                             &profile,
-                            &app.agent_chat.decision_log(),
+                            app.agent_chat
+                                .decision_log
+                                .as_ref()
+                                .ok_or_else(|| eyre::eyre!("Authorization log unavailable"))?,
                             false,
                         )?;
                     }
@@ -771,7 +791,9 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
     });
     ui.separator();
 
-    let decision_log = app.agent_chat.decision_log();
+    let Some(decision_log) = app.agent_chat.decision_log(ui) else {
+        return;
+    };
     let notebook_id_str = id.to_string();
     let mut action = None;
     let mut insertion = None;
@@ -892,9 +914,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                 crate::portal_tab_open::PortalTabOpen::Current(PortalTabTarget::Page(
                     PortalPage::Mods,
                 ))
-                .open_with(app, move |app, tab| {
-                    app.mod_tabs.entry(tab).or_default().focus(owner)
-                });
+                .open_with(app, move |app, _| app.mods.focus(owner));
                 None
             }
             Some((_, NotebookCellAction::OpenDirectory(open))) => {

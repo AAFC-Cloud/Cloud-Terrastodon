@@ -32,7 +32,13 @@ pub struct Store {
     verified: Mutex<VerifiedMods>,
 }
 
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 impl Store {
+    /// Process-local invalidation for catalogue views, including shell mutations.
+    pub fn generation() -> u64 {
+        GENERATION.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub fn profile() -> PathBuf {
         std::env::var_os("CTMP_HOME")
             .map(PathBuf::from)
@@ -80,31 +86,40 @@ impl Store {
             file.write_all(facet_json::to_string(&snapshot.catalogue)?.as_bytes())?;
             file.as_file().sync_all()?;
             file.persist(path).map_err(|e| e.error)?;
+            GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
         }
         Ok(snapshot)
     }
 
+    fn stamps(build: &Build) -> Result<Option<VerifiedFiles>> {
+        let Some(path) = build.origin.executable() else {
+            return Ok(None);
+        };
+        let parent = path
+            .parent()
+            .ok_or_else(|| eyre!("missing provider directory"))?;
+        let mut stamps = Vec::new();
+        for file in std::iter::once(path.to_owned()).chain(
+            build
+                .manifest
+                .dependencies
+                .keys()
+                .map(|name| parent.join(name)),
+        ) {
+            let metadata = file
+                .metadata()
+                .wrap_err_with(|| format!("checking {}", file.display()))?;
+            stamps.push((file, metadata.len(), metadata.modified()?));
+        }
+
+        Ok(Some(stamps))
+    }
+
     fn observe(&self, catalogue: Catalogue) -> Result<Snapshot> {
         Snapshot::observe(catalogue, |build| {
-            let Some(path) = build.origin.executable() else {
+            let Some(stamps) = Self::stamps(build)? else {
                 return build.verify(&self.host.digest);
             };
-            let parent = path
-                .parent()
-                .ok_or_else(|| eyre!("missing provider directory"))?;
-            let mut stamps = Vec::new();
-            for file in std::iter::once(path.to_owned()).chain(
-                build
-                    .manifest
-                    .dependencies
-                    .keys()
-                    .map(|name| parent.join(name)),
-            ) {
-                let metadata = file
-                    .metadata()
-                    .wrap_err_with(|| format!("checking {}", file.display()))?;
-                stamps.push((file, metadata.len(), metadata.modified()?));
-            }
             let mut cache = self
                 .verified
                 .lock()
@@ -118,6 +133,13 @@ impl Store {
             }
             Ok(())
         })
+    }
+
+    /// Detect catalogue replacement while a provider is waiting for authorization
+    /// or a response, without reacquiring the transaction lock.
+    pub fn catalogue_stamp(&self) -> Result<(u64, SystemTime, Option<SystemTime>)> {
+        let file = self.directory.join("catalogue.json").metadata()?;
+        Ok((file.len(), file.modified()?, file.created().ok()))
     }
 
     pub fn snapshot(&self) -> Result<Snapshot> {
@@ -143,12 +165,22 @@ impl Store {
             "candidate changed since review"
         );
         let source = path.canonicalize()?;
+        let mut verified = None;
         if !in_place {
-            build.origin = self.stage(&source, &build, &mut report)?;
+            (build.origin, verified) = self.stage(&source, &build, &mut report)?;
         }
         report(&AddProgress::new("Waiting for catalogue"));
         self.transaction(|catalogue| {
-            build.verify_with_progress(&self.host.digest, &mut report)?;
+            let stamps = Self::stamps(&build)?.ok_or_else(|| eyre!("missing installed files"))?;
+            // Reuse only our own successfully published temporary bundle.
+            // An existing directory or a competing publisher needs fresh verification.
+            if verified.as_ref() != Some(&stamps) {
+                build.verify_with_progress(&self.host.digest, &mut report)?;
+            }
+            self.verified
+                .lock()
+                .map_err(|_| eyre!("inventory cache unavailable"))?
+                .insert(build.digest.clone(), (build.manifest.clone(), stamps));
             report(&AddProgress::new("Updating catalogue"));
             catalogue.remember(build);
             Ok(())
@@ -160,7 +192,8 @@ impl Store {
         source: &Path,
         build: &Build,
         report: &mut dyn FnMut(&AddProgress),
-    ) -> Result<Origin> {
+    ) -> Result<(Origin, Option<VerifiedFiles>)> {
+        let mut verified = None;
         let versions = self.directory.join("versions");
         fs::create_dir_all(&versions)?;
         let directory = versions.join(&build.digest);
@@ -200,6 +233,9 @@ impl Store {
                 progress.update(&label, 0, true);
                 report(&progress);
             }
+            let mut candidate = build.clone();
+            candidate.origin = Origin::InPlace(temp.path().join(name));
+            let stamps = Self::stamps(&candidate)?.ok_or_else(|| eyre!("missing staged files"))?;
             let staged = Build::inspect_with_progress(
                 &temp.path().join(name),
                 "Verifying staged files",
@@ -209,16 +245,29 @@ impl Store {
                 staged.digest == build.digest,
                 "candidate changed during staging"
             );
-            if let Err(error) = fs::rename(temp.path(), &directory)
-                && !directory.exists()
-            {
-                return Err(error.into());
+            match fs::rename(temp.path(), &directory) {
+                Ok(()) => {
+                    let mut installed = Vec::new();
+                    for (file, len, modified) in stamps {
+                        installed.push((
+                            directory.join(file.strip_prefix(temp.path())?),
+                            len,
+                            modified,
+                        ));
+                    }
+                    verified = Some(installed);
+                }
+                Err(error) if !directory.exists() => return Err(error.into()),
+                Err(_) => {}
             }
         }
-        Ok(Origin::Managed {
-            source: source.to_owned(),
-            executable,
-        })
+        Ok((
+            Origin::Managed {
+                source: source.to_owned(),
+                executable,
+            },
+            verified,
+        ))
     }
 
     /// Recheck known sources and same-name candidates on PATH without launching

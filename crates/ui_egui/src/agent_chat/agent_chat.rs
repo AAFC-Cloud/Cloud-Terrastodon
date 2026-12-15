@@ -34,46 +34,24 @@ pub(crate) struct AgentChat {
     pub(super) selected: HashMap<PortalTabId, AgentChatThreadId>,
     pub(super) models: AgentChatModelCatalogue,
     pub(super) rules: Option<AgentApprovalPolicy>,
+    pub(super) rules_generation: u64,
+    pub(super) loaded_generation: u64,
     pub(super) rules_error: Option<DiagnosticReport>,
-    pub(super) decision_log: Option<OperationAuthorizationDecisionLog>,
+    pub(crate) decision_log: Option<OperationAuthorizationDecisionLog>,
     pub(super) shell_rule_draft: AgentChatShellRuleDraft,
     pub(super) max_result_tokens_edit: Option<usize>,
     pub(super) unknown_context_tokens_edit: Option<usize>,
+    pub(super) prompt: Option<String>,
+    pub(super) prompt_job: Option<std::sync::mpsc::Receiver<eyre::Result<String>>>,
+    pub(super) creating:
+        Option<std::sync::mpsc::Receiver<eyre::Result<crate::portal_tab_target::PortalTabTarget>>>,
+    approval_job: Option<std::sync::mpsc::Receiver<eyre::Result<AgentApprovalPolicy>>>,
     pub(super) prompt_draft: Option<String>,
     pub(super) prompt_error: Option<DiagnosticReport>,
     demo_account: Option<CloudTerrastodonAccountId>,
 }
 
 impl AgentChat {
-    pub(crate) fn chat_list(&self) -> String {
-        let stored = self.approval_store().chats().list().unwrap_or_default();
-        stored
-            .iter()
-            .map(|s| format!("{}  {}", s.chat_id, s.title))
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    pub(crate) fn export_chat(
-        &self,
-        id: cloud_terrastodon_shell::AgentChatThreadId,
-        context: bool,
-        _scope: &teamy_cancellation::CancellationScope,
-    ) -> eyre::Result<String> {
-        let store = self.approval_store().chats();
-        if context {
-            use cloud_terrastodon_shell::agent_chat::{ChatChange, ChatProgress};
-            let history = store.history(id)?;
-            if let Some(request) = history.iter().rev().find_map(|event| match &event.change {
-                ChatChange::Progress(ChatProgress::Requested(body)) => Some(body),
-                _ => None,
-            }) {
-                return Ok(facet_json::to_string_pretty(request)?);
-            }
-            return Ok(facet_json::to_string_pretty(&store.snapshot(id)?.messages)?);
-        }
-        Ok(facet_json::to_string_pretty(&store.snapshot(id)?)?)
-    }
     pub(crate) fn chat_title(&self, id: AgentChatThreadId) -> Option<&str> {
         self.titles.get(&id).map(String::as_str)
     }
@@ -88,29 +66,69 @@ impl AgentChat {
         AgentApprovalStore::for_demo_scope(self.demo_account)
     }
 
-    pub(crate) fn decision_log(&mut self) -> OperationAuthorizationDecisionLog {
-        if let Some(log) = &self.decision_log {
-            return log.clone();
-        }
-        let path = self.approval_store().decision_log_path();
-        let log = match OperationAuthorizationDecisionLog::open_shared(path) {
-            Ok(log) => log,
-            Err(error) => {
-                self.rules_error = Some(capture_gui_failure(
-                    error,
-                    "Could not open authorization decision log",
-                ));
-                OperationAuthorizationDecisionLog::in_memory()
+    pub(crate) fn decision_log(
+        &mut self,
+        ui: &mut eframe::egui::Ui,
+    ) -> Option<OperationAuthorizationDecisionLog> {
+        if self.decision_log.is_none() {
+            let path = self.approval_store().decision_log_path();
+            let key = eframe::egui::Id::new(("decision-log", &path));
+            match crate::background_load::load(ui, key, 0, Duration::MAX, move |_| {
+                OperationAuthorizationDecisionLog::open_shared(path).map(std::sync::Arc::new)
+            }) {
+                Ok(Some(log)) => self.decision_log = Some(log.as_ref().clone()),
+                Ok(None) => return None,
+                Err(error) => {
+                    ui.colored_label(ui.visuals().error_fg_color, error.to_string());
+                    return None;
+                }
             }
-        };
-        self.decision_log = Some(log.clone());
-        log
+        }
+        self.decision_log.clone()
     }
 
     pub(crate) fn reload_approvals(&mut self) {
         self.max_result_tokens_edit = None;
         self.unknown_context_tokens_edit = None;
-        self.refresh_approval_snapshot();
+        self.rules = None;
+        self.rules_error = None;
+    }
+
+    pub(super) fn update_rules(
+        &mut self,
+        ui: &eframe::egui::Ui,
+        work: impl FnOnce(AgentApprovalStore) -> eyre::Result<AgentApprovalPolicy> + Send + 'static,
+    ) {
+        let store = self.approval_store();
+        self.loaded_generation = store.generation();
+        self.approval_job = Some(crate::background_load::launch(ui, move || work(store)));
+    }
+
+    pub(super) fn poll_rules(&mut self, ui: &mut eframe::egui::Ui) {
+        if let Some(result) = crate::background_load::receive(&mut self.approval_job) {
+            match result {
+                Ok(policy) => {
+                    self.rules_generation = self.rules_generation.wrapping_add(1);
+                    self.rules = Some(policy);
+                    self.rules_error = None;
+                }
+                Err(error) => {
+                    self.rules_error = Some(capture_gui_failure(
+                        error,
+                        "Could not update agent approvals",
+                    ))
+                }
+            }
+        }
+        if self.approval_job.is_none()
+            && ((self.rules.is_none() && self.rules_error.is_none())
+                || self.loaded_generation != self.approval_store().generation())
+        {
+            self.update_rules(ui, |store| store.load());
+        }
+        if self.approval_job.is_some() {
+            ui.disable();
+        }
     }
 
     pub(crate) fn awaiting_rule_review_count(&self) -> usize {
@@ -125,20 +143,6 @@ impl AgentChat {
                 })
                 .count()
         })
-    }
-
-    fn refresh_approval_snapshot(&mut self) {
-        match self.approval_store().load() {
-            Ok(policy) => {
-                self.rules = Some(policy);
-                self.rules_error = None;
-            }
-            Err(error) => {
-                self.rules = None;
-                self.rules_error =
-                    Some(capture_gui_failure(error, "Could not load agent approvals"));
-            }
-        }
     }
 
     pub(crate) fn can_refresh_models(&self) -> bool {

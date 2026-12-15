@@ -27,8 +27,23 @@ pub fn use_host_catalogue() {
     HOST.get_or_init(|| ());
 }
 
-pub(crate) fn live_catalogue() -> Result<Option<Snapshot>> {
-    HOST.get().map(|()| mod_store()?.snapshot()).transpose()
+tokio::task_local! { static DISPLAY: Option<std::sync::Arc<Snapshot>>; }
+/// Scope synchronous GUI parsing and help to a previously loaded inventory.
+/// Spawned execution tasks still perform fresh admission checks.
+pub fn with_display_catalogue<T>(
+    snapshot: Option<std::sync::Arc<Snapshot>>,
+    draw: impl FnOnce() -> T,
+) -> T {
+    DISPLAY.sync_scope(snapshot, draw)
+}
+pub(crate) fn live_catalogue() -> Result<Option<std::sync::Arc<Snapshot>>> {
+    if let Ok(snapshot) = DISPLAY.try_with(Clone::clone) {
+        return Ok(snapshot);
+    }
+
+    HOST.get()
+        .map(|()| mod_store()?.snapshot().map(std::sync::Arc::new))
+        .transpose()
 }
 
 pub fn mod_store() -> Result<&'static Store> {

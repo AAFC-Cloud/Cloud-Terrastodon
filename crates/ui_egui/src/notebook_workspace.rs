@@ -28,6 +28,10 @@ use eyre::Result;
 use std::collections::HashMap;
 use teamy_tracing::DiagnosticReport;
 
+type NotebookWrite = (
+    NotebookEventKind,
+    std::sync::mpsc::Sender<Result<NotebookSnapshot>>,
+);
 /// Live editing, variable, and execution state for one persisted Notebook.
 pub(crate) struct NotebookWorkspace {
     pub id: NotebookId,
@@ -49,9 +53,13 @@ pub(crate) struct NotebookWorkspace {
     pub permissions_search: String,
     pub permissions_write_only: bool,
     pub permissions_granted_only: bool,
+    pub permission_change: Option<std::sync::mpsc::Receiver<Result<()>>>,
     pub permissions_cache: NotebookPermissionsCache,
     pub import: Option<String>,
     pub last_error: Option<DiagnosticReport>,
+    pub(crate) writes:
+        std::collections::VecDeque<std::sync::mpsc::Receiver<Result<NotebookSnapshot>>>,
+    pending_events: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<NotebookWrite>>>,
     next_cell: u64,
     pending_focus: Option<(PortalTabId, u64)>,
 }
@@ -75,9 +83,12 @@ impl Default for NotebookWorkspace {
             permissions_search: String::new(),
             permissions_write_only: false,
             permissions_granted_only: false,
+            permission_change: None,
             permissions_cache: NotebookPermissionsCache::default(),
             import: None,
             last_error: None,
+            writes: Default::default(),
+            pending_events: Default::default(),
             next_cell: 0,
             pending_focus: None,
         };
@@ -133,9 +144,12 @@ impl NotebookWorkspace {
             permissions_search: String::new(),
             permissions_write_only: false,
             permissions_granted_only: false,
+            permission_change: None,
             permissions_cache: NotebookPermissionsCache::default(),
             import: None,
             last_error: None,
+            writes: Default::default(),
+            pending_events: Default::default(),
             next_cell: 0,
             pending_focus: None,
         };
@@ -146,19 +160,6 @@ impl NotebookWorkspace {
                 .push(NotebookCell::from_state(workspace.next_cell, state));
         }
         workspace
-    }
-
-    /// Reconcile live cells with external/Agent edits persisted to `store` without
-    /// discarding live outputs or running tasks on unchanged cells.
-    pub fn sync_from_store(&mut self, store: &NotebookStore) {
-        let snapshot = match store.snapshot(self.id, None) {
-            Ok(snapshot) => snapshot,
-            Err(_) => return,
-        };
-        if snapshot.revision == self.revision {
-            return;
-        }
-        self.apply_snapshot(snapshot);
     }
 
     /// Apply a freshly materialized [`NotebookSnapshot`] while preserving live cell UI state
@@ -183,7 +184,9 @@ impl NotebookWorkspace {
                 cell.disclosure = state.disclosure;
                 cell.last_execution_summary = state.last_execution.clone();
                 if state.source != cell.synced_source {
-                    cell.source = state.source.clone();
+                    if cell.source == cell.synced_source {
+                        cell.source = state.source.clone();
+                    }
                     cell.synced_source = state.source.clone();
                 }
                 self.cells.push(cell);
@@ -503,19 +506,6 @@ impl NotebookWorkspace {
         }
     }
 
-    /// Non-destructively restore `target_revision` as a new revision in `store` and sync cells.
-    pub fn restore_revision(
-        &mut self,
-        store: &NotebookStore,
-        target_revision: NotebookRevision,
-    ) -> Result<()> {
-        let restored = store.restore_revision(self.id, target_revision, ExecutionOrigin::User)?;
-        self.apply_snapshot(restored);
-        self.history_selected_revision = Some(self.revision);
-        self.last_error = None;
-        Ok(())
-    }
-
     /// Trust the current code without scheduling any cells to run.
     pub fn trust_all_cells(&mut self) {
         for cell in self.cells.iter_mut().filter(|cell| cell.needs_review()) {
@@ -543,20 +533,68 @@ impl NotebookWorkspace {
     }
 
     fn persist_event(&mut self, store: &NotebookStore, kind: NotebookEventKind) -> bool {
-        match store.append_event(self.id, ExecutionOrigin::User, kind) {
-            Ok(event) => {
-                self.revision = event.revision;
-                self.last_error = None;
-                true
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.writes.push_back(rx);
+        let queue = self.pending_events.clone();
+        let mut pending = queue.lock().unwrap_or_else(|e| e.into_inner());
+        pending.push_back((kind, tx));
+        if pending.len() > 1 {
+            return true;
+        }
+        drop(pending);
+        let id = self.id;
+        let store = store.clone();
+        tokio::task::spawn_blocking(move || {
+            loop {
+                // Keep the head queued until the append finishes. Only the first
+                // producer for an empty queue starts a writer.
+                let Some((kind, tx)) = queue
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .front()
+                    .cloned()
+                else {
+                    break;
+                };
+                let result = store
+                    .append_event(id, ExecutionOrigin::User, kind)
+                    .and_then(|_| store.snapshot(id, None));
+                let _ = tx.send(result);
+                let mut pending = queue.lock().unwrap_or_else(|e| e.into_inner());
+                pending.pop_front();
+                if pending.is_empty() {
+                    break;
+                }
             }
-            Err(error) => {
-                self.last_error = Some(capture_gui_failure(
-                    error,
-                    "Could not persist notebook event",
-                ));
-                false
+        });
+        true
+    }
+
+    pub(crate) fn poll_writes(&mut self) -> bool {
+        let mut changed = false;
+        while let Some(rx) = self.writes.front() {
+            let result = match rx.try_recv() {
+                Ok(result) => result,
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(_) => Err(eyre::eyre!("Notebook writer stopped")),
+            };
+            self.writes.pop_front();
+            match result {
+                Ok(snapshot) => {
+                    changed = true;
+                    if self.writes.is_empty() {
+                        self.apply_snapshot(snapshot);
+                    }
+                }
+                Err(error) => {
+                    self.last_error = Some(capture_gui_failure(
+                        error,
+                        "Could not persist notebook event",
+                    ))
+                }
             }
         }
+        changed
     }
 
     fn new_cell(

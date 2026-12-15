@@ -39,26 +39,29 @@ pub(super) fn show_system_prompt(ui: &mut Ui, chat: &mut AgentChat, tab: PortalT
     ui.data_mut(|data| data.insert_temp(view_id, rendered));
 
     if rendered && let Some(index) = choose_thread(ui, chat, tab, rows) {
-        if chat.rules.is_none() && chat.rules_error.is_none() {
-            chat.reload_approvals();
-        }
         let thread = &rows[index];
-        let key = ui.make_persistent_id(("prompt-text", thread.chat_id, thread.revision));
-        let prompt = if let Some(text) = ui.data(|d| d.get_temp::<String>(key)) {
-            text
-        } else {
-            let text = match store.snapshot(thread.chat_id) {
-                Ok(chat) => chat.model_system_prompt(),
-                Err(e) => {
-                    ui.label(format!("{e:#}"));
-                    return;
-                }
-            };
-            ui.data_mut(|d| d.insert_temp(key, text.clone()));
-            text
+        let id = thread.chat_id;
+        let key = ui.make_persistent_id(("prompt-text", id));
+        let prompt = match crate::background_load::load(
+            ui,
+            key,
+            thread.revision,
+            std::time::Duration::MAX,
+            move |_| {
+                Ok(std::sync::Arc::new(
+                    store.shared_snapshot(id)?.model_system_prompt(),
+                ))
+            },
+        ) {
+            Ok(Some(text)) => text,
+            Ok(None) => return,
+            Err(e) => {
+                ui.label(e.to_string());
+                return;
+            }
         };
         if ui.button("Copy prompt").clicked() {
-            ui.ctx().copy_text(prompt.clone());
+            ui.ctx().copy_text(prompt.as_ref().clone());
         }
         ui.separator();
         ScrollArea::vertical()
@@ -67,28 +70,44 @@ pub(super) fn show_system_prompt(ui: &mut Ui, chat: &mut AgentChat, tab: PortalT
         return;
     }
 
-    show_prompt_template(ui, chat);
+    show_prompt_template(ui, chat, chat.approval_store().prompt_store());
 }
 
-fn show_prompt_template(ui: &mut Ui, chat: &mut AgentChat) {
+fn show_prompt_template(
+    ui: &mut Ui,
+    chat: &mut AgentChat,
+    store: cloud_terrastodon_shell::AgentPromptStore,
+) {
     ui.label("Changes apply to new threads. Thread details are added when the prompt is rendered.");
-    let store = chat.approval_store().prompt_store();
+
+    if let Some(result) = crate::background_load::receive(&mut chat.prompt_job) {
+        match result {
+            Ok(prompt) => {
+                chat.prompt = Some(prompt);
+                chat.prompt_draft = None;
+                chat.prompt_error = None;
+            }
+            Err(error) => {
+                chat.prompt_error = Some(capture_gui_failure(
+                    error,
+                    "Could not load or save the system prompt",
+                ))
+            }
+        }
+    }
+    if chat.prompt_job.is_some() {
+        ui.spinner();
+        return;
+    }
     if let Some(mut draft) = chat.prompt_draft.take() {
         let mut keep_editing = true;
         ui.horizontal(|ui| {
             if ui.button("Save prompt").clicked() {
-                match store.save(&draft) {
-                    Ok(()) => {
-                        keep_editing = false;
-                        chat.prompt_error = None;
-                    }
-                    Err(error) => {
-                        chat.prompt_error = Some(capture_gui_failure(
-                            error,
-                            "Could not save the system prompt",
-                        ));
-                    }
-                }
+                let text = draft.clone();
+                chat.prompt_job = Some(crate::background_load::launch(ui, move || {
+                    store.save(&text)?;
+                    store.load()
+                }));
             }
             if ui.button("Discard changes").clicked() {
                 keep_editing = false;
@@ -132,12 +151,16 @@ fn show_prompt_template(ui: &mut Ui, chat: &mut AgentChat) {
         return;
     }
 
-    let prompt = match store.load() {
-        Ok(prompt) => prompt,
-        Err(error) => {
-            ui.label(format!("{error:#}"));
-            return;
+    let Some(prompt) = chat.prompt.as_ref() else {
+        if let Some(error) = &chat.prompt_error {
+            DiagnosticReportView::new(error).show(ui);
+            if !ui.button("Retry").clicked() {
+                return;
+            }
         }
+        chat.prompt_job = Some(crate::background_load::launch(ui, move || store.load()));
+        ui.spinner();
+        return;
     };
     ui.horizontal(|ui| {
         if ui.button("Edit prompt").clicked() {
@@ -149,18 +172,10 @@ fn show_prompt_template(ui: &mut Ui, chat: &mut AgentChat) {
                 .on_hover_text("Save the current built-in system prompt template for new threads")
                 .clicked()
         {
-            match store.save(AGENT_CHAT_SYSTEM_PROMPT_TEMPLATE) {
-                Ok(()) => {
-                    chat.prompt_error = None;
-                    ui.ctx().request_repaint();
-                }
-                Err(error) => {
-                    chat.prompt_error = Some(capture_gui_failure(
-                        error,
-                        "Could not reset the system prompt",
-                    ));
-                }
-            }
+            chat.prompt_job = Some(crate::background_load::launch(ui, move || {
+                store.save(AGENT_CHAT_SYSTEM_PROMPT_TEMPLATE)?;
+                store.load()
+            }));
         }
         if ui.button("Copy prompt").clicked() {
             ui.ctx().copy_text(prompt.clone());
@@ -174,7 +189,7 @@ fn show_prompt_template(ui: &mut Ui, chat: &mut AgentChat) {
     ui.separator();
     ScrollArea::vertical()
         .id_salt("prompt-template")
-        .show(ui, |ui| show_prompt_text(ui, &prompt));
+        .show(ui, |ui| show_prompt_text(ui, prompt));
 }
 
 fn show_prompt_text(ui: &mut Ui, prompt: &str) {
@@ -215,4 +230,34 @@ fn choose_thread(
         chat.selected.insert(tab, rows[choice].chat_id);
     }
     Some(choice)
+}
+
+#[tokio::test]
+async fn template_idle_frames_reuse_loaded_prompt() -> eyre::Result<()> {
+    use cloud_terrastodon_shell::AgentPromptStore;
+    let dir = tempfile::tempdir()?;
+    let store = AgentPromptStore::new(dir.path().into());
+    store.save("Temporary prompt")?;
+    let mut chat = AgentChat::default();
+    let ctx = eframe::egui::Context::default();
+    let frame = |state: &mut AgentChat| {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            show_prompt_template(ui, state, store.clone())
+        });
+        output.textures_delta.clear();
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while chat.prompt.is_none() {
+            frame(&mut chat);
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    store.save("Changed externally")?;
+    for _ in 0..6 {
+        frame(&mut chat);
+        assert_eq!(chat.prompt.as_deref(), Some("Temporary prompt"));
+        assert!(chat.prompt_job.is_none());
+    }
+    Ok(())
 }

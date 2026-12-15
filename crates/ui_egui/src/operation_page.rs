@@ -41,6 +41,63 @@ pub(crate) struct OperationPage {
 }
 
 impl OperationPage {
+    async fn execute(
+        executor: cloud_terrastodon_execution::CloudTerrastodonExecutor,
+        address: OperationAddress,
+        owner: String,
+        path: std::path::PathBuf,
+    ) -> Result<Vec<Row>> {
+        let (expression, stage) = address.resolve()?;
+        if stage.operation_name != owner {
+            let snapshot = cloud_terrastodon_shell::mod_store()?.snapshot()?;
+            ensure!(
+                OperationAddress::destinations(&snapshot)
+                    .into_iter()
+                    .any(|(id, _, _, page)| id == owner
+                        && page.source == address.source
+                        && stage.operation_name.split('/').nth(2) == id.split('/').next()),
+                "page owner changed"
+            );
+        }
+        let log =
+            cloud_terrastodon_execution::OperationAuthorizationDecisionLog::open_shared(path)?;
+        let scope = executor.scope_context().clone().with_fresh_tool_call_id();
+        let call = scope
+            .tool_call_id
+            .clone()
+            .ok_or_else(|| eyre!("missing page scope"))?;
+        let profile = CommandProfile::strict_ask()?;
+        if stage.built_in()?.is_none() {
+            log.record_decision(OperationAuthorizationDecisionResponse::permit(
+                OperationAuthorizationPermitDetails {
+                    permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
+                    operation: stage.operation_name.clone(),
+                    granted_at: Timestamp::now(),
+                    grant_timespan: None,
+                    execution_timeout: None,
+                    max_uses: Some(1),
+                    scope: OperationAuthorizationScope::ToolCall(call),
+                    argument_match: OperationAuthorizationArgumentMatch::StructurallyEquivalent(
+                        stage
+                            .canonical_arguments
+                            .clone()
+                            .ok_or_else(|| eyre!("missing arguments"))?,
+                    ),
+                    approved_subspace_snapshot: stage.subspace_snapshot(),
+                    rule_id: None,
+                    note: Some("Run operation page once".into()),
+                },
+            ))?;
+        }
+        let executor = executor
+            .with_origin(ExecutionOrigin::User)
+            .with_scope_context(scope)
+            .with_authorization_policy(Arc::new(CommandProfilePolicy::new(profile, vec![], log)));
+        let prepared = expression.prepare_read_only(&executor, None).await?;
+        let result = prepared.invoke(&executor).await?;
+        OperationPage::rows(&result)
+    }
+
     fn row(value: Peek<'_, 'static>) -> Row {
         let text = |field| {
             ReflectedValue::from_peek(field)
@@ -280,57 +337,10 @@ impl MyApp {
         owner: &str,
         address: &OperationAddress,
     ) -> Result<()> {
-        let (expression, stage) = address.resolve()?;
-        if stage.operation_name != owner {
-            let snapshot = cloud_terrastodon_shell::mod_store()?.snapshot()?;
-            ensure!(
-                OperationAddress::destinations(&snapshot)
-                    .into_iter()
-                    .any(|(id, _, _, page)| id == owner
-                        && page.source == address.source
-                        && stage.operation_name.split('/').nth(2) == id.split('/').next()),
-                "page owner changed"
-            );
-        }
-        let log = self.agent_chat.decision_log();
-        let scope = self
-            .executor
-            .scope_context()
-            .clone()
-            .with_fresh_tool_call_id();
-        let call = scope
-            .tool_call_id
-            .clone()
-            .ok_or_else(|| eyre!("missing page scope"))?;
-        let profile = CommandProfile::strict_ask()?;
-        if stage.built_in()?.is_none() {
-            log.record_decision(OperationAuthorizationDecisionResponse::permit(
-                OperationAuthorizationPermitDetails {
-                    permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
-                    operation: stage.operation_name.clone(),
-                    granted_at: Timestamp::now(),
-                    grant_timespan: None,
-                    execution_timeout: None,
-                    max_uses: Some(1),
-                    scope: OperationAuthorizationScope::ToolCall(call),
-                    argument_match: OperationAuthorizationArgumentMatch::StructurallyEquivalent(
-                        stage
-                            .canonical_arguments
-                            .clone()
-                            .ok_or_else(|| eyre!("missing arguments"))?,
-                    ),
-                    approved_subspace_snapshot: stage.subspace_snapshot(),
-                    rule_id: None,
-                    note: Some("Run operation page once".into()),
-                },
-            ))?;
-        }
-        let executor = self
-            .work_cache
-            .job_executor(&self.executor)?
-            .with_origin(ExecutionOrigin::User)
-            .with_scope_context(scope)
-            .with_authorization_policy(Arc::new(CommandProfilePolicy::new(profile, vec![], log)));
+        let address = address.clone();
+        let owner = owner.to_owned();
+        let path = self.agent_chat.approval_store().decision_log_path();
+        let executor = self.work_cache.job_executor(&self.executor)?;
         let (send, receive) = mpsc::channel();
         let context = ui.ctx().clone();
         let _token = self.work_tracker.spawn_cancellable(
@@ -341,12 +351,7 @@ impl MyApp {
                 let executor = executor.clone();
                 async move |scope| {
                     let executor = executor.with_cancellation_scope(scope);
-                    let result = async {
-                        let prepared = expression.prepare_read_only(&executor, None).await?;
-                        let result = prepared.invoke(&executor).await?;
-                        OperationPage::rows(&result)
-                    }
-                    .await;
+                    let result = OperationPage::execute(executor, address, owner, path).await;
                     let _ = send.send(result);
                     context.request_repaint();
                     Ok(())

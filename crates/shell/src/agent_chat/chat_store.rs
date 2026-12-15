@@ -1,13 +1,29 @@
-use super::{ChatChange, ChatEvent, ChatSnapshot, ChatStatus};
+use super::ChatChange;
+use super::ChatEvent;
+use super::ChatSnapshot;
+use super::ChatStatus;
 use crate::AgentChatThreadId;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_ollama_types::OllamaModelName;
-use eyre::{Result, WrapErr, ensure};
+use eyre::Result;
+use eyre::WrapErr;
+use eyre::ensure;
 use jiff::Timestamp;
-use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::fs::File;
+use std::fs::OpenOptions;
+use std::fs::{self};
+use std::io::BufRead;
+use std::io::BufReader;
+use std::io::Read;
+use std::io::Seek;
+use std::io::SeekFrom;
+use std::io::Write;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::Mutex;
+
+#[cfg(test)]
+thread_local! { static PROJECTION_READS:std::cell::RefCell<Vec<(u64,u64)>>=const{std::cell::RefCell::new(Vec::new())}; }
 
 /// A newline commits one event. The writer locks only for the compare-and-append.
 /// Readers ignore an unterminated tail, including a partial UTF-8 code point.
@@ -19,7 +35,8 @@ pub struct ChatStore {
 impl ChatStore {
     pub fn session(&self, id: AgentChatThreadId) -> Result<crate::ShellToolResults> {
         use std::collections::HashMap;
-        use std::sync::{LazyLock, Mutex};
+        use std::sync::LazyLock;
+        use std::sync::Mutex;
         static SESSIONS: LazyLock<Mutex<HashMap<PathBuf, crate::ShellToolResults>>> =
             LazyLock::new(Default::default);
         Ok(SESSIONS
@@ -163,42 +180,58 @@ impl ChatStore {
         Ok(self.project(&file, id)?.0)
     }
 
-    // Reuse a projection only for an identical, committed prefix. Length and
-    // modification time alone cannot validate a replay used for authorization.
+    // Writers hold the journal lock. Only newline-terminated bytes advance the
+    // cursor, so a torn final event is reread after repair or completion.
     fn project(&self, mut file: &File, id: AgentChatThreadId) -> Result<(Arc<ChatSnapshot>, u64)> {
-        type Entry = (PathBuf, Arc<Vec<u8>>, Arc<ChatSnapshot>);
+        use std::time::SystemTime;
+        type Stamp = (u64, SystemTime, Option<SystemTime>, u64);
+        type Entry = (PathBuf, Stamp, u64, Arc<ChatSnapshot>);
         static RECENT: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
         let path = self.path(id);
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
+        let metadata = file.metadata()?;
+        #[cfg(unix)]
+        let identity = std::os::unix::fs::MetadataExt::ino(&metadata);
+        #[cfg(not(unix))]
+        let identity = 0;
+        let stamp = (
+            metadata.len(),
+            metadata.modified()?,
+            metadata.created().ok(),
+            identity,
+        );
         let cached = RECENT
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .find(|(p, _, _)| p == &path)
+            .find(|entry| entry.0 == path)
             .cloned();
-        let (snapshot, offset) = if let Some((_, prefix, previous)) = cached
-            && let Some(tail) = bytes.strip_prefix(prefix.as_slice())
+        let (snapshot, offset) = if let Some((_, old, offset, previous)) = cached
+            && old.2 == stamp.2
+            && old.3 == stamp.3
+            && (old == stamp || old.0 < stamp.0)
         {
-            if !tail.contains(&b'\n') {
-                return Ok((previous, prefix.len() as u64));
+            if old == stamp {
+                return Ok((previous, offset));
             }
-            let (events, len) = Self::read(tail, id, previous.status.revision)?;
-            let mut updated = previous.as_ref().clone();
+            file.seek(SeekFrom::Start(offset))?;
+            #[cfg(test)]
+            PROJECTION_READS.with_borrow_mut(|v| v.push((offset, stamp.0 - offset)));
+            let (events, len) = Self::read(file, id, previous.status.revision)?;
+            let mut next = previous;
             for event in &events {
-                updated.apply(event)?;
+                Arc::make_mut(&mut next).apply(event)?;
             }
-            (updated, prefix.len() as u64 + len)
+            (next, offset + len)
         } else {
-            let (events, len) = Self::read(bytes.as_slice(), id, 0)?;
-            (ChatSnapshot::replay(&events)?, len)
+            #[cfg(test)]
+            PROJECTION_READS.with_borrow_mut(|v| v.push((0, stamp.0)));
+            let (events, len) = Self::read(file, id, 0)?;
+            (Arc::new(ChatSnapshot::replay(&events)?), len)
         };
-        bytes.truncate(offset as usize);
-        let snapshot = Arc::new(snapshot);
         let mut recent = RECENT.lock().unwrap_or_else(|e| e.into_inner());
-        recent.retain(|(p, _, _)| p != &path);
-        recent.truncate(3);
-        recent.insert(0, (path, Arc::new(bytes), snapshot.clone()));
+        recent.retain(|entry| entry.0 != path);
+        recent.truncate(15);
+        recent.insert(0, (path, stamp, offset, snapshot.clone()));
         Ok((snapshot, offset))
     }
     pub fn at(&self, id: AgentChatThreadId, revision: Option<u64>) -> Result<ChatSnapshot> {
@@ -300,6 +333,34 @@ impl ChatStore {
                 "Stale {id} revision {expected}, current revision is {revision}"
             );
         }
+        // Older callers may still submit full bodies. Compact them only when the
+        // historical projection can reproduce the exact message sequence.
+        let change = match change {
+            ChatChange::Progress(super::ChatProgress::Requested(body)) => {
+                use cloud_terrastodon_ollama_types::OllamaMessage;
+                use cloud_terrastodon_ollama_types::OllamaMessageRole;
+                let messages = body.messages.as_slice();
+                let history = match messages.split_first() {
+                    Some((first, rest))
+                        if rest.len() == chat.messages.len()
+                            && first
+                                == &OllamaMessage::new(
+                                    OllamaMessageRole::System,
+                                    chat.model_system_prompt(),
+                                ) =>
+                    {
+                        rest
+                    }
+                    _ => messages,
+                };
+                if history.iter().eq(chat.messages.iter().map(|m| &m.message)) {
+                    ChatChange::Progress(super::ChatProgress::request_metadata(&body))
+                } else {
+                    ChatChange::Progress(super::ChatProgress::Requested(body))
+                }
+            }
+            other => other,
+        };
         let event = ChatEvent {
             schema_version: ChatEvent::VERSION,
             chat_id: id,
@@ -321,8 +382,161 @@ impl ChatStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_chat::{ChatDelivery, ChatMessage, QueuedMessage};
-    use cloud_terrastodon_ollama_types::{OllamaMessage, OllamaMessageRole};
+    use crate::agent_chat::ChatDelivery;
+    use crate::agent_chat::ChatMessage;
+    use crate::agent_chat::QueuedMessage;
+    use cloud_terrastodon_ollama_types::OllamaMessage;
+    use cloud_terrastodon_ollama_types::OllamaMessageRole;
+
+    #[test]
+    fn projection_skips_idle_reads_and_seeks_to_the_committed_tail() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = ChatStore::new(dir.path().to_owned());
+        let user = ExecutionOrigin::User;
+        let id = store
+            .create("local".parse()?, "Tail".into(), String::new(), user)?
+            .chat_id;
+        let path = store.path(id);
+        let initial = path.metadata()?.len();
+        let first = store.shared_snapshot(id)?;
+        PROJECTION_READS.with_borrow_mut(Vec::clear);
+        for _ in 0..5 {
+            assert!(Arc::ptr_eq(&first, &store.shared_snapshot(id)?));
+        }
+        let mut event = store.history(id)?.remove(0);
+        event.change = ChatChange::Paused;
+        event.revision = 2;
+        ChatStore::write(&mut OpenOptions::new().append(true).open(&path)?, &event)?;
+        assert!(store.shared_snapshot(id)?.status.paused);
+        let len = path.metadata()?.len();
+        PROJECTION_READS.with_borrow(|v| assert_eq!(v, &[(initial, len - initial)]));
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_request_export_preserves_the_recorded_body() -> Result<()> {
+        use crate::agent_chat::ChatProgress;
+        let dir = tempfile::tempdir()?;
+        let store = ChatStore::new(dir.path().to_owned());
+        let user = ExecutionOrigin::User;
+        let id = store
+            .create("local".parse()?, "Legacy".into(), "System".into(), user)?
+            .chat_id;
+        let message = ChatMessage::new(
+            user,
+            OllamaMessage::new(OllamaMessageRole::User, "question"),
+        );
+        let mid = message.id;
+        store.append(
+            id,
+            None,
+            user,
+            ChatChange::Enqueued(QueuedMessage {
+                message,
+                delivery: ChatDelivery::Queue,
+            }),
+        )?;
+        let chat = store.append(id, None, user, ChatChange::Delivered(mid))?;
+        let mut body = ChatStore::request_body(
+            &chat,
+            "old-model".parse()?,
+            &crate::AgentApprovalPolicy::default(),
+        )?;
+        body.messages[0].content = "Historical system text".into();
+        // Write the original wire format directly to exercise legacy replay.
+        let event = ChatEvent {
+            schema_version: ChatEvent::VERSION,
+            chat_id: id,
+            revision: 4,
+            caller: None,
+            timestamp: Timestamp::now(),
+            actor: ExecutionOrigin::Agent,
+            change: ChatChange::Progress(ChatProgress::Requested(body.clone())),
+        };
+        ChatStore::write(
+            &mut OpenOptions::new().append(true).open(store.path(id))?,
+            &event,
+        )?;
+        assert_eq!(store.shared_snapshot(id)?.request_revision, Some(4));
+        assert_eq!(
+            store.request_json(id, 4, true)?,
+            facet_json::to_string_pretty(&body)?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn image_turns_record_one_payload_and_reconstruct_request_json() -> Result<()> {
+        use crate::agent_chat::ChatProgress;
+        use cloud_terrastodon_ollama_types::OllamaImage;
+        let dir = tempfile::tempdir()?;
+        let store = ChatStore::new(dir.path().to_owned());
+        let user = ExecutionOrigin::User;
+        let agent = ExecutionOrigin::Agent;
+        let id = store
+            .create("local".parse()?, "Image".into(), "System".into(), user)?
+            .chat_id;
+        let mut sizes = vec![];
+        let mut legacy = 0;
+        let mut compact = 0;
+        for _ in 0..8 {
+            let mut input = OllamaMessage::new(OllamaMessageRole::User, "image");
+            input.images.push(OllamaImage::from_bytes(&[1; 8192])?);
+            let message = ChatMessage::new(user, input);
+            let mid = message.id;
+            store.append(
+                id,
+                None,
+                user,
+                ChatChange::Enqueued(QueuedMessage {
+                    message,
+                    delivery: ChatDelivery::Queue,
+                }),
+            )?;
+            let chat = store.append(id, None, user, ChatChange::Delivered(mid))?;
+            let body = ChatStore::request_body(
+                &chat,
+                "local".parse()?,
+                &crate::AgentApprovalPolicy::default(),
+            )?;
+            let summary = ChatProgress::request_metadata(&body);
+            legacy += facet_json::to_string(&ChatProgress::Requested(body.clone()))?.len();
+            compact += facet_json::to_string(&summary)?.len();
+            let request = if sizes.is_empty() {
+                ChatProgress::Requested(body.clone())
+            } else {
+                summary
+            };
+            let next = store.append(id, None, agent, ChatChange::Progress(request))?;
+            assert!(
+                matches!(store.history(id)?.last().map(|event|&event.change), Some(ChatChange::Progress(ChatProgress::RequestMetadata{settings,..})) if settings.messages.is_empty())
+            );
+            assert_eq!(
+                store.request_json(id, next.status.revision, true)?,
+                facet_json::to_string_pretty(&body)?
+            );
+            store.append(
+                id,
+                None,
+                agent,
+                ChatChange::Progress(ChatProgress::Generated {
+                    assistant: ChatMessage::new(
+                        agent,
+                        OllamaMessage::new(OllamaMessageRole::Assistant, "ack"),
+                    ),
+                    ids: vec![],
+                    measurement: None,
+                }),
+            )?;
+            sizes.push(store.path(id).metadata()?.len());
+        }
+        eprintln!(
+            "8 image turns: request payloads {legacy} -> {compact} bytes, journal sizes {sizes:?}"
+        );
+        assert!(compact * 10 < legacy);
+        assert!(sizes[7] <= sizes[3] * 2 + 128);
+        Ok(())
+    }
 
     #[test]
     fn pending_message_survives_reopen_racing_delivery_and_torn_tail() -> Result<()> {
@@ -396,7 +610,8 @@ mod tests {
     }
     #[test]
     fn independent_editors_hold_only_one_draft_and_stale_saves_fail() -> Result<()> {
-        use crate::agent_chat::{ChatDraft, ChatEdit};
+        use crate::agent_chat::ChatDraft;
+        use crate::agent_chat::ChatEdit;
         let dir = tempfile::tempdir()?;
         let store = ChatStore::new(dir.path().to_owned());
         let actor = ExecutionOrigin::User;
@@ -455,7 +670,9 @@ mod tests {
     #[test]
     fn detached_context_replacement_preserves_prior_messages_and_rejects_steering_races()
     -> Result<()> {
-        use crate::agent_chat::{ChatContextDraft, ChatEdit, ChatLimits};
+        use crate::agent_chat::ChatContextDraft;
+        use crate::agent_chat::ChatEdit;
+        use crate::agent_chat::ChatLimits;
         let dir = tempfile::tempdir()?;
         let store = ChatStore::new(dir.path().to_owned());
         let actor = ExecutionOrigin::User;

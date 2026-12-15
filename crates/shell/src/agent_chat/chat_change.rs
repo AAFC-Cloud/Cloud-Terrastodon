@@ -1,4 +1,5 @@
-use super::{ChatMessageId, QueuedMessage};
+use super::ChatMessageId;
+use super::QueuedMessage;
 use cloud_terrastodon_ollama_types::OllamaModelName;
 use facet::Facet;
 
@@ -34,10 +35,12 @@ pub enum ChatChange {
 impl ChatChange {
     /// Describe what changed even when the set of messages stayed the same.
     pub(super) fn describe(&self, before: &super::ChatState) -> &'static str {
-        use super::{
-            ChatEdit as E, ChatGate, ChatOutcome, ChatProgress as P, ChatReviewChoice as Review,
-            ChatState,
-        };
+        use super::ChatEdit as E;
+        use super::ChatGate;
+        use super::ChatOutcome;
+        use super::ChatProgress as P;
+        use super::ChatReviewChoice as Review;
+        use super::ChatState;
         match self {
             Self::Created { .. } => "Chat created",
             Self::Enqueued(_) => "Message queued",
@@ -73,7 +76,7 @@ impl ChatChange {
             Self::Progress(progress) => match progress {
                 P::Steered => "Steering message applied",
                 P::Replaced { .. } => "Tool proposal changed",
-                P::Requested(_) => "Model request prepared",
+                P::Requested(_) | P::RequestMetadata { .. } => "Model request prepared",
                 P::Generated { ids, .. } if ids.is_empty() => "Assistant reply added",
                 P::Generated { .. } => "Model requested tools",
                 P::Failed(_) => "Model request failed",

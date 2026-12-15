@@ -16,7 +16,11 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use tokio::sync::mpsc;
 
+type PreparedAction = Box<dyn FnOnce(&mut MyApp, &Context) -> Result<String> + Send>;
+type Completion = Box<dyn FnOnce(&mut MyApp, &Context) + Send>;
 pub(crate) struct WindowControl {
+    completed: mpsc::UnboundedReceiver<Completion>,
+    deliver: mpsc::UnboundedSender<Completion>,
     ctx: Arc<OnceLock<Context>>,
     requests: mpsc::Receiver<WindowRequest>,
 }
@@ -36,7 +40,13 @@ impl WindowControl {
                 tracing::warn!(%error, "Window control unavailable");
             }
         });
-        Self { ctx, requests }
+        let (deliver, completed) = mpsc::unbounded_channel();
+        Self {
+            ctx,
+            requests,
+            deliver,
+            completed,
+        }
     }
 }
 
@@ -44,6 +54,10 @@ impl MyApp {
     pub(crate) fn poll_window_control(&mut self, ctx: &Context) {
         self.window_control.ctx.get_or_init(|| ctx.clone());
         self.window_events.observe(&self.tabs);
+        while let Ok(finish) = self.window_control.completed.try_recv() {
+            finish(self, ctx);
+            self.window_events.observe(&self.tabs);
+        }
         while let Ok((action, reply)) = self.window_control.requests.try_recv() {
             if reply.is_closed() {
                 continue;
@@ -57,6 +71,40 @@ impl MyApp {
                     let _ = reply.send(WindowReply::Events(self.window_events.after(after)));
                     continue;
                 }
+                action @ (WindowAction::Notebook { .. }
+                | WindowAction::Chats
+                | WindowAction::History { .. }
+                | WindowAction::Navigate { .. }) => {
+                    let rules = self.agent_chat.approval_store();
+                    let notebooks = self.notebooks.store().clone();
+                    let deliver = self.window_control.deliver.clone();
+                    let wake = ctx.clone();
+                    tokio::task::spawn_blocking(move || {
+                        match Self::prepare_action(action, &rules, &notebooks) {
+                            Ok(work) => {
+                                let _ = deliver.send(Box::new(move |app, ctx| {
+                                    if !reply.is_closed() {
+                                        let result = if app.notebooks.store().directory()
+                                            != notebooks.directory()
+                                        {
+                                            WindowReply::Error("Workspace changed".into())
+                                        } else {
+                                            match work(app, ctx) {
+                                                Ok(text) => WindowReply::Text(text),
+                                                Err(e) => WindowReply::Error(format!("{e:#}")),
+                                            }
+                                        };
+                                        let _ = reply.send(result);
+                                    }
+                                }));
+                                wake.request_repaint();
+                            }
+                            Err(e) => {
+                                let _ = reply.send(WindowReply::Error(format!("{e:#}")));
+                            }
+                        }
+                    });
+                }
                 action => {
                     let result = match self.window_action(ctx, action) {
                         Ok(text) => WindowReply::Text(text),
@@ -69,22 +117,81 @@ impl MyApp {
         }
     }
 
-    fn window_action(&mut self, ctx: &Context, action: WindowAction) -> Result<String> {
+    fn prepare_action(
+        action: WindowAction,
+        rules: &cloud_terrastodon_shell::AgentApprovalStore,
+        notebooks: &cloud_terrastodon_shell::NotebookStore,
+    ) -> Result<PreparedAction> {
+        let store = rules.chats();
         match action {
+            WindowAction::Chats => {
+                let text = store
+                    .list()?
+                    .into_iter()
+                    .map(|row| format!("{}  {}", row.chat_id, row.title))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Ok(Box::new(move |_, _| Ok(text)))
+            }
+            WindowAction::History { id, context, copy } => {
+                let id = id.parse()?;
+                let chat = store.shared_snapshot(id)?;
+                let text = if context {
+                    if chat.request_revision.is_some() {
+                        store.request_json(id, chat.status.revision, true)?
+                    } else {
+                        facet_json::to_string_pretty(&chat.messages)?
+                    }
+                } else {
+                    facet_json::to_string_pretty(chat.as_ref())?
+                };
+                Ok(Box::new(move |_, ctx| {
+                    if copy {
+                        ctx.copy_text(text);
+                        Ok("Requested clipboard copy".into())
+                    } else {
+                        Ok(text)
+                    }
+                }))
+            }
             WindowAction::Notebook { request } => {
                 let request: NotebookHostRequest = facet_json::from_str(&request)?;
-                let reply = self.handle_notebook_host_request(ctx, request)?;
-                Ok(facet_json::to_string(&reply)?)
+                let snapshot = notebooks.snapshot(request.notebook(), None)?;
+                let log =
+                    cloud_terrastodon_execution::OperationAuthorizationDecisionLog::open_shared(
+                        rules.decision_log_path(),
+                    )?;
+                Ok(Box::new(move |app, ctx| {
+                    app.agent_chat.decision_log = Some(log);
+                    let reply = app.handle_notebook_host_request(ctx, request, snapshot)?;
+                    Ok(facet_json::to_string(&reply)?)
+                }))
             }
+            WindowAction::Navigate { ref page, .. } => {
+                if let Some(route) = page.strip_prefix("notebook/") {
+                    notebooks
+                        .snapshot(route.split('/').next().unwrap_or_default().parse()?, None)?;
+                }
+                if let Some(route) = page.strip_prefix("chat/") {
+                    ensure!(
+                        store.exists(route.split('/').next().unwrap_or_default().parse()?),
+                        "Unknown chat"
+                    );
+                }
+                Ok(Box::new(move |app, ctx| app.window_action(ctx, action)))
+            }
+            _ => {
+                bail!("Unexpected background action");
+            }
+        }
+    }
+
+    fn window_action(&mut self, ctx: &Context, action: WindowAction) -> Result<String> {
+        match action {
             WindowAction::Navigate { page, current } => {
                 let target = if let Some(id) = page.strip_prefix("chat/") {
                     let (id, route) = id.split_once('/').unwrap_or((id, ""));
                     let id = id.parse()?;
-                    ensure!(
-                        self.agent_chat.chat_title(id).is_some()
-                            || self.agent_chat.approval_store().chats().exists(id),
-                        "Unknown chat"
-                    );
                     let view = match route {
                         "" => ChatView::Conversation,
                         "drafts" => ChatView::Drafts,
@@ -110,7 +217,7 @@ impl MyApp {
                     use crate::notebook_view::NotebookView;
                     let (id, route) = route.split_once('/').unwrap_or((route, ""));
                     let id = id.parse()?;
-                    self.notebooks.store().snapshot(id, None)?;
+
                     match route {
                         "" | "editor" | "agent-chat" => NotebookView::Editor,
                         "permissions" => NotebookView::Permissions,
@@ -152,21 +259,12 @@ impl MyApp {
                 )));
                 Ok(format!("Requested position {x}, {y}"))
             }
-            WindowAction::Chats => Ok(self.agent_chat.chat_list()),
-            WindowAction::History { id, context, copy } => {
-                let text = self.agent_chat.export_chat(
-                    id.parse()?,
-                    context,
-                    self.executor.cancellation(),
-                )?;
-                if copy {
-                    ctx.copy_text(text);
-                    Ok("Requested clipboard copy".to_owned())
-                } else {
-                    Ok(text)
-                }
-            }
-            WindowAction::Ping | WindowAction::Capture { .. } | WindowAction::Events { .. } => {
+            WindowAction::Chats
+            | WindowAction::History { .. }
+            | WindowAction::Notebook { .. }
+            | WindowAction::Ping
+            | WindowAction::Capture { .. }
+            | WindowAction::Events { .. } => {
                 bail!("Unexpected window action");
             }
         }

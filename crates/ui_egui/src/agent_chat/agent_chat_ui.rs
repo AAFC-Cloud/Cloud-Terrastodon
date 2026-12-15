@@ -6,7 +6,6 @@ use super::agent_chat_rule_reviews::show_rule_reviews;
 use super::agent_chat_rule_reviews::show_shell_rule_authoring;
 use super::agent_chat_state::AgentChat;
 use crate::app::MyApp;
-use crate::capture_gui_failure::capture_gui_failure;
 use crate::chat_view::ChatView;
 use crate::format_token_count::format_token_count;
 use crate::icons::page_icon;
@@ -58,29 +57,31 @@ fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
                 ui.ctx(),
                 ui.max_rect(),
             ));
-            if let Some(model) = show_chat_model_picker(ui, app, &mut images) {
-                let create = || {
+            if let Some(result) = crate::background_load::receive(&mut app.agent_chat.creating) {
+                match result {
+                    Ok(target) => {
+                        images.clear();
+                        open = Some(target)
+                    }
+                    Err(error) => {
+                        ui.colored_label(ui.visuals().error_fg_color, error.to_string());
+                    }
+                }
+            }
+            if app.agent_chat.creating.is_some() {
+                ui.spinner();
+            } else if let Some(model) = show_chat_model_picker(ui, app, &mut images) {
+                let rules = app.agent_chat.approval_store();
+                let images = images.clone();
+                let ctx = ui.ctx().clone();
+                app.agent_chat.creating = Some(crate::background_load::launch(ui, move || {
                     eyre::ensure!(images.len() <= 4, "At most four images may be attached");
                     let attachments = images
                         .iter()
-                        .map(|path| AgentChatAttachment::from_file(ui.ctx(), path).map(|a| a.image))
+                        .map(|path| AgentChatAttachment::from_file(&ctx, path).map(|a| a.image))
                         .collect::<eyre::Result<Vec<_>>>()?;
-                    super::durable_chat::create(
-                        &app.agent_chat.approval_store(),
-                        model.name,
-                        "New chat".into(),
-                        attachments,
-                    )
-                };
-                match create() {
-                    Ok(target) => {
-                        images.clear();
-                        open = Some(target);
-                    }
-                    Err(e) => {
-                        ui.colored_label(ui.visuals().error_fg_color, format!("{e:#}"));
-                    }
-                }
+                    super::durable_chat::create(&rules, model.name, "New chat".into(), attachments)
+                }));
             }
             ui.data_mut(|d| d.insert_temp(key, images));
         }
@@ -115,9 +116,7 @@ fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
 
 pub(crate) fn show_agent_chat(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
     let page = target.page();
-    if app.agent_chat.rules.is_none() && app.agent_chat.rules_error.is_none() {
-        app.agent_chat.reload_approvals();
-    }
+    app.agent_chat.poll_rules(ui);
     let awaiting_review = app.agent_chat.awaiting_rule_review_count();
     let pane = app.tabs.active_pane();
     let mut sidebar = app.tabs.pane_resource_navigation(pane);
@@ -410,9 +409,7 @@ pub(super) fn show_agent_chat_header_bar(
 }
 
 fn show_models(ui: &mut Ui, app: &mut MyApp) {
-    if app.agent_chat.rules.is_none() && app.agent_chat.rules_error.is_none() {
-        app.agent_chat.reload_approvals();
-    }
+    app.agent_chat.poll_rules(ui);
     ui.heading("Installed models");
     if let Some(server) = &app.agent_chat.models.server {
         ui.weak(server.to_string());
@@ -635,7 +632,7 @@ fn edit_model_context_default(
         });
     }
     if let Some(defaults) = save {
-        save_model_defaults(app, model, defaults);
+        save_model_defaults(ui, app, model, defaults);
     }
 }
 
@@ -679,27 +676,15 @@ fn edit_model_result_default(
         }
     }
     if let Some(defaults) = save {
-        save_model_defaults(app, model, defaults);
+        save_model_defaults(ui, app, model, defaults);
     }
 }
 
-fn save_model_defaults(app: &mut MyApp, model: &str, defaults: AgentModelDefaults) {
-    match app
-        .agent_chat
-        .approval_store()
-        .set_model_defaults(model, defaults)
-    {
-        Ok(policy) => {
-            app.agent_chat.rules = Some(policy);
-            app.agent_chat.rules_error = None;
-        }
-        Err(error) => {
-            app.agent_chat.rules_error =
-                Some(capture_gui_failure(error, "Could not save model defaults"));
-        }
-    }
+fn save_model_defaults(ui: &Ui, app: &mut MyApp, model: &str, defaults: AgentModelDefaults) {
+    let model = model.to_owned();
+    app.agent_chat
+        .update_rules(ui, move |store| store.set_model_defaults(&model, defaults));
 }
-
 fn capabilities_label(model: &OllamaModel) -> String {
     let mut description = capabilities(model);
     if model.remote_model.is_some() || model.remote_host.is_some() {
@@ -877,79 +862,42 @@ fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
             });
     });
     if apply_limits || approval_changed || read_only_changed {
-        let store = chat.approval_store();
-        match store.update_settings(|settings| {
-            if apply_limits {
-                if let Some(tokens) = chat.max_result_tokens_edit {
-                    settings.max_result_tokens = tokens;
-                }
-                if let Some(tokens) = chat.unknown_context_tokens_edit {
-                    settings.unknown_context_tokens = tokens;
-                }
-            }
-            if approval_changed {
-                settings.force_approval = force_approval;
-            }
-            if read_only_changed {
-                settings.read_only = read_only;
-            }
-        }) {
-            Ok(policy) => {
-                if apply_limits {
-                    chat.max_result_tokens_edit = None;
-                    chat.unknown_context_tokens_edit = None;
-                }
-                chat.rules = Some(policy);
-                chat.rules_error = None;
-            }
-            Err(error) => {
-                chat.rules_error = Some(capture_gui_failure(
-                    error,
-                    "Could not save Agent Chat settings",
-                ));
-            }
+        let max = chat.max_result_tokens_edit;
+        let unknown = chat.unknown_context_tokens_edit;
+        if apply_limits {
+            chat.max_result_tokens_edit = None;
+            chat.unknown_context_tokens_edit = None;
         }
+        chat.update_rules(ui, move |store| {
+            store.update_settings(|settings| {
+                if apply_limits {
+                    if let Some(tokens) = max {
+                        settings.max_result_tokens = tokens;
+                    }
+                    if let Some(tokens) = unknown {
+                        settings.unknown_context_tokens = tokens;
+                    }
+                }
+                if approval_changed {
+                    settings.force_approval = force_approval;
+                }
+                if read_only_changed {
+                    settings.read_only = read_only;
+                }
+            })
+        });
     }
     if let Some((target, rule)) = changed {
-        match chat.approval_store().set(&target, rule) {
-            Ok(policy) => {
-                chat.rules = Some(policy);
-                chat.rules_error = None;
-            }
-            Err(error) => {
-                chat.rules_error =
-                    Some(capture_gui_failure(error, "Could not save agent approval"));
-            }
-        }
+        chat.update_rules(ui, move |store| store.set(&target, rule));
     }
     if let Some((id, revision, enabled)) = rule_review {
-        match chat.approval_store().review_rule(&id, revision, enabled) {
-            Ok(policy) => {
-                chat.rules = Some(policy);
-                chat.rules_error = None;
-            }
-            Err(error) => {
-                // Refresh the revision after a concurrent CLI or window change.
-                chat.reload_approvals();
-                chat.rules_error = Some(capture_gui_failure(error, "Could not save rule review"));
-            }
-        }
+        chat.update_rules(ui, move |store| store.review_rule(&id, revision, enabled));
     }
     if let Some((id, expression, description)) = proposed_rule {
-        match chat
-            .approval_store()
-            .propose_shell_rule(id.as_ref(), expression, description)
-        {
-            Ok(_) => {
-                chat.reload_approvals();
-            }
-            Err(error) => {
-                chat.rules_error = Some(capture_gui_failure(
-                    error,
-                    "Could not save shell rule proposal",
-                ));
-            }
-        }
+        chat.update_rules(ui, move |store| {
+            store.propose_shell_rule(id.as_ref(), expression, description)?;
+            store.load()
+        });
     }
 }
 

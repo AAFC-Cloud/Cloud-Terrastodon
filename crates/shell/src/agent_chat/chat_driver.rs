@@ -205,7 +205,7 @@ impl ChatStore {
                 continue;
             }
             ensure!(!one && !follow, "Another client owns {id}");
-            let status = self.snapshot(id)?.status;
+            let status = self.shared_snapshot(id)?.status.clone();
             if matches!(mode, ChatDriveMode::Gui)
                 || status.paused
                 || (status.state.blocked() && yield_on_approval)
@@ -217,7 +217,7 @@ impl ChatStore {
         };
         loop {
             executor.cancellation().bail_if_cancelled()?;
-            let chat = self.snapshot(id)?;
+            let chat = self.shared_snapshot(id)?;
             if let Some(driver) = chat.driver {
                 ensure!(
                     executor.scope_context().notebook_id.as_deref()
@@ -226,7 +226,7 @@ impl ChatStore {
                 );
             }
             if chat.status.paused {
-                return Ok(chat.status);
+                return Ok(chat.status.clone());
             }
             let rev = chat.status.revision;
             let mut expected = Some(rev);
@@ -237,7 +237,7 @@ impl ChatStore {
                             self.watch(id, rev, executor).await?;
                             continue;
                         }
-                        return Ok(chat.status);
+                        return Ok(chat.status.clone());
                     };
                     let next = self.append(
                         id,
@@ -252,7 +252,7 @@ impl ChatStore {
                 }
                 S::AwaitingApproval { .. } | S::AwaitingDisclosure { .. } => {
                     if yield_on_approval || one {
-                        return Ok(chat.status);
+                        return Ok(chat.status.clone());
                     }
                     tokio::time::sleep(Duration::from_millis(200)).await;
                     continue;
@@ -260,7 +260,7 @@ impl ChatStore {
                 S::AwaitingInference { .. } if chat.has_steer() => P::Steered,
                 S::AwaitingInference { .. } => {
                     let body = Self::request(&chat, rules, executor).await?;
-                    let published = self.progress(id, expected, P::Requested(body.clone()))?;
+                    let published = self.progress(id, expected, P::request_metadata(&body))?;
                     if matches!(published.status.state, S::Cancelled) {
                         return Ok(published.status);
                     }
@@ -286,8 +286,8 @@ impl ChatStore {
                             result = &mut receive => break result,
                             _ = tokio::time::sleep(Duration::from_millis(200)) => {
                                 executor.cancellation().bail_if_cancelled()?;
-                                let current = self.snapshot(id)?;
-                                if !matches!(current.status.state, S::Inferring) { return Ok(current.status); }
+                                let current = self.shared_snapshot(id)?;
+                                if !matches!(current.status.state, S::Inferring) { return Ok(current.status.clone()); }
                             }
                         }
                     };
@@ -376,12 +376,12 @@ impl ChatStore {
                                     tokio::select! {
                                         result = &mut work => break result,
                                         _ = tokio::time::sleep(Duration::from_millis(200)) => {
-                                            let current = self.snapshot(id)?;
+                                            let current = self.shared_snapshot(id)?;
                                             if !matches!(current.status.state,S::Executing(active) if active==cid) {
                                                 token.request_cancel("Agent chat tool cancelled");
                                                 let _ = work.await;
                                                 if let Some(host) = host { host.tool_finished(cid); }
-                                                return Ok(current.status);
+                                                return Ok(current.status.clone());
                                             }
                                         }
                                     }

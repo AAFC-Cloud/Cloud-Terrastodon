@@ -1,10 +1,19 @@
-use crate::mod_manager::{launch, primary, receive};
+use crate::background_load::launch;
+use crate::background_load::receive;
+use crate::mod_manager::primary;
 use crate::path_executable::PathExecutable;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use cloud_terrastodon_mods::Build;
-use eframe::egui::{Button, Frame, Id, Key, ScrollArea, TextEdit, Ui};
-use eyre::{Result, WrapErr};
+use eframe::egui::Button;
+use eframe::egui::Frame;
+use eframe::egui::Id;
+use eframe::egui::Key;
+use eframe::egui::ScrollArea;
+use eframe::egui::TextEdit;
+use eframe::egui::Ui;
+use eyre::Result;
+use eyre::WrapErr;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 
@@ -192,10 +201,13 @@ impl AddMod {
 
 #[cfg(windows)]
 fn browse() -> Result<Option<String>> {
-    use windows_sys::Win32::UI::Controls::Dialogs::{
-        CommDlgExtendedError, GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
-        OFN_PATHMUSTEXIST, OPENFILENAMEW,
-    };
+    use windows_sys::Win32::UI::Controls::Dialogs::CommDlgExtendedError;
+    use windows_sys::Win32::UI::Controls::Dialogs::GetOpenFileNameW;
+    use windows_sys::Win32::UI::Controls::Dialogs::OFN_EXPLORER;
+    use windows_sys::Win32::UI::Controls::Dialogs::OFN_FILEMUSTEXIST;
+    use windows_sys::Win32::UI::Controls::Dialogs::OFN_NOCHANGEDIR;
+    use windows_sys::Win32::UI::Controls::Dialogs::OFN_PATHMUSTEXIST;
+    use windows_sys::Win32::UI::Controls::Dialogs::OPENFILENAMEW;
     let mut path = vec![0_u16; 32_768];
     let filter = "Executables (*.exe)\0*.exe\0\0"
         .encode_utf16()

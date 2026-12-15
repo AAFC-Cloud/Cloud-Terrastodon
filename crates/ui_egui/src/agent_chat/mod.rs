@@ -25,6 +25,7 @@ mod agent_chat_state;
 mod chat_update;
 mod chat_updates;
 mod durable_chat;
+pub(crate) use durable_chat::load_inventory;
 mod durable_page;
 #[cfg(test)]
 mod durable_page_tests;

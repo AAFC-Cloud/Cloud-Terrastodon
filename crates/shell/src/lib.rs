@@ -57,6 +57,7 @@ pub use table_presentation::TablePresentation;
 mod mod_cli;
 pub use mod_catalogue::mod_store;
 pub use mod_catalogue::use_host_catalogue;
+pub use mod_catalogue::with_display_catalogue;
 pub use mod_cli::ModArgs;
 mod account_login_command;
 mod agent_approval_entry;

@@ -33,27 +33,14 @@ use teamy_tracing::DiagnosticReport;
 use teamy_tracing::gui::DiagnosticReportView;
 
 impl MyApp {
-    pub(crate) fn apply_demo_inventory(&mut self) -> eyre::Result<()> {
+    pub(crate) fn apply_demo_inventory(&mut self, catalogue: CloudTerrastodonAccountCatalogue) {
         self.account_picker.clear_selection_state();
         self.account_sign_in_failure = None;
         self.account_manager
             .set_account_scope(self.executor.account_scope().is_some());
         self.tenant_manager.reset_catalogue();
 
-        let catalogue = match self.executor.account_scope() {
-            Some(scope) => self.account_store.load_for_account(scope.account_id()),
-            None => self.account_store.load(),
-        };
-        match catalogue {
-            Ok(catalogue) => {
-                self.apply_account_catalogue(Ok(catalogue), false);
-                Ok(())
-            }
-            Err(error) => {
-                self.apply_account_catalogue(Ok(Default::default()), false);
-                Err(error)
-            }
-        }
+        self.apply_account_catalogue(Ok(catalogue), false);
     }
 
     pub(crate) fn demo_allows_tenant(&self, tenant: AzureTenantId) -> bool {

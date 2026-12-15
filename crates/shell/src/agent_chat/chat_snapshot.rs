@@ -1,6 +1,15 @@
-use super::{ChatChange, ChatEvent, ChatMessage, ChatState, ChatStatus, QueuedMessage};
-use super::{ChatEdits, ChatLimits, ChatToolCall};
-use eyre::{Result, bail, ensure};
+use super::ChatChange;
+use super::ChatEdits;
+use super::ChatEvent;
+use super::ChatLimits;
+use super::ChatMessage;
+use super::ChatState;
+use super::ChatStatus;
+use super::ChatToolCall;
+use super::QueuedMessage;
+use eyre::Result;
+use eyre::bail;
+use eyre::ensure;
 use facet::Facet;
 
 /// Projection of the chat at a particular event revision.
@@ -32,9 +41,15 @@ pub struct ChatSnapshot {
 
 impl ChatSnapshot {
     pub fn policy(&self, rules: &crate::AgentApprovalStore) -> Result<crate::AgentApprovalPolicy> {
+        self.apply_policy(rules.load()?)
+    }
+    pub fn apply_policy(
+        &self,
+        mut policy: crate::AgentApprovalPolicy,
+    ) -> Result<crate::AgentApprovalPolicy> {
         let profile = crate::CommandProfile::resolve_built_in(&self.profile)?
             .ok_or_else(|| eyre::eyre!("Unknown command profile"))?;
-        let mut policy = rules.load()?;
+
         policy.chat_profile = Some(self.profile.clone());
         policy.reads_until = self.reads_until;
         policy.settings = profile.apply_to_settings(policy.settings);

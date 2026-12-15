@@ -7,9 +7,6 @@ use super::agent_chat_review::AgentChatReview;
 use super::agent_chat_review_decision::AgentChatReviewDecision;
 use super::agent_chat_transcript_action::AgentChatTranscriptAction;
 use super::durable_page::DurablePage;
-use crate::chat_view::ChatView;
-use crate::portal_tab_open::PortalTabOpen;
-use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_execution::ExecutionOrigin::User;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
@@ -46,7 +43,12 @@ fn decision<T>(
 impl DurableReview {
     fn new(app: &DurablePage<'_>, chat: &ChatSnapshot, call: &ChatToolCall) -> Result<Self> {
         let scope_context = chat.review_scope(call.id);
-        let policy = chat.policy(app.rules)?;
+        let policy = chat.apply_policy(
+            app.agent_chat
+                .rules
+                .clone()
+                .ok_or_else(|| eyre::eyre!("Waiting for chat policy"))?,
+        )?;
         let offer_scoped_permits = !policy.settings.force_approval;
         if matches!(chat.status.state, ChatState::AwaitingDisclosure { .. }) {
             let mut deferred_stages = vec![];
@@ -110,6 +112,10 @@ impl DurableReview {
         revision: u64,
     ) -> Result<bool> {
         let id = chat.status.chat_id;
+        if app.agent_chat.rules.is_none() {
+            ui.spinner();
+            return Ok(false);
+        }
         let mut review = match app.agent_chat.pending_reviews.remove(&id) {
             Some((rev, editor)) if rev == revision => editor,
             _ => Self::new(app, chat, call)?,
@@ -182,7 +188,7 @@ impl DurableReview {
             }
         };
         if let Some(request) = refinement {
-            Self::refine(app, chat, request)?;
+            Self::refine(app, ui, chat, request)?;
         }
         if let Some(open) = navigation {
             app.navigation = Some(open);
@@ -193,17 +199,30 @@ impl DurableReview {
                 .insert(id, (revision, review));
             return Ok(false);
         };
-        store.submit_review(id, call.id, revision, choice, || {
-            Self::save(app, permissions)
-        })?;
-        Ok(true)
+        let call = call.id;
+        let rules = rules.clone();
+        let resume = chat.driver.is_none() && !chat.status.paused;
+        super::durable_chat::background(ui, id, move |ctx| {
+            store.submit_review(id, call, revision, choice, || {
+                Self::save(&rules, permissions)
+            })?;
+            if resume {
+                ctx.data_mut(|d| {
+                    d.insert_temp(
+                        eframe::egui::Id::new(("chat-projection", id)).with("resume"),
+                        false,
+                    )
+                });
+            }
+            Ok(())
+        });
+        Ok(false)
     }
 
     fn save(
-        app: &mut DurablePage<'_>,
+        rules: &cloud_terrastodon_shell::AgentApprovalStore,
         permissions: Vec<AgentChatPipelinePermission>,
     ) -> Result<()> {
-        let rules = app.rules;
         let mut saved = vec![];
         for permission in permissions {
             match permission {
@@ -215,40 +234,39 @@ impl DurableReview {
             }
         }
         if !saved.is_empty() {
-            app.agent_chat.rules = Some(rules.enable_shell_rules(saved)?);
+            rules.enable_shell_rules(saved)?;
         }
         Ok(())
     }
     fn refine(
         app: &mut DurablePage<'_>,
+        ui: &Ui,
         chat: &ChatSnapshot,
         request: super::agent_chat_rule_refinement::AgentChatRuleRefinement,
     ) -> Result<()> {
         let store = app.rules.chats();
         let scope = app.scope;
         let prompt = request.initial_message(scope)?;
-        let thread = store.create(
-            chat.status.model.clone(),
-            "Refine permissions".into(),
-            chat.system_prompt.clone(),
-            User,
-        )?;
-        store.append(
-            thread.chat_id,
-            None,
-            User,
-            ChatChange::Enqueued(QueuedMessage {
-                delivery: ChatDelivery::Queue,
-                message: ChatMessage::new(
-                    User,
-                    OllamaMessage::new(OllamaMessageRole::User, prompt),
-                ),
-            }),
-        )?;
-        app.navigation = Some(PortalTabOpen::Current(PortalTabTarget::Chat {
-            id: thread.chat_id,
-            view: ChatView::Conversation,
-        }));
+        let model = chat.status.model.clone();
+        let system = chat.system_prompt.clone();
+        let id = chat.status.chat_id;
+        super::durable_chat::background(ui, id, move |ctx| {
+            let thread = store.create(model, "Refine permissions".into(), system, User)?;
+            store.append(
+                thread.chat_id,
+                None,
+                User,
+                ChatChange::Enqueued(QueuedMessage {
+                    delivery: ChatDelivery::Queue,
+                    message: ChatMessage::new(
+                        User,
+                        OllamaMessage::new(OllamaMessageRole::User, prompt),
+                    ),
+                }),
+            )?;
+            ctx.data_mut(|d| d.insert_temp(eframe::egui::Id::new(("refined", id)), thread.chat_id));
+            Ok(())
+        });
         Ok(())
     }
 
@@ -272,6 +290,19 @@ impl DurableReview {
                         .is_some_and(|p| !p.force_ask),
             ),
         };
+        let promotion = eframe::egui::Id::new(("promotion", call.id));
+        type Saved = (usize, Result<AgentChatPipelinePermission, String>);
+        if let Some((index, result)) =
+            ui.data_mut(|d| d.remove_temp::<Option<Saved>>(promotion).flatten())
+        {
+            match result {
+                Ok(permission) => pipeline.apply_stage_promotion(index, permission),
+                Err(e) => pipeline.record_stage_error(
+                    index,
+                    teamy_tracing::DiagnosticReport::new(eyre::eyre!(e)),
+                ),
+            }
+        }
         let result = super::durable_chat::typed_result(app, chat, call)?;
         let expression = call.expression()?;
         let palette =
@@ -313,15 +344,22 @@ impl DurableReview {
             },
         );
         match action {
-            Some(AgentChatTranscriptAction::Refine(request)) => Self::refine(app, chat, request)?,
+            Some(AgentChatTranscriptAction::Refine(request)) => {
+                Self::refine(app, ui, chat, request)?
+            }
             Some(AgentChatTranscriptAction::Promote {
                 stage_index,
                 permission,
-            }) => match Self::save(app, vec![permission.clone()]) {
-                Ok(()) => pipeline.apply_stage_promotion(stage_index, permission),
-                Err(e) => pipeline
-                    .record_stage_error(stage_index, teamy_tracing::DiagnosticReport::new(e)),
-            },
+            }) => {
+                let rules = app.rules.clone();
+                super::durable_chat::background(ui, chat.status.chat_id, move |ctx| {
+                    let result = Self::save(&rules, vec![permission.clone()])
+                        .map(|()| permission)
+                        .map_err(|e| format!("{e:#}"));
+                    ctx.data_mut(|d| d.insert_temp(promotion, Some((stage_index, result))));
+                    Ok(())
+                });
+            }
             None => {}
         }
         app.agent_chat.completed_reviews.insert(call.id, pipeline);

@@ -3,10 +3,9 @@ use crate::capture_gui_failure::capture_gui_failure;
 use crate::portal_tab_open::PortalTabOpen;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_shell::CommandProfile;
-use cloud_terrastodon_shell::{
-    CommandProfileId,
-    agent_chat::{ChatChange, ChatSnapshot},
-};
+use cloud_terrastodon_shell::CommandProfileId;
+use cloud_terrastodon_shell::agent_chat::ChatChange;
+use cloud_terrastodon_shell::agent_chat::ChatSnapshot;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::Color32;
@@ -42,6 +41,7 @@ use teamy_tracing::gui::escape_display;
 #[derive(Default)]
 pub(super) struct AgentChatComposer {
     pub sending_blocked: bool,
+    pub(super) attaching: Option<std::sync::mpsc::Receiver<eyre::Result<Vec<AgentChatAttachment>>>>,
     pub draft: String,
     pub draft_started_at: Option<Instant>,
     pub attachments: Vec<AgentChatAttachment>,
@@ -262,18 +262,18 @@ fn show_composer_with_limit(
         edit_response = Some(edit);
         if AgentChatAttachment::take_paste_shortcut(ui, draft_id) {
             let available = AgentChatComposer::MAX_ATTACHMENTS - thread.attachments.len();
-            match AgentChatAttachment::from_clipboard(ui.ctx(), available).and_then(|images| {
-                if !images.is_empty() {
-                    eyre::ensure!(thread.vision, "this model does not advertise vision");
-                    thread.attachments.extend(images);
-                }
-                Ok(())
-            }) {
-                Ok(()) => {}
-                Err(error) => thread.record_error(capture_gui_failure(
-                    error,
-                    "Could not paste Agent Chat image",
-                )),
+            if thread.attaching.is_none() {
+                let ctx = ui.ctx().clone();
+                let vision = thread.vision;
+                thread.attaching = Some(crate::background_load::launch(ui, move || {
+                    let images = AgentChatAttachment::from_clipboard(&ctx, available)?;
+                    eyre::ensure!(
+                        images.is_empty() || vision,
+                        "this model does not advertise vision"
+                    );
+                    Ok(images)
+                }));
+                thread.sending_blocked = true;
             }
         }
         let has_content = !thread.draft.trim().is_empty() || !thread.attachments.is_empty();
@@ -417,9 +417,9 @@ pub(super) fn show_permissions(
             ),
         ));
     }
-    let log = cloud_terrastodon_execution::OperationAuthorizationDecisionLog::open_shared(
-        app.rules.decision_log_path(),
-    )?;
+    let path = app.rules.decision_log_path();
+    let id = chat.status.chat_id;
+    let key = eframe::egui::Id::new(("chat-permits", id, &path));
     let mut scope_context = OperationAuthorizationScopeContext::default()
         .with_thread_id(chat.status.chat_id.to_string());
     if !chat.status.state.terminal()
@@ -427,7 +427,54 @@ pub(super) fn show_permissions(
     {
         scope_context = chat.review_scope(call.id);
     }
-    let permits = log.active_permits_for_scope(&scope_context, now)?;
+    type LogSnapshot = (
+        Option<(u64, std::time::SystemTime)>,
+        cloud_terrastodon_execution::OperationAuthorizationDecisionLog,
+    );
+    let Some(log) = crate::background_load::load::<LogSnapshot>(
+        ui,
+        key.with("log"),
+        0,
+        std::time::Duration::from_secs(2),
+        move |previous| {
+            use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
+            let stamp = match std::fs::metadata(&path) {
+                Ok(m) => Some((m.len(), m.modified()?)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            };
+            if let Some(old) = previous {
+                let (prior, _) = old.as_ref();
+                if *prior == stamp {
+                    return Ok(old);
+                }
+            }
+            Ok(std::sync::Arc::new((
+                stamp,
+                OperationAuthorizationDecisionLog::open_shared(path)?,
+            )))
+        },
+    )?
+    else {
+        return Ok(edit);
+    };
+    let log = &log.1;
+    let version = key.with((chat.status.revision, log.revision())).value();
+    let reader = log.clone();
+    let Some(permits) = crate::background_load::load(
+        ui,
+        key,
+        version,
+        std::time::Duration::from_secs(2),
+        move |_| {
+            reader
+                .active_permits_for_scope(&scope_context, now)
+                .map(std::sync::Arc::new)
+        },
+    )?
+    else {
+        return Ok(edit);
+    };
     if permits.is_empty() {
         ui.weak("No active permits for this chat.");
         return Ok(edit);
@@ -467,39 +514,48 @@ pub(super) fn show_permissions(
     .response
     .on_hover_text("Inspect or revoke active permits covering this thread");
     if let Some((permit_id, cancel)) = revoke {
-        log.revoke_with_cancellation(
-            permit_id,
-            Timestamp::now(),
-            Some("Revoked from Agent Chat".into()),
-            cancel,
-        )?;
+        let log = log.clone();
+        super::durable_chat::background(ui, id, move |_| {
+            log.revoke_with_cancellation(
+                permit_id,
+                Timestamp::now(),
+                Some("Revoked from Agent Chat".into()),
+                cancel,
+            )?;
+
+            Ok(())
+        });
     }
     Ok(edit)
 }
 
 pub(super) fn attach_dropped_images(ui: &Ui, thread: &mut AgentChatComposer, paths: Vec<PathBuf>) {
-    if paths.is_empty() {
-        return;
+    if let Some(result) = crate::background_load::receive(&mut thread.attaching) {
+        match result {
+            Ok(images) => thread.attachments.extend(images),
+            Err(error) => thread.record_error(capture_gui_failure(
+                error,
+                "Could not attach Agent Chat image",
+            )),
+        }
     }
-    let result = (|| {
-        eyre::ensure!(thread.vision, "this model does not advertise vision");
-        for path in paths {
+    if !paths.is_empty() && thread.attaching.is_none() {
+        let vision = thread.vision;
+        let count = thread.attachments.len();
+        let ctx = ui.ctx().clone();
+        thread.attaching = Some(crate::background_load::launch(ui, move || {
+            eyre::ensure!(vision, "this model does not advertise vision");
             eyre::ensure!(
-                thread.attachments.len() < AgentChatComposer::MAX_ATTACHMENTS,
+                count + paths.len() <= AgentChatComposer::MAX_ATTACHMENTS,
                 "at most four images may be attached to each message"
             );
-            thread
-                .attachments
-                .push(AgentChatAttachment::from_file(ui.ctx(), &path)?);
-        }
-        Ok(())
-    })();
-    if let Err(error) = result {
-        thread.record_error(capture_gui_failure(
-            error,
-            "Could not attach Agent Chat image",
-        ));
+            paths
+                .into_iter()
+                .map(|path| AgentChatAttachment::from_file(&ctx, &path))
+                .collect()
+        }));
     }
+    thread.sending_blocked |= thread.attaching.is_some();
 }
 
 pub(super) fn show_thumbnail(ui: &mut Ui, index: usize, thumbnail: &TextureHandle) {

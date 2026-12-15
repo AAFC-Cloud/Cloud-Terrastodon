@@ -69,7 +69,9 @@ impl ForeignInvocation {
         use cloud_terrastodon_app::CliOutput;
         use cloud_terrastodon_registry::Effect;
         use std::time::Duration;
-        let snapshot = crate::mod_store()?.snapshot()?;
+        let store = crate::mod_store()?;
+        let stamp = store.catalogue_stamp()?;
+        let snapshot = store.snapshot()?;
         snapshot.require_active(&self.key)?;
         let (build, descriptor) = snapshot.catalogue.resolve(&self.key)?;
         let mut path = self.command.split_whitespace();
@@ -109,6 +111,7 @@ impl ForeignInvocation {
             .await?;
         if audio {
             let work = ProviderSession::call(
+                (&snapshot, stamp),
                 &admitted,
                 &self.key,
                 build.clone(),
@@ -136,8 +139,14 @@ impl ForeignInvocation {
             ));
         }
         let cap = Duration::from_secs(15);
-        let work =
-            ProviderSession::status(&admitted, &self.key, build.clone(), self.command, arguments);
+        let work = ProviderSession::status(
+            (&snapshot, stamp),
+            &admitted,
+            &self.key,
+            build.clone(),
+            self.command,
+            arguments,
+        );
         tokio::select! {
             biased;
             _ = admitted.cancellation().cancelled() => Err(eyre!("Vox invocation cancelled")),

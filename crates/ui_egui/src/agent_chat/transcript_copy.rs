@@ -1,8 +1,9 @@
 use super::durable_page::DurablePage;
-use cloud_terrastodon_shell::agent_chat::{
-    ChatMessageId, ChatSnapshot, ChatTranscriptMode as Mode,
-};
-use eframe::egui::{self, Ui};
+use cloud_terrastodon_shell::agent_chat::ChatMessageId;
+use cloud_terrastodon_shell::agent_chat::ChatSnapshot;
+use cloud_terrastodon_shell::agent_chat::ChatTranscriptMode as Mode;
+use eframe::egui::Ui;
+use eframe::egui::{self};
 use eyre::Result;
 use std::collections::HashSet;
 
@@ -103,12 +104,12 @@ impl TranscriptCopy {
             }
         }
         if let Some(tools) = request {
-            match store.request_json(chat.status.chat_id, chat.status.revision, tools) {
-                Ok(json) => ui.ctx().copy_text(json),
-                Err(e) => {
-                    ui.colored_label(ui.visuals().error_fg_color, e.to_string());
-                }
-            }
+            let id = chat.status.chat_id;
+            let revision = chat.status.revision;
+            super::durable_chat::background(ui, id, move |ctx| {
+                ctx.copy_text(store.request_json(id, revision, tools)?);
+                Ok(())
+            });
         }
         ui.data_mut(|d| d.insert_temp(key, state.clone()));
         Ok(state)

@@ -1,8 +1,12 @@
 use super::*;
-use crate::{AgentChatThreadId, ShellShapeType, ShellToolResults};
-use cloud_terrastodon_ollama_types::{OllamaMessageRole as Role, OllamaToolCall};
+use crate::AgentChatThreadId;
+use crate::ShellShapeType;
+use crate::ShellToolResults;
+use cloud_terrastodon_ollama_types::OllamaMessageRole as Role;
+use cloud_terrastodon_ollama_types::OllamaToolCall;
 use eyre::Result;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fmt::Write;
 use teamy_cancellation::CancellationScope;
 
@@ -157,15 +161,42 @@ impl ChatStore {
         revision: u64,
         include_tools: bool,
     ) -> Result<String> {
-        for event in self.history(id)?.into_iter().rev() {
-            if event.revision <= revision
-                && let ChatChange::Progress(ChatProgress::Requested(mut body)) = event.change
-            {
-                if !include_tools {
-                    body.tools.clear();
-                }
-                return Ok(facet_json::to_string_pretty(&body)?);
+        let history = self.history(id)?;
+        for (index, event) in history.iter().enumerate().rev() {
+            if event.revision > revision {
+                continue;
             }
+            let mut body = match &event.change {
+                ChatChange::Progress(ChatProgress::Requested(body)) => body.clone(),
+                ChatChange::Progress(ChatProgress::RequestMetadata {
+                    settings,
+                    message_count,
+                    ..
+                }) => {
+                    use cloud_terrastodon_ollama_types::OllamaMessage;
+                    use cloud_terrastodon_ollama_types::OllamaMessageRole;
+                    let chat = ChatSnapshot::replay(&history[..index])?;
+                    let mut body = settings.clone();
+                    if *message_count == chat.messages.len() + 1 {
+                        body.messages.push(OllamaMessage::new(
+                            OllamaMessageRole::System,
+                            chat.model_system_prompt(),
+                        ));
+                    }
+                    eyre::ensure!(
+                        body.messages.len() + chat.messages.len() == *message_count,
+                        "Recorded request does not match the preceding context"
+                    );
+                    body.messages
+                        .extend(chat.messages.into_iter().map(|m| m.message));
+                    body
+                }
+                _ => continue,
+            };
+            if !include_tools {
+                body.tools.clear();
+            }
+            return Ok(facet_json::to_string_pretty(&body)?);
         }
         eyre::bail!("No model request was recorded through revision {revision}");
     }

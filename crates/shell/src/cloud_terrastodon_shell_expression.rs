@@ -83,7 +83,7 @@ impl FromStr for CloudTerrastodonShellExpression {
 
     fn from_str(input: &str) -> Result<Self> {
         if PARSE_CATALOGUE.try_with(|_| ()).is_err() {
-            let snapshot = crate::mod_catalogue::live_catalogue()?.map(Arc::new);
+            let snapshot = crate::mod_catalogue::live_catalogue()?;
             return PARSE_CATALOGUE.sync_scope(snapshot, || Self::from_str(input));
         }
         let mut parts = ShellTokenStream::split_top_level(input, &[';'])?;
@@ -379,7 +379,7 @@ impl CloudTerrastodonShellExpression {
         );
         let catalogue = match PARSE_CATALOGUE.try_with(Clone::clone) {
             Ok(value) => value,
-            Err(_) => crate::mod_catalogue::live_catalogue()?.map(Arc::new),
+            Err(_) => crate::mod_catalogue::live_catalogue()?,
         };
         if let Some(snapshot) = catalogue {
             if let Some(stage) = crate::foreign_invocation::ForeignInvocation::resolve(

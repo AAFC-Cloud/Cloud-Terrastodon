@@ -127,7 +127,9 @@ impl ChatSnapshot {
                 });
                 S::AwaitingInference { message_id }
             }
-            (S::AwaitingInference { .. }, P::Requested(_)) if !self.has_steer() => {
+            (S::AwaitingInference { .. }, P::Requested(_) | P::RequestMetadata { .. })
+                if !self.has_steer() =>
+            {
                 self.request_revision = Some(rev);
                 S::Inferring
             }

@@ -60,6 +60,7 @@ mod azure_tenant_management_update;
 mod azure_tenant_manager;
 mod azure_tracked_tenant_catalogue;
 mod azure_tracked_tenant_row;
+mod background_load;
 #[cfg(windows)]
 mod bundled_window_icon;
 mod capture_gui_failure;

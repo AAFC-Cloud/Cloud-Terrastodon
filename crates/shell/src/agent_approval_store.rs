@@ -30,7 +30,19 @@ pub struct AgentApprovalStore {
     directory: PathBuf,
 }
 
+static RULES_GENERATION: std::sync::Mutex<std::collections::BTreeMap<PathBuf, u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
 impl AgentApprovalStore {
+    /// In-process changes to this workspace's policy, independent of other demo accounts.
+    pub fn generation(&self) -> u64 {
+        RULES_GENERATION
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&self.directory)
+            .copied()
+            .unwrap_or_default()
+    }
+
     const COMMAND_RULES_FILE: &str = "command-rules.txt";
 
     pub fn app_home() -> Self {
@@ -452,6 +464,9 @@ impl AgentApprovalStore {
             temporary.write_all(contents)?;
             temporary.as_file().sync_all()?;
             temporary.persist(&path).map_err(|error| error.error)?;
+            let mut generations = RULES_GENERATION.lock().unwrap_or_else(|e| e.into_inner());
+            let version = generations.entry(self.directory.clone()).or_default();
+            *version = version.wrapping_add(1);
             eyre::Ok(())
         };
         publish().wrap_err_with(|| format!("Saving Agent Chat approvals to {}", path.display()))

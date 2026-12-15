@@ -29,6 +29,11 @@ use crate::portal_tabs::PortalTabs;
 use crate::portal_work_item_leave::PortalWorkItemLeave;
 #[cfg(windows)]
 use crate::windows_focus_sync::WindowsFocusSync;
+use cloud_terrastodon_auth::CloudTerrastodonAccountCatalogue;
+type DemoInventory = (
+    Option<CloudTerrastodonAccountId>,
+    CloudTerrastodonAccountCatalogue,
+);
 use cloud_terrastodon_auth::CloudTerrastodonAccountStore;
 use cloud_terrastodon_auth::CredentialAuthenticationProvider;
 use cloud_terrastodon_auth_types::AuthSource;
@@ -81,10 +86,6 @@ pub struct MyApp {
     pub(crate) window_events: crate::window_event_log::WindowEventLog,
     pub(crate) notebooks: NotebookRegistry,
     pub(crate) mods: crate::mod_manager::ModManager,
-    pub(crate) mod_tabs: std::collections::HashMap<
-        crate::portal_tab_id::PortalTabId,
-        crate::mod_manager::ModManager,
-    >,
     pub(crate) operation_page: crate::operation_page::OperationPage,
     // The displayed content is attached while invoking its existing page widgets.
     azure_tab: PortalTabId,
@@ -92,6 +93,7 @@ pub struct MyApp {
     next_account_generation: u64,
     pub account_picker: AzureAccountPicker,
     pub(crate) account_profiles: AzureAccountProfiles,
+    pub(crate) demo_inventory: Option<std::sync::mpsc::Receiver<eyre::Result<DemoInventory>>>,
     pub(crate) account_store: CloudTerrastodonAccountStore,
     pub(crate) account_authentication: Arc<CredentialAuthenticationProvider>,
     /// Publishes each replacement authentication provider installed after account
@@ -201,7 +203,7 @@ impl MyApp {
             window_events: Default::default(),
             notebooks: NotebookRegistry::default(),
             mods: Default::default(),
-            mod_tabs: Default::default(),
+
             operation_page: Default::default(),
             azure_tab: tabs.active_id(),
             azure_tabs: HashMap::new(),
@@ -226,6 +228,7 @@ impl MyApp {
             work_item_leave: None,
             portal_history: PortalHistory::default(),
             demo_workspace: None,
+            demo_inventory: None,
             demo_workspace_epoch: 0,
             navigation_expanded: false,
             navigation_collapsed_vertically: false,
@@ -243,7 +246,8 @@ impl MyApp {
             windows_focus_sync: WindowsFocusSync::default(),
         };
         if let Some(account) = demo_account {
-            app.set_demo_account(Some(account))
+            let catalogue = app.account_store.load_for_account(account)?;
+            app.set_demo_account(Some(account),catalogue)
                 .wrap_err("Starting the saved demo session. Use `ct egui demo-mode clear` to clear the saved selection")?;
         }
         Ok(app)
@@ -252,6 +256,7 @@ impl MyApp {
     pub(crate) fn set_demo_account(
         &mut self,
         account: Option<CloudTerrastodonAccountId>,
+        catalogue: CloudTerrastodonAccountCatalogue,
     ) -> eyre::Result<()> {
         let previous_demo = self
             .executor
@@ -273,10 +278,6 @@ impl MyApp {
         self.sync_azure_content();
 
         if let Some(account) = account {
-            let catalogue = self
-                .account_store
-                .load_for_account(account)
-                .wrap_err("Loading the demo account")?;
             let profile = catalogue
                 .by_id(account)
                 .wrap_err("The demo account is unavailable")?;
@@ -368,7 +369,8 @@ impl MyApp {
         self.log_toasts.clear();
         self.log_capture.records_since(&mut self.log_toast_cursor);
         self.portal_address = None;
-        self.apply_demo_inventory()
+        self.apply_demo_inventory(catalogue);
+        Ok(())
     }
 
     pub(crate) fn restore_portal_history(&mut self, storage: Option<&dyn Storage>) {
@@ -696,59 +698,64 @@ impl App for MyApp {
     }
 
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        self.poll_window_control(ctx);
+        cloud_terrastodon_shell::with_display_catalogue(self.mods.snapshot.clone(), || {
+            self.poll_window_control(ctx)
+        });
         self.guard_work_item_window_close(ctx);
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         #[cfg(windows)]
         track_file_drop_position(ui.ctx(), _frame);
-        self.sync_azure_content();
-        if self.executor.cancellation().is_cancelled() {
-            ui.ctx()
-                .send_viewport_cmd(eframe::egui::ViewportCommand::Close);
-        }
-        self.poll_account_operation();
-        self.tenant_manager.poll();
-        self.handle_messages();
-        if let Err(error) = self.work_tracker.prune() {
-            let report = DiagnosticReport::new(error);
-            error!(
-                error = report.as_error(),
-                "Could not inspect background work"
-            );
-        }
-        if self.egui_config.demo_account.is_some() {
-            ui.push_id(("demo-workspace", self.demo_workspace_epoch), |ui| {
-                self.draw_app(ui)
-            });
-        } else {
-            self.draw_app(ui);
-        }
-        self.show_work_item_leave_prompt(ui);
-        self.show_account_operation(ui.ctx());
-        // Channel delivery does not wake eframe. Continue receiving results even
-        // when the active page has no animated spinner or is showing other data.
-        if self.azure.is_loading()
-            || self.helix.is_loading()
-            || self.azure_tabs.values().any(PortalAzureContent::is_loading)
-            || self
-                .azure_devops_organization_picker
-                .is_loading_tracked_organizations()
-            || self
-                .local_path_previews
-                .values()
-                .any(|preview| matches!(preview, Loadable::Loading { .. }))
-        {
-            ui.ctx().request_repaint_after(Duration::from_millis(100));
-        }
-        if let Err(error) = self.enqueue_auto_save() {
-            let report = DiagnosticReport::new(error);
-            error!(
-                error = report.as_error(),
-                "Could not enqueue configuration autosave"
-            );
-        }
+        self.mods.inventory(ui);
+        cloud_terrastodon_shell::with_display_catalogue(self.mods.snapshot.clone(), || {
+            self.sync_azure_content();
+            if self.executor.cancellation().is_cancelled() {
+                ui.ctx()
+                    .send_viewport_cmd(eframe::egui::ViewportCommand::Close);
+            }
+            self.poll_account_operation();
+            self.tenant_manager.poll();
+            self.handle_messages();
+            if let Err(error) = self.work_tracker.prune() {
+                let report = DiagnosticReport::new(error);
+                error!(
+                    error = report.as_error(),
+                    "Could not inspect background work"
+                );
+            }
+            if self.egui_config.demo_account.is_some() {
+                ui.push_id(("demo-workspace", self.demo_workspace_epoch), |ui| {
+                    self.draw_app(ui)
+                });
+            } else {
+                self.draw_app(ui);
+            }
+            self.show_work_item_leave_prompt(ui);
+            self.show_account_operation(ui.ctx());
+            // Channel delivery does not wake eframe. Continue receiving results even
+            // when the active page has no animated spinner or is showing other data.
+            if self.azure.is_loading()
+                || self.helix.is_loading()
+                || self.azure_tabs.values().any(PortalAzureContent::is_loading)
+                || self
+                    .azure_devops_organization_picker
+                    .is_loading_tracked_organizations()
+                || self
+                    .local_path_previews
+                    .values()
+                    .any(|preview| matches!(preview, Loadable::Loading { .. }))
+            {
+                ui.ctx().request_repaint_after(Duration::from_millis(100));
+            }
+            if let Err(error) = self.enqueue_auto_save() {
+                let report = DiagnosticReport::new(error);
+                error!(
+                    error = report.as_error(),
+                    "Could not enqueue configuration autosave"
+                );
+            }
+        });
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         info!("Gracefully exiting");

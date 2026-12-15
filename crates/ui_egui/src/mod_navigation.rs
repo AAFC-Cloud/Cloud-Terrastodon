@@ -4,8 +4,13 @@ use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::scope_navigation::navigation_tile;
-use crate::sidebar_expansion_toggle::{sidebar_expansion_toggle, sidebar_vertical_collapse_toggle};
-use eframe::egui::{CentralPanel, Frame, Margin, Panel, Ui};
+use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
+use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
+use eframe::egui::CentralPanel;
+use eframe::egui::Frame;
+use eframe::egui::Margin;
+use eframe::egui::Panel;
+use eframe::egui::Ui;
 
 pub(crate) fn show_mod_section(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget) {
     let pane = app.tabs.active_pane();
@@ -57,8 +62,7 @@ pub(crate) fn show_mod_section(app: &mut MyApp, ui: &mut Ui, target: &PortalTabT
         }
     }
 
-    app.mod_tabs.retain(|id, _| app.tabs.tab(*id).is_some());
-    let page = app.mod_tabs.entry(tab).or_default();
+    let page = &mut app.mods;
     let next = CentralPanel::default()
         .frame(Frame::NONE.inner_margin(Margin::symmetric(16, 12)))
         .show(ui, |ui| ui.push_id(tab, |ui| page.show(ui, target)).inner)

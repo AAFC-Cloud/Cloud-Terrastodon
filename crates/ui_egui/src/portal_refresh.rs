@@ -372,7 +372,7 @@ impl MyApp {
             }
             PortalTabTarget::Page(PortalPage::AgentChatTools) => self.agent_chat.reload_approvals(),
             PortalTabTarget::Page(PortalPage::Notebooks) => self.notebooks.refresh_summaries(),
-            PortalTabTarget::Notebook { id, .. } => self.notebooks.sync_notebook(*id),
+            PortalTabTarget::Notebook { .. } => self.notebooks.refresh_summaries(),
             PortalTabTarget::Operation { .. }
             | PortalTabTarget::Chat { .. }
             | PortalTabTarget::ChatCreate

@@ -21,6 +21,145 @@ use std::sync::Arc;
 use teamy_cancellation::CancellationToken;
 
 #[tokio::test]
+async fn permissions_idle_frames_keep_the_loaded_decision_log() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(dir.path().into());
+    let store = rules.chats();
+    let id = store
+        .create("local".parse()?, "Permissions".into(), String::new(), User)?
+        .chat_id;
+    let snapshot = store.shared_snapshot(id)?;
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut state = AgentChat::default();
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let mut frame = || {
+                let mut output = ctx.run_ui(Default::default(), |ui| {
+                    let mut page = DurablePage {
+                        mods: None,
+                        agent_chat: &mut state,
+                        rules: &rules,
+                        scope: &scope,
+                        navigation: None,
+                    };
+                    render(&mut page, ui, snapshot.clone(), ChatView::Permissions).unwrap();
+                });
+                output.textures_delta.clear();
+                output
+                    .platform_output
+                    .accesskit_update
+                    .unwrap()
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| {
+                        node.label().or(node.value()) == Some("No active permits for this chat.")
+                    })
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while !frame() {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await?;
+            std::fs::write(rules.decision_log_path(), "invalid\n")?;
+            for _ in 0..6 {
+                assert!(frame());
+            }
+            eyre::Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn limits_idle_frames_and_pointer_drag_commit_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(dir.path().into());
+    let store = rules.chats();
+    let id = store
+        .create("local".parse()?, "Limits".into(), String::new(), User)?
+        .chat_id;
+    let snapshot = store.shared_snapshot(id)?;
+    let ctx = egui::Context::default();
+    let key = egui::Id::new(("chat-projection", id));
+    let mut state = AgentChat::default();
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let mut frame = |events| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let mut page = DurablePage {
+                            mods: None,
+                            agent_chat: &mut state,
+                            rules: &rules,
+                            scope: &scope,
+                            navigation: None,
+                        };
+                        render(&mut page, ui, snapshot.clone(), ChatView::Limits).unwrap();
+                    },
+                );
+                output.textures_delta.clear();
+            };
+            let point = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+                loop {
+                    frame(vec![]);
+                    if let Some(rect) =
+                        ctx.data(|d| d.get_temp::<egui::Rect>(key.with("context-rect")))
+                    {
+                        break rect.center();
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await?;
+            // A new policy read would now fail. The loaded view must stay interactive.
+            std::fs::write(dir.path().join("approvals.json"), "invalid")?;
+            for _ in 0..6 {
+                frame(vec![]);
+            }
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(vec![egui::Event::PointerMoved(point), button(point, true)]);
+            let mut pos = point;
+            for _ in 0..6 {
+                pos.x += 12.;
+                frame(vec![egui::Event::PointerMoved(pos)]);
+                assert_eq!(store.history(id)?.len(), 1);
+                assert!(
+                    ctx.data(|d| d.get_temp::<bool>(key.with("writing")))
+                        .is_none()
+                );
+            }
+            assert!(
+                ctx.dragged_id().is_some(),
+                "the input sequence must actually drag a widget"
+            );
+            frame(vec![button(pos, false)]);
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while ctx
+                    .data(|d| d.get_temp::<bool>(key.with("writing")))
+                    .is_some()
+                {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            assert_eq!(store.history(id)?.len(), 2);
+            assert!(store.snapshot(id)?.limits.context_tokens.is_some());
+            eyre::Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn chat_parity_standalone_review_and_read_only_history() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let rules = AgentApprovalStore::new(dir.path().into());
@@ -64,7 +203,7 @@ async fn chat_parity_standalone_review_and_read_only_history() -> Result<()> {
                     message: msg.clone(),
                 }),
             )?;
-            let mut chat = AgentChat::default();
+            let mut chat = AgentChat::default();chat.rules=Some(rules.load()?);
             let reopened = AgentApprovalStore::new(dir.path().into());
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
@@ -235,6 +374,9 @@ mods:None,
                 data: None,
             });
             assert_eq!(frame(ChatView::Conversation, vec![click]).1, None);
+            tokio::time::timeout(std::time::Duration::from_secs(5),async{
+                  while ctx.data(|d|d.get_temp::<bool>(egui::Id::new(("chat-projection",id)).with("writing"))).is_some(){tokio::task::yield_now().await;}
+            }).await?;
             let decided = reopened.chats().snapshot(id)?;
             assert_eq!(decided.call(current)?.execution, ChatGate::Approved);
             frame(ChatView::Conversation, vec![]);

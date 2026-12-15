@@ -103,6 +103,8 @@ pub(crate) struct NotebookCell {
     pub review: Option<Vec<String>>,
     advance_after_review: bool,
     pub(crate) pending_approval: Option<NotebookCellApproval>,
+    granting: Option<std::sync::mpsc::Receiver<Result<(NotebookCellApproval, String)>>>,
+    runtime_grant: Option<std::sync::mpsc::Receiver<Result<()>>>,
     runtime_approvals: Option<mpsc::UnboundedReceiver<ApprovalPrompt>>,
     runtime_approval: Option<ApprovalPrompt>,
     output: Option<NotebookCellOutput>,
@@ -198,6 +200,7 @@ impl NotebookCell {
             || self.auto_run_due.is_some()
             || self.review.is_some()
             || self.pending_approval.is_some()
+            || self.granting.is_some()
             || self.result_expansion.is_some()
         {
             return None;
@@ -410,6 +413,12 @@ impl NotebookCell {
     }
 
     fn show_runtime_approval(&mut self, ui: &mut Ui, log: &OperationAuthorizationDecisionLog) {
+        if let Some(Err(error)) = crate::background_load::receive(&mut self.runtime_grant) {
+            self.error = Some(capture_gui_failure(
+                error,
+                "Could not apply Notebook permission",
+            ));
+        }
         if self
             .runtime_approval
             .as_ref()
@@ -423,7 +432,7 @@ impl NotebookCell {
                 .as_mut()
                 .and_then(|rx| rx.try_recv().ok());
         }
-        let Some((approval, sender)) = &mut self.runtime_approval else {
+        let Some((approval, _)) = &mut self.runtime_approval else {
             return;
         };
         self.last_layout = None;
@@ -432,20 +441,21 @@ impl NotebookCell {
         approval.show(ui);
         let resume = ui.button("Approve & resume").clicked();
         let deny = ui.button("Deny").clicked();
-        if resume
-            && !sender.is_closed()
-            && let Err(error) = approval.record_grants(log)
-        {
-            self.error = Some(capture_gui_failure(
-                error,
-                "Could not apply Notebook permission",
-            ));
-            return;
-        }
         if (resume || deny)
-            && let Some((_, sender)) = self.runtime_approval.take()
+            && let Some((approval, sender)) = self.runtime_approval.take()
         {
-            let _ = sender.send(resume);
+            if resume {
+                let log = log.clone();
+                self.runtime_grant = Some(crate::background_load::launch(ui, move || {
+                    if !sender.is_closed() {
+                        approval.record_grants(&log)?;
+                        let _ = sender.send(true);
+                    }
+                    Ok(())
+                }));
+            } else {
+                let _ = sender.send(false);
+            }
         }
     }
 
@@ -497,6 +507,7 @@ impl NotebookCell {
 
     pub(crate) fn needs_response(&self) -> bool {
         self.pause.is_some()
+            || self.granting.is_some()
             || self.pending_approval.is_some()
             || self.review.is_some()
             || self.runtime_approval.is_some()
@@ -511,6 +522,7 @@ impl NotebookCell {
             self.cancel_execution("Run all stopped");
         } else if self.output_revision + 1 == revision {
             self.pending_approval = None;
+            self.granting = None;
             self.review = None;
             self.advance_after_review = false;
         }
@@ -718,44 +730,30 @@ impl NotebookCell {
                 let approve_and_run = ui.button("Approve & run").clicked();
                 let cancel_approval = ui.button("Cancel").clicked();
                 if approve_and_run {
-                    let approved = self.pending_approval.take();
-                    self.last_layout = None;
-                    if let Some(approved) = approved {
-                        let result = approved
-                            .record_grants(decision_log)
-                            .and_then(|()| {
-                                self.authorize_in_run(
-                                    ui.ctx(),
-                                    variables,
-                                    executor,
-                                    cache,
-                                    tracker,
-                                    approved.scope_context,
-                                    human_profile,
-                                    decision_log,
-                                    approved.advance_after_approval,
-                                )
-                            });
-                        match result {
-                            Ok(should_advance) => {
-                                advance_cell = should_advance;
-                                if !should_advance {
-                                    ui.memory_mut(|memory| memory.request_focus(editor_id));
-                                }
-                            }
-                            Err(error) => {
-                                self.error = Some(capture_gui_failure(
-                                    error,
-                                    "Could not apply Notebook permission",
-                                ));
-                            }
-                        }
+                    if let Some(approval)=self.pending_approval.take(){
+                       self.last_layout=None;
+                       let source=self.source.clone();
+                       let log=decision_log.clone();
+                       self.granting=Some(crate::background_load::launch(ui,move ||{
+                         approval.record_grants(&log)?;
+                         Ok((approval,source))
+                       }));
                     }
                 } else if cancel_approval {
                     self.pending_approval = None;
                     self.last_layout = None;
                     ui.memory_mut(|memory| memory.request_focus(editor_id));
                 }
+            }
+            if let Some(result)=crate::background_load::receive(&mut self.granting){
+              let result=result.and_then(|(approved,source)|{
+                eyre::ensure!(source==self.source,"Cell changed during approval");
+                self.authorize_in_run(ui.ctx(),variables,executor,cache,tracker,approved.scope_context,human_profile,decision_log,approved.advance_after_approval)
+              });
+              match result{
+                Ok(advance)=>{advance_cell=advance;if !advance{ui.memory_mut(|m|m.request_focus(editor_id));}}
+                Err(error)=>self.error=Some(capture_gui_failure(error,"Could not apply Notebook permission")),
+              }
             }
             let resize_id = ui.make_persistent_id("result-height");
             if let Some(error) = &self.error {

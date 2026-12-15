@@ -47,67 +47,15 @@ pub(super) fn create(
     })
 }
 
-type Loaded<T> = (u64, Instant, Result<Arc<T>, String>);
+use crate::background_load::Loaded;
+use crate::background_load::load;
 
 fn invalidate_chat(data: &mut egui::util::IdTypeMap, key: egui::Id) {
     data.remove::<Loaded<ChatSnapshot>>(key);
     data.remove::<Instant>(key.with("loading"));
 }
 
-// One background read per slot. Retain the prior frame during refreshes.
-// Revision-specific reads share a slot so dragging the slider cannot retain
-// every snapshot or launch an unbounded number of concurrent replays.
-fn load<T: Send + Sync + 'static>(
-    ui: &mut Ui,
-    key: egui::Id,
-    version: u64,
-    interval: Duration,
-    read: impl FnOnce(Option<Arc<T>>) -> Result<Arc<T>> + Send + 'static,
-) -> Result<Option<Arc<T>>> {
-    let cached = ui
-        .data(|d| d.get_temp::<Loaded<T>>(key))
-        .filter(|(v, _, _)| *v == version);
-    let busy = key.with("loading");
-    let started = Instant::now();
-    if cached.as_ref().is_none_or(|(_, at, result)| {
-        at.elapsed()
-            >= if result.is_ok() {
-                interval
-            } else {
-                Duration::from_secs(2)
-            }
-    }) && ui.data_mut(|d| {
-        if d.get_temp::<Instant>(busy).is_some() {
-            false
-        } else {
-            d.insert_temp(busy, started);
-            true
-        }
-    }) {
-        let ctx = ui.ctx().clone();
-        let previous = cached
-            .as_ref()
-            .and_then(|(_, _, r)| r.as_ref().ok())
-            .cloned();
-        tokio::task::spawn_blocking(move || {
-            let result = read(previous).map_err(|e| format!("{e:#}"));
-            ctx.data_mut(|d| {
-                if d.get_temp::<Instant>(busy) == Some(started) {
-                    d.insert_temp(key, (version, Instant::now(), result));
-                    d.remove::<Instant>(busy);
-                }
-            });
-            ctx.request_repaint();
-        });
-    }
-    if let Some((_, _, result)) = cached {
-        return result.map(Some).map_err(|e| eyre::eyre!(e));
-    }
-    ui.spinner();
-    Ok(None)
-}
-
-pub(super) fn load_inventory(ui: &mut Ui, store: ChatStore) -> Result<Option<Arc<ChatInventory>>> {
+pub(crate) fn load_inventory(ui: &mut Ui, store: ChatStore) -> Result<Option<Arc<ChatInventory>>> {
     ui.ctx().request_repaint_after(Duration::from_millis(500));
     let key = ui.make_persistent_id("durable-chat-inventory");
     load(ui, key, 0, Duration::from_millis(450), move |previous| {
@@ -259,7 +207,7 @@ pub(super) fn show(
         scope: app.executor.cancellation(),
         navigation: None,
     };
-    let run = render(&mut page, ui, chat, view)?;
+    let run = render(&mut page, ui, chat.clone(), view)?;
     let retitle = egui::Id::new(("retitle", id));
     if ui
         .data_mut(|d| d.remove_temp::<bool>(retitle))
@@ -268,7 +216,7 @@ pub(super) fn show(
         let executor = app.executor.clone();
         let ctx = ui.ctx().clone();
         let store = rules.chats();
-        let snapshot = store.snapshot(id)?;
+        let snapshot = chat;
         let rules = rules.clone();
         app.work_tracker.spawn_cancellable(
             app.executor.cancellation(),
@@ -297,6 +245,27 @@ pub(super) fn show(
     Ok(())
 }
 
+pub(super) fn background(
+    ui: &Ui,
+    id: AgentChatThreadId,
+    work: impl FnOnce(&egui::Context) -> Result<()> + Send + 'static,
+) {
+    let ctx = ui.ctx().clone();
+    let writing = egui::Id::new(("chat-projection", id)).with("writing");
+    ctx.data_mut(|d| d.insert_temp(writing, true));
+    tokio::task::spawn_blocking(move || {
+        let result = work(&ctx);
+        ctx.data_mut(|d| {
+            d.remove::<bool>(writing);
+            if let Err(error) = result {
+                d.insert_temp(egui::Id::new(("chat-error", id)), format!("{error:#}"));
+            }
+            invalidate_chat(d, egui::Id::new(("chat-projection", id)));
+        });
+        ctx.request_repaint();
+    });
+}
+
 pub(super) fn render(
     app: &mut DurablePage<'_>,
     ui: &mut Ui,
@@ -307,9 +276,34 @@ pub(super) fn render(
     let store = app.rules.chats();
     let cache_key = egui::Id::new(("chat-projection", id));
     let status = &chat.status;
+    if ui
+        .data_mut(|d| d.remove_temp::<bool>(cache_key.with("clear")))
+        .is_some()
+    {
+        app.agent_chat.composers.remove(&id);
+    }
+    if ui
+        .data(|d| d.get_temp::<bool>(cache_key.with("writing")))
+        .is_some()
+    {
+        ui.disable();
+    }
     app.agent_chat.titles.insert(id, status.title.clone());
     if !status.state.blocked() {
         app.agent_chat.pending_reviews.remove(&id);
+    }
+    let refined = egui::Id::new(("refined", id));
+    if let Some(thread) = ui.data_mut(|d| {
+        let value = d.get_temp::<AgentChatThreadId>(refined);
+        d.remove::<AgentChatThreadId>(refined);
+        value
+    }) {
+        app.navigation = Some(crate::portal_tab_open::PortalTabOpen::Current(
+            PortalTabTarget::Chat {
+                id: thread,
+                view: ChatView::Conversation,
+            },
+        ));
     }
     let error_key = egui::Id::new(("chat-error", id));
     if let Some(e) = ui.data(|d| d.get_temp::<String>(error_key)) {
@@ -386,7 +380,7 @@ pub(super) fn render(
         }
     }
     let mut edit = None;
-    let mut run = None;
+    let mut run = ui.data_mut(|d| d.remove_temp::<bool>(cache_key.with("resume")));
     if view != ChatView::History
         && let Some(driver) = chat.driver
     {
@@ -517,10 +511,8 @@ pub(super) fn render(
                             message: ChatMessage::new(User, msg),
                         })
                     };
-                    store.append(id, None, User, change)?;
-                    *composer = Default::default();
-                    ui.data_mut(|d| invalidate_chat(d, cache_key));
-                    ui.ctx().request_repaint();
+                    edit = Some(change);
+
                     if !save && !status.paused {
                         run = Some(false);
                     }
@@ -543,10 +535,13 @@ pub(super) fn render(
         }
         ChatView::History => {
             if ui.button("Copy history through this revision").clicked() {
-                let history = store.history(id)?;
-                let end = (rev as usize).min(history.len());
-                ui.ctx()
-                    .copy_text(facet_json::to_string_pretty(&history[..end].to_vec())?);
+                let reader = store.clone();
+                background(ui, id, move |ctx| {
+                    let history = reader.history(id)?;
+                    let end = (rev as usize).min(history.len());
+                    ctx.copy_text(facet_json::to_string_pretty(&history[..end].to_vec())?);
+                    Ok(())
+                });
             }
             let snapshot_key = key.with("snapshot");
             let snapshot = if rev == status.revision {
@@ -620,19 +615,14 @@ pub(super) fn render(
                             );
                             if ui.button("Save and release").clicked() {
                                 let revised = current.revised(current.message.message.clone());
-                                match lock.save(User, current.revision, revised) {
-                                    Ok(_) => {
-                                        ui.data_mut(|d| invalidate_chat(d, cache_key));
-                                        ui.ctx().request_repaint();
-                                        return;
+                                background(ui, id, move |ctx| {
+                                    if let Err(e) = lock.save(User, current.revision, revised) {
+                                        ctx.data_mut(|d| d.insert_temp(key, (lock, current)));
+                                        return Err(e);
                                     }
-                                    Err(e) => {
-                                        ui.colored_label(
-                                            ui.visuals().error_fg_color,
-                                            e.to_string(),
-                                        );
-                                    }
-                                }
+                                    Ok(())
+                                });
+                                return;
                             }
                             if !ui.button("Discard edits and release").clicked() {
                                 ui.data_mut(|d| d.insert_temp(key, (lock, current)));
@@ -641,12 +631,13 @@ pub(super) fn render(
                         }
                         ui.label(&draft.message.message.content);
                         if ui.button("Edit").clicked() {
-                            match store.lock_draft(id, draft.id(), false) {
-                                Ok(lock) => ui.data_mut(|d| {
-                                    d.insert_temp(key, (std::sync::Arc::new(lock), draft.clone()))
-                                }),
-                                Err(e) => ui.data_mut(|d| d.insert_temp(error_key, e.to_string())),
-                            };
+                            let store = store.clone();
+                            let draft = draft.clone();
+                            background(ui, id, move |ctx| {
+                                let lock = store.lock_draft(id, draft.id(), false)?;
+                                ctx.data_mut(|d| d.insert_temp(key, (Arc::new(lock), draft)));
+                                Ok(())
+                            });
                         }
                         if ui.button("Delete draft").clicked() {
                             edit = Some(ChatChange::Edit(ChatEdit::DraftRemoved(draft.id())));
@@ -735,20 +726,44 @@ pub(super) fn render(
             ScrollArea::vertical().show(ui, |ui| ui.label(&chat.system_prompt));
         }
         ChatView::Limits => {
-            let policy = chat.policy(app.rules)?;
-            let usage = chat.usage_with_policy(None, &policy)?;
+            let rules = app.rules.clone();
+            let source = chat.clone();
+            let usage_key =
+                cache_key.with(("usage", rules.generation(), app.agent_chat.rules_generation));
+            let Some(cached) = load(ui, usage_key, status.revision, Duration::MAX, move |_| {
+                let policy = source.policy(&rules)?;
+                let usage = source.usage_with_policy(None, &policy)?;
+                let drafts = source
+                    .edits
+                    .context_drafts
+                    .iter()
+                    .map(|draft| source.usage_with_policy(Some(draft.id), &policy))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(Arc::new((usage, drafts)))
+            })?
+            else {
+                return Ok(None);
+            };
+            let (usage, drafts) = cached.as_ref();
             ui.label(format!(
                 "{} messages · approximately {} text tokens · {} images excluded",
                 usage.message_count, usage.estimated_text_tokens, usage.image_count
             ));
-            for draft in &chat.edits.context_drafts {
-                let usage = chat.usage_with_policy(Some(draft.id), &policy)?;
+            for (draft, usage) in chat.edits.context_drafts.iter().zip(drafts) {
                 ui.label(format!(
                     "{} · {} messages · approximately {} tokens",
                     draft.id, usage.message_count, usage.estimated_text_tokens
                 ));
             }
-            let mut limits = chat.limits.clone();
+            let draft_key = ui.make_persistent_id((
+                "limits",
+                id,
+                chat.limits.context_tokens,
+                chat.limits.share_tokens,
+            ));
+            let mut limits = ui
+                .data(|d| d.get_temp::<ChatLimits>(draft_key))
+                .unwrap_or_else(|| chat.limits.clone());
             let measured = &usage.last_inference;
             let display = |n: Option<u64>| n.map_or_else(|| "unknown".into(), |n| n.to_string());
             ui.label(format!(
@@ -779,29 +794,60 @@ pub(super) fn render(
             });
             ui.label("Context tokens (zero uses the model default)");
             let mut n = limits.context_tokens.unwrap_or_default();
-            let changed = ui.add(egui::DragValue::new(&mut n)).changed();
+            let context = ui.add(egui::DragValue::new(&mut n));
+            #[cfg(test)]
+            ui.data_mut(|d| d.insert_temp(cache_key.with("context-rect"), context.rect));
             limits.context_tokens = (n != 0).then_some(n);
             let mut inherit = limits.share_tokens.is_none();
-            let mut tokens = usage.resolved_limits.share_tokens.unwrap_or_default();
+            let mut tokens = limits
+                .share_tokens
+                .or(usage.resolved_limits.share_tokens)
+                .unwrap_or_default();
             let toggled = ui
                 .checkbox(&mut inherit, "Inherit output sharing limit")
                 .changed();
-            let edited = ui
-                .add_enabled(
-                    !inherit,
-                    egui::DragValue::new(&mut tokens).suffix(" tokens"),
-                )
-                .changed();
-            if toggled || edited || changed {
-                limits.share_tokens = (!inherit).then_some(tokens);
-                edit = Some(ChatChange::Limits(limits));
+            let edited = ui.add_enabled(
+                !inherit,
+                egui::DragValue::new(&mut tokens).suffix(" tokens"),
+            );
+            limits.share_tokens = (!inherit).then_some(tokens);
+            let dirty = limits.context_tokens != chat.limits.context_tokens
+                || limits.share_tokens != chat.limits.share_tokens;
+            if dirty
+                && (toggled
+                    || context.drag_stopped()
+                    || context.lost_focus()
+                    || edited.drag_stopped()
+                    || edited.lost_focus())
+                && edit.is_none()
+            {
+                edit = Some(ChatChange::Limits(limits.clone()));
             }
+            ui.data_mut(|d| {
+                if dirty && edit.is_none() {
+                    d.insert_temp(draft_key, limits);
+                } else {
+                    d.remove::<ChatLimits>(draft_key)
+                }
+            });
         }
     }
     if let Some(change) = edit {
-        store.append(id, None, User, change)?;
-        ui.data_mut(|d| invalidate_chat(d, cache_key));
-        ui.ctx().request_repaint();
+        let clear = matches!(
+            change,
+            ChatChange::Edit(ChatEdit::DraftCreated(_)) | ChatChange::Enqueued(_)
+        );
+        let resume = run.take().filter(|_| chat.driver.is_none());
+        background(ui, id, move |ctx| {
+            store.append(id, None, User, change)?;
+            if clear {
+                ctx.data_mut(|d| d.insert_temp(cache_key.with("clear"), true));
+            }
+            if let Some(one) = resume {
+                ctx.data_mut(|d| d.insert_temp(cache_key.with("resume"), one));
+            }
+            Ok(())
+        });
     }
     Ok(run.filter(|_| chat.driver.is_none()))
 }

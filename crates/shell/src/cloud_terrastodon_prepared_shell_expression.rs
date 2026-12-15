@@ -508,7 +508,11 @@ impl CloudTerrastodonPreparedShellExpression {
                     }
                     _ => invocation_executor,
                 };
-                if let Some(snapshot) = crate::mod_catalogue::live_catalogue()? {
+                // ForeignInvocation checks its pinned key against the dispatch
+                // snapshot and reuses it through the provider handshake.
+                if !matches!(command, ShellStageCommand::Foreign(_))
+                    && let Some(snapshot) = crate::mod_catalogue::live_catalogue()?
+                {
                     stage.require_active(&snapshot)?;
                 }
                 // Typed operations and external providers already consume their

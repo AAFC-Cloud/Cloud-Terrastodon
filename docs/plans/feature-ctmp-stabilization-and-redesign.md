@@ -149,7 +149,16 @@ cargo test --lib -p cloud_terrastodon_registry -p cloud_terrastodon_shell -p clo
 
 ---
 
-### [~] 1.3 Eliminate all synchronous render-thread disk I/O and background lock storms
+### [x] 1.3 Eliminate all synchronous render-thread disk I/O and background lock storms
+
+**Completion notes (2026-12-15):**
+- Implemented via Astra (`codex exec`) and diff-audited across 42 files (`+2126/-1129`, plus `crates/ui_egui/src/background_load.rs`):
+  - Notebooks, Chat Permissions (`decision-log.ndjson`), Chat Limits (`policy`/`usage`), System Prompt template, chat mutations/exports, Window Control actions, Operation pages, and Mod catalogue all load and refresh asynchronously via `tokio::task::spawn_blocking` with cached snapshots and metadata/revision invalidation.
+  - Unified `app.mods` and `app.mod_tabs` onto one shared cached catalogue and eliminated the unconditional 3-second OS-thread polling storm (`std::thread::spawn`).
+  - Limits `DragValue` edits now persist on release / focus loss instead of per-pixel drag.
+  - `ChatStore` uses a bounded projection cache with file metadata + byte-offset tail seeking (zero journal bytes read when idle). `ChatProgress::RequestMetadata` replaces full `OllamaChatBody` snapshots on new writes (98.17% payload reduction on 8 image turns: `404,148 -> 7,404` bytes; linear journal growth) while retaining backward-compatible reconstruction for legacy logs.
+  - Foreign invocations reuse their admission `Store` snapshot; `mod add` reuses verified staged hashes while retaining fresh admission verification.
+- Validation passed: `cargo clippy --offline --locked -p cloud_terrastodon_mods -p cloud_terrastodon_shell -p cloud_terrastodon_ui_egui --no-deps --all-targets -- -D warnings` (0 warnings) and `cargo test --offline --locked --lib -p cloud_terrastodon_mods -p cloud_terrastodon_shell -p cloud_terrastodon_ui_egui` (470 passed, including 7 new regression tests for idle zero-read frames, pointer-drag single commit, tail seek, and linear image-turn journal growth).
 
 **Delegation:** Astra (`codex exec`) for the UI/store async caching refactor, reviewed carefully by Orchestrator (`git diff` + headless multi-frame test verification).
 
@@ -179,7 +188,7 @@ cargo test --lib -p cloud_terrastodon_ui_egui -p cloud_terrastodon_shell -p clou
 
 ---
 
-### [ ] 1.4 Fix P0 security, authorization, chat state-machine bugs, and port deleted behavioral tests
+### [~] 1.4 Fix P0 security, authorization, chat state-machine bugs, and port deleted behavioral tests
 
 **Delegation:** Split cleanly — Astra (`codex exec`) for authorization/store/driver/Vox fixes; Pi (`--safe-delegate`) for porting the 27 deleted behavioral assertions from `45e6c457^:crates/shell/src/agent_chat_tool_handler_tests.rs` onto `chat_runtime_tests.rs`. Orchestrator reviews all diffs.
 

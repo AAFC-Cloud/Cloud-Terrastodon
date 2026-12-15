@@ -15,12 +15,14 @@ impl MyApp {
         &mut self,
         ctx: &eframe::egui::Context,
         request: NotebookHostRequest,
+        snapshot: cloud_terrastodon_shell::NotebookSnapshot,
     ) -> Result<NotebookHostReply> {
         let notebook = request.notebook();
-        let store = self.notebooks.store().clone();
+        self.notebooks.accept(snapshot.clone());
         let workspace = self
             .notebooks
-            .open_or_load(notebook)
+            .open
+            .get_mut(&notebook)
             .ok_or_else(|| eyre!("could not open notebook {notebook}"))?;
         workspace.remember_finished_run();
         let reply = match request {
@@ -65,7 +67,11 @@ impl MyApp {
                     *draft = crate::agent_chat::PermitDraft::for_cell(request);
                 }
                 approval.also_grant_agent = false;
-                let log = self.agent_chat.decision_log();
+                let log = self
+                    .agent_chat
+                    .decision_log
+                    .clone()
+                    .ok_or_else(|| eyre!("Missing authorization log"))?;
                 approval.record_grants(&log)?;
                 let scope = approval.scope_context.clone();
                 target.pending_approval = None;
@@ -161,7 +167,6 @@ impl MyApp {
                 }
             }
             NotebookHostRequest::CellStart { selector, .. } => {
-                let snapshot = store.snapshot(notebook, None)?;
                 let (_, saved) = snapshot.resolve_cell(&selector)?;
                 ensure!(
                     saved.kind == NotebookCellKind::Code,
@@ -191,7 +196,7 @@ impl MyApp {
             }
             NotebookHostRequest::CellCancel { selector, run, .. } => {
                 ensure_run_matches(workspace.run_all.run_id(), run)?;
-                let snapshot = store.snapshot(notebook, None)?;
+
                 let (_, saved) = snapshot.resolve_cell(&selector)?;
                 let NotebookWorkspace { run_all, cells, .. } = workspace;
                 let run = run_all.cancel_cell(cells, saved.id, "Cancelled by user");

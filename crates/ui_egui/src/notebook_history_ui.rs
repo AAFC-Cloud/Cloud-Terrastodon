@@ -29,15 +29,34 @@ use teamy_tracing::gui::DiagnosticReportView;
 /// Render the Sync.in / PiratePad-style History timeline scrubber blade for one Notebook.
 pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: NotebookId) {
     let store = app.notebooks.store().clone();
-    let events = match store.load_events(notebook_id) {
-        Ok(events) => events,
-        Err(error) => {
-            let report = capture_gui_failure(error, "Could not load notebook history");
-            ui.label("Could not load this notebook's append-only revision log.");
-            DiagnosticReportView::new(&report).show(ui);
+    if let Some(id) = app.notebooks.completed(ui) {
+        if id != notebook_id {
+            PortalTabOpen::Current(NotebookView::Editor.target(id)).apply(app);
             return;
         }
-    };
+        if let Some(ws) = app.notebooks.open.get_mut(&id) {
+            ws.history_selected_revision = None;
+        }
+    }
+    let revision = app
+        .notebooks
+        .open
+        .get(&notebook_id)
+        .map_or(0, |ws| ws.revision.as_u64());
+    let key = ui.make_persistent_id(("events", notebook_id));
+    let events =
+        match crate::background_load::load(ui, key, revision, std::time::Duration::MAX, move |_| {
+            store.load_events(notebook_id).map(std::sync::Arc::new)
+        }) {
+            Ok(Some(events)) => events,
+            Ok(None) => return,
+            Err(error) => {
+                let report = capture_gui_failure(error, "Could not load notebook history");
+                ui.label("Could not load this notebook's append-only revision log.");
+                DiagnosticReportView::new(&report).show(ui);
+                return;
+            }
+        };
     let latest_rev = events
         .last()
         .map(|event| event.revision)
@@ -113,18 +132,11 @@ pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: N
 
     let selected = NotebookRevision::new(selected_raw);
 
-    if restore_requested
-        && let Some(workspace) = app.notebooks.open_or_load(notebook_id)
-    {
-        if let Err(error) = workspace.restore_revision(&store, selected) {
-            workspace.last_error = Some(capture_gui_failure(
-                error,
-                "Could not restore historical revision",
-            ));
-        } else {
-            app.notebooks.refresh_summaries();
-            return;
-        }
+    if restore_requested {
+        app.notebooks.start(ui, move |store| {
+            store.restore_revision(notebook_id, selected, ExecutionOrigin::User)
+        });
+        return;
     }
 
     if fork_requested {
@@ -134,21 +146,15 @@ pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: N
             .unwrap_or("Notebook")
             .to_owned();
         let fork_title = format!("{base_title} (fork r{selected})");
-        match app
-            .notebooks
-            .fork_notebook(notebook_id, Some(selected), fork_title)
-        {
-            Ok(forked_id) => {
-                PortalTabOpen::Current(NotebookView::Editor.target(forked_id)).apply(app);
-                return;
-            }
-            Err(error) => {
-                if let Some(workspace) = app.notebooks.open.get_mut(&notebook_id) {
-                    workspace.last_error =
-                        Some(capture_gui_failure(error, "Could not fork notebook"));
-                }
-            }
-        }
+        app.notebooks.start(ui, move |store| {
+            store.fork(
+                notebook_id,
+                Some(selected),
+                fork_title,
+                ExecutionOrigin::User,
+            )
+        });
+        return;
     }
 
     ui.add_space(8.0);
@@ -184,7 +190,7 @@ pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: N
                 .id_salt(("notebook-history-event-scroll", notebook_id))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    for event in &events {
+                    for event in events.iter() {
                         let is_selected = event.revision == selected;
                         let actor_color = match event.actor {
                             ExecutionOrigin::User => Color32::from_rgb(0, 95, 184),
@@ -235,7 +241,10 @@ pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: N
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.strong(format!("Snapshot r{} — {}", snapshot.revision, snapshot.title));
+                ui.strong(format!(
+                    "Snapshot r{} — {}",
+                    snapshot.revision, snapshot.title
+                ));
                 ui.separator();
                 ui.weak(format!("Human: {}", snapshot.human_profile_id));
                 ui.weak(format!("Agent: {}", snapshot.agent_profile_id));
@@ -261,9 +270,8 @@ pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: N
             }
 
             for (index, cell) in snapshot.cells.iter().enumerate() {
-                let change_badge = touched_cell.and_then(|(cell_id, label)| {
-                    (cell_id == cell.id).then_some(label)
-                });
+                let change_badge =
+                    touched_cell.and_then(|(cell_id, label)| (cell_id == cell.id).then_some(label));
                 let stroke = if change_badge.is_some() {
                     Stroke::new(1.5, ui.visuals().selection.bg_fill)
                 } else {
@@ -303,7 +311,8 @@ pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: N
                             );
                         }
 
-                        if !cell.produces_variables.is_empty() || !cell.consumes_variables.is_empty()
+                        if !cell.produces_variables.is_empty()
+                            || !cell.consumes_variables.is_empty()
                         {
                             ui.horizontal_wrapped(|ui| {
                                 if !cell.produces_variables.is_empty() {
@@ -341,8 +350,7 @@ pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: N
                             ui.label(RichText::new(meta).small().weak());
                             if let Some(preview) = &summary.preview {
                                 ui.add(
-                                    Label::new(RichText::new(preview).small().monospace())
-                                        .wrap(),
+                                    Label::new(RichText::new(preview).small().monospace()).wrap(),
                                 );
                             }
                             if let Some(error) = &summary.error_summary {
