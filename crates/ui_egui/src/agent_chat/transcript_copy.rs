@@ -41,18 +41,20 @@ impl TranscriptCopy {
                     } else {
                         "Copy conversation"
                     })
-                    .on_hover_text("Copy messages and model-visible tool replies")
+                    .on_hover_text("Copies messages and the tool replies the model saw. This button always uses that format.")
                     .clicked()
                 {
                     mode = Some(Mode::Model);
                 }
-                ui.menu_button("Copy options", |ui| {
+                ui.menu_button("Copy as…", |ui| {
+                    ui.weak("Choose a format to copy now.");
+                    ui.weak("The main button always includes model-visible replies.");
                     for (label, value) in [
-                        ("Messages only", Mode::Messages),
-                        ("With model-visible tool replies", Mode::Model),
-                        ("With full local results (private)", Mode::Local),
-                        ("With tool summaries", Mode::Summaries),
-                        ("With live result shapes", Mode::Shapes),
+                        ("Copy messages only", Mode::Messages),
+                        ("Copy with model-visible tool replies", Mode::Model),
+                        ("Copy with full local results (private)", Mode::Local),
+                        ("Copy with tool summaries", Mode::Summaries),
+                        ("Copy with live result shapes", Mode::Shapes),
                     ] {
                         if ui.button(label).clicked() {
                             mode = Some(value);
@@ -62,8 +64,8 @@ impl TranscriptCopy {
                     if !state.selecting {
                         ui.separator();
                         for (label, tools) in [
-                            ("Last request JSON", true),
-                            ("Last request JSON without tools", false),
+                            ("Copy last request JSON", true),
+                            ("Copy last request JSON without tools", false),
                         ] {
                             if ui.button(label).clicked() {
                                 request = Some(tools);
