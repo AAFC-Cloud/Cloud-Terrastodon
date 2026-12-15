@@ -76,7 +76,23 @@ impl ModDetails<'_> {
                         Output::Value(name) | Output::Stream(name) => name,
                         Output::Unavailable => continue,
                     };
-                    ui.monospace(format!("{} → {}   ·   {:?}", op.input, output, op.effects));
+                    ui.monospace(format!(
+                        "{} → {}   ·   {}",
+                        op.input,
+                        output,
+                        op.effects
+                            .iter()
+                            .map(|effect| {
+                                use cloud_terrastodon_registry::Effect;
+                                match effect {
+                                    Effect::Read => "Read",
+                                    Effect::Write => "Write",
+                                    Effect::Solicit => "Ask for input",
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
                     if let Some(mode) = &command.transport {
                         ui.weak(mode);
                     }
@@ -87,9 +103,18 @@ impl ModDetails<'_> {
                     if id.to_lowercase().contains(&query) {
                         ui.collapsing(id, |ui| {
                             ui.add(
-                                Label::new(RichText::new(format!("{thing:#?}")).monospace())
-                                    .wrap()
-                                    .selectable(true),
+                                Label::new(
+                                    RichText::new(
+                                        facet_json::to_string_pretty(thing).unwrap_or_else(
+                                            |error| {
+                                                format!("Cannot display registration · {error}")
+                                            },
+                                        ),
+                                    )
+                                    .monospace(),
+                                )
+                                .wrap()
+                                .selectable(true),
                             );
                         });
                     }
@@ -181,9 +206,15 @@ fn collect_commands<'a>(
 
 fn registration(ui: &mut Ui, descriptor: &cloud_terrastodon_ctmp::ModDescriptor) {
     ui.add(
-        Label::new(RichText::new(format!("{descriptor:#?}")).monospace())
-            .extend()
-            .selectable(true),
+        Label::new(
+            RichText::new(
+                facet_json::to_string_pretty(descriptor)
+                    .unwrap_or_else(|error| format!("Cannot display registration · {error}")),
+            )
+            .monospace(),
+        )
+        .extend()
+        .selectable(true),
     );
 }
 

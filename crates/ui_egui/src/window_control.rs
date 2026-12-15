@@ -195,7 +195,7 @@ impl MyApp {
                     let (id, route) = id.split_once('/').unwrap_or((id, ""));
                     let id = id.parse()?;
                     let view = match route {
-                        "" => ChatView::Conversation,
+                        "" | "conversation" => ChatView::Conversation,
                         "drafts" => ChatView::Drafts,
                         "permissions" => ChatView::Permissions,
                         "settings" => ChatView::Settings,

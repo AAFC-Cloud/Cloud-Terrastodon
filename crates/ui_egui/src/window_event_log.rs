@@ -1,3 +1,4 @@
+use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_tabs::PortalTabs;
 use cloud_terrastodon_shell::WindowEvent;
 use cloud_terrastodon_shell::WindowEventKind;
@@ -10,7 +11,7 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub(crate) struct WindowEventLog {
     events: Vec<WindowEvent>,
-    tabs: BTreeMap<u64, String>,
+    tabs: BTreeMap<u64, PortalTabTarget>,
     active: Option<u64>,
     initialized: bool,
 }
@@ -20,7 +21,7 @@ impl WindowEventLog {
     pub(crate) fn observe(&mut self, tabs: &PortalTabs) {
         let current = tabs
             .iter()
-            .map(|(_, tab, _)| (tab.id.0, tab.target().title().into_owned()))
+            .map(|(_, tab, _)| (tab.id.0, tab.target().clone()))
             .collect::<BTreeMap<_, _>>();
         let active = Some(tabs.active_id().0);
         if !self.initialized {
@@ -29,7 +30,22 @@ impl WindowEventLog {
             self.active = active;
             return;
         }
-        for kind in diff(&self.tabs, &current, self.active, active) {
+        let mut changes = diff_targets(&self.tabs, &current, self.active, active, |target| {
+            target.title().into_owned()
+        });
+        if self.active != active
+            && let Some(previous) = self.active.and_then(|id| self.tabs.get(&id))
+            && let Some(tab_id) = active
+            && let Some(target) = current.get(&tab_id)
+            && matches!((previous,target),(PortalTabTarget::Chat{id:a,..},PortalTabTarget::Chat{id:b,..}) if a!=b)
+            && self.tabs.get(&tab_id) == Some(target)
+        {
+            changes.push(WindowEventKind::NavigationChanged {
+                tab_id,
+                target: target.title().into_owned(),
+            });
+        }
+        for kind in changes {
             let sequence = self.events.last().map_or(1, |event| event.sequence + 1);
             self.events.push(WindowEvent { sequence, kind });
         }
@@ -46,22 +62,23 @@ impl WindowEventLog {
     }
 }
 
-fn diff(
-    previous: &BTreeMap<u64, String>,
-    current: &BTreeMap<u64, String>,
+fn diff_targets<T: PartialEq>(
+    previous: &BTreeMap<u64, T>,
+    current: &BTreeMap<u64, T>,
     previous_active: Option<u64>,
     active: Option<u64>,
+    title: impl Fn(&T) -> String,
 ) -> Vec<WindowEventKind> {
     let mut changes = Vec::new();
     for (tab_id, target) in current {
         match previous.get(tab_id) {
             None => changes.push(WindowEventKind::TabOpened {
                 tab_id: *tab_id,
-                target: target.clone(),
+                target: title(target),
             }),
             Some(old) if old != target => changes.push(WindowEventKind::NavigationChanged {
                 tab_id: *tab_id,
-                target: target.clone(),
+                target: title(target),
             }),
             Some(_) => {}
         }
@@ -70,7 +87,7 @@ fn diff(
         if !current.contains_key(tab_id) {
             changes.push(WindowEventKind::TabClosed {
                 tab_id: *tab_id,
-                target: target.clone(),
+                target: title(target),
             });
         }
     }
@@ -80,7 +97,7 @@ fn diff(
     {
         changes.push(WindowEventKind::ActiveTabChanged {
             tab_id,
-            target: target.clone(),
+            target: title(target),
         });
     }
     changes
@@ -88,7 +105,49 @@ fn diff(
 
 #[cfg(test)]
 mod tests {
-    use super::diff;
+    use super::*;
+    fn diff(
+        before: &BTreeMap<u64, String>,
+        after: &BTreeMap<u64, String>,
+        old: Option<u64>,
+        new: Option<u64>,
+    ) -> Vec<WindowEventKind> {
+        diff_targets(before, after, old, new, Clone::clone)
+    }
+    #[test]
+    fn conversation_identity_changes_navigation_once() {
+        let ctx = eframe::egui::Context::default();
+        let mut tabs = PortalTabs::default();
+        let mut log = WindowEventLog::default();
+        let chat = || PortalTabTarget::Chat {
+            id: cloud_terrastodon_shell::AgentChatThreadId::new(),
+            view: crate::chat_view::ChatView::Conversation,
+        };
+        tabs.navigate_current(chat());
+        let first = tabs.active_id();
+        for frame in 0..6 {
+            if frame == 1 {
+                tabs.navigate_current(chat());
+            }
+            if frame == 2 {
+                tabs.open_kept(chat());
+            }
+            if frame == 3 {
+                tabs.select(tabs.index_of(first).unwrap());
+            }
+            ctx.run_ui(Default::default(), |_| log.observe(&tabs))
+                .textures_delta
+                .clear();
+        }
+        assert_eq!(
+            log.after(0)
+                .iter()
+                .filter(|e| matches!(e.kind, WindowEventKind::NavigationChanged { .. }))
+                .count(),
+            2
+        );
+    }
+
     use cloud_terrastodon_shell::WindowEventKind;
     use std::collections::BTreeMap;
 

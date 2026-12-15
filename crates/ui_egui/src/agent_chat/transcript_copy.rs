@@ -9,6 +9,7 @@ use std::collections::HashSet;
 
 #[derive(Clone, Default)]
 pub(super) struct TranscriptCopy {
+    notice: Option<String>,
     selecting: bool,
     selected: HashSet<ChatMessageId>,
 }
@@ -88,20 +89,37 @@ impl TranscriptCopy {
         });
         let store = page.rules.chats();
         if let Some(mode) = mode {
-            let session = (mode == Mode::Shapes)
-                .then(|| store.session(chat.status.chat_id))
-                .transpose()?;
-            let text = chat.transcript(
-                mode,
-                state.selecting.then_some(&state.selected),
-                session.as_ref(),
-                page.scope,
-            )?;
-            if text.is_empty() {
-                ui.weak("No messages in this selection for that format.");
-            } else {
-                ui.ctx().copy_text(text);
-            }
+            let result = (|| -> Result<String> {
+                let session = (mode == Mode::Shapes)
+                    .then(|| store.session(chat.status.chat_id))
+                    .transpose()?;
+                chat.transcript(
+                    mode,
+                    state.selecting.then_some(&state.selected),
+                    session.as_ref(),
+                    page.scope,
+                )
+            })();
+            state.notice = match result {
+                Ok(text) if text.is_empty() => {
+                    Some("No messages in this selection for that format.".into())
+                }
+                Ok(text) => {
+                    ui.ctx().copy_text(text);
+                    None
+                }
+                Err(error) => Some(format!("Copy failed · {error:#}")),
+            };
+        }
+        if let Some(message) = &state.notice
+            && ui
+                .horizontal_wrapped(|ui| {
+                    ui.weak(message);
+                    ui.small_button("Dismiss").clicked()
+                })
+                .inner
+        {
+            state.notice = None;
         }
         if let Some(tools) = request {
             let id = chat.status.chat_id;

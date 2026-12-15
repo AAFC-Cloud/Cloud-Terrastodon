@@ -86,7 +86,7 @@ pub struct MyApp {
     pub(crate) window_events: crate::window_event_log::WindowEventLog,
     pub(crate) notebooks: NotebookRegistry,
     pub(crate) mods: crate::mod_manager::ModManager,
-    pub(crate) operation_page: crate::operation_page::OperationPage,
+    pub(crate) operation_pages: HashMap<PortalTabId, crate::operation_page::OperationPage>,
     // The displayed content is attached while invoking its existing page widgets.
     azure_tab: PortalTabId,
     azure_tabs: HashMap<PortalTabId, PortalAzureContent>,
@@ -204,7 +204,7 @@ impl MyApp {
             notebooks: NotebookRegistry::default(),
             mods: Default::default(),
 
-            operation_page: Default::default(),
+            operation_pages: Default::default(),
             azure_tab: tabs.active_id(),
             azure_tabs: HashMap::new(),
             next_account_generation: 1,
@@ -346,7 +346,7 @@ impl MyApp {
             self.helix = workspace.helix;
         }
 
-        self.operation_page = Default::default();
+        self.operation_pages.clear();
         self.egui_config.set_demo_account(account);
         self.azure_tab = self.tabs.active_id();
         if account.is_none()
@@ -523,6 +523,15 @@ impl MyApp {
     }
 
     pub(crate) fn navigate_current_tab(&mut self, target: PortalTabTarget) {
+        if let PortalTabTarget::Chat {
+            id,
+            view: crate::chat_view::ChatView::Conversation,
+        } = &target
+        {
+            self.agent_chat
+                .follow_latest
+                .insert(self.tabs.active_id(), *id);
+        }
         if self.tabs.active() != &target {
             let tab = self.tabs.active_id();
             self.confirm_work_item_leave([tab], move |app| {

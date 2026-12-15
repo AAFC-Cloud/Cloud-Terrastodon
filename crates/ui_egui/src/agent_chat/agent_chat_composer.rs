@@ -41,6 +41,8 @@ use teamy_tracing::gui::escape_display;
 #[derive(Default)]
 pub(super) struct AgentChatComposer {
     pub sending_blocked: bool,
+    pub running: bool,
+    pub blocked_enter: bool,
     pub(super) attaching: Option<std::sync::mpsc::Receiver<eyre::Result<Vec<AgentChatAttachment>>>>,
     pub draft: String,
     pub draft_started_at: Option<Instant>,
@@ -253,6 +255,7 @@ fn show_composer_with_limit(
             0.0
         };
         if edit.changed() {
+            thread.blocked_enter = false;
             if thread.draft.is_empty() && thread.attachments.is_empty() {
                 thread.draft_started_at = None;
             } else {
@@ -313,7 +316,22 @@ fn show_composer_with_limit(
                             )
                             .on_hover_text("Enter to send · Shift+Enter for a new line")
                             .clicked();
-                        thread.steer = ui.add_enabled(can_send, Button::new("Steer")).clicked();
+                        thread.steer = ui
+                            .add_enabled(can_send && thread.running, Button::new("Steer"))
+                            .on_disabled_hover_text("Steer requires an active run and a message.")
+                            .clicked();
+                        if keyboard_send || can_send {
+                            thread.blocked_enter = keyboard_send && !can_send;
+                        }
+                        if thread.blocked_enter {
+                            ui.weak(if !has_content {
+                                "Enter a message first"
+                            } else if thread.attaching.is_some() {
+                                "Wait for attachments"
+                            } else {
+                                "Sending unavailable · check Mods or save a draft"
+                            });
+                        }
                         thread.save = ui
                             .add_enabled(has_content, Button::new("Save draft"))
                             .clicked();
@@ -396,7 +414,10 @@ pub(super) fn show_permissions(
     if profile == CommandProfileId::manual() {
         ui.weak("Only action trees containing exclusively read effects qualify. Explicit prompts, denials and output sharing rules still apply.");
         if let Some(end) = chat.reads_until.filter(|end| *end > now) {
-            ui.label(format!("Reads permitted until {end}"));
+            ui.label(format!(
+                "Reads permitted until {}",
+                end.strftime("%Y-%m-%d %H:%M UTC")
+            ));
             if ui.button("Revoke read access").clicked() {
                 edit = Some(ChatChange::Permissions {
                     profile,

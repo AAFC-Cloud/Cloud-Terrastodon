@@ -105,9 +105,7 @@ fn show_activity_bar(
     demo_mode: bool,
     now: Instant,
 ) -> Option<ToastClick> {
-    if logs.is_empty() && work.is_empty() {
-        return None;
-    }
+    // Reserve the same dock height even between jobs so the editor stays anchored.
     let mut open = None;
     eframe::egui::Panel::bottom("chat-activity")
         .resizable(false)
@@ -162,7 +160,12 @@ fn show_activity_bar(
                             ui.spinner();
                             let response = ui
                                 .push_id(job.id, |ui| {
-                                    ui.link(format!("{elapsed} · {state}{description}"))
+                                    ui.link(
+                                        RichText::new(format!(
+                                            "{elapsed:>16} · {state}{description}"
+                                        ))
+                                        .monospace(),
+                                    )
                                 })
                                 .inner;
                             if let Some(destination) =

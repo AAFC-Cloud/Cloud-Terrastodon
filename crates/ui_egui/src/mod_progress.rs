@@ -39,7 +39,7 @@ impl ModProgress {
                 ui.horizontal_wrapped(|ui| {
                     ui.strong(p.phase);
                     ui.monospace(&p.file);
-                    ui.weak(format!("{elapsed:.1} s elapsed"));
+                    ui.monospace(format!("{elapsed:>10.1} s elapsed"));
                 });
                 let fraction = p.bytes as f32 / p.total_bytes.max(1) as f32;
                 ui.add(

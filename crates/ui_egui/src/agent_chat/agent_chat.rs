@@ -12,14 +12,23 @@ use cloud_terrastodon_shell::AgentApprovalPolicy;
 use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::AgentChatThreadId;
 use cloud_terrastodon_shell::AgentRuleState;
+use cloud_terrastodon_shell::agent_chat::{ChatDraft, ChatDraftLock, ChatMessageId};
 use eframe::egui::Context;
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
 use teamy_tracing::DiagnosticReport;
+
+// Only the visible editor owns a strong reference. Workers may return the
+// acquired lock or failed save to that editor, but cannot recreate it.
+type DraftSlot = Arc<Mutex<Option<(ChatDraftLock, ChatDraft)>>>;
 
 /// Live views, model inventory, and approval rules owned by one GUI window.
 #[derive(Default)]
 pub(crate) struct AgentChat {
+    pub(super) editors: HashMap<(PortalTabId, AgentChatThreadId, ChatMessageId), DraftSlot>,
+    pub(crate) follow_latest: HashMap<PortalTabId, AgentChatThreadId>,
     pub(super) completed_reviews: HashMap<
         cloud_terrastodon_shell::agent_chat::ChatCallId,
         super::agent_chat_pipeline_review::AgentChatPipelineReview,
@@ -179,5 +188,18 @@ impl MyApp {
         ) {
             self.agent_chat.models.record_failure(action, error);
         }
+    }
+}
+
+impl AgentChat {
+    pub(crate) fn retain_visible_editors(&mut self, tabs: &crate::portal_tabs::PortalTabs) {
+        use crate::chat_view::ChatView;
+        use crate::portal_tab_target::PortalTabTarget;
+        self.editors.retain(|(tab, id, _), _| {
+    let Some(current) = tabs.tab(*tab) else {return false;};
+    tabs.pane_active(current.pane) == Some(*tab)
+        && matches!(current.target(), PortalTabTarget::Chat { id: active, view: ChatView::Drafts } if active == id)
+});
+        self.follow_latest.retain(|tab, _| tabs.tab(*tab).is_some());
     }
 }

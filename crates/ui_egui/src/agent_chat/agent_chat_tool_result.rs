@@ -64,7 +64,7 @@ impl AgentChatToolResult {
             } => {
                 let comparison = if actual_tokens_capped { ">" } else { "≈" };
                 format!(
-                    "Tool result #{} · Withheld from model ({comparison}{} > {} tokens) · expand to view full output",
+                    "Tool result #{} · {label} ({comparison}{} > {} tokens) · expand to view full output",
                     self.index,
                     format_token_count(actual_tokens),
                     format_token_count(allowance_tokens),
@@ -73,7 +73,10 @@ impl AgentChatToolResult {
             _ => format!("Tool result #{} · {label}", self.index),
         };
         if let Some(tokens) = self.estimated_response_tokens {
-            let kind = if self.status == AgentChatToolResultStatus::Shared {
+            let kind = if matches!(
+                self.status,
+                AgentChatToolResultStatus::Shared | AgentChatToolResultStatus::Shortened
+            ) {
                 "text"
             } else {
                 "notice"
@@ -114,6 +117,10 @@ impl AgentChatToolResult {
             .show(ui, |ui| {
                 self.show_preview(ui, preceding_command, scope, true, navigation)
             });
+        response
+            .header_response
+            .clone()
+            .on_hover_text(self.status.tooltip());
         if let Some(rate) = self.token_rate() {
             let tooltip = rate.format_detail("Command produced", Some("of tool output"));
             response.header_response.on_hover_text(tooltip);
@@ -200,7 +207,9 @@ impl AgentChatToolResult {
             && self.model_text.is_some()
             && !matches!(
                 self.status,
-                AgentChatToolResultStatus::Shared | AgentChatToolResultStatus::TooLarge { .. }
+                AgentChatToolResultStatus::Shared
+                    | AgentChatToolResultStatus::Shortened
+                    | AgentChatToolResultStatus::TooLarge { .. }
             )
         {
             ui.weak(
@@ -355,32 +364,54 @@ impl AgentChatToolResult {
                     {
                         ui.ctx().copy_text(text.clone());
                     }
-                    if paginated
+                    let error_id = preview_id.with("copy-error");
+                    let full = paginated
                         && ui
                             .add(Button::new("Copy full output").frame_when_inactive(false))
+                            .clicked();
+                    let paired = preceding_command.filter(|_| {
+                        ui.add(Button::new("Copy with command").frame_when_inactive(false))
                             .clicked()
-                    {
-                        match output.render(Some(format), false, scope) {
-                            Ok(Some(full)) => {
-                                let full = if format == OutputFormat::Json {
-                                    full
+                    });
+                    if full || paired.is_some() {
+                        let result = if paginated {
+                            output
+                                .render(Some(format), false, scope)
+                                .and_then(|value| {
+                                    value.ok_or_else(|| eyre::eyre!("No output available"))
+                                })
+                                .map(|value| {
+                                    if format == OutputFormat::Json {
+                                        value
+                                    } else {
+                                        plain_message_text(&value)
+                                    }
+                                })
+                        } else {
+                            Ok(text.clone())
+                        };
+                        match result {
+                            Ok(value) => {
+                                ui.data_mut(|d| d.remove::<String>(error_id));
+                                ui.ctx().copy_text(if let Some(command) = paired {
+                                    format!("{command}\n\n{value}")
                                 } else {
-                                    plain_message_text(&full)
-                                };
-                                ui.ctx().copy_text(full);
+                                    value
+                                });
                             }
-                            Ok(None) => {}
-                            Err(error) => {
-                                ui.weak(format!("Could not render the full output · {error}"));
-                            }
+                            Err(error) => ui.data_mut(|d| {
+                                d.insert_temp(
+                                    error_id,
+                                    format!("Could not render the full output · {error}"),
+                                );
+                            }),
                         }
                     }
-                    if let Some(command) = preceding_command
-                        && ui
-                            .add(Button::new("Copy with command").frame_when_inactive(false))
-                            .clicked()
-                    {
-                        ui.ctx().copy_text(format!("{command}\n\n{text}"));
+                    if let Some(message) = ui.data(|d| d.get_temp::<String>(error_id)) {
+                        ui.colored_label(ui.visuals().error_fg_color, message);
+                        if ui.small_button("Dismiss").clicked() {
+                            ui.data_mut(|d| d.remove::<String>(error_id));
+                        }
                     }
                 });
                 if let Some(offsets) = offsets {
@@ -574,7 +605,10 @@ mod tests {
             execution_duration: None,
         };
         let summary = result.summary();
-        assert!(summary.contains("Withheld from model"), "{summary}");
+        assert!(
+            summary.contains("Withheld for size (notice only)"),
+            "{summary}"
+        );
         assert!(summary.contains("≈250 > 100 tokens"), "{summary}");
 
         let context = Context::default();

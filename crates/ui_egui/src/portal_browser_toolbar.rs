@@ -79,6 +79,7 @@ impl MyApp {
         let can_go_home = *target != PortalTabTarget::Page(PortalPage::Home);
         let can_open_history = *target != PortalTabTarget::Page(PortalPage::History);
 
+        let error_id = ui.make_persistent_id(("address-error", self.tabs.active_id()));
         let action = ui
             .allocate_ui_with_layout(
                 Vec2::new(ui.available_width(), PortalBrowserControl::SIZE),
@@ -123,10 +124,12 @@ impl MyApp {
                                     let (stage, address) = match parsed {
                                         Ok(resolved) => resolved,
                                         Err(error) => {
-                                            ui.colored_label(
-                                                ui.visuals().error_fg_color,
-                                                format!("{error:#}"),
-                                            );
+                                            ui.data_mut(|d| {
+                                                d.insert_temp(
+                                                    error_id,
+                                                    (search.clone(), format!("{error:#}")),
+                                                )
+                                            });
                                             return;
                                         }
                                     };
@@ -154,6 +157,17 @@ impl MyApp {
             )
             .inner;
 
+        if let Some((query, error)) = ui.data(|d| d.get_temp::<(String, String)>(error_id))
+            && (query != self.azure.resource_search
+                || ui
+                    .horizontal_wrapped(|ui| {
+                        ui.colored_label(ui.visuals().error_fg_color, error);
+                        ui.small_button("Dismiss").clicked()
+                    })
+                    .inner)
+        {
+            ui.data_mut(|d| d.remove::<(String, String)>(error_id));
+        }
         let Some((control, response)) = action else {
             return;
         };

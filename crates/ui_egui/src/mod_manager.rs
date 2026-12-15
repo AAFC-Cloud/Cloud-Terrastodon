@@ -124,6 +124,16 @@ impl ModManager {
         }
     }
 
+    pub(crate) fn show_catalogue_status(&self, ui: &mut Ui) {
+        if !cloud_terrastodon_shell::host_catalogue_enabled() {
+            ui.weak("Provider catalogue disabled.");
+        } else if let Some(error) = &self.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        } else {
+            ui.spinner();
+            ui.weak("Loading provider catalogue…");
+        }
+    }
     pub fn inventory(&mut self, ui: &Ui) -> Option<&Snapshot> {
         if !cloud_terrastodon_shell::host_catalogue_enabled() {
             return None;

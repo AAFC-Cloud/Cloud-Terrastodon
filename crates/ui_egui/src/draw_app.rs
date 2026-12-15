@@ -74,6 +74,9 @@ impl MyApp {
             .show(ui, |ui| self.show_portal_workspace(ui, split_rails));
         ui_file_drag_and_drop(self, ui.ctx());
         self.show_portal_tab_drag_preview(ui);
+        self.agent_chat.retain_visible_editors(&self.tabs);
+        self.operation_pages
+            .retain(|tab, _| self.tabs.tab(*tab).is_some());
         if !dock_activity {
             self.show_toasts(ui, false);
         }

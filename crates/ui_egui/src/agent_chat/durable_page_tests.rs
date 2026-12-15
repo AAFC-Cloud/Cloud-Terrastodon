@@ -37,6 +37,7 @@ async fn permissions_idle_frames_keep_the_loaded_decision_log() -> Result<()> {
             let mut frame = || {
                 let mut output = ctx.run_ui(Default::default(), |ui| {
                     let mut page = DurablePage {
+                        tab: crate::portal_tab_id::PortalTabId(0),
                         mods: None,
                         agent_chat: &mut state,
                         rules: &rules,
@@ -93,6 +94,7 @@ async fn limits_idle_frames_and_pointer_drag_commit_once() -> Result<()> {
                     },
                     |ui| {
                         let mut page = DurablePage {
+                            tab: crate::portal_tab_id::PortalTabId(0),
                             mods: None,
                             agent_chat: &mut state,
                             rules: &rules,
@@ -223,7 +225,7 @@ async fn chat_parity_standalone_review_and_read_only_history() -> Result<()> {
                     },
                     |ui| {
                         revision_key.set(ui.make_persistent_id(("revision",id)));
-                        let mut page = DurablePage {
+                        let mut page = DurablePage { tab: crate::portal_tab_id::PortalTabId(0),
 mods:None,
                             agent_chat: &mut chat,
                             rules: &reopened,
@@ -499,4 +501,237 @@ fn chat_parity_reopened_draft_displays_its_saved_attachment() -> Result<()> {
     }
     assert!(texture.is_some());
     Ok(())
+}
+
+fn click(tree: &egui::accesskit::TreeUpdate, label: &str) -> egui::Event {
+    let target_node = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some(label))
+        .unwrap_or_else(|| panic!("missing button {label}"))
+        .0;
+    egui::Event::AccessKitActionRequest(ActionRequest {
+        action: Action::Click,
+        target_tree: TreeId::ROOT,
+        target_node,
+        data: None,
+    })
+}
+
+fn chat_frame(
+    ctx: &egui::Context,
+    page: &mut DurablePage<'_>,
+    snapshot: &Arc<ChatSnapshot>,
+    view: ChatView,
+    events: Vec<egui::Event>,
+) -> egui::accesskit::TreeUpdate {
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            events,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1500., 3000.),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            assert_eq!(render(page, ui, snapshot.clone(), view).unwrap(), None);
+        },
+    );
+    output.textures_delta.clear();
+    output.platform_output.accesskit_update.unwrap()
+}
+
+#[tokio::test]
+async fn conversation_badges_controls_and_dismissible_error_survive_frames() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(dir.path().into());
+    let store = rules.chats();
+    let id = store
+        .create(
+            "local".parse()?,
+            "Badges".into(),
+            "Use short answers".into(),
+            User,
+        )?
+        .chat_id;
+    let mut snapshot = store.snapshot(id)?;
+    snapshot.status.paused = true;
+    for (index, text) in ["Output withheld by policy", "notice", "complete", "comp"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut assistant = OllamaMessage::new(OllamaMessageRole::Assistant, "");
+        let proposal = OllamaToolCall {
+            id: Some(index.to_string()),
+            kind: None,
+            function: OllamaToolCallFunction {
+                index: 0,
+                name: "shell_execute".into(),
+                arguments: [("command".into(), ArbitraryJson::from_text("echo complete"))].into(),
+            },
+        };
+        assistant.tool_calls.push(proposal.clone());
+        let mut call = ChatToolCall {
+            id: ChatCallId::default(),
+            proposal,
+            turn_started_at_revision: None,
+            stages: vec![],
+            execution: ChatGate::Approved,
+            disclosure: if index == 0 {
+                ChatGate::Denied
+            } else {
+                ChatGate::Allowed
+            },
+            review: None,
+            binding: None,
+            dispatched_at: None,
+            execution_millis: 1,
+            outcome: ChatOutcome::Succeeded("complete".into()),
+            withheld_budget: (index == 1).then_some((1, 1)),
+            max_share_tokens: None,
+            model_reply: None,
+        };
+        let reply = call.reply(text);
+        call.model_reply = Some(reply.clone());
+        snapshot
+            .messages
+            .extend([ChatMessage::new(Agent, assistant), reply]);
+        snapshot.calls.push(call);
+    }
+    let snapshot = Arc::new(snapshot);
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut state = AgentChat::default();
+    state.composers.entry(id).or_default().draft = "ready".into();
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            egui::Id::new(("chat-error", id)),
+            "Draft save failed".to_owned(),
+        )
+    });
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let mut page = DurablePage {
+                tab: crate::portal_tab_id::PortalTabId(0),
+                mods: None,
+                agent_chat: &mut state,
+                rules: &rules,
+                scope: &scope,
+                navigation: None,
+            };
+            let mut frame =
+                |events| chat_frame(&ctx, &mut page, &snapshot, ChatView::Conversation, events);
+            frame(vec![]);
+            let mut tree = frame(vec![]);
+            for _ in 0..3 {
+                for label in [
+                    "Withheld",
+                    "Withheld for size (notice only)",
+                    "Sent to model",
+                    "Shortened for model",
+                    "System prompt",
+                    "Draft save failed",
+                ] {
+                    assert!(
+                        tree.nodes
+                            .iter()
+                            .any(|(_, n)| n.value().or(n.label()) == Some(label)),
+                        "missing {label}"
+                    );
+                }
+                for button in ["Run", "Step", "Steer"] {
+                    assert!(
+                        tree.nodes
+                            .iter()
+                            .any(|(_, n)| n.label() == Some(button) && n.is_disabled()),
+                        "{button}"
+                    );
+                }
+                tree = frame(vec![]);
+            }
+            frame(vec![click(&tree, "Dismiss")]);
+            assert!(
+                !frame(vec![])
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.value().or(n.label()) == Some("Draft save failed"))
+            );
+            eyre::Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn leaving_drafts_and_closing_tab_release_the_os_lock() -> Result<()> {
+    use crate::portal_tab_target::PortalTabTarget;
+    use crate::portal_tabs::PortalTabs;
+    let dir = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(dir.path().into());
+    let store = rules.chats();
+    let id = store
+        .create("local".parse()?, "Drafts".into(), String::new(), User)?
+        .chat_id;
+    let draft = ChatDraft::new(User, OllamaMessage::new(OllamaMessageRole::User, "edit me"));
+    let message = draft.id();
+    store.append(
+        id,
+        None,
+        User,
+        ChatChange::Edit(ChatEdit::DraftCreated(draft)),
+    )?;
+    let snapshot = store.shared_snapshot(id)?;
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut tabs = PortalTabs::default();
+    tabs.open_kept(PortalTabTarget::Chat {
+        id,
+        view: ChatView::Drafts,
+    });
+    let mut state = AgentChat::default();
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let mut page = DurablePage {
+                tab: tabs.active_id(),
+                mods: None,
+                agent_chat: &mut state,
+                rules: &rules,
+                scope: &scope,
+                navigation: None,
+            };
+            for close in [false, true] {
+                let tree = chat_frame(&ctx, &mut page, &snapshot, ChatView::Drafts, vec![]);
+                chat_frame(
+                    &ctx,
+                    &mut page,
+                    &snapshot,
+                    ChatView::Drafts,
+                    vec![click(&tree, "Edit")],
+                );
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    while ctx
+                        .data(|d| {
+                            d.get_temp::<bool>(
+                                egui::Id::new(("chat-projection", id)).with("writing"),
+                            )
+                        })
+                        .is_some()
+                    {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await?;
+                chat_frame(&ctx, &mut page, &snapshot, ChatView::Drafts, vec![]);
+                assert!(store.lock_draft(id, message, false).is_err());
+                if close {
+                    tabs.close(tabs.index_of(page.tab).unwrap());
+                    page.agent_chat.retain_visible_editors(&tabs);
+                } else {
+                    chat_frame(&ctx, &mut page, &snapshot, ChatView::Conversation, vec![]);
+                }
+                drop(store.lock_draft(id, message, false)?);
+            }
+            eyre::Ok(())
+        })
+        .await
 }

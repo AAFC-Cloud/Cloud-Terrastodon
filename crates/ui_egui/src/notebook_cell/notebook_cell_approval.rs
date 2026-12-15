@@ -76,7 +76,11 @@ impl NotebookCellApproval {
                 ui.monospace(invocation.as_str());
                 if let Some(arguments) = &request.canonical_arguments {
                     ui.collapsing("Resolved arguments", |ui| {
-                        ui.monospace(format!("{arguments:#?}"));
+                        ui.monospace(
+                            facet_json::to_string_pretty(arguments.as_value()).unwrap_or_else(
+                                |error| format!("Cannot display arguments · {error}"),
+                            ),
+                        );
                     });
                 }
                 if self.force_ask {

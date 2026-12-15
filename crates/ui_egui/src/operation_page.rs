@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_value::ReflectedValue;
@@ -22,18 +23,21 @@ use eyre::eyre;
 use facet_reflect::Peek;
 use jiff::Timestamp;
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc;
+use teamy_cancellation::CancellationToken;
 use tokio::runtime::Handle;
 
 type Row = BTreeMap<String, String>;
+type PendingRun = (mpsc::Receiver<Result<Vec<Row>>>, CancellationToken);
 
 /// Results are transient. The tab history contains only the address and
 /// owner, never an approval, credentials or a copy of service data.
 #[derive(Default)]
 pub(crate) struct OperationPage {
     source: Option<(String, String)>,
-    pending: Option<mpsc::Receiver<Result<Vec<Row>>>>,
+    pending: Option<PendingRun>,
     result: Option<Result<Vec<Row>>>,
     draft: Option<OperationAddress>,
     previous: Option<OperationAddress>,
@@ -41,6 +45,30 @@ pub(crate) struct OperationPage {
 }
 
 impl OperationPage {
+    fn for_tab<'a>(
+        pages: &'a mut HashMap<PortalTabId, Self>,
+        tab: PortalTabId,
+        owner: &str,
+        address: &OperationAddress,
+    ) -> &'a mut Self {
+        let page = pages.entry(tab).or_default();
+        page.bind(owner, address);
+        page
+    }
+    fn bind(&mut self, owner: &str, address: &OperationAddress) {
+        let key = (owner.to_owned(), address.operation());
+        if self.source.as_ref() != Some(&key) {
+            *self = Self {
+                source: Some(key),
+                ..Default::default()
+            };
+        }
+        if self.previous.as_ref() != Some(address) {
+            self.previous = Some(address.clone());
+            self.draft = Some(address.clone());
+            self.revealed = None;
+        }
+    }
     async fn execute(
         executor: cloud_terrastodon_execution::CloudTerrastodonExecutor,
         address: OperationAddress,
@@ -174,7 +202,7 @@ impl OperationPage {
     }
 
     fn show_rows(&mut self, ui: &mut Ui, table: &TablePresentation) {
-        if let Some(rx) = &self.pending {
+        if let Some((rx, cancel)) = &self.pending {
             match rx.try_recv() {
                 Ok(result) => {
                     self.result = Some(result);
@@ -182,7 +210,16 @@ impl OperationPage {
                     self.revealed = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => {
-                    ui.spinner();
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        if cancel.is_cancelled() {
+                            ui.weak("Cancelling…");
+                        } else if ui.button("Cancel").clicked() {
+                            cancel.request_cancel("Operation cancelled from tab");
+                        }
+                    });
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(100));
                 }
                 Err(_) => {
                     self.pending = None;
@@ -247,41 +284,27 @@ impl MyApp {
         owner: String,
         address: OperationAddress,
     ) {
-        let source = address.operation();
-        let key = (owner.clone(), source.clone());
-        if self.operation_page.source.as_ref() != Some(&key) {
-            self.operation_page = OperationPage {
-                source: Some(key),
-                ..Default::default()
+        let tab = self.tabs.active_id();
+        let page = OperationPage::for_tab(&mut self.operation_pages, tab, &owner, &address);
+        let provider = owner
+            .split_once('/')
+            .map(|(version, _)| version)
+            .filter(|v| v.contains('@'))
+            .or_else(|| owner.strip_prefix("ctmp/")?.split('/').nth(1));
+        if let Some(version) = provider {
+            let Some(snapshot) = self.mods.inventory(ui) else {
+                self.mods.show_catalogue_status(ui);
+                page.show_rows(ui, &address.table);
+                return;
             };
-        }
-        if self.operation_page.previous.as_ref() != Some(&address) {
-            self.operation_page.previous = Some(address.clone());
-            self.operation_page.draft = Some(address.clone());
-            self.operation_page.revealed = None;
-        }
-        let mut allowed = true;
-        if let Some((version, _)) = owner.split_once('/')
-            && version.contains('@')
-        {
-            allowed = self
-                .mods
-                .inventory(ui)
-                .is_some_and(|s| s.require_active(version).is_ok());
-        } else if let Some(rest) = owner.strip_prefix("ctmp/")
-            && let Some(version) = rest.split('/').nth(1)
-        {
-            allowed = self
-                .mods
-                .inventory(ui)
-                .is_some_and(|s| s.require_active(version).is_ok());
-        }
-        if !allowed {
-            ui.label("This provider version is inactive. Open Mods to review it.");
-            return;
+            if snapshot.require_active(version).is_err() {
+                ui.label("This provider version is inactive. Open Mods to review it.");
+                page.show_rows(ui, &address.table);
+                return;
+            }
         }
         ui.monospace(address.to_string());
-        let Some(draft) = self.operation_page.draft.as_mut() else {
+        let Some(draft) = page.draft.as_mut() else {
             ui.weak("No draft is available for this operation.");
             return;
         };
@@ -322,28 +345,35 @@ impl MyApp {
             .apply(self);
             return;
         }
-        if self.operation_page.pending.is_none()
-            && ui.button("Approve and run once").clicked()
-            && let Err(error) = self.run_operation_page(ui, &owner, &address)
-        {
-            self.operation_page.result = Some(Err(error));
+        if page.pending.is_none() && ui.button("Approve and run once").clicked() {
+            let run = self.run_operation_page(ui, &owner, &address);
+            let page = self.operation_pages.entry(tab).or_default();
+            match run {
+                Ok(pending) => {
+                    page.pending = Some(pending);
+                    page.result = None;
+                }
+                Err(error) => page.result = Some(Err(error)),
+            }
         }
-        self.operation_page.show_rows(ui, &address.table);
+        self.operation_pages
+            .entry(tab)
+            .or_default()
+            .show_rows(ui, &address.table);
     }
-
     fn run_operation_page(
         &mut self,
         ui: &Ui,
         owner: &str,
         address: &OperationAddress,
-    ) -> Result<()> {
+    ) -> Result<PendingRun> {
         let address = address.clone();
         let owner = owner.to_owned();
         let path = self.agent_chat.approval_store().decision_log_path();
         let executor = self.work_cache.job_executor(&self.executor)?;
         let (send, receive) = mpsc::channel();
         let context = ui.ctx().clone();
-        let _token = self.work_tracker.spawn_cancellable(
+        let token = self.work_tracker.spawn_cancellable(
             executor.cancellation(),
             &Handle::current(),
             "Run operation page".into(),
@@ -358,8 +388,7 @@ impl MyApp {
                 }
             },
         )?;
-        self.operation_page.pending = Some(receive);
-        Ok(())
+        Ok((receive, token))
     }
 }
 
@@ -368,6 +397,107 @@ mod tests {
     use super::*;
     use crate::portal_tabs::PortalTabs;
 
+    #[test]
+    fn split_operations_keep_drafts_and_results() -> Result<()> {
+        let ctx = eframe::egui::Context::default();
+        ctx.enable_accesskit();
+        let mut tabs = PortalTabs::default();
+        let address = "ct az resource-group list | table".parse::<OperationAddress>()?;
+        let target = |name: &str| PortalTabTarget::Operation {
+            owner: name.into(),
+            address: Box::new(address.clone()),
+        };
+        tabs.navigate_current(target("first"));
+        let first = tabs.active_id();
+        tabs.open_kept(target("second"));
+        let second = tabs.active_id();
+        let pane = tabs.active_pane();
+        tabs.split_tabs(
+            &[second],
+            pane,
+            pane,
+            crate::portal_split_side::PortalSplitSide::Right,
+        );
+        let mut pages = HashMap::new();
+        for frame in 0..4 {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                ui.columns(2, |columns| {
+                    for (column, (id, owner)) in columns
+                        .iter_mut()
+                        .zip([(first, "first"), (second, "second")])
+                    {
+                        let page = OperationPage::for_tab(&mut pages, id, owner, &address);
+                        if frame == 0 {
+                            page.draft.as_mut().unwrap().table.search = owner.into();
+                            let (send, receive) = mpsc::channel();
+                            send.send(Ok(vec![Row::from([("name".into(), owner.into())])]))
+                                .unwrap();
+                            page.pending = Some((receive, CancellationToken::new()));
+                        }
+                        assert_eq!(page.draft.as_ref().unwrap().table.search, owner);
+                        page.show_rows(column, &address.table);
+                    }
+                });
+            });
+            output.textures_delta.clear();
+            let tree = output.platform_output.accesskit_update.unwrap();
+            for name in ["first", "second"] {
+                assert!(
+                    tree.nodes
+                        .iter()
+                        .any(|(_, n)| n.value().or(n.label()) == Some(name))
+                );
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn cancel_requests_only_the_pending_operation() {
+        use eframe::egui::{
+            self,
+            accesskit::{Action, ActionRequest, TreeId},
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let (send, rx) = mpsc::channel();
+        let token = CancellationToken::new();
+        let mut page = OperationPage {
+            pending: Some((rx, token.clone())),
+            ..Default::default()
+        };
+        let mut frame = |events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| page.show_rows(ui, &TablePresentation::default()),
+            );
+            output.textures_delta.clear();
+            output.platform_output.accesskit_update.unwrap()
+        };
+        let tree = frame(vec![]);
+        let target_node = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Cancel"))
+            .unwrap()
+            .0;
+        frame(vec![egui::Event::AccessKitActionRequest(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node,
+            data: None,
+        })]);
+        assert!(token.is_cancelled());
+        drop(send);
+        assert!(
+            frame(vec![])
+                .nodes
+                .iter()
+                .any(|(_, n)| n.value().or(n.label()) == Some("operation cancelled"))
+        );
+    }
     #[test]
     fn operation_page_address_round_trip() -> Result<()> {
         let text = "ct az resource-group list --account primary --tenant 00000000-0000-0000-0000-000000000002 | table --filter location=canadacentral --sort name --descending --reveal b";

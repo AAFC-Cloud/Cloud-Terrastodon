@@ -287,6 +287,7 @@ pub(super) fn show_entry(
         entry.label,
         &entry.text,
         entry.model_text.as_deref(),
+        None,
         entry.diagnostic.as_ref(),
         entry.tool_logs.as_mut(),
         &entry.thumbnails,
@@ -321,6 +322,7 @@ pub(super) fn show_message(
         None,
         None,
         None,
+        None,
         thumbnails,
         estimated_text_tokens,
         token_rate,
@@ -340,6 +342,7 @@ pub(super) fn show_message_with_pairing(
     label: &str,
     text: &str,
     model_text: Option<&str>,
+    call: Option<&cloud_terrastodon_shell::agent_chat::ChatToolCall>,
     diagnostic: Option<&DiagnosticReport>,
     tool_logs: Option<&mut AgentChatToolLogs>,
     thumbnails: &[TextureHandle],
@@ -443,16 +446,17 @@ pub(super) fn show_message_with_pairing(
                 if local_only {
                     ui.weak("· Local only")
                         .on_hover_text("Shown in this transcript only; not sent to Ollama.");
-                } else if label == "Tool" && model_text.is_some() {
-                    if model_text_differs {
-                        ui.weak("· Truncated for model").on_hover_text(
-                            "Ollama received a shortened copy to fit the context allowance. Use \"Sent to model\" to inspect it.",
+                } else if label == "Tool"
+                    && let Some(sent) = model_text
+                {
+                    let status =
+                        super::agent_chat_tool_result_status::AgentChatToolResultStatus::disclosure(
+                            call,
+                            sent,
+                            call.and_then(|c| c.local_text())
+                                .map_or(model_text_differs, |local| local != sent),
                         );
-                    } else {
-                        ui.weak("· Sent to model").on_hover_text(
-                            "This exact text was sent to Ollama as the tool message.",
-                        );
-                    }
+                    ui.weak(status.label()).on_hover_text(status.tooltip());
                 }
             },
             |ui| {

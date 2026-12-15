@@ -328,10 +328,10 @@ impl DurableReview {
                 }
                 ui.collapsing("Tool details", |ui| {
                     ui.label(format!(
-                        "{} · execution {:?} · sharing {:?} · {}",
+                        "{} · execution {} · sharing {} · {}",
                         call.id,
-                        call.execution,
-                        call.disclosure,
+                        super::durable_chat::gate(&call.execution),
+                        super::durable_chat::gate(&call.disclosure),
                         humantime::format_duration(std::time::Duration::from_millis(
                             call.execution_millis
                         ))

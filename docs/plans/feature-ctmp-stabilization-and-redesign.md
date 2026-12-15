@@ -54,7 +54,7 @@ Stabilize the 44-commit `feature/ctmp` sprint (`79292170..eb0adcf9`) into a fast
 ### Engineering & delegation invariants
 - Follow [AGENTS.md](../../AGENTS.md) and `teamy-docs/src/teamystyle.md`: one type per file, no `serde`/`chrono`, no `.unwrap()`/`.expect()` outside tests, no `tokio::try_join!`/`futures::try_join!`, explicit `use` imports, `#[cfg_attr(debug_assertions, facet(deny_unknown_fields))]` on wire models.
 - **Never delete behavioral tests during a refactor** without porting their assertions onto the replacement engine first.
-- **Build-speed & disk-space discipline:** workers iterate with fast targeted checks (`cargo clippy -p <crate> --no-deps --all-targets -- -D warnings` and focused package tests) using consistent feature flags rather than looping workspace-wide `--all-features` builds, reserving workspace-wide validation for phase gates.
+- **Build-speed, batching & disk-space discipline:** workers must batch related edits before compiling/testing (never running 1-test-at-a-time edit→relink loops on heavy crates where each test relink costs 30–45s), iterate with fast targeted checks (`cargo clippy -p <crate> --no-deps --all-targets -- -D warnings` and focused package tests) using consistent feature flags rather than looping workspace-wide `--all-features` builds, and reserve workspace-wide validation for phase gates. Never run broad `cargo fmt` inside a single-crate worker when baseline files have pre-existing formatting drift; format only the modified files.
 - **Supervision split to preserve high-value orchestrator tokens:**
   - **Orchestrator (Antigravity):** plan maintenance, `/grill-me` design specs, tightly scoped work-order prompts, `git diff` review against invariants, `check-all.ps1` gatekeeping, and coherent `git commit` batches.
   - **Heavy feature/refactor worker (Astra via `codex exec`):** multi-file Rust/UI/state-machine implementations (e.g. Phase 1.3 async UI snapshots, Phase 1.4 engine/authorization fixes, Phase 1.5 UI truth fixes) invoked with explicit file scopes, forbidden shortcuts, and mandatory `cargo clippy ... -- -D warnings` + tests.
@@ -232,7 +232,17 @@ cargo test --lib -p cloud_terrastodon_execution -p cloud_terrastodon_shell -p cl
 
 ---
 
-### [~] 1.5 Fix high-friction daily-driver UX truth bugs and layout jitter
+### [x] 1.5 Fix high-friction daily-driver UX truth bugs and layout jitter
+
+**Completion notes (2026-12-15):**
+- Implemented via Astra (`codex exec`) across 22 files in `crates/ui_egui/src/` (`+887/-177`) and diff-audited (zero production `.unwrap()`, zero sync disk I/O):
+  - Truthful tool-sharing labels & tooltips (`Withheld`, `Withheld for size (notice only)`, `Shortened for model`, `Sent to model`).
+  - Persistent dismissible/recovery-clearing errors across all 5 previously 1-frame-vanishing sites (`transcript_copy.rs`, `durable_chat.rs`, `portal_browser_toolbar.rs`, `agent_chat_tool_result.rs`, `notebook_cell.rs`).
+  - Per-tab owned `ChatDraftLock` released immediately on leaving Drafts, closing tab, discarding, or saving; late background results cannot recreate closed editors.
+  - `Copy with command` copies full paginated output; `Step`/`Run` disabled while paused; `Steer` requires an active run; `Save draft` and blocked Enter surface feedback; `Conversation` navigation clears stuck revision/JSON selections; `NavigationChanged` tracks full `PortalTabTarget` identity.
+  - `OperationPage` state is per-tab with catalogue-loading feedback and working cancellation.
+  - Replaced targeted `{:?}`/`{:#?}` debug dumps and raw nanosecond timestamps with human-readable formatting, stabilized live elapsed timer widths, and reserved activity-dock height to prevent composer bounce.
+- Validation passed: `cargo clippy --offline --locked -p cloud_terrastodon_ui_egui --no-deps --all-targets -- -D warnings` (0 warnings) and `cargo test --offline --locked --lib -p cloud_terrastodon_ui_egui` (309/309 passed, including 5 new multi-frame headless tests).
 
 **Delegation:** Astra (`codex exec`) or Pi (`--safe-delegate`), verified by Orchestrator via headless egui tests + visual smoke check.
 

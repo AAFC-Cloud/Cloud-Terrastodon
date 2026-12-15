@@ -201,6 +201,7 @@ pub(super) fn show(
         return Ok(());
     };
     let mut page = DurablePage {
+        tab: app.tabs.active_id(),
         mods: Some(&mut app.mods),
         agent_chat: &mut app.agent_chat,
         rules: &rules,
@@ -315,6 +316,18 @@ pub(super) fn render(
         });
     }
     let key = ui.make_persistent_id(("revision", id));
+    if view == ChatView::Conversation && app.agent_chat.follow_latest.remove(&app.tab) == Some(id) {
+        ui.data_mut(|d| {
+            d.remove::<u64>(key);
+            d.remove::<bool>(key.with("json-tab"));
+        });
+    }
+    app.agent_chat.editors.retain(|(tab, thread, draft), _| {
+        *tab != app.tab
+            || (view == ChatView::Drafts
+                && *thread == id
+                && chat.edits.drafts.iter().any(|d| d.id() == *draft))
+    });
     let mut rev = status.revision;
     let mut json = false;
     let mut view = view;
@@ -406,17 +419,24 @@ pub(super) fn render(
     match view {
         ChatView::Conversation | ChatView::Permissions => {
             ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(ready && chat.driver.is_none(), egui::Button::new("Step"))
-                    .clicked()
-                {
-                    run = Some(true)
-                }
-                if ui
-                    .add_enabled(ready && chat.driver.is_none(), egui::Button::new("Run"))
-                    .clicked()
-                {
-                    run = Some(false)
+                let reason = if status.paused {
+                    "Chat paused. Resume to continue."
+                } else if chat.driver.is_some() {
+                    "Managed by a notebook"
+                } else {
+                    "Waiting for tools to become available"
+                };
+                for (label, one) in [("Step", true), ("Run", false)] {
+                    if ui
+                        .add_enabled(
+                            ready && chat.driver.is_none() && !status.paused,
+                            egui::Button::new(label),
+                        )
+                        .on_disabled_hover_text(reason)
+                        .clicked()
+                    {
+                        run = Some(one);
+                    }
                 }
                 if ui
                     .button(if status.paused { "Resume" } else { "Pause" })
@@ -452,11 +472,16 @@ pub(super) fn render(
                             } else {
                                 ui.collapsing(
                                     format!(
-                                        "{} · {:?} · output {:?}",
-                                        c.id, c.execution, c.disclosure
+                                        "{} · execution {} · output {}",
+                                        c.id,
+                                        gate(&c.execution),
+                                        gate(&c.disclosure)
                                     ),
                                     |ui| {
-                                        ui.monospace(format!("{:#?}", c.stages));
+                                        for stage in &c.stages {
+                                            ui.monospace(&stage.review.stage.invocation);
+                                            ui.weak(&stage.review.stage.operation_name);
+                                        }
                                     },
                                 );
                             }
@@ -480,6 +505,7 @@ pub(super) fn render(
                     });
                 let composer = app.agent_chat.composers.entry(id).or_default();
                 composer.vision = vision;
+                composer.running = !status.state.terminal() && !status.paused;
                 composer.sending_blocked = !ready;
                 let paths = AgentChatAttachment::take_dropped_images(ui.ctx(), ui.max_rect());
                 attach_dropped_images(ui, composer, paths);
@@ -487,6 +513,19 @@ pub(super) fn render(
                     ui.colored_label(ui.visuals().error_fg_color, error.report.to_string());
                     if ui.button("Dismiss attachment error").clicked() {
                         composer.error = None;
+                    }
+                }
+                if ui
+                    .data(|d| d.get_temp::<bool>(cache_key.with("saved")))
+                    .is_some()
+                {
+                    if composer.draft.is_empty() && composer.attachments.is_empty() {
+                        ui.weak(format!(
+                            "Draft saved · Drafts ({})",
+                            chat.edits.drafts.len()
+                        ));
+                    } else {
+                        ui.data_mut(|d| d.remove::<bool>(cache_key.with("saved")));
                     }
                 }
                 let send = show_composer_panel(ui, composer, egui::Margin::ZERO);
@@ -594,8 +633,7 @@ pub(super) fn render(
         ChatView::Drafts => {
             ScrollArea::vertical().show(ui, |ui| {
                 for draft in &chat.edits.drafts {
-                    let key = ui.make_persistent_id(("draft-editor", id, draft.id()));
-                    type Editor = (std::sync::Arc<ChatDraftLock>, ChatDraft);
+                    let key = (app.tab, id, draft.id());
                     ui.group(|ui| {
                         ui.weak(format!("{} · revision {}", draft.id(), draft.revision));
                         ui.push_id(draft.revision, |ui| {
@@ -603,11 +641,11 @@ pub(super) fn render(
                                 ui.image(&thumbnail);
                             }
                         });
-                        let editor = ui.data_mut(|d| {
-                            let editor = d.get_temp::<Editor>(key);
-                            d.remove::<Editor>(key);
-                            editor
-                        });
+                        let editor = app
+                            .agent_chat
+                            .editors
+                            .get(&key)
+                            .and_then(|slot| slot.lock().ok()?.take());
                         if let Some((lock, mut current)) = editor {
                             ui.add(
                                 egui::TextEdit::multiline(&mut current.message.message.content)
@@ -615,17 +653,27 @@ pub(super) fn render(
                             );
                             if ui.button("Save and release").clicked() {
                                 let revised = current.revised(current.message.message.clone());
-                                background(ui, id, move |ctx| {
-                                    if let Err(e) = lock.save(User, current.revision, revised) {
-                                        ctx.data_mut(|d| d.insert_temp(key, (lock, current)));
-                                        return Err(e);
+                                let slot = app.agent_chat.editors.entry(key).or_default();
+                                let weak = Arc::downgrade(slot);
+                                background(ui, id, move |_| {
+                                    if let Err(error) = lock.save(User, current.revision, revised) {
+                                        if let Some(slot) = weak.upgrade() {
+                                            *slot.lock().map_err(|_| {
+                                                eyre::eyre!("Draft editor unavailable")
+                                            })? = Some((lock, current));
+                                        }
+                                        return Err(error);
                                     }
                                     Ok(())
                                 });
                                 return;
                             }
-                            if !ui.button("Discard edits and release").clicked() {
-                                ui.data_mut(|d| d.insert_temp(key, (lock, current)));
+                            if ui.button("Discard edits and release").clicked() {
+                                app.agent_chat.editors.remove(&key);
+                            } else if let Ok(mut slot) =
+                                app.agent_chat.editors.entry(key).or_default().lock()
+                            {
+                                *slot = Some((lock, current));
                             }
                             return;
                         }
@@ -633,9 +681,16 @@ pub(super) fn render(
                         if ui.button("Edit").clicked() {
                             let store = store.clone();
                             let draft = draft.clone();
-                            background(ui, id, move |ctx| {
+                            let weak =
+                                Arc::downgrade(app.agent_chat.editors.entry(key).or_default());
+                            background(ui, id, move |_| {
                                 let lock = store.lock_draft(id, draft.id(), false)?;
-                                ctx.data_mut(|d| d.insert_temp(key, (Arc::new(lock), draft)));
+                                if let Some(slot) = weak.upgrade() {
+                                    *slot
+                                        .lock()
+                                        .map_err(|_| eyre::eyre!("Draft editor unavailable"))? =
+                                        Some((lock, draft));
+                                }
                                 Ok(())
                             });
                         }
@@ -833,6 +888,7 @@ pub(super) fn render(
         }
     }
     if let Some(change) = edit {
+        let saved = matches!(change, ChatChange::Edit(ChatEdit::DraftCreated(_)));
         let clear = matches!(
             change,
             ChatChange::Edit(ChatEdit::DraftCreated(_)) | ChatChange::Enqueued(_)
@@ -840,6 +896,9 @@ pub(super) fn render(
         let resume = run.take().filter(|_| chat.driver.is_none());
         background(ui, id, move |ctx| {
             store.append(id, None, User, change)?;
+            if saved {
+                ctx.data_mut(|d| d.insert_temp(cache_key.with("saved"), true));
+            }
             if clear {
                 ctx.data_mut(|d| d.insert_temp(cache_key.with("clear"), true));
             }
@@ -918,18 +977,9 @@ pub(super) fn typed_result(
     let model_text = call.model_reply.as_ref().map(|m| m.message.content.clone());
     let status = match model_text.as_deref() {
         None => AgentChatToolResultStatus::AwaitingApproval,
-        Some(text) if Some(text) == call.local_text() => AgentChatToolResultStatus::Shared,
-        Some(_) => match call.withheld_budget {
-            Some((allowance_tokens, runner_headroom_tokens)) => {
-                AgentChatToolResultStatus::TooLarge {
-                    allowance_tokens,
-                    runner_headroom_tokens,
-                    actual_tokens_capped: false,
-                    actual_tokens: estimate_text_tokens(call.local_text().unwrap_or_default()),
-                }
-            }
-            None => AgentChatToolResultStatus::Withheld,
-        },
+        Some(text) => {
+            AgentChatToolResultStatus::disclosure(Some(call), text, Some(text) != call.local_text())
+        }
     };
     Ok(Some(AgentChatToolResult {
         index,
@@ -1036,6 +1086,7 @@ fn show_transcript(
                     label,
                     local,
                     Some(&m.message.content),
+                    pair,
                     app.as_deref()
                         .and_then(|p| pair.and_then(|c| p.agent_chat.live.errors.get(&c.id))),
                     None,
@@ -1115,6 +1166,7 @@ fn show_transcript(
                         &text,
                         None,
                         None,
+                        None,
                         app.as_deref_mut().and_then(|p| {
                             record.and_then(|c| p.agent_chat.live.logs.get_mut(&c.id))
                         }),
@@ -1158,4 +1210,14 @@ fn show_transcript(
         }
     }
     Ok(submitted)
+}
+
+pub(super) fn gate(value: &ChatGate) -> &'static str {
+    match value {
+        ChatGate::Unreviewed => "not reviewed",
+        ChatGate::Pending { .. } => "pending",
+        ChatGate::Allowed => "allowed",
+        ChatGate::Approved => "approved",
+        ChatGate::Denied => "denied",
+    }
 }

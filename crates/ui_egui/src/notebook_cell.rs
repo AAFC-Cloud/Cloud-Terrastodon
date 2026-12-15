@@ -122,6 +122,7 @@ pub(crate) struct NotebookCell {
     background_admitted: bool,
     published_binding: Option<String>,
     next_preview: Option<Instant>,
+    preview_error: Option<String>,
     pub cancellation: Option<CancellationToken>,
     started_at: Option<Instant>,
 }
@@ -253,6 +254,7 @@ impl NotebookCell {
             let mut preview = NotebookCellOutput::preview(snapshot, result_items);
             preview.set_arrivals(handle);
             self.output = Some(preview);
+            self.preview_error = None;
         } else if let Ok(run) = &mut result
             && let Some(handle) = &self.live_output
         {
@@ -381,6 +383,7 @@ impl NotebookCell {
                     }
                     self.live_output = Some(value);
                     self.next_preview = None;
+                    self.preview_error = None;
                 }
             }
         }
@@ -393,6 +396,7 @@ impl NotebookCell {
         self.pause = None;
         self.live_output = None;
         self.next_preview = None;
+        self.preview_error = None;
         self.background_admitted = false;
         self.published_binding = None;
         self.cancellation = None;
@@ -783,10 +787,14 @@ impl NotebookCell {
                             );
                             preview.set_arrivals(value);
                             self.output = Some(preview);
+                            self.preview_error = None;
                         }
                         Ok(None) => {}
-                        Err(error) => { ui.weak(format!("Preview unavailable · {error}")); }
+                        Err(error) => self.preview_error = Some(format!("Preview unavailable · {error}")),
                     }
+                }
+                if let Some(error) = &self.preview_error {
+                    ui.weak(error);
                 }
             }
             let output_action =
@@ -943,7 +951,7 @@ impl NotebookCell {
             if let Some(start) = self.started_at {
                 let elapsed =
                     crate::portal_background_work::format_elapsed_duration(start.elapsed());
-                ui.monospace(elapsed).on_hover_text(
+                ui.monospace(format!("{elapsed:>16}")).on_hover_text(
                     "Total time since the cell started, including setup and final processing",
                 );
                 ui.ctx().request_repaint_after(Duration::from_millis(250));
