@@ -39,11 +39,16 @@ const TOAST_MARGIN: f32 = 10.0;
 const TOAST_WIDTH: f32 = 360.0;
 
 impl MyApp {
-    pub(crate) fn show_toasts(&mut self, ui: &mut Ui) {
+    pub(crate) fn show_toasts(&mut self, ui: &mut Ui, docked: bool) {
         let now = Instant::now();
         self.collect_log_toasts(now);
         let work = self.work_tracker.active_work().unwrap_or_default();
-        if let Some((open, record, work_job)) = show_toast_stack(
+        let render = if docked {
+            show_activity_bar
+        } else {
+            show_toast_stack
+        };
+        if let Some((open, record, work_job)) = render(
             ui,
             &mut self.log_toasts,
             &work,
@@ -90,6 +95,95 @@ impl MyApp {
 type ToastWorkSelection = (AppWorkId, String);
 type WorkToastClick = (PortalTabOpen, ToastWorkSelection);
 type ToastClick = (PortalTabOpen, Option<usize>, Option<ToastWorkSelection>);
+
+/// Reserve real space below the workspace while a chat is visible. The
+/// transcript and composer can both extend all the way to the pane edge.
+fn show_activity_bar(
+    ui: &mut Ui,
+    logs: &mut Vec<PortalLogToast>,
+    work: &[ActiveAppWork],
+    demo_mode: bool,
+    now: Instant,
+) -> Option<ToastClick> {
+    if logs.is_empty() && work.is_empty() {
+        return None;
+    }
+    let mut open = None;
+    eframe::egui::Panel::bottom("chat-activity")
+        .resizable(false)
+        .exact_size(ui.text_style_height(&TextStyle::Body).max(18.) + 18.)
+        .show(ui, |ui| {
+            ScrollArea::horizontal()
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for toast in logs.iter_mut().rev() {
+                            let color = if toast.level == LogLevel::Error {
+                                ui.visuals().error_fg_color
+                            } else {
+                                ui.visuals().warn_fg_color
+                            };
+                            let response = ui
+                                .push_id(toast.record_index, |ui| {
+                                    ui.add_sized(
+                                        [TOAST_WIDTH, ui.spacing().interact_size.y],
+                                        Label::new(RichText::new(&toast.text).color(color))
+                                            .truncate()
+                                            .sense(Sense::click()),
+                                    )
+                                    .on_hover_text(&toast.text)
+                                })
+                                .inner;
+                            toast.tick(now, response.contains_pointer());
+                            if let Some(destination) =
+                                PortalTabOpen::from_response(&response, || {
+                                    PortalTabTarget::Page(PortalPage::Logs)
+                                })
+                            {
+                                open = Some((destination, Some(toast.record_index), None));
+                                toast.dismiss();
+                            }
+                            ui.separator();
+                        }
+                        for job in work {
+                            let description = if demo_mode {
+                                "Background work".to_owned()
+                            } else {
+                                escape_display(&job.description)
+                            };
+                            let elapsed = format_elapsed_duration(
+                                now.saturating_duration_since(job.started_at),
+                            );
+                            let state = if job.cancel_requested {
+                                "Cancelling · "
+                            } else {
+                                ""
+                            };
+                            ui.spinner();
+                            let response = ui
+                                .push_id(job.id, |ui| {
+                                    ui.link(format!("{elapsed} · {state}{description}"))
+                                })
+                                .inner;
+                            if let Some(destination) =
+                                PortalTabOpen::from_response(&response, || {
+                                    PortalTabTarget::Page(PortalPage::BackgroundWork)
+                                })
+                            {
+                                open = Some((
+                                    destination,
+                                    None,
+                                    Some((job.work_id, job.description.clone())),
+                                ));
+                            }
+                            ui.separator();
+                        }
+                    });
+                });
+        });
+    logs.retain(PortalLogToast::is_visible);
+    open
+}
 
 fn show_toast_stack(
     ui: &mut Ui,
@@ -345,6 +439,24 @@ mod tests {
 
         let context = Context::default();
         let mut logs = vec![log_notice(0, now)];
+        for width in [375., 1100.] {
+            let mut dock_logs = vec![log_notice(1, now)];
+            let mut frame = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 550.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let before = ui.available_rect_before_wrap();
+                    assert!(show_activity_bar(ui, &mut dock_logs, &work, false, now).is_none());
+                    let after = ui.available_rect_before_wrap();
+                    assert!(after.bottom() < before.bottom() - 16.);
+                    assert!(after.bottom() > before.bottom() - 70.);
+                    assert_eq!(before.width(), after.width());
+                },
+            );
+            frame.textures_delta.clear();
+        }
         let mut draw = |work: &[ActiveAppWork], demo_mode, width| {
             let input = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 550.0))),

@@ -65,6 +65,13 @@ impl PortalTabs {
         self.tabs[self.active].target()
     }
 
+    pub(crate) fn chat_visible(&self) -> bool {
+        self.panes.values().any(|pane| {
+            self.tab(pane.active)
+                .is_some_and(|tab| matches!(tab.target(), PortalTabTarget::Chat { .. }))
+        })
+    }
+
     pub fn active_id(&self) -> PortalTabId {
         self.tabs[self.active].id
     }

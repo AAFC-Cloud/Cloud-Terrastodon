@@ -65,12 +65,18 @@ impl MyApp {
             self.portal_tabs_bar(ui, self.tabs.active_pane());
         }
         self.portal_navigation(ui);
+        let dock_activity = self.tabs.chat_visible();
+        if dock_activity {
+            self.show_toasts(ui, true);
+        }
         CentralPanel::default()
             .frame(Frame::new().fill(Color32::WHITE))
             .show(ui, |ui| self.show_portal_workspace(ui, split_rails));
         ui_file_drag_and_drop(self, ui.ctx());
         self.show_portal_tab_drag_preview(ui);
-        self.show_toasts(ui);
+        if !dock_activity {
+            self.show_toasts(ui, false);
+        }
     }
 
     pub(crate) fn show_portal_tab(&mut self, ui: &mut Ui, target: PortalTabTarget) {
