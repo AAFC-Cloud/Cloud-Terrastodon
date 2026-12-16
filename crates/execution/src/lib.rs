@@ -5,6 +5,7 @@
 //! Credential implementations and production transport adapters live above this
 //! crate; neither they nor registry invocation are dependencies here.
 
+mod attenuated_live_handle;
 mod caller_principal;
 mod deny_continuation_mode;
 mod deny_response_draft;
@@ -94,6 +95,7 @@ pub use argument_canonicalizer::ArgumentCanonicalizer;
 pub use argument_canonicalizer::collect_argument_shapes;
 pub use argument_canonicalizer::start_canonicalizing_arguments;
 pub use argument_presentation_choice::ArgumentPresentationChoice;
+pub use attenuated_live_handle::AttenuatedLiveHandle;
 pub use authentication_provider::AuthenticationProvider;
 pub use cache_invalidatable_request::CacheInvalidatableRequest;
 pub use caller_principal::CallerPrincipal;

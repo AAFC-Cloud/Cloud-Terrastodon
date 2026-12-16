@@ -122,9 +122,9 @@ impl ShellRowReference {
         if self.path.is_empty()
             && let crate::shell_row_value::ShellRowValue::Stream { source, .. } = source
         {
-            return Ok(Some(CliOutput::new(
-                crate::shell_stream_handle::ShellStreamHandle(source.clone()),
-            )));
+            return Ok(Some(
+                crate::shell_stream_handle::ShellStreamHandle(source.clone()).into_output(),
+            ));
         }
         if source
             .peek()

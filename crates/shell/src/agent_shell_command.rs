@@ -800,6 +800,8 @@ mod tests {
                 "agent rule list",
                 "agent rule test",
                 "for-each",
+                "scope pop",
+                "scope push",
                 "set-diff",
                 "variable set",
                 "variable show",
@@ -861,6 +863,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 "for-each",
+                "scope pop",
+                "scope push",
                 "set-diff",
                 "variable set",
                 "variable show",

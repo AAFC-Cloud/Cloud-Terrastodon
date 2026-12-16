@@ -34,6 +34,7 @@ use crate::lines_command::LinesCommand;
 use crate::map_command::MapCommand;
 use crate::result_projection::ResultProjection;
 use crate::reverse_command::ReverseCommand;
+use crate::scope_command::ScopeCommand;
 use crate::select_command::SelectCommand;
 use crate::set_diff_command::SetDiffCommand;
 use crate::shape_command::ShapeCommand;
@@ -203,6 +204,8 @@ pub enum ShellCommand {
     Unique(UniqueCommand),
     /// Use a JSON literal as pipeline input.
     Value(ValueCommand),
+    /// Manage lexical variable scopes.
+    Scope(ScopeCommand),
     /// Access values from a shell workspace.
     #[facet(figue::alias = "var")]
     Variable(VariableCommand),
@@ -367,6 +370,7 @@ impl ShellCommandArgs {
             ShellCommand::Try(args) => args.prepare(),
             ShellCommand::Unique(args) => args.prepare(),
             ShellCommand::Value(args) => args.prepare(),
+            ShellCommand::Scope(args) => args.prepare(),
             ShellCommand::Variable(args) => args.prepare(executor),
             ShellCommand::Warn(args) => args.log.prepare(args),
             ShellCommand::Where(args) => {
@@ -514,6 +518,7 @@ impl ShellCommandArgs {
             ShellCommand::Unique(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Try(_) => ResultProjection::Try.invoke(input, executor.cancellation()),
             ShellCommand::Value(args) => args.invoke(),
+            ShellCommand::Scope(args) => args.invoke(workspace),
             ShellCommand::Variable(args) => args.invoke(input, workspace),
             ShellCommand::Warn(args) => {
                 args.log.invoke(input, Level::WARN, executor.cancellation())
@@ -646,6 +651,7 @@ impl ShellCommandArgs {
                 | ShellCommand::Info(_)
                 | ShellCommand::Mod(_)
                 | ShellCommand::Notebook(_)
+                | ShellCommand::Scope(_)
                 | ShellCommand::SetDiff(_)
                 | ShellCommand::Time(_)
                 | ShellCommand::ToolResult(_)

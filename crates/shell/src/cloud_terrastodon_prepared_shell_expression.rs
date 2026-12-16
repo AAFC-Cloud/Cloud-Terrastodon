@@ -10,6 +10,7 @@ use crate::ShellToolResults;
 use crate::ShellVariables;
 use crate::shell_execution_plan::ShellExecutionPlan;
 use crate::shell_pipeline_source::ShellPipelineSource;
+use crate::shell_scope_guard::ShellScopeGuard;
 use crate::shell_stage_command::ShellStageCommand;
 use crate::shell_variable_access::ShellVariableAccess;
 use cloud_terrastodon_app::CliOutput;
@@ -242,6 +243,26 @@ impl CloudTerrastodonPreparedShellExpression {
         reviewer: Option<&'a dyn ShellInvocationApproval>,
     ) -> ExecutionFuture<'a, CliOutput> {
         Box::pin(async move {
+            let mut guard = ShellScopeGuard::new(variables);
+            self.invoke_statement(
+                executor,
+                rule_store,
+                guard.access.reborrow(),
+                thread_id,
+                reviewer,
+            )
+            .await
+        })
+    }
+    fn invoke_statement<'a>(
+        self,
+        executor: &'a CloudTerrastodonExecutor,
+        rule_store: &'a AgentApprovalStore,
+        variables: ShellVariableAccess<'a>,
+        thread_id: Option<AgentChatThreadId>,
+        reviewer: Option<&'a dyn ShellInvocationApproval>,
+    ) -> ExecutionFuture<'a, CliOutput> {
+        Box::pin(async move {
             // A prepared cell can outlive a catalogue change or a long review.
             if let Some(snapshot) = crate::mod_catalogue::live_catalogue()? {
                 for stage in &self.stages {
@@ -450,7 +471,7 @@ impl CloudTerrastodonPreparedShellExpression {
                 let mut stage = stage.clone();
                 stage.bind_variables(variables.read())?;
                 if let Some(value) = &input {
-                    stage.bind_metadata(value)?;
+                    stage.bind_metadata(executor, value)?;
                 }
                 let stage = if stage.needs_pipeline_input {
                     let value = input.take().ok_or_else(|| {
@@ -629,8 +650,9 @@ impl CloudTerrastodonPreparedShellExpression {
                 input.ok_or_else(|| eyre!("the shell pipeline contained no commands"))?;
             for next in following {
                 executor.cancellation().bail_if_cancelled()?;
+                drop(last);
                 last = next
-                    .invoke_in(
+                    .invoke_statement(
                         executor,
                         rule_store,
                         variables.reborrow(),

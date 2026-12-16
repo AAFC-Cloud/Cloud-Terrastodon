@@ -1,5 +1,4 @@
 use super::ChatReviewStage;
-use crate::pipeline_authorization::HANDLES;
 use cloud_terrastodon_execution::{ResourceDescriptor, ValueProvenance};
 use std::sync::LazyLock;
 use uuid::Uuid;
@@ -52,11 +51,9 @@ impl ChatBinding {
                 self.host_instance_id.as_ref() == Some(&*HOST),
                 "Live handle expired after host restart"
             );
-            let handle = HANDLES
-                .lock()
-                .map_err(|_| eyre::eyre!("Handle registry unavailable"))?
-                .get(&id)
-                .and_then(std::sync::Weak::upgrade)
+            let handle = executor
+                .live_handles()
+                .resolve_live(id)
                 .ok_or_else(|| eyre::eyre!("Live handle expired"))?;
             let current = handle.descriptor();
             ensure!(

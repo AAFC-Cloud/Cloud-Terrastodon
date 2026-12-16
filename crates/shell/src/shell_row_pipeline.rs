@@ -578,6 +578,7 @@ impl ShellRowPipeline {
                 executor.origin() != ExecutionOrigin::Agent,
                 "row pipelines run in a human shell session"
             );
+            let mut row = variables.map(ShellVariables::row_scope).unwrap_or_default();
             let mut output = self
                 .source
                 .as_ref()
@@ -635,12 +636,7 @@ impl ShellRowPipeline {
                                 .await?
                         };
                         let result = crate::shell_stream::in_row(async {
-                            match variables {
-                                Some(variables) => {
-                                    prepared.invoke_with_variables(executor, variables).await
-                                }
-                                None => prepared.invoke(executor).await,
-                            }
+                            prepared.invoke_with_variables_mut(executor, &mut row).await
                         })
                         .await?;
                         if let [command] = commands.as_slice()

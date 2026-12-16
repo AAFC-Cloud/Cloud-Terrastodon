@@ -31,15 +31,18 @@ impl LiveHandleRegistry {
     }
     pub fn lookup(&self, id: LiveHandleId) -> Option<ResourceDescriptor> {
         let (weak, d) = self.entry(id)?;
-        weak.upgrade()?;
-        Some(d)
+        let mut current = weak.upgrade()?.descriptor();
+        current.live_handle_id = Some(id);
+        current.revoked |= d.revoked;
+        current.generation = current.generation.max(d.generation);
+        Some(current)
     }
     pub fn resolve_live(&self, id: LiveHandleId) -> Option<Arc<dyn LiveHandle>> {
         let (weak, d) = self.entry(id)?;
         if d.revoked {
             return None;
         }
-        weak.upgrade()
+        weak.upgrade().filter(|h| !h.descriptor().revoked)
     }
     pub fn revoke(&self, id: LiveHandleId) -> bool {
         let handle = {

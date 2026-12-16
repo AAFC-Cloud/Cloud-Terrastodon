@@ -137,6 +137,9 @@ mod tests {
         writer.finish(cloud_terrastodon_execution::StreamEnd::Completed);
         let job = uuid::Uuid::new_v4();
         let stream = Arc::new(crate::shell_stream::ShellStream {
+            handle_id: Default::default(),
+            owner: cloud_terrastodon_execution::CallerPrincipal::Human,
+            revoked: Default::default(),
             provider: Default::default(),
             run_id: None,
             job,

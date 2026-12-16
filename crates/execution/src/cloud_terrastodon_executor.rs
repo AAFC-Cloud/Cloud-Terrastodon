@@ -8,6 +8,7 @@ use crate::ExecutionFuture;
 use crate::ExecutionOrigin;
 use crate::InvocationDenied;
 use crate::InvocationPlan;
+use crate::LiveHandleRegistry;
 use crate::OperationAuthentication;
 use crate::OperationAuthorizationAskDetails;
 use crate::OperationAuthorizationDecision;
@@ -88,6 +89,7 @@ pub struct CloudTerrastodonExecutor {
     cancellation: CancellationScope,
     mode: ExecutionMode,
     caller: CallerPrincipal,
+    live_handles: Arc<LiveHandleRegistry>,
     explicit_caller: bool,
     origin: ExecutionOrigin,
     scope_context: OperationAuthorizationScopeContext,
@@ -365,6 +367,7 @@ impl CloudTerrastodonExecutor {
             cancellation,
             mode: ExecutionMode::Normal(None),
             caller: CallerPrincipal::Human,
+            live_handles: Arc::default(),
             explicit_caller: false,
             origin: ExecutionOrigin::User,
             scope_context: OperationAuthorizationScopeContext::default(),
@@ -389,6 +392,14 @@ impl CloudTerrastodonExecutor {
         }
     }
 
+    pub fn live_handles(&self) -> &Arc<LiveHandleRegistry> {
+        &self.live_handles
+    }
+    #[must_use]
+    pub fn with_live_handles(mut self, registry: Arc<LiveHandleRegistry>) -> Self {
+        self.live_handles = registry;
+        self
+    }
     pub fn caller(&self) -> &CallerPrincipal {
         &self.caller
     }
@@ -571,6 +582,29 @@ impl CloudTerrastodonExecutor {
         consume: bool,
         require_permit: bool,
     ) -> Result<Result<(), String>, InvocationDenied> {
+        for resource in decision_request.referenced_resources() {
+            let Some(id) = resource.live_handle_id else {
+                continue;
+            };
+            let current = self
+                .live_handles
+                .lookup(id)
+                .ok_or_else(|| InvocationDenied::new(format!("Live handle NotFound: {id}")))?;
+            if current.revoked
+                || current.generation != resource.generation
+                || current.owner != resource.owner
+                || current.kind != resource.kind
+                || current.id != resource.id
+                || !resource
+                    .required_rights
+                    .iter()
+                    .all(|r| current.rights.contains(r))
+            {
+                return Err(InvocationDenied::new(format!(
+                    "Invalid live handle lease or insufficient rights: {id}"
+                )));
+            }
+        }
         if let Some(OperationAuthorizationDecision::Deny(d)) =
             decision_request.revoked_denial(Timestamp::now())
         {

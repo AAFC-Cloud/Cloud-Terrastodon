@@ -1,14 +1,10 @@
 use crate::{AgentShellStage, ShellVariables, result_projection::ResultProjection, shell_stream};
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::{
-    FieldProvenancePath, LiveHandle, LiveHandleId, PipelineInputAuthorization, ProvenanceSource,
+    CloudTerrastodonExecutor, FieldProvenancePath, PipelineInputAuthorization, ProvenanceSource,
     ValueProvenance,
 };
 use eyre::Result;
-use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex, Weak};
-pub(crate) static HANDLES: LazyLock<Mutex<HashMap<LiveHandleId, Weak<dyn LiveHandle>>>> =
-    LazyLock::new(Default::default);
 
 pub(crate) fn pipeline_input(input: &CliOutput) -> PipelineInputAuthorization {
     let value = input.peek_facet();
@@ -42,13 +38,16 @@ pub(crate) fn pipeline_input(input: &CliOutput) -> PipelineInputAuthorization {
 }
 
 impl AgentShellStage {
-    pub(crate) fn bind_metadata(&mut self, input: &CliOutput) -> Result<()> {
+    pub(crate) fn bind_metadata(
+        &mut self,
+        executor: &CloudTerrastodonExecutor,
+        input: &CliOutput,
+    ) -> Result<()> {
         if let Some(handle) = input.live_handle() {
-            let mut handles = HANDLES
-                .lock()
-                .map_err(|_| eyre::eyre!("Handle registry unavailable"))?;
-            handles.retain(|_, h| h.strong_count() > 0);
-            handles.insert(handle.handle_id(), std::sync::Arc::downgrade(handle));
+            eyre::ensure!(
+                !executor.live_handles().register(handle).revoked,
+                "invalid or revoked live handle"
+            );
         }
         self.pipeline_input = Some(pipeline_input(input));
         Ok(())
@@ -96,7 +95,8 @@ impl AgentShellStage {
         }
         if let Some(vars) = variables {
             for (name, value) in vars.iter() {
-                if (self.command == "variable show" && self.variable_name() == Some(name))
+                if (self.command == "variable show"
+                    && self.variable_name().map(str::trim) == Some(name))
                     || self.invocation.split('$').skip(1).any(|s| {
                         s.split(|c: char| !c.is_alphanumeric() && c != '_').next() == Some(name)
                     })

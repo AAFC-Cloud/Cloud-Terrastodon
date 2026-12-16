@@ -27,6 +27,7 @@ use crate::shell_pipeline_shape::ShellPipelineShape;
 use crate::shell_pipeline_source::ShellPipelineSource;
 use crate::shell_pipeline_stage::ShellPipelineStage;
 use crate::shell_row_operation::ShellRowOperation;
+use crate::shell_scope_analyzer::ShellScopeAnalyzer;
 use crate::shell_stage_command::ShellStageCommand;
 use crate::shell_token::ShellToken;
 use crate::shell_token_stream::ShellTokenStream;
@@ -69,8 +70,8 @@ use teamy_cancellation::CancellationScope;
 
 /// A nonempty sequence of typed shell commands connected by pipes and optional `;` statements.
 pub struct CloudTerrastodonShellExpression {
-    commands: Vec<ShellPipelineStage>,
-    following_statements: Vec<Self>,
+    pub(crate) commands: Vec<ShellPipelineStage>,
+    pub(crate) following_statements: Vec<Self>,
     input: Option<CliOutput>,
 }
 
@@ -108,6 +109,24 @@ impl CloudTerrastodonShellExpression {
     fn parse_single_statement(input: &str) -> Result<Self> {
         if let Some((name, value)) = ShellVariableReference::assignment(input) {
             return Self::parse_assignment(name, value);
+        }
+        // Preserve a JSON string literal before shell tokenization removes its quotes.
+        if input.starts_with("var") {
+            let mut tokens = ShellTokenStream::new(input);
+            if let Some(Ok(ShellToken::Literal(command))) = tokens.next()
+                && matches!(command.as_str(), "var" | "variable")
+                && matches!(tokens.next(),Some(Ok(ShellToken::Literal(op))) if op=="set")
+                && let Some(Ok(ShellToken::Literal(name))) = tokens.next()
+            {
+                let json = tokens.remainder().trim();
+                if json.starts_with('"') && facet_json::from_str::<String>(json).is_ok() {
+                    return Self::from_tokens(
+                        [command, "set".into(), name, json.into()]
+                            .into_iter()
+                            .map(|s| Ok(ShellToken::Literal(s))),
+                    );
+                }
+            }
         }
         let mut stream = ShellTokenStream::new(input);
         let mut command_position = true;
@@ -1101,6 +1120,20 @@ impl CloudTerrastodonShellExpression {
         shell_context: CloudTerrastodonShellContext,
     ) -> ExecutionFuture<'a, CloudTerrastodonPreparedShellExpression> {
         Box::pin(async move {
+            ShellScopeAnalyzer::new(variables).analyze(&self)?;
+            self.prepare_statement(executor, tool_results, variables, admit, shell_context)
+                .await
+        })
+    }
+    fn prepare_statement<'a>(
+        self,
+        executor: &'a CloudTerrastodonExecutor,
+        tool_results: Option<&'a ShellToolResults>,
+        variables: Option<&'a ShellVariables>,
+        admit: Option<fn(&AgentShellStage) -> Result<()>>,
+        shell_context: CloudTerrastodonShellContext,
+    ) -> ExecutionFuture<'a, CloudTerrastodonPreparedShellExpression> {
+        Box::pin(async move {
             let (rewrite, output_shape) = self.planned_output(variables, tool_results)?;
             let mut stages = self.planned_stages(rewrite.as_ref())?;
             if let Some(admit) = admit {
@@ -1167,7 +1200,7 @@ impl CloudTerrastodonShellExpression {
                 if command.position == 1
                     && let Some(value) = self.input.as_ref()
                 {
-                    stage.bind_metadata(value)?;
+                    stage.bind_metadata(executor, value)?;
                 }
                 if stage.needs_pipeline_input {
                     stage.notes.push(
@@ -1197,7 +1230,7 @@ impl CloudTerrastodonShellExpression {
             let mut following = Vec::with_capacity(self.following_statements.len());
             for statement in self.following_statements {
                 let prepared = statement
-                    .prepare_in(
+                    .prepare_statement(
                         executor,
                         tool_results,
                         variables,
@@ -1322,6 +1355,7 @@ impl CloudTerrastodonShellExpression {
                     ensure!(has_input, "stream command requires pipeline input");
                     input_shape
                 }
+                ShellCommand::Scope(_) => Some(ShellPipelineShape::reflected(usize::SHAPE)),
                 ShellCommand::Pause(_) => input_shape,
                 ShellCommand::Hide(_) | ShellCommand::Disclose(_) | ShellCommand::As(_) => {
                     ensure!(
@@ -1390,7 +1424,9 @@ impl CloudTerrastodonShellExpression {
                     Some(ShellPipelineShape::reflected(bool::SHAPE))
                 }
                 ShellCommand::Variable(args) => match &args.command {
-                    VariableSubcommand::Unset(_) => None,
+                    VariableSubcommand::Unset(_) => {
+                        Some(ShellPipelineShape::reflected(bool::SHAPE))
+                    }
                     VariableSubcommand::Set(args) => {
                         args.validate_input(has_input)?;
                         if args.json.is_some() {

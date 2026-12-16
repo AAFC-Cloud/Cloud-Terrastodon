@@ -70,7 +70,9 @@ impl VariableCommand {
                 let vars = variables
                     .write()
                     .ok_or_else(|| eyre::eyre!("var unset requires a writable workspace"))?;
-                Ok(CliOutput::facet(vars.unset(&args.name)))
+                Ok(CliOutput::facet(
+                    vars.unset(ShellVariables::validate_name(&args.name)?),
+                ))
             }
         }
     }

@@ -313,6 +313,9 @@ mod tests {
                     r#"[{"Ok":"A"},{"Err":"E"},{"Ok":"B"}]"#,
                 )?)?;
                 let input = Arc::new(ShellStream {
+                    handle_id: Default::default(),
+                    owner: cloud_terrastodon_execution::CallerPrincipal::Human,
+                    revoked: Default::default(),
                     provider: Default::default(),
                     run_id: None,
                     job: Uuid::new_v4(),

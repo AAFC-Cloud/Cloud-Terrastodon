@@ -136,10 +136,10 @@ impl ForEachCommand {
                 })
             }))?;
         let prepared = expression.prepare_read_only(executor, None).await?;
-        let output = match variables {
-            Some(variables) => prepared.invoke_with_variables(executor, variables).await?,
-            None => prepared.invoke(executor).await?,
-        };
+        let mut row_vars = variables.map(ShellVariables::row_scope).unwrap_or_default();
+        let output = prepared
+            .invoke_with_variables_mut(executor, &mut row_vars)
+            .await?;
         let value = output.peek_facet().map(peek_to_value).transpose()?;
         output.into_result()?;
         value.ok_or_else(|| eyre!("for-each child pipeline did not return a Facet value"))

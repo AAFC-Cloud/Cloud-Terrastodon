@@ -1,32 +1,54 @@
+use crate::ShellVariableFrame;
 use cloud_terrastodon_app::CliOutput;
 use eyre::Result;
 use eyre::ensure;
 use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
 
 /// Named, typed values owned by the user's shell session.
-#[derive(Default)]
+#[derive(Clone)]
 pub struct ShellVariables {
-    values: BTreeMap<String, CliOutput>,
+    frames: Vec<ShellVariableFrame>,
     next_temporary: u64,
     pub(crate) streams: crate::shell_stream::StreamIndex,
 }
 
-impl Clone for ShellVariables {
-    fn clone(&self) -> Self {
+impl Default for ShellVariables {
+    fn default() -> Self {
         Self {
-            values: self
-                .values
-                .iter()
-                .map(|(name, value)| (name.clone(), value.clone_value()))
-                .collect(),
-            next_temporary: self.next_temporary,
-            streams: self.streams.clone(),
+            frames: vec![ShellVariableFrame::default()],
+            next_temporary: 0,
+            streams: Default::default(),
         }
     }
 }
-
 impl ShellVariables {
+    pub fn depth(&self) -> usize {
+        self.frames.len().saturating_sub(1)
+    }
+    pub fn push_scope(&mut self) -> usize {
+        self.frames.push(ShellVariableFrame::default());
+        self.depth()
+    }
+    pub fn pop_scope(&mut self) -> Result<()> {
+        ensure!(self.frames.len() > 1, "cannot pop root variable scope");
+        self.frames.pop();
+        Ok(())
+    }
+    pub fn pop_to_depth(&mut self, target_depth: usize) {
+        while self.depth() > target_depth {
+            self.frames.pop();
+        }
+    }
+    fn top(&mut self) -> &mut ShellVariableFrame {
+        let depth = self.depth();
+        &mut self.frames[depth]
+    }
+    pub(crate) fn row_scope(&self) -> Self {
+        let mut child = self.clone();
+        child.push_scope();
+        child
+    }
+
     /// Release unrelated stream owners from the per-invocation workspace copy.
     /// The plan is already prepared, so assignment targets can be distinguished
     /// from sources, including reads of the previous value on the right hand side.
@@ -54,8 +76,8 @@ impl ShellVariables {
                 .iter()
                 .any(|command| match command.shell_command() {
                     Some(ShellCommand::Variable(args)) => match &args.command {
-                        VariableSubcommand::Show(show) => show.name == name,
-                        VariableSubcommand::Unset(unset) => unset.name == name,
+                        VariableSubcommand::Show(show) => show.name.trim() == name,
+                        VariableSubcommand::Unset(unset) => unset.name.trim() == name,
                         VariableSubcommand::Set(_) => false,
                     },
                     Some(ShellCommand::SetDiff(args)) => args.against == name,
@@ -73,19 +95,26 @@ impl ShellVariables {
                 })
                 || following.iter().any(|stmt| reads(stmt, name))
         }
-        self.values.retain(|name, value| {
-            crate::shell_stream::handle(value).is_none() || reads(plan, name)
-        });
+        for frame in &mut self.frames {
+            frame.values.retain(|name, value| {
+                crate::shell_stream::handle(value).is_none() || reads(plan, name)
+            });
+        }
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &CliOutput)> {
-        self.values
+        self.frames
             .iter()
-            .map(|(name, value)| (name.as_str(), value))
+            .flat_map(|f| f.values.iter().map(|(k, v)| (k.as_str(), v)))
+            .collect::<BTreeMap<_, _>>()
+            .into_iter()
     }
 
     pub fn get(&self, name: &str) -> Option<&CliOutput> {
-        self.values.get(name)
+        self.frames
+            .iter()
+            .rev()
+            .find_map(|f| f.values.get(name.trim()))
     }
 
     pub(crate) fn validate_name(name: &str) -> Result<&str> {
@@ -97,7 +126,7 @@ impl ShellVariables {
     /// Assign or replace one workspace binding while preserving its typed value.
     pub fn set(&mut self, name: &str, value: CliOutput) -> Result<()> {
         let name = Self::validate_name(name)?;
-        self.values.insert(name.to_owned(), value);
+        self.top().values.insert(name.to_owned(), value);
         Ok(())
     }
 
@@ -105,8 +134,8 @@ impl ShellVariables {
         loop {
             self.next_temporary += 1;
             let name = format!("temp{}", self.next_temporary);
-            if let Entry::Vacant(entry) = self.values.entry(name.clone()) {
-                entry.insert(value);
+            if self.get(&name).is_none() {
+                self.top().values.insert(name.clone(), value);
                 return name;
             }
         }
@@ -118,22 +147,30 @@ impl ShellVariables {
             return Ok(());
         }
         ensure!(
-            !self.values.contains_key(name),
+            self.get(name).is_none(),
             "A variable named {name:?} already exists"
         );
-        let Some(value) = self.values.remove(old_name) else {
+        let Some(value) = self
+            .frames
+            .iter_mut()
+            .rev()
+            .find_map(|f| f.values.remove(old_name.trim()))
+        else {
             eyre::bail!("Variable {old_name:?} does not exist");
         };
-        self.values.insert(name.to_owned(), value);
+        self.top().values.insert(name.to_owned(), value);
         Ok(())
     }
 
     pub fn unset(&mut self, name: &str) -> bool {
-        self.values.remove(name).is_some()
+        self.top().values.remove(name.trim()).is_some()
     }
 
     pub fn remove(&mut self, name: &str) {
-        self.values.remove(name);
+        self.frames
+            .iter_mut()
+            .rev()
+            .find_map(|f| f.values.remove(name.trim()));
     }
 }
 
@@ -165,6 +202,9 @@ mod tests {
                 .with_origin(ExecutionOrigin::User);
                 let (_writer, history) = StreamHistory::open(CancellationToken::new());
                 let old = Arc::new(ShellStream {
+                    handle_id: Default::default(),
+                    owner: cloud_terrastodon_execution::CallerPrincipal::Human,
+                    revoked: Default::default(),
                     provider: Default::default(),
                     run_id: None,
                     job: uuid::Uuid::new_v4(),

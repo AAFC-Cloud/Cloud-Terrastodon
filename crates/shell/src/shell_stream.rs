@@ -1,13 +1,14 @@
 use crate::ShellPipelineShape;
 use crate::shell_stream_handle::ShellStreamHandle;
 use cloud_terrastodon_app::{CliOutput, CliOutputValue, OutputFormat};
-use cloud_terrastodon_execution::ValueProvenance;
+use cloud_terrastodon_execution::{CallerPrincipal, LiveHandleId, ValueProvenance};
 use cloud_terrastodon_execution::{
     CloudTerrastodonExecutor, StreamEnd, StreamHistory, StreamWriter,
 };
 use eyre::{Result, ensure, eyre};
 use facet_value::Value;
 use std::io::Write;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Instant;
 use teamy_cancellation::CancellationScope;
@@ -17,6 +18,9 @@ use uuid::Uuid;
 pub(crate) type StreamIndex = Arc<Mutex<Vec<Weak<ShellStream>>>>;
 
 pub(crate) struct ShellStream {
+    pub handle_id: LiveHandleId,
+    pub owner: CallerPrincipal,
+    pub revoked: AtomicBool,
     pub provider: Arc<crate::provider_control::ProviderControl>,
     pub run_id: Option<String>,
     pub job: Uuid,
@@ -125,6 +129,9 @@ pub(crate) async fn run<'a>(
         });
     let (writer, history) = StreamHistory::open(token.clone());
     let shared = Arc::new(ShellStream {
+        handle_id: LiveHandleId::new(),
+        owner: executor.caller().clone(),
+        revoked: AtomicBool::new(false),
         provider,
         run_id: executor.scope_context().cell_run_id.clone(),
         job: Uuid::new_v4(),
@@ -142,7 +149,11 @@ pub(crate) async fn run<'a>(
         entries.retain(|entry| entry.strong_count() > 0);
         entries.push(Arc::downgrade(&shared));
     }
-    HANDLER.try_with(|handler| handler(CliOutput::new(ShellStreamHandle(shared.clone()))))?;
+    let output = ShellStreamHandle(shared.clone()).into_output();
+    if let Some(handle) = output.live_handle() {
+        executor.live_handles().register(handle);
+    }
+    HANDLER.try_with(|handler| handler(output))?;
     tx.send(writer)
         .map_err(|_| eyre!("failed to start producer"))?;
     let weak = Arc::downgrade(&shared);
@@ -364,6 +375,9 @@ async fn hidden_batch_survives_later_public_batches() -> Result<()> {
             let (writer, history) =
                 StreamHistory::open(teamy_cancellation::CancellationToken::new());
             let stream = ShellStream {
+                handle_id: Default::default(),
+                owner: cloud_terrastodon_execution::CallerPrincipal::Human,
+                revoked: Default::default(),
                 provider: Default::default(),
                 run_id: None,
                 job: Uuid::new_v4(),
