@@ -277,10 +277,10 @@ cargo test --lib -p cloud_terrastodon_ui_egui
 
 Each Track 2 area starts with a dedicated `/grill-me` design session producing an explicit state-machine and contract spec before any worker writes code.
 
-### [ ] 2.1 Grill & specify Authorization Engine v2 (Capabilities, Caller Predicates, Pipeline Inputs & Provenance)
-- **Prior art to ground the grill:** Cap'n Proto (capability object model, passing/attenuation), Veilid (Rust usage of Cap'n Proto / capability patterns), and Figue's provenance helpers (tracking value origin across CLI args, env, files, defaults).
-- **Scope to settle:** caller-bound rule variables/predicates (`caller_chat_id`), Cap'n Proto-style resource capability ownership (drafts, file handles, streams created by Chat A vs. Chat B), capturing pipeline input arguments in `OperationAuthorizationDecisionRequest`, and `ValueProvenance` (`hide` / `show` / zero-trust data flow).
-- **Completion criteria:** Written spec + state transitions approved by user; ready for clean implementation without `ask_by_default` special-case hacks.
+### [~] 2.1 Grill & specify Authorization Engine v2 (Capabilities, Caller Predicates, Pipeline Inputs & Provenance)
+- **Prior art grounded:** Cap'n Proto (capability object model, passing/attenuation), Veilid (Rust usage of Cap'n Proto / capability patterns), Teamy Capability Lab (`identity-and-disclosure.md`), and Figue's provenance helpers (`provenance.rs`, `config_value.rs`, `driver.rs`).
+- **Completed spec (2026-12-16):** [authorization-engine-v2-spec.md](authorization-engine-v2-spec.md) — covers typed `CallerPrincipal` + caller-relative rules/permits, Hybrid Level 1 live handles + Level 2 durable ownership evaluated entirely through unified `ShellRuleExpression` rules (no hidden Rust ACLs or `ask_by_default` flags), structured `pipeline_input`, Hybrid `ValueProvenance` + strict non-interference + field-level declassification + `[[tool-result:#N]]` human embeds, narrow `teamy-figue` provenance exports, additive `decision-log.ndjson` compatibility, typed `ReviewResponseDraft` UI, and 4 phased implementation slices (`2.1a`–`2.1d`).
+- **Next step:** Review/sign off on [authorization-engine-v2-spec.md](authorization-engine-v2-spec.md), then execute Slices `2.1a`–`2.1d` (or proceed directly to grilling Phase 2.2 first).
 
 ### [ ] 2.2 Grill & specify Composable Shell I/O Primitives (`repo`, `open`, `read`, polymorphic `substring`, `tutor`)
 - **Scope to settle:** top-level `repo` vs. fallible `get-path` / `AppDir` trait redesign; `open <path>` file handles in `ShellVariables` and handle lifecycle/permissions; `read` + polymorphic `substring` (UTF-8 char vs. byte seeking on variable-width encodings); `tutor` topics enum/subcommands; binary-owned base prompt + user addendum split + restored passive per-turn meter.
