@@ -592,16 +592,24 @@ impl ShellRowPipeline {
                     } => {
                         // Bind after validating the command paths. Data remains a single argument.
                         let tokens = Self::bind(commands, scope)?;
-                        let expression = CloudTerrastodonShellExpression::from_tokens(
+                        let mut expression = CloudTerrastodonShellExpression::from_tokens(
                             tokens.into_iter().map(Ok),
                         )?;
+                        expression.inherit_row(&scope.provenance())?;
                         // Dynamic rows from streams must bind as a scalar, never as re-parsed shell text.
                         if commands.first().is_some_and(|command| command.needs_text)
                             && let Some(value) = output.as_ref().and_then(CliOutput::peek_facet)
                             && let Ok(dynamic) = value.innermost_peek().get::<Value>()
                             && let Some(text) = dynamic.as_string()
                         {
-                            output = Some(CliOutput::facet(text.as_str().to_owned()));
+                            output = Some(
+                                CliOutput::facet(text.as_str().to_owned()).with_provenance(
+                                    output
+                                        .as_ref()
+                                        .map(|v| v.provenance().clone())
+                                        .unwrap_or_default(),
+                                ),
+                            );
                         }
                         let prepared = if let Some(operation) =
                             commands.iter().find_map(|c| c.provider_operation.as_ref())

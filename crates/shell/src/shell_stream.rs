@@ -1,6 +1,7 @@
 use crate::ShellPipelineShape;
 use crate::shell_stream_handle::ShellStreamHandle;
 use cloud_terrastodon_app::{CliOutput, CliOutputValue, OutputFormat};
+use cloud_terrastodon_execution::ValueProvenance;
 use cloud_terrastodon_execution::{
     CloudTerrastodonExecutor, StreamEnd, StreamHistory, StreamWriter,
 };
@@ -23,12 +24,13 @@ pub(crate) struct ShellStream {
     pub shape: Option<ShellPipelineShape>,
     pub command: String,
     pub started: Instant,
+    pub lineage: Arc<Mutex<ValueProvenance>>,
     pub scalar: OnceLock<CliOutput>,
 }
 
 tokio::task_local! {
     static HANDLER: Box<dyn Fn(CliOutput)+Send+Sync>;
-    static LIVE: StreamWriter<Value>;
+    static LIVE: (StreamWriter<Value>,Arc<Mutex<ValueProvenance>>);
     static IN_ROW: ();
     static PROVIDER: Arc<crate::provider_control::ProviderControl>;
 }
@@ -55,15 +57,22 @@ pub(crate) fn emit_events(output: &CliOutput, scope: &CancellationScope) -> Resu
     if LIVE.try_with(|_| ()).is_err() || IN_ROW.try_with(|_| ()).is_ok() {
         return Ok(false);
     }
+    observe(output.provenance());
     emit(rows(output, scope)?)?;
     Ok(true)
 }
 
+pub(crate) fn observe(provenance: &ValueProvenance) {
+    let _ = LIVE.try_with(|(_, lineage)| {
+        let mut current = lineage.lock().unwrap_or_else(|e| e.into_inner());
+        *current = current.join(provenance);
+    });
+}
 pub(crate) fn emit(rows: Vec<Value>) -> Result<()> {
     if IN_ROW.try_with(|_| ()).is_ok() {
         return Ok(());
     }
-    if let Ok(result) = LIVE.try_with(|writer| writer.append(rows)) {
+    if let Ok(result) = LIVE.try_with(|(writer, _)| writer.append(rows)) {
         result?;
     }
     Ok(())
@@ -94,6 +103,8 @@ pub(crate) async fn run<'a>(
 ) -> Result<CliOutput> {
     let provider = PROVIDER.try_with(Arc::clone).unwrap_or_default();
     let control = provider.clone();
+    let lineage = Arc::new(Mutex::new(ValueProvenance::new()));
+    let active = lineage.clone();
     let (tx, rx) = oneshot::channel::<StreamWriter<Value>>();
     let (token, task) = executor
         .cancellation()
@@ -101,7 +112,7 @@ pub(crate) async fn run<'a>(
             let writer = rx.await?;
             let inner = executor.with_cancellation_scope(scope);
             let result = LIVE.scope(
-                writer,
+                (writer, active),
                 cloud_terrastodon_execution::with_page_handler(emit, run(inner)),
             );
             tokio::pin!(result);
@@ -110,7 +121,7 @@ pub(crate) async fn run<'a>(
                 .as_mut()
                 .take_value()
                 .ok_or_else(|| eyre!("missing stream writer"))?;
-            eyre::Ok((value, writer))
+            eyre::Ok((value, writer.0))
         });
     let (writer, history) = StreamHistory::open(token.clone());
     let shared = Arc::new(ShellStream {
@@ -121,6 +132,7 @@ pub(crate) async fn run<'a>(
         command,
         shape,
         started: Instant::now(),
+        lineage,
         scalar: OnceLock::new(),
     });
     {
@@ -146,12 +158,16 @@ pub(crate) async fn run<'a>(
     }
     match result {
         Ok(output) if !output.is_failure() => {
+            {
+                let mut current = shared.lineage.lock().unwrap_or_else(|e| e.into_inner());
+                *current = current.join(output.provenance());
+            }
             if shared.history.is_empty() {
                 writer.append(rows(&output, executor.cancellation())?)?;
                 let _ = shared.scalar.set(output.clone_value());
             }
             writer.finish(StreamEnd::Completed);
-            Ok(output)
+            Ok(output.with_provenance(shared.provenance()))
         }
         result => {
             let error = result
@@ -166,6 +182,12 @@ pub(crate) async fn run<'a>(
 }
 
 impl ShellStream {
+    pub(crate) fn provenance(&self) -> ValueProvenance {
+        self.lineage
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
     pub(crate) fn snapshot(&self) -> CliOutput {
         self.scalar
             .get()
@@ -179,6 +201,7 @@ impl ShellStream {
                         .collect::<Vec<Value>>(),
                 )
             })
+            .with_provenance(self.provenance())
     }
     pub(crate) fn status(&self) -> &'static str {
         match self.history.end() {
@@ -239,7 +262,7 @@ pub fn stream_snapshot(value: &CliOutput) -> Result<Option<CliOutput>> {
 
 pub(crate) fn progress(items: u64, bytes: u64) {
     if IN_ROW.try_with(|_| ()).is_err() {
-        let _ = LIVE.try_with(|writer| writer.progress(items, bytes));
+        let _ = LIVE.try_with(|(writer, _)| writer.progress(items, bytes));
     }
 }
 
@@ -281,7 +304,9 @@ pub(crate) fn new_items(input: Option<CliOutput>) -> Result<CliOutput> {
         input.as_ref().and_then(handle).is_some(),
         "new requires a stream"
     );
-    input.ok_or_else(|| eyre!("new requires input"))
+    let input = input.ok_or_else(|| eyre!("new requires input"))?;
+    let p = handle(&input).map(|s| s.provenance()).unwrap_or_default();
+    Ok(input.with_provenance(p))
 }
 
 /// Replay every accepted item, then follow subsequent batches until closure.
@@ -330,4 +355,36 @@ pub(crate) async fn supervise_provider<T>(work: impl Future<Output = Result<T>>)
     } else {
         work.await
     }
+}
+
+#[tokio::test]
+async fn hidden_batch_survives_later_public_batches() -> Result<()> {
+    teamy_cancellation::CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let (writer, history) =
+                StreamHistory::open(teamy_cancellation::CancellationToken::new());
+            let stream = ShellStream {
+                provider: Default::default(),
+                run_id: None,
+                job: Uuid::new_v4(),
+                history,
+                shape: None,
+                command: String::new(),
+                started: Instant::now(),
+                scalar: OnceLock::new(),
+                lineage: Default::default(),
+            };
+            LIVE.scope((writer, stream.lineage.clone()), async {
+                for p in [ValueProvenance::new().mark_hidden(), ValueProvenance::new()] {
+                    assert!(emit_events(
+                        &CliOutput::facet(vec![1u32]).with_provenance(p),
+                        &scope
+                    )?);
+                    assert!(stream.snapshot().provenance().has_hidden_content());
+                }
+                eyre::Ok(())
+            })
+            .await
+        })
+        .await
 }

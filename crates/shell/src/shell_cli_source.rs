@@ -116,6 +116,7 @@ impl ShellCliSource {
                 None => Ok(None),
             })
             .into_result()?;
+        let argument_provenance = cloud_terrastodon_app::figue_field_provenance(&parsed)?;
         let cli = parsed
             .report
             .layers
@@ -144,6 +145,8 @@ impl ShellCliSource {
             leaf.invocation_plan(),
             leaf.args_output().map(ShellCommandArgsSnapshot::new),
         );
+        let mut approval = approval;
+        approval.argument_provenance = argument_provenance;
         Ok(ShellPipelineStage {
             args: ShellStageCommand::Registered(leaf),
             approval: Some(approval),

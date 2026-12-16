@@ -32,6 +32,7 @@ impl JobQuery<'_> {
             .streams
             .lock()
             .map_err(|_| eyre!("stream index unavailable"))?;
+        let mut provenance = cloud_terrastodon_execution::ValueProvenance::new();
         let mut rows = Vec::new();
         for stream in streams.iter().filter_map(|entry| entry.upgrade()) {
             let job = stream.job.to_string();
@@ -50,14 +51,15 @@ impl JobQuery<'_> {
                 state: stream.status().to_owned(),
                 items: stream.history.len(),
             });
+            provenance = provenance.join(&stream.provenance());
         }
         if matches!(self, Self::Show { .. }) {
             return rows
                 .pop()
-                .map(CliOutput::facet)
+                .map(|row| CliOutput::facet(row).with_provenance(provenance))
                 .ok_or_else(|| eyre!("no matching entry in this session"));
         }
-        Ok(CliOutput::facet(rows))
+        Ok(CliOutput::facet(rows).with_provenance(provenance))
     }
 }
 

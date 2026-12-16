@@ -1,4 +1,9 @@
 use super::ChatReviewStage;
+use crate::pipeline_authorization::HANDLES;
+use cloud_terrastodon_execution::{ResourceDescriptor, ValueProvenance};
+use std::sync::LazyLock;
+use uuid::Uuid;
+pub(super) static HOST: LazyLock<String> = LazyLock::new(|| Uuid::new_v4().to_string());
 use crate::CloudTerrastodonPreparedShellExpression;
 use crate::CloudTerrastodonShellExpression;
 use crate::ShellToolResults;
@@ -13,7 +18,14 @@ use facet::Facet;
 /// A concrete stage stopped before admission. Registered commands retain
 /// individual arguments. Provider text remains data, never shell source.
 #[derive(Clone, Debug, Facet)]
+#[cfg_attr(debug_assertions, facet(deny_unknown_fields))]
 pub struct ChatBinding {
+    #[facet(default)]
+    pub pipeline_provenance: Option<ValueProvenance>,
+    #[facet(default)]
+    pub pipeline_resource: Option<ResourceDescriptor>,
+    #[facet(default)]
+    pub host_instance_id: Option<String>,
     pub index: usize,
     pub stage: ChatReviewStage,
     pub(super) arguments: Vec<String>,
@@ -33,6 +45,31 @@ impl ChatBinding {
         executor: &CloudTerrastodonExecutor,
         results: &ShellToolResults,
     ) -> Result<()> {
+        if let Some(resource) = &self.pipeline_resource
+            && let Some(id) = resource.live_handle_id
+        {
+            ensure!(
+                self.host_instance_id.as_ref() == Some(&*HOST),
+                "Live handle expired after host restart"
+            );
+            let handle = HANDLES
+                .lock()
+                .map_err(|_| eyre::eyre!("Handle registry unavailable"))?
+                .get(&id)
+                .and_then(std::sync::Weak::upgrade)
+                .ok_or_else(|| eyre::eyre!("Live handle expired"))?;
+            let current = handle.descriptor();
+            ensure!(
+                !resource.revoked
+                    && !current.revoked
+                    && current.generation == resource.generation
+                    && current.live_handle_id == Some(id)
+                    && current.owner == resource.owner
+                    && current.id == resource.id
+                    && current.kind == resource.kind,
+                "Live handle revoked or generation changed"
+            );
+        }
         let mut position = self.index;
         loop {
             let ShellExecutionPlan::Pipeline {
@@ -100,6 +137,20 @@ impl ChatBinding {
                 }
             };
             bound.global_args = original.global_args.clone();
+            let saved = &self.stage.review.stage;
+            bound
+                .argument_provenance
+                .extend(saved.argument_provenance.clone());
+            bound.pipeline_input = saved.pipeline_input.clone();
+            if let Some(provenance) = &self.pipeline_provenance {
+                let pipeline = bound.pipeline_input.get_or_insert_with(|| {
+                    crate::pipeline_authorization::pipeline_input(
+                        &cloud_terrastodon_app::CliOutput::none(),
+                    )
+                });
+                pipeline.provenance = pipeline.provenance.join(provenance);
+                pipeline.resource = self.pipeline_resource.clone();
+            }
             let Some(command) = commands.first_mut() else {
                 eyre::bail!("Missing suspended command");
             };

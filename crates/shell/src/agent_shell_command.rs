@@ -318,6 +318,8 @@ impl AgentShellCommand {
             Some(CanonicalOperationArguments::new(value))
         });
         AgentShellStage {
+            argument_provenance: Default::default(),
+            pipeline_input: None,
             required_contexts: self
                 .context_requirement()
                 .ok()

@@ -18,6 +18,7 @@ pub struct ShellToolResults {
     /// Private to this live chat. No notebook or other thread receives these handles.
     pub(crate) variables: Arc<tokio::sync::Mutex<crate::ShellVariables>>,
     outputs: Arc<Mutex<SavedToolOutputs>>,
+    previews: Arc<Mutex<std::collections::HashMap<ChatCallId, String>>>,
 }
 
 impl ShellToolResults {
@@ -59,6 +60,20 @@ impl ShellToolResults {
         Ok(())
     }
 
+    pub(crate) fn save_preview(&self, id: ChatCallId, text: &str) -> Result<()> {
+        self.previews
+            .lock()
+            .map_err(|_| eyre!("Preview store unavailable"))?
+            .insert(id, text.chars().take(2048).collect());
+        Ok(())
+    }
+    /// The caller resolves the call against the displayed transcript revision.
+    pub fn preview(&self, id: ChatCallId, index: usize) -> Option<String> {
+        if self.outputs().ok()?.calls.get(&id) != Some(&index) {
+            return None;
+        }
+        self.previews.lock().ok()?.get(&id).cloned()
+    }
     pub fn for_call(&self, id: ChatCallId) -> Result<Option<(usize, CliOutput)>> {
         let outputs = self.outputs()?;
         Ok(outputs

@@ -132,6 +132,23 @@ impl StreamPipeline {
         variables: Option<&ShellVariables>,
         publish: bool,
     ) -> Result<CliOutput> {
+        let filter = self.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                ShellCommand::Where(_)
+                    | ShellCommand::WhereVariant(_)
+                    | ShellCommand::Find(_)
+                    | ShellCommand::Unique(_)
+            )
+        });
+        let provenance = || {
+            let p = source.provenance();
+            if filter && p.has_hidden_content() {
+                p.mark_hidden().mark_predicate_tainted()
+            } else {
+                p
+            }
+        };
         let future_only = self
             .commands
             .iter()
@@ -235,7 +252,7 @@ impl StreamPipeline {
                 item=items.try_next()=> match item?{
                     None=>break,
                     Some(row)=> {
-                        if publish {shell_stream::emit(vec![row.clone()])?;}
+                        if publish {shell_stream::observe(&provenance());shell_stream::emit(vec![row.clone()])?;}
                         values.push(row);
                     }
                 }
@@ -245,9 +262,9 @@ impl StreamPipeline {
         let direct = self.commands.is_empty();
         self.commands.clear();
         if direct && let Some(scalar) = source.scalar.get() {
-            return Ok(scalar.clone_value());
+            return Ok(scalar.clone_value().with_provenance(provenance()));
         }
-        Ok(CliOutput::facet(values))
+        Ok(CliOutput::facet(values).with_provenance(provenance()))
     }
 }
 
@@ -305,6 +322,7 @@ mod tests {
                         std::result::Result::<String, String>::SHAPE,
                     )),
                     started: Instant::now(),
+                    lineage: Default::default(),
                     scalar: OnceLock::new(),
                 });
                 let mut variables = ShellVariables::default();

@@ -172,6 +172,7 @@ mod tests {
                     command: "fixture".to_owned(),
                     shape: Some(crate::ShellPipelineShape::List(String::SHAPE)),
                     started: std::time::Instant::now(),
+                    lineage: Default::default(),
                     scalar: Default::default(),
                 });
                 let mut workspace = ShellVariables::default();

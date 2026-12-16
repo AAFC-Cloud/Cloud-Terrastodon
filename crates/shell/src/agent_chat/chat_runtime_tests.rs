@@ -253,7 +253,7 @@ async fn chat_parity_concrete_input_review_survives_reopen_without_replaying_the
         &store,
         id,
         &[
-            "echo https://dev.azure.com/example/Example/_apis/wit/workitems/42 | from string as AzureDevOpsWorkItemUrl | select org_id | azdo org show",
+            "echo https://dev.azure.com/example/Example/_apis/wit/workitems/42 | hide | from string as AzureDevOpsWorkItemUrl | select org_id | azdo org show",
         ],
     )?[0];
     CancellationToken::new()
@@ -298,10 +298,33 @@ async fn chat_parity_concrete_input_review_survives_reopen_without_replaying_the
             };
             assert!(decide(revision, true).is_err());
             let record = chat.call(call)?;
-            assert!(record.stages[3].review.stage.invocation.contains("example"));
+            assert!(record.stages[4].review.stage.invocation.contains("example"));
             let review = super::chat_review::ChatReview::new(&executor, &rules, &chat, record)?;
             let (prepared, stages) = review.prepare(&results).await?;
             review.check(&stages)?;
+            assert!(stages[4].stage.lineage().has_hidden_content());
+            let mut expired = record.binding.clone().unwrap();
+            expired.host_instance_id = Some("prior".into());
+            expired.pipeline_resource = Some(cloud_terrastodon_execution::ResourceDescriptor {
+                id: "x".into(),
+                kind: cloud_terrastodon_execution::ResourceKind::LiveFileHandle,
+                owner: cloud_terrastodon_execution::CallerPrincipal::Human,
+                live_handle_id: Some(Default::default()),
+                generation: 1,
+                rights: vec![],
+                required_rights: vec![],
+                revoked: false,
+                label: None,
+            });
+            let mut replay = review.prepare(&results).await?.0;
+            assert!(
+                expired
+                    .resume(&mut replay, &executor, &results)
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("restart")
+            );
             let crate::shell_execution_plan::ShellExecutionPlan::Pipeline { commands, .. } =
                 prepared.execution
             else {
@@ -310,10 +333,10 @@ async fn chat_parity_concrete_input_review_survives_reopen_without_replaying_the
             assert_eq!(commands.len(), 1);
             assert!(chat.clone().visible_to(Agent).call(call)?.binding.is_none());
             let mut changed = stages.clone();
-            changed[3].stage.invocation.push_str(" other");
+            changed[4].stage.invocation.push_str(" other");
             assert!(review.check(&changed).is_err());
             changed = stages.clone();
-            changed[3].stage.canonical_arguments = None;
+            changed[4].stage.canonical_arguments = None;
             assert!(review.check(&changed).is_err());
             store.submit_review(id, call, bound, ChatReviewChoice::Retry, || Ok(()))?;
             for _ in 0..2 {
@@ -343,6 +366,92 @@ async fn chat_parity_concrete_input_review_survives_reopen_without_replaying_the
             Ok(())
         })
         .await
+}
+
+#[tokio::test]
+async fn hidden_replies_are_independent_of_values_and_predicate_matches() -> Result<()> {
+    async fn run(secret: &str, expression: &str) -> Result<(String, String)> {
+        let dir = tempfile::tempdir()?;
+        let rules = AgentApprovalStore::new(dir.path().into());
+        let store = rules.chats();
+        let id = store
+            .create("local".parse()?, "Chat".into(), String::new(), User)?
+            .chat_id;
+        let call = propose_commands(&store, id, &[expression])?[0];
+        let results = store.session(id)?;
+        results.variables.lock().await.set(
+            "hidden",
+            cloud_terrastodon_app::CliOutput::facet(vec![secret.to_string()])
+                .with_disclosure(cloud_terrastodon_execution::DisclosurePolicy::Hidden),
+        )?;
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                // Stop at the next inference boundary. No model or network is needed.
+                for _ in 0..8 {
+                    match store.snapshot(id)?.status.state {
+                        ChatState::AwaitingInference { .. } => break,
+                        ChatState::AwaitingApproval { revision, .. }
+                        | ChatState::AwaitingDisclosure { revision, .. } => {
+                            store.append(
+                                id,
+                                None,
+                                User,
+                                ChatChange::Progress(ChatProgress::Decision {
+                                    call,
+                                    revision,
+                                    allow: true,
+                                }),
+                            )?;
+                        }
+                        _ => {
+                            store
+                                .drive(id, &rules, &executor, &results, ChatDriveMode::Step)
+                                .await?;
+                        }
+                    }
+                }
+                let snapshot = store.snapshot(id)?;
+                let record = snapshot.call(call)?;
+
+                let reply = record.model_reply.as_ref().unwrap().message.content.clone();
+                assert!(reply.contains("[[tool-result:#0]]"), "{record:?}");
+                assert!(results.preview(call, 0).is_some());
+                assert!(
+                    crate::ShellToolResults::default()
+                        .preview(call, 0)
+                        .is_none()
+                );
+                assert!(results.preview(call, 1).is_none());
+                let transcript = facet_json::to_string(
+                    &snapshot
+                        .clone()
+                        .visible_to(Agent)
+                        .messages
+                        .iter()
+                        .map(|m| &m.message.content)
+                        .collect::<Vec<_>>(),
+                )?;
+                let log = std::fs::read_to_string(rules.decision_log_path())?;
+                for payload in ["secret-alpha", "secret-beta"] {
+                    assert!(!log.contains(payload));
+                    assert!(!transcript.contains(payload));
+                }
+                Ok((reply, transcript))
+            })
+            .await
+    }
+    for expression in ["$hidden", r#"$hidden | where { $_ < "secret-ax" } | count"#] {
+        assert_eq!(
+            run("secret-alpha", expression).await?,
+            run("secret-beta", expression).await?
+        );
+    }
+    Ok(())
 }
 
 fn propose_commands(

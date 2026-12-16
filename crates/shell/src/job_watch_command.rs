@@ -144,6 +144,7 @@ mod tests {
             shape: None,
             command: "fixture".to_owned(),
             started: Instant::now(),
+            lineage: Default::default(),
             scalar: OnceLock::new(),
         });
 

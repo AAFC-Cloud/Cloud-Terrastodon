@@ -15,6 +15,9 @@ use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_execution::PresentedOperationArguments;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
+use cloud_terrastodon_execution::{
+    FieldProvenancePath, PipelineInputAuthorization, ValueProvenance,
+};
 use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
 use eyre::Result;
 use eyre::ensure;
@@ -24,7 +27,12 @@ use std::collections::BTreeMap;
 
 /// The command and explicit arguments considered at a pipeline's approval boundary.
 #[derive(Debug, Clone, Eq, PartialEq, Facet)]
+#[cfg_attr(debug_assertions, facet(deny_unknown_fields))]
 pub struct AgentShellStage {
+    #[facet(default)]
+    pub argument_provenance: BTreeMap<FieldProvenancePath, ValueProvenance>,
+    #[facet(default)]
+    pub pipeline_input: Option<PipelineInputAuthorization>,
     #[facet(default, skip_serializing_if = Vec::is_empty)]
     pub required_contexts: Vec<crate::ShellContextKind>,
     pub command: String,
@@ -210,8 +218,8 @@ impl AgentShellStage {
     ) -> OperationAuthorizationDecisionRequest {
         OperationAuthorizationDecisionRequest {
             caller: Some(CallerPrincipal::from_scope(origin, &scope_context)),
-            argument_provenance: Default::default(),
-            pipeline_input: None,
+            argument_provenance: self.argument_provenance.clone(),
+            pipeline_input: self.pipeline_input.clone(),
             resources: Vec::new(),
             operation: self.operation_name.clone(),
             argument_shapes: self.argument_shapes.clone(),

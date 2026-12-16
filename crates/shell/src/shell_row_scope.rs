@@ -19,6 +19,17 @@ pub(crate) struct ShellRowScope<'a, T = ShellRowValue<'a>> {
 pub(crate) type ShellRowShapeScope<'a> = ShellRowScope<'a, Option<&'static Shape>>;
 
 impl ShellRowScope<'_> {
+    pub(crate) fn provenance(&self) -> cloud_terrastodon_execution::ValueProvenance {
+        let mut p = self.parent.map(Self::provenance).unwrap_or_default();
+        for v in [self.input, self.current] {
+            match v {
+                ShellRowValue::Dynamic(_) => {}
+                ShellRowValue::Stream { source, .. } => p = p.join(&source.provenance()),
+                ShellRowValue::Reflected { source, .. } => p = p.join(source.provenance()),
+            }
+        }
+        p
+    }
     pub(crate) fn group_key_account(&self) -> Option<AzureBearerAuthenticationSelection> {
         let group = self.current.peek()?.innermost_peek();
         let id = group

@@ -248,6 +248,8 @@ impl ForeignInvocation {
             notes.extend(defaults);
             notes.extend(global_args.notes());
             let approval = AgentShellStage {
+                argument_provenance: Default::default(),
+                pipeline_input: None,
                 required_contexts,
                 command: command.clone(),
                 operation_name,

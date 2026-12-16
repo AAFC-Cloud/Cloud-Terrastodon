@@ -191,6 +191,20 @@ impl CloudTerrastodonShellExpression {
         Ok(first)
     }
 
+    pub(crate) fn inherit_row(
+        &mut self,
+        provenance: &cloud_terrastodon_execution::ValueProvenance,
+    ) -> Result<()> {
+        for cmd in &mut self.commands {
+            if let Some(stage) = &mut cmd.approval {
+                stage.argument_provenance.insert(
+                    cloud_terrastodon_execution::FieldProvenancePath::parse("row")?,
+                    provenance.clone(),
+                );
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn with_input(mut self, input: Option<CliOutput>) -> Self {
         self.input = input;
         self
@@ -527,6 +541,7 @@ impl CloudTerrastodonShellExpression {
                 });
             }
         };
+        let argument_provenance = cloud_terrastodon_app::figue_field_provenance(&parsed)?;
         let mut args = parsed.value;
         let args_snapshot = args.args_snapshot().or(shell_args_snapshot);
         let invocation_plan = args.invocation_plan();
@@ -545,6 +560,7 @@ impl CloudTerrastodonShellExpression {
         let approval = selected.map(|(command, arguments)| {
             let mut stage =
                 command.stage(invocation, arguments, leaf, invocation_plan, args_snapshot);
+            stage.argument_provenance = argument_provenance;
             stage.notes.extend(global_args.notes());
             stage.global_args = global_args.clone();
             stage
@@ -841,7 +857,7 @@ impl CloudTerrastodonShellExpression {
         Ok(stages)
     }
 
-    fn review_stages(
+    pub(crate) fn review_stages(
         &mut self,
         variables: Option<&ShellVariables>,
     ) -> Result<Vec<AgentShellStage>> {
@@ -1147,6 +1163,12 @@ impl CloudTerrastodonShellExpression {
             let mut commands = Vec::with_capacity(self.commands.len() - first_command);
             for mut command in self.commands.into_iter().skip(first_command) {
                 let stage = &mut stages[command.position - 1];
+                stage.bind_variables(variables)?;
+                if command.position == 1
+                    && let Some(value) = self.input.as_ref()
+                {
+                    stage.bind_metadata(value)?;
+                }
                 if stage.needs_pipeline_input {
                     stage.notes.push(
                         "Approval uses the concrete arguments bound from pipeline input."
@@ -1301,7 +1323,7 @@ impl CloudTerrastodonShellExpression {
                     input_shape
                 }
                 ShellCommand::Pause(_) => input_shape,
-                ShellCommand::As(_) => {
+                ShellCommand::Hide(_) | ShellCommand::Disclose(_) | ShellCommand::As(_) => {
                     ensure!(
                         has_input,
                         "{} requires output from a previous command",

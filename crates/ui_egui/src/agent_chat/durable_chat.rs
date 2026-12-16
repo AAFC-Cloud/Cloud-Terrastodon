@@ -971,6 +971,53 @@ fn pending_revision(chat: &ChatSnapshot, record: &ChatToolCall) -> Option<u64> {
     }
 }
 
+fn show_local_embed(
+    ui: &mut Ui,
+    index: usize,
+    active: (AgentChatThreadId, u64, Option<ChatCallId>),
+    cached: Option<(AgentChatThreadId, u64, ChatCallId, String)>,
+) -> bool {
+    let preview =
+        cached.filter(|(chat, revision, call, _)| (*chat, *revision, Some(*call)) == active);
+    ui.group(|ui| {
+        if let Some((_, _, _, text)) = preview {
+            ui.strong(format!("Local tool result #{index}"));
+            ui.monospace(text.chars().take(2048).collect::<String>());
+            true
+        } else {
+            ui.weak(format!("Tool result #{index} unavailable"));
+            false
+        }
+    })
+    .inner
+}
+#[test]
+fn local_result_cards_leave_assistant_markers_inert() {
+    let message = String::from("read [[tool-result:#2]] [[tool-result:#8]]");
+    let mut rendered = vec![];
+    let chat = AgentChatThreadId::new();
+    let call = ChatCallId::default();
+    let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
+        rendered.clear();
+        for index in cloud_terrastodon_shell::tool_result_embeds(&message) {
+            let cached = (index == 2).then(|| (chat, 3, call, "local only".to_owned()));
+            for key in [
+                (chat, 3, Some(call)),
+                (AgentChatThreadId::new(), 3, Some(call)),
+                (chat, 2, Some(call)),
+                (chat, 3, Some(ChatCallId::default())),
+            ] {
+                rendered.push(show_local_embed(ui, index, key, cached.clone()));
+            }
+        }
+    });
+    output.textures_delta.clear();
+    assert_eq!(
+        rendered,
+        [true, false, false, false, false, false, false, false]
+    );
+    assert_eq!(message, "read [[tool-result:#2]] [[tool-result:#8]]");
+}
 pub(super) fn typed_result(
     app: &DurablePage<'_>,
     chat: &ChatSnapshot,
@@ -1131,6 +1178,38 @@ fn show_transcript(
                     &palette,
                     false,
                 );
+                if label == "Assistant" {
+                    for index in cloud_terrastodon_shell::tool_result_embeds(&m.message.content) {
+                        let preview = chat.calls.get(index).and_then(|call| {
+                            let reply = call.model_reply.as_ref()?;
+                            chat.messages
+                                .iter()
+                                .take_while(|entry| entry.id != m.id)
+                                .find(|entry| entry.id == reply.id)?;
+                            let results = app
+                                .as_deref()?
+                                .rules
+                                .chats()
+                                .session(chat.status.chat_id)
+                                .ok()?;
+                            results.preview(call.id, index).map(|text| {
+                                (chat.status.chat_id, chat.status.revision, call.id, text)
+                            })
+                        });
+                        ui.push_id((chat.status.chat_id, chat.status.revision, index), |ui| {
+                            show_local_embed(
+                                ui,
+                                index,
+                                (
+                                    chat.status.chat_id,
+                                    chat.status.revision,
+                                    chat.calls.get(index).map(|c| c.id),
+                                ),
+                                preview,
+                            );
+                        });
+                    }
+                }
             }
             for (index, c) in m.message.tool_calls.iter().enumerate() {
                 let text = ChatTranscript::expression(c);

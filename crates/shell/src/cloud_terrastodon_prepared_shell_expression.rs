@@ -19,11 +19,11 @@ use cloud_terrastodon_auth_cli::NotebookAccountSignIn;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_execution::ProvenanceSource;
 use eyre::Result;
 use eyre::WrapErr;
 use eyre::ensure;
 use eyre::eyre;
-use std::borrow::Cow;
 use std::sync::Arc;
 use tracing::Instrument;
 
@@ -447,6 +447,11 @@ impl CloudTerrastodonPreparedShellExpression {
                     );
                 }
                 executor.cancellation().bail_if_cancelled()?;
+                let mut stage = stage.clone();
+                stage.bind_variables(variables.read())?;
+                if let Some(value) = &input {
+                    stage.bind_metadata(value)?;
+                }
                 let stage = if stage.needs_pipeline_input {
                     let value = input.take().ok_or_else(|| {
                         eyre!(
@@ -456,11 +461,14 @@ impl CloudTerrastodonPreparedShellExpression {
                         )
                     })?;
                     let mut bound = command
-                        .bind_pipeline_input(&value, stage, index + 1)
+                        .bind_pipeline_input(&value, &stage, index + 1)
                         .wrap_err_with(|| {
                             format!("Binding shell stage {} (`{}`)", index + 1, stage.command)
                         })?;
                     bound.global_args = stage.global_args.clone();
+                    bound.argument_provenance.extend(stage.argument_provenance);
+                    bound.pipeline_input = stage.pipeline_input;
+                    bound.mark_bound_arguments()?;
                     command
                         .prepare_stage(&mut bound, index + 1, executor, tool_results.as_ref())
                         .await?;
@@ -487,9 +495,9 @@ impl CloudTerrastodonPreparedShellExpression {
                         reviewer.approve(&bound, arguments, executor).await?;
                         executor.cancellation().bail_if_cancelled()?;
                     }
-                    Cow::Owned(bound)
+                    bound
                 } else {
-                    Cow::Borrowed(stage)
+                    stage
                 };
                 let invocation_executor = stage
                     .invocation_plan
@@ -515,10 +523,40 @@ impl CloudTerrastodonPreparedShellExpression {
                 // Typed operations and external providers already consume their
                 // permit at executor admission. Direct leaves need one check here.
                 let dispatch = stage_executor.as_ref().unwrap_or(executor);
-                if !command.admits_operation_at_dispatch() && dispatch.has_authorization_policies()
+                let request = stage.decision_for_executor(dispatch);
+                let disclosure = matches!(command.shell_command(), Some(ShellCommand::Disclose(_)));
+                let count = matches!(command.shell_command(), Some(ShellCommand::Count(_)));
+                let filter = matches!(
+                    command.shell_command(),
+                    Some(
+                        ShellCommand::Where(_)
+                            | ShellCommand::WhereVariant(_)
+                            | ShellCommand::Find(_)
+                            | ShellCommand::Unique(_)
+                            | ShellCommand::SetDiff(_)
+                    )
+                );
+                let mut lineage = stage.lineage();
+                if filter && lineage.has_hidden_content() {
+                    lineage = lineage.mark_hidden().mark_predicate_tainted();
+                }
+                if disclosure {
+                    dispatch.admit_disclosure(&request).await?;
+                } else if !command.admits_operation_at_dispatch()
+                    && (dispatch.has_authorization_policies()
+                        || request.referenced_resources().next().is_some())
                 {
-                    let request = stage.decision_for_executor(dispatch);
                     dispatch.evaluate_authorization_request(&request).await?;
+                }
+                let dispatch = dispatch.with_stage_request(request);
+                if matches!(command.shell_command(), Some(ShellCommand::Hide(_))) {
+                    lineage = lineage.mark_hidden();
+                }
+                if !disclosure && !count {
+                    crate::shell_stream::observe(&lineage);
+                }
+                if let Some(value) = input.take() {
+                    input = Some(value.with_provenance(lineage.clone()));
                 }
                 if input
                     .as_ref()
@@ -534,7 +572,7 @@ impl CloudTerrastodonPreparedShellExpression {
                     continue;
                 }
                 let output = Self::invoke_stage_with_global_args(
-                    stage_executor.as_ref().unwrap_or(executor),
+                    &dispatch,
                     &stage.command,
                     &stage.global_args,
                     command,
@@ -546,7 +584,32 @@ impl CloudTerrastodonPreparedShellExpression {
                 .await
                 .wrap_err_with(|| {
                     format!("Executing shell stage {} (`{}`)", index + 1, stage.command)
-                })?;
+                });
+                let mut output = match output {
+                    Ok(output) => output,
+                    Err(error)
+                        if lineage.has_hidden_content()
+                            && executor.origin() == ExecutionOrigin::Agent
+                            && error
+                                .downcast_ref::<crate::agent_chat::ChatBinding>()
+                                .is_none() =>
+                    {
+                        eyre::bail!("Hidden pipeline operation failed");
+                    }
+                    Err(error) => return Err(error),
+                };
+                if !disclosure && !count {
+                    output = output.with_provenance(lineage);
+                }
+                let stamped =
+                    output
+                        .provenance()
+                        .clone()
+                        .with_source(ProvenanceSource::OperationOutput {
+                            operation: stage.operation_name.clone(),
+                            tool_call_id: executor.scope_context().tool_call_id.clone(),
+                        });
+                let output = output.with_provenance(stamped);
                 if output.is_failure() {
                     // Keep the failing command's output and deferred error for emission.
                     return Ok(output);

@@ -23,7 +23,8 @@ impl CountCommand {
         _scope: &CancellationScope,
     ) -> Result<CliOutput> {
         let input = input.ok_or_else(|| eyre!("count requires a list from a previous command"))?;
-        input.project_facet_rows(|value| {
+        let tainted = input.provenance().predicate_tainted;
+        let count = input.project_facet_rows(|value| {
             let value = value.innermost_peek();
             if let Ok(dynamic) = value.get::<Value>()
                 && let Some(rows) = dynamic.as_array()
@@ -34,6 +35,11 @@ impl CountCommand {
                 .into_list_like()
                 .wrap_err("count requires a list output")?;
             Ok(rows.len())
+        })?;
+        Ok(if tainted {
+            count.with_disclosure(cloud_terrastodon_execution::DisclosurePolicy::Hidden)
+        } else {
+            count.declassified("unfiltered cardinality")
         })
     }
 }

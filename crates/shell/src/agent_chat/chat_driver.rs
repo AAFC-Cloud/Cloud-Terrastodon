@@ -481,11 +481,20 @@ impl ChatStore {
                         (Some(ChatReviewChoice::Run { sharing, .. }), _) => *sharing,
                         _ => policy,
                     };
-                    P::Disclosure(match sharing {
-                        Rule::Ask => ChatGate::Pending { revision: rev + 1 },
-                        Rule::Allow => ChatGate::Allowed,
-                        Rule::Deny => ChatGate::Denied,
-                    })
+                    P::Disclosure(
+                        if results
+                            .for_call(cid)?
+                            .is_some_and(|(_, o)| o.provenance().has_hidden_content())
+                        {
+                            ChatGate::Denied
+                        } else {
+                            match sharing {
+                                Rule::Ask => ChatGate::Pending { revision: rev + 1 },
+                                Rule::Allow => ChatGate::Allowed,
+                                Rule::Deny => ChatGate::Denied,
+                            }
+                        },
+                    )
                 }
                 S::Replying(cid) => {
                     let c = chat.call(cid)?;
@@ -547,6 +556,11 @@ impl ChatStore {
     }
 }
 
+pub(super) fn hidden_notice(index: usize) -> String {
+    format!(
+        "Hidden result #{index} withheld. Inspect shape or unfiltered count, request disclose, or embed [[tool-result:#{index}]] for the human."
+    )
+}
 impl ChatToolCall {
     /// Only policy-authorized output can advertise a handle. A budget notice
     /// carries metadata only, even if the payload allowance has reached zero.
@@ -557,6 +571,11 @@ impl ChatToolCall {
         headroom: u64,
         allowed: bool,
     ) -> Result<String> {
+        if let Some((index, output)) = results.for_call(self.id)?
+            && output.provenance().has_hidden_content()
+        {
+            return Ok(hidden_notice(index));
+        }
         if !allowed {
             return Ok("Output withheld by policy".into());
         }

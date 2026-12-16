@@ -192,8 +192,10 @@ impl<'a> ChatReview<'a> {
             rule_id: None,
             note: Some(format!("Approved {}", self.call.id)),
         };
-        self.log
-            .record_decision(OperationAuthorizationDecisionResponse::permit(permit))?;
+        self.log.record_decision_for_request(
+            &stage.decision_for_executor(&self.executor),
+            OperationAuthorizationDecisionResponse::permit(permit),
+        )?;
         Ok(())
     }
     pub async fn execute(
@@ -243,12 +245,21 @@ impl<'a> ChatReview<'a> {
                 )
                 .await?
         };
+        if output.provenance().has_hidden_content() {
+            ensure!(!output.is_failure(), "Hidden pipeline operation failed");
+            if let Ok(Some(text)) = output.render(None, false, self.executor.cancellation()) {
+                results.save_preview(self.call.id, &text)?;
+            }
+            results.insert_call(self.call.id, self.result_index, output)?;
+            return Ok((super::chat_driver::hidden_notice(self.result_index), None));
+        }
         let rendered = output
             .render(None, false, self.executor.cancellation())?
             .unwrap_or_default();
         ensure!(!output.is_failure(), "{rendered}");
         let cap = output.max_share_tokens();
         let index = self.result_index;
+        results.save_preview(self.call.id, &rendered)?;
         results.insert_call(self.call.id, index, output)?;
         Ok((format!("Saved result {index}\n{rendered}"), cap))
     }
@@ -295,6 +306,15 @@ impl ShellInvocationApproval for ChatReview<'_> {
                 }
                 Rule::Ask => {
                     return Err(ChatBinding {
+                        pipeline_provenance: stage
+                            .pipeline_input
+                            .as_ref()
+                            .map(|p| p.provenance.clone()),
+                        pipeline_resource: stage
+                            .pipeline_input
+                            .as_ref()
+                            .and_then(|p| p.resource.clone()),
+                        host_instance_id: Some(super::chat_binding::HOST.clone()),
                         index,
                         stage: evaluation.into(),
                         arguments,

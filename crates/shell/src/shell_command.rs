@@ -51,8 +51,14 @@ use crate::variable_command::VariableCommand;
 use crate::warn_command::WarnCommand;
 use crate::where_command::WhereCommand;
 use crate::where_variant_command::WhereVariantCommand;
+use crate::{
+    auth_command::{AuthCommand, AuthSubcommand},
+    disclose_command::DiscloseCommand,
+    hide_command::HideCommand,
+};
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::DisclosurePolicy;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
@@ -105,6 +111,12 @@ pub enum ShellCommand {
     Chars(CharsCommand),
     /// Count the rows in the previous command's output.
     Count(CountCommand),
+    /// Keep the input private to the human.
+    Hide(HideCommand),
+    /// Request permission to share the input.
+    Disclose(DiscloseCommand),
+    /// Inspect authorization policy.
+    Auth(AuthCommand),
     /// Emit a debug log and keep the previous result.
     Debug(DebugCommand),
     /// Emit an authorization denial inside rule evaluation.
@@ -293,6 +305,20 @@ impl ShellCommandArgs {
             ShellCommand::Job(args) => args.prepare(),
             ShellCommand::Stream(args) => args.prepare(),
             ShellCommand::Count(args) => args.prepare(),
+            ShellCommand::Hide(args) => {
+                let command = AgentShellCommand::for_args(args)?;
+                Ok((command, command.name.clone(), false))
+            }
+            ShellCommand::Disclose(args) => {
+                let command = AgentShellCommand::for_args(args)?;
+                Ok((command, command.name.clone(), false))
+            }
+            ShellCommand::Auth(AuthCommand {
+                command: AuthSubcommand::Preflight(args),
+            }) => {
+                let command = AgentShellCommand::for_args(args)?;
+                Ok((command, command.name.clone(), false))
+            }
             ShellCommand::Debug(args) => args.log.prepare(args),
             ShellCommand::Deny(args) => args.prepare(),
             ShellCommand::Echo(args) => args.prepare(),
@@ -384,6 +410,15 @@ impl ShellCommandArgs {
             }
             ShellCommand::Job(args) => args.invoke(executor, variables).await,
             ShellCommand::Stream(args) => args.query().inspect(variables, false),
+            ShellCommand::Hide(_) => Ok(input
+                .ok_or_else(|| eyre::eyre!("hide requires input"))?
+                .with_disclosure(DisclosurePolicy::Hidden)),
+            ShellCommand::Disclose(_) => Ok(input
+                .ok_or_else(|| eyre::eyre!("disclose requires input"))?
+                .declassified(format!("{:?}", executor.caller()))),
+            ShellCommand::Auth(AuthCommand {
+                command: AuthSubcommand::Preflight(a),
+            }) => a.invoke(executor, variables).await,
             ShellCommand::Count(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Debug(args) => {
                 args.log
@@ -594,6 +629,9 @@ impl ShellCommandArgs {
                     bail!("shape must be resolved during pipeline planning");
                 }
                 ShellCommand::Account(_)
+                | ShellCommand::Auth(_)
+                | ShellCommand::Disclose(_)
+                | ShellCommand::Hide(_)
                 | ShellCommand::Background(_)
                 | ShellCommand::Cancel(_)
                 | ShellCommand::Snapshot(_)

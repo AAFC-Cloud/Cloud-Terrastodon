@@ -53,6 +53,11 @@ impl CliOutput {
         self
     }
     #[must_use]
+    /// Release only the authorized projection, preserving its source history.
+    pub fn declassified(mut self, authority: impl Into<String>) -> Self {
+        self.provenance = ValueProvenance::declassified(authority, self.provenance.sources);
+        self
+    }
     pub fn with_disclosure(mut self, disclosure: DisclosurePolicy) -> Self {
         self.provenance = self.provenance.with_disclosure(disclosure);
         self

@@ -205,6 +205,7 @@ impl SelectCommand {
             && let Some(text) = value.map(Self::as_text).transpose()?.flatten()
         {
             let needle = self.selection_text()?;
+            let lineage = input.provenance().clone();
             let mut filtered = String::new();
             for line in text.split_inclusive('\n') {
                 scope.bail_if_cancelled()?;
@@ -216,6 +217,11 @@ impl SelectCommand {
                     filtered.push_str(line);
                 }
             }
+            let input = if lineage.has_hidden_content() {
+                input.with_provenance(lineage.mark_hidden().mark_predicate_tainted())
+            } else {
+                input
+            };
             return input.project_facet_with_text(
                 |_| Ok(filtered),
                 |text, writer, _| {
