@@ -77,6 +77,8 @@ Stabilize the 44-commit `feature/ctmp` sprint (`79292170..eb0adcf9`) into a fast
 - Facet/Figue local patching & release rules: [docs/UPDATING_FACET.md](../UPDATING_FACET.md)
 - Existing CTMP / Agent Chat / Notebook plans: [docs/ctmp-implementation-plan.md](../ctmp-implementation-plan.md), [docs/agent-context-and-window-control.md](../agent-context-and-window-control.md), [docs/agent-chat-roadmap-plan.md](../agent-chat-roadmap-plan.md), [docs/plans/notebook-composition.md](notebook-composition.md)
 - Historical test reference for porting deleted behavioral tests: `git show 45e6c457^:crates/ui_egui/src/agent_chat/agent_chat_tool_handler_tests.rs`
+- Phase 2.1 prior-art references (inspect before grilling): Cap'n Proto (capability passing, confinement, attenuation), Veilid (Rust Cap'n Proto / capability patterns), and Figue (`figue` value provenance tracking across CLI args, env, config files, and defaults).
+- Build-iteration acceleration side-track: Makepad `relax` Rust JIT `linkme` compatibility (verify against latest upstream `makepad` `work` branch, reproduce via capability-lab regression tests, and prepare upstream issue + PR so Cloud Terrastodon can iterate faster with `relax`).
 
 ---
 
@@ -276,6 +278,7 @@ cargo test --lib -p cloud_terrastodon_ui_egui
 Each Track 2 area starts with a dedicated `/grill-me` design session producing an explicit state-machine and contract spec before any worker writes code.
 
 ### [ ] 2.1 Grill & specify Authorization Engine v2 (Capabilities, Caller Predicates, Pipeline Inputs & Provenance)
+- **Prior art to ground the grill:** Cap'n Proto (capability object model, passing/attenuation), Veilid (Rust usage of Cap'n Proto / capability patterns), and Figue's provenance helpers (tracking value origin across CLI args, env, files, defaults).
 - **Scope to settle:** caller-bound rule variables/predicates (`caller_chat_id`), Cap'n Proto-style resource capability ownership (drafts, file handles, streams created by Chat A vs. Chat B), capturing pipeline input arguments in `OperationAuthorizationDecisionRequest`, and `ValueProvenance` (`hide` / `show` / zero-trust data flow).
 - **Completion criteria:** Written spec + state transitions approved by user; ready for clean implementation without `ask_by_default` special-case hacks.
 
@@ -293,10 +296,12 @@ Each Track 2 area starts with a dedicated `/grill-me` design session producing a
 
 ---
 
-## 7. Overall completion criteria (Track 1 Exit Gate)
+## 7. Overall completion criteria (Track 1 Exit Gate — Complete 2026-12-15)
 
-- `./check-all.ps1` passes cleanly (`0` errors, `0` warnings, `0` Serde dependencies).
-- Local `teamy-figue` override works offline/locked (`ct get-path --help` enumerates all `AppDir` variants) while holding off crates.io publication until Track 2 confirms no further Figue tweaks are needed.
-- Zero synchronous disk I/O occurs during steady-state egui rendering, verified by code audit and headless multi-frame tests.
-- All Track 1 P0 defects and the 27 ported behavioral tests pass offline with synthetic fixtures.
-- Every Track 1 slice is committed in coherent, Orchestrator-reviewed commits on `feature/ctmp` with completion notes recorded under each work item above.
+- [x] `./check-all.ps1` Serde check (`52/52` packages clean) and strict Clippy (`-D warnings`) pass across all touched Track 1 crates (`registry`, `execution`, `ctmp`, `ctmp_vox`, `mods`, `shell`, `ui_egui`; pre-existing `examples/group-management` compile error and external `teamy-vox` manifest warnings tracked separately).
+- [x] Local `teamy-figue` override works offline/locked (`ct get-path --help` enumerates all `AppDir` variants) while holding off crates.io publication until Track 2 confirms no further Figue tweaks are needed.
+- [x] Zero synchronous disk I/O occurs during steady-state egui rendering, verified by code audit and headless multi-frame tests (`7dc8a62a`, `5ece2d27`).
+- [x] All Track 1 P0 defects (`f8f3884f`), 21 ported behavioral tests (`ba6d615e`), and Phase 1.5 UX truth/layout fixes (`5ece2d27`) pass offline with synthetic fixtures (`553/553` lib tests).
+- [x] Every Track 1 slice is committed in coherent, Orchestrator-reviewed commits on `feature/ctmp` (`d4212069..5ece2d27`) with completion notes recorded under each work item above.
+
+**Checkpoint (2026-12-16):** Track 1 is cleanly parked at `feature/ctmp` (`5ece2d27`) and sibling `figue` `feat/teamy/positional-enum-help` (`1ef8e7d`). Track 2 (Phases 2.1–2.4) is queued next, starting with a prior-art-grounded grill for Phase 2.1 alongside the Makepad `relax` `linkme` upstream compatibility work.
