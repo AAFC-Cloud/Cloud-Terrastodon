@@ -1,66 +1,77 @@
 # Authorization Engine v2 Specification (Phase 2.1)
 
-**Status:** Approved design spec (grill complete 2026-12-16; ready for implementation)  
+**Status:** Locked design spec (grilled + multi-model preflight audited by GPT 6.3 Astra, SubQ Savant 1.4, and Claude Haiku 5.5 on 2026-12-16)  
 **Working branch:** `feature/ctmp`  
 **Parent roadmap:** [feature-ctmp-stabilization-and-redesign.md](feature-ctmp-stabilization-and-redesign.md)  
 **Predecessor:** [shell-operation-authorization.md](shell-operation-authorization.md)
 
 ---
 
-## 1. Purpose and confirmed design decisions
+## 1. Purpose and locked design decisions
 
-Authorization Engine v2 unifies command policy, resource capability ownership, pipeline-input inspection, value provenance, zero-trust disclosure, and typed review drafting onto one coherent, Facet-reflected surface. Every decision below was confirmed during the Phase 2.1 grill:
+Authorization Engine v2 unifies command policy, resource capability ownership, pipeline-input inspection, value provenance, zero-trust payload withholding, and typed review drafting onto one Facet-reflected surface, hardened against every P0/P1 finding from the multi-model preflight audit:
 
-1. **Typed caller identity + caller-relative predicates:** Add a typed `CallerPrincipal` to `OperationAuthorizationDecisionRequest` and support caller-relative comparisons in both `ShellRuleExpression` and `OperationAuthorizationArgumentMatch` (so both built-in rules and saved permits can match targets against the active caller).
-2. **Hybrid capability model (Cap'n Proto Level 1 + Level 2):**
-   - *Ephemeral session resources* (opened file handles, background `ShellStreamHandle`s, attenuated handle views) use unforgeable live handles carried in `CliOutput` / `ShellVariables` and tracked in a host-owned `LiveHandleRegistry`.
-   - *Durable persisted resources* (`ChatDraft`, `ChatContextDraft`, chats, notebooks) record factual `owner: CallerPrincipal` metadata (replacing `author: ExecutionOrigin`) and revocation state.
-3. **Single policy engine (`ShellRuleExpression` + `OperationAuthorizationDecisionLog`):** Command policy, resource ownership, cross-principal transfers, and attenuation are evaluated entirely through `ShellRuleExpression` rules and recorded grants—no hidden Rust ACL gate or `ask_by_default` special-case flags duplicating policy behind the rule engine's back. Data-layer lookups only enforce existence/unforgeability (forging a non-existent handle ID fails as `NotFound`, not as a hidden policy).
-4. **Creator-owned by default with explicit attenuation, transfer, and immediate revocation:** Resources belong to their creator (`owner == caller`). Passing a resource across principals requires a human-approved grant or attenuated handle view. Revoking a live handle or durable grant takes effect immediately and fails closed on subsequent invocations.
-5. **Structured `pipeline_input` on `OperationAuthorizationDecisionRequest`:** Every stage receiving piped data attaches a structured `PipelineInputAuthorization` (shape, canonical summary/value, optional bound target field, handle descriptor, provenance) so rules evaluate both `bind_pipeline_input` commands and direct `CliOutput` sinks (`var set`, `as`, `hide`, `read`) without flattening handles or values through CLI strings.
-6. **Hybrid `ValueProvenance` on `CliOutput`:** Keep zero-copy concrete `Arc<dyn CliOutputValue>` storage on `CliOutput`. Attach an O(1) value-level `ValueProvenance` sidecar (default origin + `DisclosurePolicy`) plus a sparse `BTreeMap<FieldProvenancePath, ValueProvenance>` overlay populated only by composite transforms (`select`, `extend`, `map`), with conservative taint union on joins/interpolations.
-7. **Strict non-interference + field-level declassification + human-embedded hidden results:** `Hidden` disclosure propagates through all downstream transforms (`select`, `map`, `var set`, interpolated args) and blocks model viewing unless a human explicitly approves disclosure or a rule explicitly declassifies a projection (e.g. `shape`, `count`, or named safe fields). Assistant responses can embed hidden tool results for human rendering (e.g. `[[tool-result:#N]]`) without exposing their contents to the model.
-8. **Narrow read-only provenance API in `teamy-figue`:** Expose `figue::provenance::{ConfigFile, Provenance}` and read-only provenance accessors on `DriverOutput<T>` on the local `feat/teamy/positional-enum-help` branch before cutting `6.0.0-rc.11`, feeding CLI/env/file/default origins into `OperationAuthorizationDecisionRequest`.
-9. **Upgraded `ShellRuleExpression` + additive `decision-log.ndjson` compatibility:** Add optional-tolerant field navigation, dynamic `$request` comparisons, and structured `$request.caller` / `$request.arguments` / `$request.pipeline_input` / `$request.resources` access while keeping existing v1 `decision-log.ndjson` records deserializable via additive `#[facet(default)]` fields.
-10. **Typed `ReviewResponseDraft` with unrepresentable invalid states:** Model the review card as drafting a strongly typed `OperationAuthorizationDecisionResponse` (`Permit` vs. `Deny` top-level enum with mutually consistent subfields) plus one `Submit` action, with optional 1-click preset buttons that populate and submit valid variants instead of exposing contradictory dropdown/button permutations.
-
-### Explicit non-goals for Phase 2.1
-- Do **not** implement Phase 2.2 shell commands (`open`, `read`, polymorphic `substring`, `repo`, `tutor`) beyond the handle/capability traits and `hide` / disclosure seam they plug into.
-- Do **not** publish `teamy-figue 6.0.0-rc.11` yet; keep the local `[patch.crates-io]` override until Phase 2.1–2.2 settle.
-- Do **not** add live Azure/Azure DevOps network calls in tests; all verification stays offline with synthetic fixtures.
+1. **Zero hardcoded "human-only" CLI paths + four structural runtime mechanics:**
+   - Every capability—including responding to pending approvals (`review respond`), delegating permissions, pre-flighting authorization bounds (`auth preflight`), and explicitly requesting disclosure (`disclose`)—has a first-class CLI surface usable by humans and explicitly authorized reviewer/supervisor agents.
+   - Programmable `ShellRuleExpression` rules and `OperationAuthorizationDecisionLog` grants make all command and resource-ownership policy decisions, backed by **four non-bypassable structural runtime mechanics** ("the physics"):
+     1. **Conjunctive deny-dominant admission:** Execution requires `(command permitted) AND (every referenced resource permitted) AND (zero Deny from any rule or decision-log entry)`. An abstained resource rule becomes `Ask`—a generic command permit (such as `built-in:read-only-core`) can never satisfy an unauthorized resource.
+     2. **Authenticated `CallerPrincipal` + anti-self-approval + monotonic delegation:** `CallerPrincipal` is authenticated by the host end-to-end across shell, notebooks, GUI, Vox RPC (`notebook run-all`, `OperationPage`), and providers (fixing live confused-deputy escalations to `ExecutionOrigin::User`). A non-human principal cannot approve a pending review whose `target_caller == caller`, and delegated grants are monotonically bounded by the delegator's own delegatable authority.
+     3. **Handle & revocation physics:** Unforgeable handle lookup (`NotFound` on unknown ID), monotonic attenuation (`attenuated.rights ⊆ parent.rights`), physical teardown on revocation (`LiveHandle` closes its OS resource / signals playback supervisor; `PermitRevoked` permanently retires that `permit_id`), and transactional/atomic multi-grant reservation + idempotent review persistence.
+     4. **Fail-closed active baseline rules on upgrade:** Mandatory baseline rules (anti-self-approval, owner-scope, revoked-resource deny, `Hidden` non-interference) activate automatically on upgrade rather than entering `DisabledAwaitingReview` (`agent_rule_catalog.rs:106-137`); if mandatory baseline rules fail to load or validate, agent execution fails closed. Existing Rust guards remain in place until differential parity tests prove zero regressions.
+2. **Typed `CallerPrincipal` + additive `ExpressionSurface`:**
+   - Add `CallerPrincipal` (`Human`, `AgentChat { chat_id }`, `NotebookCell { notebook_id, cell_id, origin, chat_id }`) on `OperationAuthorizationDecisionRequest` and expose `CloudTerrastodonExecutor::caller()`.
+   - Add `#[facet(default)] pub surface: Option<ExpressionSurface>` (`Omnibar`, `NotebookCell`, `AgentChat`, `Chrome`, `NavEntry`, `TerminalCli`) on `OperationAuthorizationScopeContext` (single owner: Track 2 Slice 2).
+   - Preserving initiating authority: when an agent launches a notebook (`notebook run-all` / `notebook cell run`), its cells execute under the initiating `AgentChat` principal (never escalating to `Human`), unless an explicit, auditable human-approved delegation is attached.
+3. **Hybrid capability model (Cap'n Proto Level 1 + Level 2) with owning leases vs. historical receipts:**
+   - *Level 1 (ephemeral):* Unforgeable live handles (`LiveFileHandle`, `ShellStreamHandle`, `LivePlaybackHandle`) implement a shared `LiveHandle` trait, carry a typed `LiveHandleId`, and register `Weak` metadata entries in `LiveHandleRegistry`. **`CliOutput` distinguishes owning handle leases from non-owning historical receipts**: `ShellToolResults` and audit receipts never clone an owning OS-handle `Arc`, ensuring deterministic close-on-unset / close-on-scope-pop.
+   - *Level 2 (durable):* Persisted resources (`ChatDraft`, `ChatContextDraft`, chats, notebooks) record immutable `created_by: CallerPrincipal` separately from `last_edited_by` (fixing the fact that `ChatDraft` currently stores author only inside `ChatMessage.author` and `agent_chat_context_edit_cli.rs:84-95` overwrites `author` on edit). Secondary file-read paths (`agent_chat_draft_edit_cli.rs:53-76`, `agent_chat_context_import_cli.rs:26-56`) route through the same file authorization boundary.
+4. **Structured `pipeline_input` + `argument_provenance` on `OperationAuthorizationDecisionRequest`:**
+   - Every stage receiving piped data attaches `PipelineInputAuthorization` (shape, bounded canonical value/summary when non-hidden, optional `bound_field`, handle `ResourceDescriptor`, `ValueProvenance`).
+   - Suspended pipeline approvals (`chat_binding.rs:13-20`) and stream batches (`shell_stream.rs:54-84`) preserve typed provenance and handle generation instead of flattening to `Vec<String>` / untagged `Value`. Live bindings expire cleanly across host restarts.
+   - **Audit-log hygiene:** `decision-log.ndjson` never persists plaintext `Hidden` payloads—only redacted digests, shapes, and provenance descriptors.
+5. **Hybrid `ValueProvenance` + practical payload withholding with predicate-oracle guard + explicit `disclose`:**
+   - `CliOutput` retains zero-copy concrete `Arc<dyn CliOutputValue>` storage with an O(1) value-level `ValueProvenance` sidecar + sparse `BTreeMap<FieldProvenancePath, ValueProvenance>` overlay for composite transforms (`select`, `extend`, `map`).
+   - **Strictly monotonic disclosure ceiling:** An enclosing `Hidden` policy can never be lowered by a field override or downstream transform (`select`, `where`, `map`, `extend`, `var set`, row splat).
+   - **Predicate-oracle guard:** `shape` (schema metadata) is always inspectable on `Hidden` values; `count` is automatically visible **only** on unfiltered, non-predicate-derived hidden collections (`predicate_tainted == false`). Filtering via `where` / `find` marks the resulting collection's cardinality `predicate_tainted = true` (requiring explicit `disclose` / approval before `count` is revealed), eliminating the 1-bit binary-search oracle (`$secret | where $_.x >= "m" | count`). Timing and existence side channels are explicitly documented as out of scope.
+   - **Explicit `disclose` & `auth preflight` commands:** Agents can call `auth preflight <expr>` (read-only inspect, zero prompts/side effects) to discover their bounds, run `$hidden | select name | disclose` to request explicit declassification of a specific authenticated projection, or embed `[[tool-result:#N]]` (bound to chat ID, tool call ID, and transcript revision) as an inert human-only view in assistant Markdown.
+6. **Narrow read-only provenance API in `teamy-figue`:**
+   - Export `figue::provenance::{ConfigFile, Provenance}` and read-only `DriverOutput::merged_config(&self)` / `DriverOutput::field_provenance(&self)` on the local `feat/teamy/positional-enum-help` branch before cutting `6.0.0-rc.11`.
+7. **Upgraded `ShellRuleExpression` + honest `ask_by_default` bridge + additive `decision-log.ndjson` compatibility:**
+   - Expose `$request.canonical_arguments` with transparent `value` unwrap AND a canonical `$request.arguments` alias (updated alongside `ShellRuleExpression`'s static validator at `shell_rule_expression.rs:260-350`), typed presence checks (distinguishing missing identity / malformed paths / legitimate `null`), and dynamic `$request` comparisons.
+   - Keep existing `ask_by_default` declarations across ~200 command macro sites (`crates/registry`, `crates/app`, CLI crates) functioning as a default-rule generator rather than claiming a shell-only removal.
+   - Reuse existing `OperationAuthorizationDecisionLogEntry::PermitRevoked` (`operation_authorization_decision_log_entry.rs:20`) — do not add a duplicate `RevokePermit` variant.
+8. **Unified typed `ReviewResponseDraft` across Agent Chat AND Notebook cells:**
+   - Unify both Agent Chat and Notebook cell approvals (`notebook_cell.rs`, `notebook_cell_approval.rs`, retiring raw `{arguments:#?}` and `PermitDraft::for_cell`'s 1-use default) onto `ReviewResponseDraft` (`Permit` vs. `Deny` with validation table, `OptionalJiffSpanProxy` + fieldwise `PartialEq`, preserved form values when toggling Permit ↔ Deny, and a true 1-click `Allow once` preset defaulting to `ShareAutomatically` for non-hidden outputs).
+   - Move residual synchronous `evaluate_sync` (`notebook_cell.rs:752-755`) off the egui render thread, and make review grant persistence + chat event publication (`durable_review.rs:205-238`) idempotent via a review transaction ID.
 
 ---
 
 ## 2. Crate boundaries and domain types
 
-All production types follow [AGENTS.md](../../AGENTS.md): one type per file, public fields unless an invariant requires private storage, Facet reflection only (zero `serde`/`chrono`), `#[cfg_attr(debug_assertions, facet(deny_unknown_fields))]` on wire/persisted structs where appropriate, and `register_thing!` on reflected contracts.
+All production types follow [AGENTS.md](../../AGENTS.md): one type per file, Facet-only, `#[cfg_attr(debug_assertions, facet(deny_unknown_fields))]` on wire/persisted structs, and `register_thing!` on reflected contracts.
 
-### 2.1 Crate dependency placement (zero new cycles)
+### 2.1 Crate dependency placement (zero cycles)
 
-| Crate | Responsibilities added in Phase 2.1 |
+| Crate | Responsibilities |
 | --- | --- |
-| `teamy-figue` (local fork) | Export `Provenance`, `ConfigFile`, `DriverOutput::merged_config(&self)`, and `DriverOutput::field_provenance(&self)` (read-only). |
-| `cloud_terrastodon_execution` | `CallerPrincipal`, `ValueProvenance`, `ProvenanceSource`, `DisclosurePolicy`, `FieldProvenancePath`, `ResourceKind`, `ResourceCapabilityRight`, `ResourceDescriptor`, `LiveHandleId`, `LiveHandleRegistry`, `PipelineInputAuthorization`, upgraded `OperationAuthorizationDecisionRequest`, `OperationAuthorizationArgumentMatch`, `OperationAuthorizationPermitDetails`, `OperationAuthorizationDecisionResponse`, `ReviewResponseDraft`, `DisclosureVerdict`. Stays `figue`-free. |
-| `cloud_terrastodon_app` | Attach `provenance: ValueProvenance` to `CliOutput` (`clone_value`, `view_facet`, `project_facet*` preserve/extend provenance); bridge `figue::provenance::Provenance` into `ProvenanceSource` at CLI argument parsing. |
-| `cloud_terrastodon_shell` | Upgrade `ShellRuleExpression` (optional-tolerant navigation, dynamic `$request` comparisons, `declassify` / `disclosure` verdicts); replace hardcoded `ask_by_default` and `chat_id == caller_thread_id` checks with built-in v2 rules; populate `OperationAuthorizationDecisionRequest.{caller, pipeline_input, resources, argument_provenance}`; add `hide` command; record `owner: CallerPrincipal` on `ChatDraft` / `ChatContextDraft`; propagate `ValueProvenance` across `select`, `where`, `map`, `extend`, `from json`, `var`, and row bindings; enforce disclosure & declassification in `ChatDriver`. |
-| `cloud_terrastodon_ui_egui` | Replace contradictory review buttons/dropdowns with typed `ReviewResponseDraft` editor + `Submit` + valid 1-click presets; render human-visible `[[tool-result:#N]]` references in assistant Markdown while preserving model-withheld badges; display live handles and revocable grants in Permissions UI. |
+| `teamy-figue` (local fork) | Export `Provenance`, `ConfigFile`, `DriverOutput::merged_config(&self)`, and `DriverOutput::field_provenance(&self)`. |
+| `cloud_terrastodon_execution` | `CallerPrincipal`, `ExpressionSurface`, `ValueProvenance`, `ProvenanceSource`, `DisclosurePolicy`, `FieldProvenancePath`, `ResourceKind`, `ResourceCapabilityRight`, `ResourceDescriptor`, `LiveHandleId`, `LiveHandle`, `LiveHandleRegistry`, `PipelineInputAuthorization`, `PipelineInputMatch`, upgraded `OperationAuthorizationDecisionRequest`, `OperationAuthorizationArgumentMatch`, `OperationAuthorizationPermitDetails`, `ReviewResponseDraft`, `PermitResponseDraft`, `DenyResponseDraft`, `OutputDisclosureChoice`, `DenyContinuationMode`. Stays `figue`-free. |
+| `cloud_terrastodon_app` | Attach `provenance: ValueProvenance` and owning-lease vs. historical-receipt separation to `CliOutput`; bridge `figue::Provenance` into `ProvenanceSource` at CLI parse time. |
+| `cloud_terrastodon_shell` | Upgrade `ShellRuleExpression` & static validator (`$request.arguments` alias, typed presence checks, dynamic comparisons, `RulePhase::Disclosure` + `declassify`); conjunctive deny-dominant `ShellRuleEngine` + fail-closed mandatory baselines; `disclose`, `hide`, `auth preflight`, `review respond` CLIs; immutable `created_by: CallerPrincipal` on `ChatDraft`/`ChatContextDraft`; provenance propagation across `select`/`where`/`map`/`extend`/`from json`/`var`/`chat_binding`/`shell_stream`; fix `notebook run-all` caller identity propagation. |
+| `cloud_terrastodon_ui_egui` | Shared typed `ReviewResponseDraft` UI for Agent Chat + Notebook cells (plus 1-click `Allow once`); idempotent review persistence; move `notebook_cell.rs:752` `evaluate_sync` off render thread; render inert human-only `[[tool-result:#N]]` embeds bound to `(chat_id, tool_call_id, revision)`; fix `OperationPage::execute` synthetic human permit; expose handle/grant revocation in Permissions UI. |
 
 ---
 
-### 2.2 Caller principal (`cloud_terrastodon_execution`)
+### 2.2 Core execution types (`cloud_terrastodon_execution`)
 
+#### `CallerPrincipal` and `ExpressionSurface`
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Facet)]
 #[facet(rename_all = "kebab-case")]
 #[repr(u8)]
 pub enum CallerPrincipal {
-    /// Interactive human CLI or desktop GUI action outside a notebook cell.
     Human,
-    /// An agent turn executing on behalf of a specific chat thread.
-    AgentChat {
-        chat_id: String,
-    },
-    /// Execution inside a notebook cell, preserving whether a human or agent triggered it.
+    AgentChat { chat_id: String },
     NotebookCell {
         notebook_id: String,
         cell_id: String,
@@ -69,93 +80,62 @@ pub enum CallerPrincipal {
         chat_id: Option<String>,
     },
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Facet)]
+#[facet(rename_all = "kebab-case")]
+#[repr(u8)]
+pub enum ExpressionSurface {
+    Omnibar,
+    NotebookCell,
+    AgentChat,
+    Chrome,
+    NavEntry,
+    TerminalCli,
+}
 ```
+- `OperationAuthorizationDecisionRequest::effective_caller(&self) -> CallerPrincipal`:
+  - Returns `self.caller.clone()` when present.
+  - Legacy v1 fallback: if `origin == User`, returns `NotebookCell { origin: User, .. }` when both `notebook_id` and `cell_id` exist, else `Human`; if `origin == Agent`, returns `AgentChat { chat_id }` when `thread_id` exists, else fails closed to an anonymous unprivileged agent principal that cannot satisfy any owner-scope rule.
+- `CloudTerrastodonExecutor::caller(&self) -> &CallerPrincipal` becomes the single authenticated source propagated into every nested call, Vox RPC (`NotebookHostRequest`), and provider dispatch.
 
-- `OperationAuthorizationDecisionRequest` adds:
-  - `#[facet(default)] pub caller: Option<CallerPrincipal>` (populated on every v2 request; helper `effective_caller(&self) -> CallerPrincipal` derives a fallback from legacy `origin` + `scope_context` when replaying v1 records).
-  - Existing `origin` and `scope_context` remain populated for backward compatibility with v1 scopes and logs (`scope_context` retains execution-instance IDs like `turn_id`, `tool_call_id`, `cell_run_id`, `expression_digest`, and gains additive `#[facet(default)] pub surface: Option<ExpressionSurface>` from [reflected-ui-omnibar-spec.md](reflected-ui-omnibar-spec.md) so rules can inspect both `$request.caller` and `$request.surface` from Slice `2.1b` onward).
-
----
-
-### 2.3 Hybrid `ValueProvenance` and `DisclosurePolicy` (`cloud_terrastodon_execution` + `cloud_terrastodon_app`)
-
+#### Hybrid `ValueProvenance` (`FieldProvenancePath` + predicate-oracle guard)
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Facet)]
 #[facet(rename_all = "kebab-case")]
 #[repr(u8)]
 pub enum DisclosurePolicy {
-    /// Output may be shared with a model subject to normal token/size limits.
     #[default]
     ModelVisible,
-    /// Output must not be revealed to a model unless explicitly declassified by rule
-    /// or approved by a human; it remains inspectable by humans and usable in pipes.
     Hidden,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Facet)]
-#[facet(rename_all = "kebab-case")]
-#[repr(u8)]
-pub enum ProvenanceSource {
-    /// Literal authored by a caller principal (human CLI/notebook text or agent tool call).
-    Literal { author: CallerPrincipal },
-    /// Value parsed from CLI flag/positional via Figue.
-    CliArg { arg: String, author: CallerPrincipal },
-    /// Value resolved from an environment variable via Figue.
-    EnvVar { var: String },
-    /// Value loaded from a configuration file via Figue.
-    ConfigFile { path: String, key_path: String },
-    /// Value populated from a Facet/Figue default.
-    DefaultValue,
-    /// Output produced by executing a registered operation.
-    OperationOutput {
-        operation: String,
-        #[facet(default)]
-        source_type: Option<String>,
-        #[facet(default)]
-        tool_call_id: Option<String>,
-        #[facet(default)]
-        cell_run_id: Option<String>,
-    },
-    /// Projection step from a parent source (e.g., `AzureResourceGroup` -> `.name`).
-    ProjectedField {
-        parent_type: String,
-        field_path: String,
-    },
-    /// Synthetic metadata safe to inspect (e.g., `shape` or `count`).
-    DerivedMetadata { kind: String },
-}
+/// Canonical dot-delimited field path validated against empty segments.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Facet)]
+#[facet(proxy = String)]
+pub struct FieldProvenancePath(String);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Facet)]
+#[cfg_attr(debug_assertions, facet(deny_unknown_fields))]
 pub struct ValueProvenance {
-    /// Default origin set for the entire value (O(1) for uniform lists/records).
     #[facet(default)]
     pub sources: Vec<ProvenanceSource>,
-    /// Disclosure ceiling for the value (`Hidden` dominates `ModelVisible`).
+    /// Monotonic enclosing disclosure ceiling (`Hidden` dominates `ModelVisible`).
+    /// No child field override in `fields` can ever yield a lower disclosure than this ceiling.
     #[facet(default)]
     pub disclosure: DisclosurePolicy,
-    /// Sparse per-field provenance overrides populated only when transforms mix origins
-    /// (e.g. `extend`, multi-field `select`, `map` constructing mixed objects).
+    /// True once collection membership was filtered by `where` / `find` on a `Hidden` value.
+    /// Prevents `count` from auto-declassifying cardinality as a 1-bit predicate oracle.
     #[facet(default)]
-    pub fields: BTreeMap<String, ValueProvenance>,
+    pub predicate_tainted: bool,
+    /// Sparse per-field provenance overrides for composite transforms (`select`/`extend`/`map`).
+    #[facet(default)]
+    pub fields: BTreeMap<FieldProvenancePath, ValueProvenance>,
 }
 ```
+- **Monotonic effective disclosure rule:** `effective_disclosure(path) = max(self.disclosure, self.fields.get(path).map_or(ModelVisible, |f| f.disclosure))`.
+- **Authenticated declassification:** Only an explicit `disclose` invocation (auto-permitted by a matching `RulePhase::Disclosure` rule bound to authenticated source type + lineage + exact field path, or approved via `review respond`) lowers `disclosure` on the resulting output.
 
-#### Provenance propagation invariants
-1. **Zero-copy default:** `CliOutput::facet(value)` attaches one `ValueProvenance` with `OperationOutput { operation, source_type }` and empty `fields`. A 5,000-row `Vec<AzureResourceGroup>` allocates **O(1)** provenance metadata.
-2. **Single-field projection (`select name`):** Preserves parent `sources` + appends `ProjectedField { parent_type, field_path: "name" }` and preserves `disclosure`. If `fields` contains an entry for `"name"`, that entry replaces the default cleanly.
-3. **Mixed transforms (`extend { tag: "audit", owner: $x }`):** Keeps parent default provenance for existing fields and writes sparse entries only for `"tag"` (`Literal`) and `"owner"` (`$x.provenance`).
-4. **Conservative join (`merge`):** Combining values (string interpolation, arithmetic/concat, heterogeneous list merge) computes:
-   - `sources = dedup_union(lhs.sources, rhs.sources)`
-   - `disclosure = max(lhs.disclosure, rhs.disclosure)` (`Hidden > ModelVisible`)
-5. **Strict non-interference:** Any value with `disclosure == Hidden` keeps `Hidden` through `var set`, `$var`, `select`, `where`, `map`, `extend`, `for-each`, and row splats. Only two paths can reveal data derived from a `Hidden` value to a model:
-   - A `ShellRuleExpression` returns an explicit `declassify` verdict for the evaluated projection (for example, `shape`, `count`, or an explicitly allowed `ProjectedField` such as `AzureResourceGroup.name`).
-   - A human explicitly approves disclosure in the review flow.
-6. **Human-visible hidden embeds:** When an agent runs `az resource-group list | hide` (producing tool result `#N`), the model receives only an opaque receipt (`Tool result #N stored (hidden from model; 142 items, type Vec<AzureResourceGroup>). Reference it in your reply with [[tool-result:#N]] to show it to the user, or pipe it into shape/count/other commands.`). When the assistant writes `[[tool-result:#N]]` in its Markdown response, the UI resolves result `#N` from the thread/notebook result store and renders the full interactive table/view for the human without injecting its bytes into the model context.
-
----
-
-### 2.4 Hybrid resource capabilities (Level 1 live handles + Level 2 durable ownership)
-
+#### Unified `LiveHandle`, `LiveHandleId`, and `ResourceDescriptor`
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Facet)]
 #[facet(rename_all = "kebab-case")]
@@ -163,345 +143,147 @@ pub struct ValueProvenance {
 pub enum ResourceKind {
     LiveFileHandle,
     LiveStreamHandle,
+    LivePlaybackHandle,
     Chat,
     ChatDraft,
     ChatContextDraft,
     Notebook,
     NotebookCell,
+    PendingReview,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Facet)]
-#[facet(rename_all = "kebab-case")]
-#[repr(u8)]
-pub enum ResourceCapabilityRight {
-    Read,
-    Write,
-    Append,
-    Commit,
-    Delete,
-    Cancel,
-    Grant,
+#[facet(transparent)]
+pub struct LiveHandleId(pub Uuid);
+
+/// Shared host contract implemented by `LiveFileHandle`, `ShellStreamHandle`, and `LivePlaybackHandle`.
+/// `CliOutput` separates owning leases from non-owning historical receipts so `ShellToolResults`
+/// never extends OS file-descriptor or stream lifetimes.
+pub trait LiveHandle: Send + Sync + 'static {
+    fn handle_id(&self) -> LiveHandleId;
+    fn descriptor(&self) -> ResourceDescriptor;
+    fn revoke(&self);
+    fn receipt_summary(&self) -> String;
 }
 
-/// Factual resource metadata resolved before rule evaluation.
-/// Carries zero embedded policy; rules inspect these fields directly.
 #[derive(Debug, Clone, PartialEq, Eq, Facet)]
+#[cfg_attr(debug_assertions, facet(deny_unknown_fields))]
 pub struct ResourceDescriptor {
     pub kind: ResourceKind,
     pub id: String,
     pub owner: CallerPrincipal,
-    /// Present when backed by an unforgeable live handle in `LiveHandleRegistry`.
     #[facet(default)]
-    pub live_handle_id: Option<Uuid>,
-    /// Rights carried by this handle view (for attenuated handles, a strict subset of
-    /// the root handle's rights; for durable resources, the requested operation's target rights).
+    pub live_handle_id: Option<LiveHandleId>,
+    #[facet(default)]
+    pub generation: u64,
     #[facet(default)]
     pub rights: Vec<ResourceCapabilityRight>,
-    /// True if the handle or durable resource has been revoked/closed.
+    #[facet(default)]
+    pub required_rights: Vec<ResourceCapabilityRight>,
     #[facet(default)]
     pub revoked: bool,
-    /// Optional human-readable target label (e.g. canonical file path or draft title).
     #[facet(default)]
     pub label: Option<String>,
 }
 ```
+- `LiveHandleRegistry` holds **`Weak<dyn LiveHandle>`** entries + generation/revocation state so dropping the last owning variable/scope binding closes the resource deterministically while revocation immediately triggers `handle.revoke()` and invalidates any generation-bound lease.
 
-#### Level 1 (`LiveHandleRegistry`) vs. Level 2 (durable ownership) mechanics
-- **Level 1 — Ephemeral live handles:**
-  - Opening a file (`open <path>`) or starting a stream creates a host-owned entry in `LiveHandleRegistry` with `(handle_id: Uuid, owner: CallerPrincipal, rights: BTreeSet<ResourceCapabilityRight>, revoked: AtomicBool)` and wraps a strong `Arc<LiveHandleInner>` inside `CliOutput`.
-  - **Attenuated views** wrap the same underlying `Arc<LiveHandleInner>` with a narrower `rights` subset (for example, `Read`-only view of a `Read+Write` handle) and share the root `revoked: AtomicBool`.
-  - **Cleanup on drop:** When the last `Arc<LiveHandleInner>` drops (variable unset or session ends), the underlying OS file/stream closes automatically.
-  - **Immediate revocation:** Calling `LiveHandleRegistry::revoke(handle_id)` sets `revoked = true` and immediately closes/cancels the underlying OS handle. Any held handle clone resolves with `ResourceDescriptor { revoked: true, .. }`, which built-in rule `built-in:revoked-resource-deny` rejects immediately.
-  - **Unforgeability:** A handle operation accepts a `CliOutput` renderer downcast (`output.renderer::<LiveHandle>()`) from `pipeline_input` or a live variable—never a raw string UUID typed by an agent.
-- **Level 2 — Durable persisted resources (`ChatDraft`, `ChatContextDraft`, `Notebook`, `Chat`):**
-  - Replace `author: ExecutionOrigin` with `owner: CallerPrincipal` (with additive `#[facet(default)]` deserialization fallback from legacy `author` so existing NDJSON files load cleanly).
-  - Before any `agent chat *`, `notebook *`, or handle command evaluates authorization, its resolver populates `OperationAuthorizationDecisionRequest.resources` with the factual `ResourceDescriptor`s (owner, kind, id, revoked status, requested rights).
-  - **No duplicate Rust ACL:** Hardcoded `if chat_id != caller_thread_id { bail!(...) }` checks in `agent_chat_cli.rs` and `command_profile.rs` are replaced by built-in v2 `ShellRuleExpression` rules inspecting `$request.resources` and `$request.caller`.
-
----
-
-### 2.5 Structured `pipeline_input` and `argument_provenance` on `OperationAuthorizationDecisionRequest`
-
-```rust
-#[derive(Debug, Clone, PartialEq, Eq, Facet)]
-pub struct PipelineInputAuthorization {
-    /// Facet type/shape name of the piped `CliOutput` (e.g. `Vec<AzureResourceGroup>` or `LiveFileHandle`).
-    pub shape: String,
-    /// Canonicalized scalar/small-record value when materializable within a bounded preview cap,
-    /// or `None` for opaque/oversized/live-handle payloads.
-    #[facet(default)]
-    pub canonical_value: Option<CanonicalOperationArguments>,
-    /// Target CLI parameter name when the stage binds pipeline input into a named argument.
-    #[facet(default)]
-    pub bound_field: Option<String>,
-    /// Live handle descriptor when the piped value carries an unforgeable Level 1 handle.
-    #[facet(default)]
-    pub handle: Option<ResourceDescriptor>,
-    /// Full provenance and disclosure ceiling of the piped value.
-    #[facet(default)]
-    pub provenance: ValueProvenance,
-}
-```
-
-`OperationAuthorizationDecisionRequest` gains four additive `#[facet(default)]` fields:
-- `pub caller: Option<CallerPrincipal>`
-- `pub pipeline_input: Option<PipelineInputAuthorization>`
-- `pub resources: Vec<ResourceDescriptor>`
-- `pub argument_provenance: BTreeMap<String, ValueProvenance>` (populated from `teamy-figue`'s `DriverOutput::field_provenance()` merged with shell-level `$var` / pipeline binding origins)
-
-Commands using `bind_pipeline_input` now pass typed `CliOutput` values (or canonicalized typed bindings) directly rather than stringifying handles or structured objects into raw CLI tokens and re-parsing them.
-
----
-
-### 2.6 Upgraded `ShellRuleExpression`, `OperationAuthorizationArgumentMatch`, and built-in v2 rules
-
-#### `ShellRuleExpression` language upgrades
-1. **Optional-tolerant field navigation:**
-   - Navigating `$request.arguments.chat_id`, `$request.caller.chat_id`, `$request.pipeline_input.provenance.disclosure`, or `$request.resources` returns `null` when an `Option` is `None` or an object field is absent, instead of aborting `ShellRuleEngine` with a fatal error.
-   - `CanonicalOperationArguments` unwraps transparently for field navigation (eliminating `| from json | select value | select ...`).
-2. **Dynamic `$request` comparisons and collection predicates:**
-   - `ShellRowValueExpression` receives read-only `&ShellVariables` (holding `$request`), enabling direct expressions such as:
-     - `$request.arguments.chat_id == $request.caller.chat_id`
-     - `$request.resources | any { $_.owner != $request.caller }`
-     - `$request.resources | any { $_.revoked == true }`
-     - `$request.pipeline_input.provenance.disclosure == "hidden"`
-   - `is` keeps backward compatibility for static literals while `==` / `!=` / `in` support dynamic right-hand expressions.
-3. **Rule verdict commands:**
-   - Existing `permit` and `deny`.
-   - New `declassify [--field <path>...] [--metadata-only] [--reason <text>]` command evaluated during the post-execution disclosure phase (valid only in disclosure rules; ignored/rejected statically in pre-execution admission rules, or scoped via explicit rule phase `RulePhase::Admission | RulePhase::Disclosure`).
-
-#### Upgraded `OperationAuthorizationArgumentMatch` (saved permits & caller-relative matching)
-Add additive variants (keeping all 4 existing variants intact for `decision-log.ndjson` compatibility):
-- `CallerRelative { reviewed: CanonicalOperationArguments, caller_bound_fields: Vec<String> }`: listed fields must match the active `$request.caller`'s corresponding identity (`chat_id` / `notebook_id` / `cell_id`) at evaluation time; remaining fields match `reviewed`.
-- `ResourceCapability { kind: ResourceKind, resource_id: String, required_rights: Vec<ResourceCapabilityRight>, grantee: CallerPrincipal }`: explicit cross-principal or attenuated resource grant (revoked by appending a revocation entry referencing `permit_id` to `decision-log.ndjson`).
-- `PipelineInputMatch { shape: Option<String>, allowed_disclosure: Option<DisclosurePolicy>, require_handle_owner: bool }`: optional companion predicate on `OperationAuthorizationPermitDetails` (`#[facet(default)] pub pipeline_match: Option<PipelineInputMatch>`).
-
-#### Shipped built-in v2 rules (replacing hardcoded Rust checks)
-| Built-in Rule ID | Phase | Effect | Replaces |
-| --- | --- | --- | --- |
-| `built-in:revoked-resource-deny` | Admission | `deny` if any `$request.resources` has `revoked == true`. | New fail-closed revocation invariant. |
-| `built-in:agent-chat-owner-scope` | Admission | For `AgentChat` callers targeting `agent chat *` read/write operations: `permit` when target `chat_id == caller.chat_id` and `resource.owner == caller`; abstain (falls through to human grant / Ask) when crossing to another chat or listing all chats. | Hardcoded `chat_id == caller_thread_id` checks in `agent_chat_cli.rs` and `command_profile.rs`. |
-| `built-in:agent-draft-owner-scope` | Admission | For `AgentChat` callers editing/committing a `ChatDraft` or `ChatContextDraft`: `permit` when `resource.owner == caller`; abstain when owned by another principal (e.g. human unsent draft or Chat B's draft). | Hardcoded `author == ExecutionOrigin::User` draft guard + `ask_by_default` on context rewrite commands. |
-| `built-in:agent-live-handle-access` | Admission | For operations consuming a `LiveHandle` in `pipeline_input`: `permit` when `!handle.revoked`, `handle.owner == caller`, and `handle.rights` covers the operation's required rights; abstain otherwise (allowing explicit human `ResourceCapability` grants to transfer attenuated access). | New Cap'n Proto Level 1 handle rule. |
-| `built-in:as-without-max-tokens` | Admission | Existing rule simplified with optional-tolerant navigation (`$request.arguments.max_tokens == null`). | Existing v1 rule (removes `from json` workaround). |
-| `built-in:azure-explicit-identity` | Admission | Existing rule simplified with optional-tolerant navigation. | Existing v1 rule. |
-| `built-in:azure-devops-explicit-identity` | Admission | Existing rule simplified with optional-tolerant navigation. | Existing v1 rule. |
-| `built-in:hidden-output-non-interference` | Disclosure | When output `provenance.disclosure == Hidden`, withhold from model unless another disclosure rule explicitly declassifies the projection (`shape`, `count`, or user-configured field declassification rule) or a human approves disclosure. | New zero-trust disclosure floor. |
-| `built-in:declassify-metadata` | Disclosure | Declassifies `DerivedMetadata` projections (`shape`, `count`) on `Hidden` values so agents can inspect schema and cardinality without reading payload bytes. | Enables zero-trust `cmd \| hide` + `shape`/`count` workflows. |
-| `built-in:unexecuted-parse-rejection-disclosure` | Disclosure | Evaluates whether unexecuted syntax/parse rejections (which ran zero commands and read zero service data) bypass interactive disclosure review cleanly while still honoring hard `Deny` / secret-redaction rules. | Resolves Dec 14 review-on-parse-failure friction transparently in rules. |
-
----
-
-### 2.7 Typed `ReviewResponseDraft` (making invalid review states unrepresentable)
-
-Previously, the review card presented an expanded `Permit options` panel (`Scope`, `Arguments: Equivalent arguments`, `Valid for`, `Timeout`, `Call budget`) *alongside* separate action buttons (`Permit once`, `Permit once, decide after results`, `Grant permit (This notebook, 8 hours)`, `Permit always with these arguments`, `Permit always with any arguments`, `Deny and continue`, `Deny and stop`), allowing contradictory UI states (e.g. `Arguments = Equivalent arguments` while clicking `Permit always with any arguments`).
-
-In Phase 2.1, the review card edits a single strongly typed `ReviewResponseDraft` enum and submits it with one `Submit` button (plus optional 1-click preset buttons that construct and immediately submit a valid `ReviewResponseDraft` variant without contradicting the draft form):
-
-```rust
-#[derive(Debug, Clone, PartialEq, Eq, Facet)]
-#[facet(rename_all = "kebab-case")]
-#[repr(u8)]
-pub enum ReviewResponseDraft {
-    Permit(PermitResponseDraft),
-    Deny(DenyResponseDraft),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Facet)]
-pub struct PermitResponseDraft {
-    pub scope: OperationAuthorizationScope,
-    pub argument_match: OperationAuthorizationArgumentMatch,
-    #[facet(default)]
-    pub pipeline_match: Option<PipelineInputMatch>,
-    #[facet(default)]
-    pub grant_timespan: Option<Span>,
-    #[facet(default)]
-    pub execution_timeout: Option<Duration>,
-    #[facet(default)]
-    pub max_uses: Option<u64>,
-    pub output_disclosure: OutputDisclosureChoice,
-    #[facet(default)]
-    pub note: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Facet)]
-#[facet(rename_all = "kebab-case")]
-#[repr(u8)]
-pub enum OutputDisclosureChoice {
-    ShareAutomatically,
-    ReviewOutputFirst,
-    KeepHiddenFromModel,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Facet)]
-pub struct DenyResponseDraft {
-    pub scope: OperationAuthorizationScope,
-    pub continuation: DenyContinuationMode,
-    #[facet(default)]
-    pub reason: Option<String>,
-    pub share_reason_with_model: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Facet)]
-#[facet(rename_all = "kebab-case")]
-#[repr(u8)]
-pub enum DenyContinuationMode {
-    ContinueTurn,
-    StopTurn,
-}
-```
-
-- Switching top-level `Permit` ↔ `Deny` swaps the visible draft fields immediately via Facet-driven UI bindings.
-- `Submit` validates and converts `ReviewResponseDraft` directly into `OperationAuthorizationDecisionResponse` + turn control directive (zero permutation buttons that ignore form controls).
-- Optional compact quick-action pills (e.g. `Allow once`, `Deny`) are defined strictly as factory functions returning a concrete `ReviewResponseDraft` and routing through the exact same `submit(draft)` transition.
-
----
-
-### 2.8 Narrow `teamy-figue` provenance API
-
-In the sibling `figue` repository (branch `feat/teamy/positional-enum-help`, before publishing `teamy-figue 6.0.0-rc.11`):
-- Re-export `pub use crate::provenance::{ConfigFile, Provenance};` from `figue/src/lib.rs`.
-- Add two read-only methods on `DriverOutput<T>` (`figue/src/driver.rs`):
-  - `pub fn merged_config(&self) -> &ConfigValue`
-  - `pub fn field_provenance(&self) -> BTreeMap<String, Provenance>` (walks `self.merged_config` and collects dot-delimited field paths whose `Sourced<T>` node carries `Some(Provenance)`).
-- Keep `span_registry`, `merge`, `value_builder`, and mutable internals `pub(crate)`.
-- `cloud_terrastodon_app` maps `figue::Provenance` → `cloud_terrastodon_execution::ProvenanceSource` alongside the active `CallerPrincipal` when preparing a command's `OperationAuthorizationDecisionRequest`.
+#### Conjunctive permit predicates & `ReviewResponseDraft`
+- `OperationAuthorizationArgumentMatch::matches` upgrades to `matches(&self, request: &OperationAuthorizationDecisionRequest) -> bool`, adding `CallerRelative { reviewed, caller_bound_fields }`.
+- `OperationAuthorizationPermitDetails` adds conjunctive `#[facet(default)] pub pipeline_match: Option<PipelineInputMatch>` and `#[facet(default)] pub resource_grants: Vec<ResourceCapabilityGrant>` (so a permit can simultaneously constrain exact arguments AND pipeline shape AND specific resource capabilities!) and updates its manual `PartialEq`.
+- `ReviewResponseDraft` (`Permit(PermitResponseDraft)` vs. `Deny(DenyResponseDraft)`) uses `#[facet(default, opaque, proxy = OptionalJiffSpanProxy)] pub grant_timespan: Option<Span>` with fieldwise `PartialEq` (matching `OperationAuthorizationPermitDetails`). Converting `PermitResponseDraft` → `OperationAuthorizationPermitDetails` takes `(&self, request: &OperationAuthorizationDecisionRequest, now: Timestamp)` — sourcing `operation = request.operation.clone()`, `permit_id = Uuid::new_v4()`, `granted_at = now`, and `approved_subspace_snapshot = request.subspace_snapshot.clone().ok_or_else(|| eyre!(...))?` (or validating an explicit leaf fallback for operations without subspace snapshots).
+- **UI ergonomics & validation table:**
+  - `Scope = ToolCall / CellRun` rejects `grant_timespan` / `max_uses > 1` (disabled/cleared automatically in the draft editor).
+  - Toggling Permit ↔ Deny preserves drafted fields in memory so users never lose form work.
+  - A 1-click **`Allow once`** preset submits a valid `PermitResponseDraft` (`scope = ToolCall/CellRun`, `argument_match = StructurallyEquivalent`, `output_disclosure = ShareAutomatically` for non-hidden outputs / `KeepHiddenFromModel` for hidden outputs) in one click.
 
 ---
 
 ## 3. Explicit state machines
 
-### 3.1 Operation admission and zero-trust disclosure lifecycle
+### 3.1 Conjunctive deny-dominant admission & disclosure lifecycle
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Prepared: Parse stage + Figue provenance
-    Prepared --> ResourceResolved: Resolve live handles & durable owner descriptors
-    ResourceResolved --> ResourceMissing: Live handle ID not found in registry
-    ResourceMissing --> [*]
+    [*] --> Prepared: Parse stage + Figue provenance + CallerPrincipal + ExpressionSurface
+    Prepared --> ResourceResolved: Resolve LiveHandle leases & durable ResourceDescriptors (fail if handle ID missing)
+    ResourceResolved --> MandatoryCheck: Verify mandatory baseline rules loaded & handle/revocation physics intact
+    MandatoryCheck --> Denied: Mandatory baseline missing/corrupt OR revoked resource OR self-approval attempted
 
-    ResourceResolved --> AdmissionEvaluating: Run ShellRuleEngine (Admission phase)
-    AdmissionEvaluating --> Denied: Any rule denies (deny wins)
-    AdmissionEvaluating --> Permitted: Rule permits & no deny
-    AdmissionEvaluating --> DecisionLogLookup: All rules abstain
+    MandatoryCheck --> AdmissionEvaluating: Evaluate ShellRuleEngine + decision-log.ndjson
+    AdmissionEvaluating --> Denied: ANY rule or decision-log entry returns Deny (deny dominates)
+    AdmissionEvaluating --> CheckingConjunction: No Deny
+    CheckingConjunction --> Permitted: Command permitted AND every referenced resource permitted
+    CheckingConjunction --> AwaitingReview: Command or any resource abstained (never falls through to generic permit)
 
-    DecisionLogLookup --> Permitted: Active non-revoked grant matches (scope + args + caller + pipeline)
-    DecisionLogLookup --> Denied: Active deny entry matches
-    DecisionLogLookup --> AwaitingReview: No match (fail-closed Ask)
-
-    AwaitingReview --> DraftingResponse: Human opens typed ReviewResponseDraft
-    DraftingResponse --> Denied: Submit(Deny) -> log if persistent
-    DraftingResponse --> Permitted: Submit(Permit) -> log if persistent
+    AwaitingReview --> DraftingResponse: Human or authorized reviewer agent uses ReviewResponseDraft / review respond
+    DraftingResponse --> Denied: Submit(Deny) -> idempotent review tx (decision-log + chat event)
+    DraftingResponse --> Permitted: Submit(Permit) -> idempotent review tx (decision-log + chat event)
     AwaitingReview --> Cancelled: CancellationScope triggered
 
-    Permitted --> Executing: Charge max_uses only after all stacked policies admit
+    Permitted --> Executing: Transactional permit charge + generation-bound lease check
     Executing --> Cancelled: Cancelled during execution
     Executing --> Failed: Operation returned error
-    Executing --> OutputProduced: CliOutput + propagated ValueProvenance
+    Executing --> OutputProduced: CliOutput (owning lease or value) + monotonic ValueProvenance
 
-    OutputProduced --> DisclosureEvaluating: Run Disclosure rules on ValueProvenance + OutputDisclosureChoice
-    DisclosureEvaluating --> ModelVisible: ModelVisible & within token budget
-    DisclosureEvaluating --> DeclassifiedProjection: Hidden value matched explicit declassify rule (e.g. shape/count/field)
-    DisclosureEvaluating --> WithheldForModel: Hidden (or user chose KeepHiddenFromModel / oversized)
-    DisclosureEvaluating --> AwaitingDisclosureReview: User chose ReviewOutputFirst
+    OutputProduced --> DisclosureEvaluating: Check ValueProvenance.disclosure & predicate_tainted
+    DisclosureEvaluating --> ModelVisible: ModelVisible & within token budget (or explicit `disclose` permitted)
+    DisclosureEvaluating --> MetadataOnly: Hidden -> `shape` visible; `count` visible ONLY if !predicate_tainted
+    DisclosureEvaluating --> WithheldForModel: Hidden / KeepHiddenFromModel / oversized (audit log stores digest only)
+    DisclosureEvaluating --> AwaitingDisclosureReview: Reviewer chose ReviewOutputFirst
 
-    AwaitingDisclosureReview --> ModelVisible: Human approves sharing
-    AwaitingDisclosureReview --> WithheldForModel: Human withholds
+    AwaitingDisclosureReview --> ModelVisible: Reviewer approves disclosure
+    AwaitingDisclosureReview --> WithheldForModel: Reviewer withholds
     AwaitingDisclosureReview --> Cancelled: Cancelled while awaiting review
 
-    WithheldForModel --> HumanEmbedded: Assistant references [[tool-result:#N]] (rendered for human only)
+    WithheldForModel --> HumanEmbedded: Assistant emits [[tool-result:#N]] (inert human-only render bound to chat+call+rev)
     ModelVisible --> [*]
-    DeclassifiedProjection --> [*]
+    MetadataOnly --> [*]
     HumanEmbedded --> [*]
     Denied --> [*]
     Failed --> [*]
     Cancelled --> [*]
 ```
 
-#### Key transition invariants
-- **No policy bypass:** `ResourceResolved` never enforces ACLs in Rust; it only translates live handles / persisted records into `ResourceDescriptor` facts.
-- **No partial permit burn:** Stacked policies remain read-only during `inspect`; `max_uses` decrements only once the entire policy stack reaches `Permitted`.
-- **No cancellation → `AwaitingDisclosureReview`:** Cancellation during `Executing` transitions directly to `Cancelled` (preserving Track 1 Phase 1.4 invariant).
-- **Non-interference across turns:** Moving a `WithheldForModel` result into `ShellVariables` (`$x`) keeps `ValueProvenance.disclosure == Hidden`; later reads of `$x` enter `DisclosureEvaluating` with `Hidden` intact.
-
----
-
-### 3.2 Resource capability & handle lifecycle (Level 1 + Level 2)
+### 3.2 Level 1 owning lease vs. historical receipt & revocation lifecycle
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Minted: Creator runs open / create / start-stream
-    Minted --> Active: Level 1 -> insert LiveHandleRegistry(owner, rights)\nLevel 2 -> persist owner: CallerPrincipal
+    [*] --> Minted: Creator runs open / start-stream / start-playback
+    Minted --> ActiveLease: Register Weak entry in LiveHandleRegistry(owner, rights, generation=G)
 
-    Active --> AttenuatedView: Creator derives narrower handle view (subset of rights, shared revoked flag)
-    AttenuatedView --> Active: Same root lifecycle
-    Active --> CrossPrincipalGranted: Human submits Permit with ResourceCapability grant in decision-log.ndjson
+    ActiveLease --> AttenuatedLease: Derive subset view (child.rights ⊆ parent.rights, shared generation & revoked flag)
+    ActiveLease --> ReceiptSnapshot: Store in ShellToolResults / audit log (non-owning summary receipt; no OS handle Arc)
+    ActiveLease --> CrossPrincipalGranted: Reviewer submits Permit with ResourceCapabilityGrant (monotonic delegation)
 
-    CrossPrincipalGranted --> Active: Grant revoked via revocation entry in decision-log.ndjson
-    Active --> Revoked: Explicit revoke -> Level 1 flips AtomicBool & closes OS resource;\nLevel 2 marks revoked=true
-    AttenuatedView --> Revoked: Root revoked (all views fail closed immediately)
-    Active --> ClosedOnDrop: Level 1 last Arc<LiveHandleInner> dropped -> close OS resource
+    CrossPrincipalGranted --> ActiveLease: PermitRevoked appended to decision-log.ndjson
+    ActiveLease --> Revoked: Revoke triggered -> flip revoked=true, bump generation, close OS file / signal playback supervisor
+    AttenuatedLease --> Revoked: Root revoked (all views invalidated immediately)
+    ActiveLease --> ClosedOnDrop: Last owning lease dropped (var unset / scope pop / expr end) -> OS resource closed deterministically
 
     Revoked --> [*]
     ClosedOnDrop --> [*]
 ```
 
-#### Key capability invariants
-- **Monotonic attenuation:** An attenuated handle view's `rights` must be a subset of its parent handle's `rights` (`child.rights ⊆ parent.rights`), enforced by constructor.
-- **Immediate revocation:** Setting `revoked = true` on a Level 1 root immediately invalidates all clones and attenuated views before the next operation's `AdmissionEvaluating` step (`built-in:revoked-resource-deny`).
-- **No ambient cross-principal leakage:** Level 1 handles live in the owning session's `ShellVariables`; Level 2 resources carry `owner: CallerPrincipal` so `built-in:agent-chat-owner-scope` and `built-in:agent-draft-owner-scope` fail closed across principals until a human records an explicit grant.
+---
+
+## 4. Schema evolution and backward compatibility
+
+- Reuse existing `OperationAuthorizationDecisionLogEntry::PermitRevoked` (`operation_authorization_decision_log_entry.rs:20`).
+- Every new field on `OperationAuthorizationDecisionRequest`, `OperationAuthorizationScopeContext`, `OperationAuthorizationPermitDetails`, `ChatDraft`, and `ChatContextDraft` carries `#[facet(default)]`.
+- `ChatDraft` / `ChatContextDraft` add immutable `#[facet(default)] pub created_by: Option<CallerPrincipal>` and `#[facet(default)] pub last_edited_by: Option<CallerPrincipal>`. Legacy records recover `created_by` from creation events where unambiguous and fail closed into `Ask` when historical ownership is ambiguous.
+- `decision-log.ndjson` redacts any `Hidden` `PipelineInputAuthorization.canonical_value` and hidden argument values to deterministic SHA-256 digests + shapes before writing to disk.
 
 ---
 
-### 3.3 Typed review response drafting lifecycle
+## 5. Verification gates (aligned with Track 2's 7-slice master order)
 
-```mermaid
-stateDiagram-v2
-    [*] --> Idle
-    Idle --> DraftingPermit: Request enters AwaitingReview (default valid PermitResponseDraft)
-    DraftingPermit --> DraftingDeny: User switches top-level variant to Deny
-    DraftingDeny --> DraftingPermit: User switches top-level variant to Permit
-    DraftingPermit --> DraftingPermit: Edit scope / argument_match / pipeline_match / timespan / timeout / max_uses / disclosure
-    DraftingDeny --> DraftingDeny: Edit scope / continuation / reason / share_reason
-    DraftingPermit --> Submitted: Click Submit or 1-click valid preset
-    DraftingDeny --> Submitted: Click Submit or 1-click valid Deny preset
-    Submitted --> Persisted: Append OperationAuthorizationDecisionResponse to decision-log.ndjson (if persistent)
-    Persisted --> [*]
-```
-
----
-
-## 4. Schema evolution and backward compatibility (`decision-log.ndjson`)
-
-- Every new field on `OperationAuthorizationDecisionRequest`, `OperationAuthorizationPermitDetails`, `OperationAuthorizationScopeContext`, `ChatDraft`, and `ChatContextDraft` carries `#[facet(default)]`.
-- Legacy v1 `decision-log.ndjson` entries with `origin` + `scope_context` (no `caller`, `pipeline_input`, `resources`, `argument_provenance`, or `pipeline_match`) deserialize cleanly and evaluate identically via `effective_caller()`.
-- Legacy `ChatDraft` / `ChatContextDraft` records with `author: ExecutionOrigin` map `User` → `CallerPrincipal::Human` and `Agent` → `CallerPrincipal::AgentChat { chat_id }` on load.
-- Revocation appends a new `OperationAuthorizationDecisionLogEntry::RevokePermit { permit_id, revoked_at, reason }` entry (append-only, preserving audit history and existing OS file locking / torn-tail recovery).
-
----
-
-## 5. Phased implementation slices (for execution after spec sign-off)
-
-Each slice is independently reviewable, lint-clean (`-D warnings`), and verified with offline unit/integration tests (and can leverage Makepad `relax test` for rapid iteration on `cloud_terrastodon_execution` / `cloud_terrastodon_shell`, followed by Cargo + `./check-all.ps1` at slice gates).
-
-1. **Slice 2.1a — `teamy-figue` narrow provenance export:** Export `Provenance`, `ConfigFile`, `DriverOutput::merged_config()`, and `DriverOutput::field_provenance()` on local `feat/teamy/positional-enum-help` with unit tests.
-2. **Slice 2.1b — Core v2 execution & provenance types (`cloud_terrastodon_execution` + `cloud_terrastodon_app`):** Add `CallerPrincipal`, `ExpressionSurface` (on `OperationAuthorizationScopeContext`), `ValueProvenance`, `ProvenanceSource`, `DisclosurePolicy`, `ResourceDescriptor`, `LiveHandleRegistry`, `PipelineInputAuthorization`, `ReviewResponseDraft`, `CallerRelative` / `ResourceCapability` matchers, and additive `decision-log.ndjson` revocation + backward-compatibility tests. Wire `ValueProvenance` onto `CliOutput` and Figue provenance bridging in `cloud_terrastodon_app`.
-3. **Slice 2.1c — `ShellRuleExpression` v2 upgrades & built-in rules (`cloud_terrastodon_shell`):** Optional-tolerant field traversal, dynamic `$request` comparisons, `RulePhase::Disclosure` + `declassify`, built-in v2 ownership/handle/disclosure rules, removal of hardcoded Rust chat-scoping and `ask_by_default` flags, `owner: CallerPrincipal` on drafts, `ValueProvenance` propagation across pipeline commands, `hide` command, and `ChatDriver` non-interference + declassification tests.
-4. **Slice 2.1d — Unified typed `ReviewResponseDraft` UI & human-embedded hidden results (`cloud_terrastodon_ui_egui`):** Replace contradictory review buttons/dropdowns in **both** Agent Chat and Notebook cell approvals (`notebook_cell.rs`, `notebook_cell_approval.rs`, retiring raw `{arguments:#?}` / `PermitDraft::for_cell` 1-use defaults) with the shared typed `ReviewResponseDraft` editor + `Submit` + valid presets, render `[[tool-result:#N]]` embeds in assistant Markdown for hidden results, expose handle/grant revocation in Permissions UI, and add headless multi-frame regression tests.
-
----
-
-## 6. Verification gates
-
-- `../figue`: `cargo clippy --all-targets -- -D warnings` and `cargo test --all-features -- --test-threads=1`
-- Cloud Terrastodon per slice:
-  - Fast loop: `relax test --allow-c cloud_terrastodon_shell --lib` / `cargo test --offline --locked --lib -p cloud_terrastodon_execution -p cloud_terrastodon_app -p cloud_terrastodon_shell -p cloud_terrastodon_ui_egui`
-  - Required regression coverage:
-    - Legacy v1 `decision-log.ndjson` & legacy `ChatDraft` / `ChatContextDraft` round-trip compatibility
-    - Caller-relative rule & saved permit matching (Chat A owns Draft A, cannot touch Draft B without explicit grant)
-    - Level 1 live handle attenuation (`Read+Write` -> `Read`) and immediate revocation fail-closed behavior
-    - Pipeline-input authorization without string round-tripping (`bind_pipeline_input` and direct `CliOutput` sinks)
-    - Hybrid `ValueProvenance` propagation (`select`, `extend`, `map`, conservative taint union on joins) + Figue CLI/env/file provenance flow
-    - Zero-trust `hide` strict non-interference across variables/pipes, `shape`/`count` metadata declassification, custom field declassification, and human-only `[[tool-result:#N]]` embedding
-    - Headless multi-frame egui tests for `ReviewResponseDraft` (switching Permit ↔ Deny, impossible contradictory states, Submit, 1-click valid presets)
-- Final Phase 2.1 gate: `./check-all.ps1` exits 0 cleanly.
+- `../figue`: `cargo clippy --all-targets -- -D warnings` and `cargo test --all-features -- --test-threads=1`.
+- Behavioral differential & security gates:
+  - Differential parity tests proving zero previously forbidden operations become implicitly authorized before removing any legacy Rust guard.
+  - Two executions differing only in `Hidden` payload verify model-visible transcripts, `where | count` (predicate-tainted), diagnostics, and `decision-log.ndjson` stay indistinguishable except for explicitly `disclose`d projections.
+  - Anti-self-approval test: Agent A cannot run `review respond` on its own pending request; authorized Supervisor Agent B can approve within B's delegatable authority and cannot escalate beyond it.
+  - Confused-deputy test: `notebook run-all` triggered by an agent executes every cell with `AgentChat` authority, never `Human`; `OperationPage` cannot manufacture synthetic human permits.
+  - Revocation race & crash recovery tests: revocation between inspection/approval/use fails closed; crash between grant log append and chat review event recovers idempotently.
+  - Headless multi-frame egui tests for unified `ReviewResponseDraft` across both Agent Chat and Notebook cells with zero synchronous render-thread disk I/O (`notebook_cell.rs:752` fixed).
+- Final gate: `./check-all.ps1` exits 0 cleanly.
