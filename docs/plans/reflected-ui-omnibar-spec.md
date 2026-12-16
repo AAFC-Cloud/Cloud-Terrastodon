@@ -15,7 +15,7 @@ Phase 2.3 unifies Cloud Terrastodon's browser chrome, Omnibar, left navigation, 
    - Generalize `OperationAddress` beyond the hardcoded `azure resource-group list` + single-stage `| table` restriction to accept any registered read-only CT shell expression/pipeline (built-in or mod).
    - Provide an expandable multi-line expression editor (Power Query / Studio style, shared with notebook cells) for authoring rich Omnibar expressions.
    - Navigating to, restoring, refreshing, or repainting an address never executes mutations (and never calls external mod providers without an active permit/explicit refresh).
-   - Mutations belong inside rendered pages as embedded `ActionCell` / `NotebookCell` widgets (for example, an action button that accordion-expands a pre-filled, Figue/Facet-parameterized notebook cell or multi-step preflight workflow), running through the same Authorization Engine v2 flow as any notebook or agent command.
+   - Mutations belong inside rendered pages as embedded `ActionCell` / `NotebookCell` widgets: for example, clicking a `"Create resource group"` button emitted by a page accordion-expands an embedded notebook cell (or multi-step parameterized notebook workflow) pre-filled with Figue/Facet-reflected parameters (`account`, `tenant`, `subscription`, `resource group name`) and optional pre-flight steps (such as checking against Cloud Terrastodon's Azure Policy engine before submitting the mutation), running through the same Authorization Engine v2 flow as any notebook or agent command.
 2. **Chrome-vs-Content expression hierarchy + Ratatui-style area splitting:**
    - Model the desktop window like a browser whose chrome is expressed in the same declarative language as page content:
      - **Chrome layer** (inspectable on its own page, not cluttering the normal Omnibar): splits the window area into Main Navigation, Tab Bar, Omnibar, Activity/Status Dock, and Split Content Panes.
@@ -290,9 +290,10 @@ stateDiagram-v2
 3. **Slice 2.3c — Per-tab reflected `TabUiState`, `PaneSemanticsSnapshot` (AccessKit + disclosure-filtered agent view), and `ui tab *` CLI commands:**
    - Implement independent per-tab `TabUiState` (including scroll offsets/extents, focus, hover, selection, filters/sort) and `ui tab list | state show | state patch | scroll | focus | select | invoke`.
    - Prove the dual-view semantics contract on a host-rendered interactive list + toolbar (AccessKit/UIA navigation, stale `generation` rejection, hidden-label redaction for agents, and approval non-impersonation).
-4. **Slice 2.3d — Expression-driven left navigation (`NavEntrySpec` + async `NavSnapshotWorker`) and Chrome layout seam:**
+4. **Slice 2.3d — Expression-driven left navigation (`NavEntrySpec` + async `NavSnapshotWorker`), Chrome layout seam, and remaining UX polish:**
    - Unify built-in, user-pinned, and mod-contributed left-nav entries onto `NavEntrySpec` with off-UI-thread `NavEntrySnapshot` caching (zero render-thread I/O).
    - Expose the outer Chrome layout expression as an inspectable read-only view controlling Main Nav, Tab Bar, Omnibar, Status Dock, and Split Panes.
+   - Close remaining Track 1 / Dec 14 UI polish gaps cleanly on the unified views: Chats inventory search/sort/delete/archive (`durable_chat.rs`), brand-new profile `Update built-ins` button enablement (`mod_manager.rs`), and folding unchanged raw transitions in the Rich revision slider.
 
 *(Tier 3 — Windows D3D11/D3D12 shared texture or DirectComposition isolated guest canvas + AccessKit subtree grafting — remains an explicitly scoped future phase once a real custom-canvas guest justifies it.)*
 

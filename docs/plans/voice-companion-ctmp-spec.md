@@ -319,10 +319,12 @@ stateDiagram-v2
 1. **Slice 2.4a — Generic schema-driven `CtmpCall` Vox RPC & `ProviderDaemonPool` (`cloud_terrastodon_ctmp`, `cloud_terrastodon_ctmp_vox`, `cloud_terrastodon_shell`):**
    - Implement `CtmpCallRequest`, `CtmpControlMessage`, `CtmpStreamEvent`, `TypeGraph` payload validation, and `ProviderDaemonPool` keyed by `(mod_key, CallerPrincipal)` with verified bundle locks and immediate revocation teardown.
    - Retire bespoke `AudioService` / `AudioEvent` / single-slot `WARM` once all callers migrate cleanly.
-2. **Slice 2.4b — Stage-ordered streaming pipelines, bounded linked-scope `map`, `pause`/`cancel`, and `ollama run` per-utterance `Result` (`cloud_terrastodon_shell`):**
+   - Track release-hygiene prerequisite: replace local `vox` / `vox-stream` path pins in `crates/ctmp_vox/Cargo.toml` before publishing `cloud_terrastodon_shell`.
+2. **Slice 2.4b — Stage-ordered streaming pipelines, bounded linked-scope `map`, `pause`/`cancel`, notebook stream lifecycle fixes, and `ollama run` per-utterance `Result` (`cloud_terrastodon_shell`, `cloud_terrastodon_entrypoint`, `cloud_terrastodon_ui_egui`):**
    - Fix `StreamPipeline` so `new` and `snapshot` execute strictly in stage order.
    - Convert streaming `map` to bounded linked-scope concurrency with cooperative draining.
-   - Add distinct `stream pause` / `stream resume` vs. `cancel`, and emit per-utterance `Result<T, E>` from streaming `ollama run`.
+   - Add distinct `stream pause` / `stream resume` vs. `cancel`, fix `CancelCommand` planned `output_shape` (`String`, retiring `ask_by_default` via Phase 2.1 rules), and emit per-utterance `Result<T, E>` from streaming `ollama run`.
+   - Fix notebook/shell stream bugs surfaced in the Track 1 audit: stop `"Detach from cell"` (`notebook_cell.rs:966-974`) from dropping `live_output` or `runtime_approvals`; align `NotebookRunAll::stop` and `NotebookRun::cancel` on `Background` cells; fix one-shot `ct shell` `terminal_stream::invoke` defeating the `background` session guard and mid-pipeline `background` dropping downstream stages; update `live-voice.notebook.json` to remove hardcoded `ornith-1.5:9b` and use stateful/resilient `ollama run`.
 3. **Slice 2.4c — `PlaybackSession` + `LivePlaybackHandle` contract (`cloud_terrastodon_ctmp_vox`, `cloud_terrastodon_shell`, `cloud_terrastodon_ui_egui`):**
    - Wire `PlaybackStatus`, `PlaybackInterruption`, and `LivePlaybackHandle` over generic `CtmpCall` control messages (`Pause`, `Resume`, `SetVolume`, `SetGain`, `Interrupt`, `ClearQueue`), with spoken-offset reporting into Agent Chat on barge-in/interruption.
 4. **Slice 2.4d — `Teamy Transcriber` & `Teamy TTS` companion daemon contract (`UtteranceTimeline`, recording/document/window commands, and end-to-end offline fake-provider voice loop tests):**

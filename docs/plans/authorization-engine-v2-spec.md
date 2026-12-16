@@ -73,7 +73,7 @@ pub enum CallerPrincipal {
 
 - `OperationAuthorizationDecisionRequest` adds:
   - `#[facet(default)] pub caller: Option<CallerPrincipal>` (populated on every v2 request; helper `effective_caller(&self) -> CallerPrincipal` derives a fallback from legacy `origin` + `scope_context` when replaying v1 records).
-  - Existing `origin` and `scope_context` remain populated for backward compatibility with v1 scopes and logs (`scope_context` retains execution-instance IDs like `turn_id`, `tool_call_id`, `cell_run_id`, `expression_digest`).
+  - Existing `origin` and `scope_context` remain populated for backward compatibility with v1 scopes and logs (`scope_context` retains execution-instance IDs like `turn_id`, `tool_call_id`, `cell_run_id`, `expression_digest`, and gains additive `#[facet(default)] pub surface: Option<ExpressionSurface>` from [reflected-ui-omnibar-spec.md](reflected-ui-omnibar-spec.md) so rules can inspect both `$request.caller` and `$request.surface` from Slice `2.1b` onward).
 
 ---
 
@@ -288,6 +288,7 @@ Add additive variants (keeping all 4 existing variants intact for `decision-log.
 | `built-in:azure-devops-explicit-identity` | Admission | Existing rule simplified with optional-tolerant navigation. | Existing v1 rule. |
 | `built-in:hidden-output-non-interference` | Disclosure | When output `provenance.disclosure == Hidden`, withhold from model unless another disclosure rule explicitly declassifies the projection (`shape`, `count`, or user-configured field declassification rule) or a human approves disclosure. | New zero-trust disclosure floor. |
 | `built-in:declassify-metadata` | Disclosure | Declassifies `DerivedMetadata` projections (`shape`, `count`) on `Hidden` values so agents can inspect schema and cardinality without reading payload bytes. | Enables zero-trust `cmd \| hide` + `shape`/`count` workflows. |
+| `built-in:unexecuted-parse-rejection-disclosure` | Disclosure | Evaluates whether unexecuted syntax/parse rejections (which ran zero commands and read zero service data) bypass interactive disclosure review cleanly while still honoring hard `Deny` / secret-redaction rules. | Resolves Dec 14 review-on-parse-failure friction transparently in rules. |
 
 ---
 
@@ -484,9 +485,9 @@ stateDiagram-v2
 Each slice is independently reviewable, lint-clean (`-D warnings`), and verified with offline unit/integration tests (and can leverage Makepad `relax test` for rapid iteration on `cloud_terrastodon_execution` / `cloud_terrastodon_shell`, followed by Cargo + `./check-all.ps1` at slice gates).
 
 1. **Slice 2.1a — `teamy-figue` narrow provenance export:** Export `Provenance`, `ConfigFile`, `DriverOutput::merged_config()`, and `DriverOutput::field_provenance()` on local `feat/teamy/positional-enum-help` with unit tests.
-2. **Slice 2.1b — Core v2 execution & provenance types (`cloud_terrastodon_execution` + `cloud_terrastodon_app`):** Add `CallerPrincipal`, `ValueProvenance`, `ProvenanceSource`, `DisclosurePolicy`, `ResourceDescriptor`, `LiveHandleRegistry`, `PipelineInputAuthorization`, `ReviewResponseDraft`, `CallerRelative` / `ResourceCapability` matchers, and additive `decision-log.ndjson` revocation + backward-compatibility tests. Wire `ValueProvenance` onto `CliOutput` and Figue provenance bridging in `cloud_terrastodon_app`.
+2. **Slice 2.1b — Core v2 execution & provenance types (`cloud_terrastodon_execution` + `cloud_terrastodon_app`):** Add `CallerPrincipal`, `ExpressionSurface` (on `OperationAuthorizationScopeContext`), `ValueProvenance`, `ProvenanceSource`, `DisclosurePolicy`, `ResourceDescriptor`, `LiveHandleRegistry`, `PipelineInputAuthorization`, `ReviewResponseDraft`, `CallerRelative` / `ResourceCapability` matchers, and additive `decision-log.ndjson` revocation + backward-compatibility tests. Wire `ValueProvenance` onto `CliOutput` and Figue provenance bridging in `cloud_terrastodon_app`.
 3. **Slice 2.1c — `ShellRuleExpression` v2 upgrades & built-in rules (`cloud_terrastodon_shell`):** Optional-tolerant field traversal, dynamic `$request` comparisons, `RulePhase::Disclosure` + `declassify`, built-in v2 ownership/handle/disclosure rules, removal of hardcoded Rust chat-scoping and `ask_by_default` flags, `owner: CallerPrincipal` on drafts, `ValueProvenance` propagation across pipeline commands, `hide` command, and `ChatDriver` non-interference + declassification tests.
-4. **Slice 2.1d — Typed `ReviewResponseDraft` UI & human-embedded hidden results (`cloud_terrastodon_ui_egui`):** Replace contradictory review buttons/dropdowns with the typed `ReviewResponseDraft` editor + `Submit` + valid presets, render `[[tool-result:#N]]` embeds in assistant Markdown for hidden results, expose handle/grant revocation in Permissions UI, and add headless multi-frame regression tests.
+4. **Slice 2.1d — Unified typed `ReviewResponseDraft` UI & human-embedded hidden results (`cloud_terrastodon_ui_egui`):** Replace contradictory review buttons/dropdowns in **both** Agent Chat and Notebook cell approvals (`notebook_cell.rs`, `notebook_cell_approval.rs`, retiring raw `{arguments:#?}` / `PermitDraft::for_cell` 1-use defaults) with the shared typed `ReviewResponseDraft` editor + `Submit` + valid presets, render `[[tool-result:#N]]` embeds in assistant Markdown for hidden results, expose handle/grant revocation in Permissions UI, and add headless multi-frame regression tests.
 
 ---
 

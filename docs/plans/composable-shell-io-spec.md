@@ -85,7 +85,17 @@ pub struct ShellVariables {
 - **Static prepare-time variable analysis (`ShellScopeAnalyzer`):**
   - Walks prepared statements/blocks tracking frame depth and defined/unset variable names (including `scope push` / `scope pop` balance and `var unset`).
   - Rejects unbalanced `scope pop`, dangling unclosed `scope push` inside a single expression block, or references to variables explicitly unset or scoped out earlier in the same expression before execution starts.
-- **Parallel block isolation:** `map` / `for-each` iterations receive an isolated child snapshot with their own pushed frame (`$_` and local bindings drop at iteration end), guaranteeing handles opened inside an iteration close automatically on every exit path (including errors and cancellation).
+- **Parallel block isolation & explicit idioms:** `map` / `for-each` (`%`) iterations receive an isolated child snapshot with their own pushed frame (`$_` and local bindings drop at iteration end), guaranteeing handles opened inside an iteration close automatically on every exit path (including errors and cancellation). Target motivating pattern (explicit over implicit):
+  ```text
+  $repo_paths | % {
+      scope push;
+      var set cwd $_;
+      $cargo_toml_file_handle = open $(path join $(var show cwd) "Cargo.toml");
+      $cargo_toml_file_handle | read;
+      scope pop
+  }
+  ```
+- **Existing variable-operator bugs fixed in Slice `2.2a`:** Fix `var unset` planned `output_shape` (`bool` instead of `None`), enforce consistent variable name trimming across `set`/`show`/`unset`/`rename`, and persist `var set`/`unset` mutations executed inside `if { ... }` blocks onto the active frame rather than dropping them on notebook completion.
 
 ---
 
