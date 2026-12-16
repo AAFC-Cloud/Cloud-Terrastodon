@@ -78,6 +78,10 @@ impl ChatSnapshot {
                     draft.revision == *expected_revision + 1,
                     "Draft revision must increase by one"
                 );
+                ensure!(
+                    existing.created_by == draft.created_by,
+                    "Draft creator cannot change"
+                );
                 *existing = draft.clone();
             }
             ChatEdit::DraftRemoved(message_id) => {
@@ -186,6 +190,10 @@ impl ChatSnapshot {
                     draft.revision == *expected_revision + 1,
                     "Context draft revision must increase by one"
                 );
+                ensure!(
+                    existing.created_by == draft.created_by,
+                    "Draft creator cannot change"
+                );
                 *existing = draft.clone();
             }
             ChatEdit::ContextDraftRemoved(draft_id) => {
@@ -237,6 +245,7 @@ mod tests {
     use crate::agent_chat::ChatMessage;
     use crate::agent_chat::ChatSnapshot;
     use crate::agent_chat::QueuedMessage;
+    use cloud_terrastodon_execution::CallerPrincipal;
     use cloud_terrastodon_execution::ExecutionOrigin;
     use cloud_terrastodon_ollama_types::OllamaMessage;
     use cloud_terrastodon_ollama_types::OllamaMessageRole;
@@ -290,13 +299,21 @@ mod tests {
         let mut chat = snapshot();
         let event = edit_event(chat.status.chat_id, 2);
         let draft = ChatDraft::new(
-            ExecutionOrigin::User,
+            CallerPrincipal::Human,
             OllamaMessage::new(OllamaMessageRole::User, "first"),
         );
         chat.apply_edit(&event, &ChatEdit::DraftCreated(draft.clone()))
             .unwrap();
 
-        let revised = draft.revised(OllamaMessage::new(OllamaMessageRole::User, "second"));
+        let revised = draft.revised(
+            CallerPrincipal::AnonymousAgent,
+            OllamaMessage::new(OllamaMessageRole::User, "second"),
+        );
+        assert_eq!(revised.created_by, Some(CallerPrincipal::Human));
+        assert_eq!(
+            revised.last_edited_by,
+            Some(CallerPrincipal::AnonymousAgent)
+        );
         assert!(
             chat.apply_edit(
                 &event,
@@ -410,11 +427,18 @@ mod tests {
     fn context_drafts_are_owned_by_their_source_chat() {
         let mut chat = snapshot();
         let event = edit_event(chat.status.chat_id, 2);
-        let draft = ChatContextDraft::new(ExecutionOrigin::User, &chat);
+        let draft = ChatContextDraft::new(CallerPrincipal::Human, &chat);
         chat.apply_edit(&event, &ChatEdit::ContextDraftCreated(draft.clone()))
             .unwrap();
         assert_eq!(chat.context_draft(draft.id).unwrap().source_revision, 1);
 
+        let revised = draft.revised(CallerPrincipal::AnonymousAgent, Vec::new());
+        assert_eq!(revised.created_by, Some(CallerPrincipal::Human));
+        assert_eq!(
+            revised.last_edited_by,
+            Some(CallerPrincipal::AnonymousAgent)
+        );
+        assert_eq!(revised.author, draft.author);
         let mut foreign = draft.clone();
         foreign.id = ChatContextDraftId::default();
         foreign.source_chat_id = AgentChatThreadId::new();
@@ -428,7 +452,7 @@ mod tests {
     fn context_commit_metadata_requires_a_known_draft() {
         let mut chat = snapshot();
         let event = edit_event(chat.status.chat_id, 2);
-        let draft = ChatContextDraft::new(ExecutionOrigin::User, &chat);
+        let draft = ChatContextDraft::new(CallerPrincipal::Human, &chat);
         let commit = ChatContextCommit {
             draft_id: draft.id,
             source_revision: draft.source_revision,

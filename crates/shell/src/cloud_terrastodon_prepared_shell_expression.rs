@@ -517,8 +517,7 @@ impl CloudTerrastodonPreparedShellExpression {
                 let dispatch = stage_executor.as_ref().unwrap_or(executor);
                 if !command.admits_operation_at_dispatch() && dispatch.has_authorization_policies()
                 {
-                    let request = stage
-                        .to_decision_request(dispatch.origin(), dispatch.scope_context().clone());
+                    let request = stage.decision_for_executor(dispatch);
                     dispatch.evaluate_authorization_request(&request).await?;
                 }
                 if input

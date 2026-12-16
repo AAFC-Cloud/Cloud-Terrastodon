@@ -88,6 +88,46 @@ impl ShellRuleEngine {
         cancellation: &CancellationScope,
         consume: bool,
     ) -> Result<OperationAuthorizationDecision> {
+        if let Some(deny) = request.revoked_denial(now) {
+            return Ok(deny);
+        }
+        let decision = self.evaluate_rules(request, now, cancellation).await?;
+        if matches!(decision, OperationAuthorizationDecision::Deny(_)) {
+            return Ok(decision);
+        }
+        if let Some(log) = &self.decision_log {
+            if matches!(decision, OperationAuthorizationDecision::Permit(_))
+                && request.unowned_resources().next().is_none()
+            {
+                if let deny @ OperationAuthorizationDecision::Deny(_) =
+                    log.inspect_at(request, now)?
+                {
+                    return Ok(deny);
+                }
+                return Ok(decision);
+            }
+            return if consume {
+                log.evaluate_at(request, now)
+            } else {
+                log.inspect_at(request, now)
+            };
+        }
+        if let Some(ask) = request.resource_ask(&[]) {
+            return Ok(ask);
+        }
+        if self.ask_on_abstain && matches!(decision, OperationAuthorizationDecision::Abstain) {
+            return Ok(OperationAuthorizationDecision::Ask(
+                OperationAuthorizationAskDetails::default(),
+            ));
+        }
+        Ok(decision)
+    }
+    pub(crate) async fn evaluate_rules(
+        &self,
+        request: &OperationAuthorizationDecisionRequest,
+        now: Timestamp,
+        cancellation: &CancellationScope,
+    ) -> Result<OperationAuthorizationDecision> {
         let mut permitted: Option<Box<OperationAuthorizationPermitDetails>> = None;
 
         for entry in &self.rules {
@@ -122,20 +162,6 @@ impl ShellRuleEngine {
 
         if let Some(permit) = permitted {
             return Ok(OperationAuthorizationDecision::Permit(permit));
-        }
-
-        if let Some(log) = &self.decision_log {
-            return if consume {
-                log.evaluate_at(request, now)
-            } else {
-                log.inspect_at(request, now)
-            };
-        }
-
-        if self.ask_on_abstain {
-            return Ok(OperationAuthorizationDecision::Ask(
-                OperationAuthorizationAskDetails::default(),
-            ));
         }
 
         Ok(OperationAuthorizationDecision::Abstain)

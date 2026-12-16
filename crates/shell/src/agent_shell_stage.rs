@@ -5,7 +5,9 @@ use crate::AgentShellStageEvaluation;
 use crate::ShellCommandArgsSnapshot;
 use crate::ShellRuleExpression;
 use crate::ShellStageGlobalArgs;
+use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::CanonicalOperationArguments;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::InvocationPlan;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
@@ -191,6 +193,15 @@ impl AgentShellStage {
             })
     }
 
+    pub fn decision_for_executor(
+        &self,
+        executor: &CloudTerrastodonExecutor,
+    ) -> OperationAuthorizationDecisionRequest {
+        let mut request =
+            self.to_decision_request(executor.origin(), executor.scope_context().clone());
+        request.caller = Some(executor.caller().clone());
+        request
+    }
     /// Build the typed authorization decision request representing this stage.
     pub fn to_decision_request(
         &self,
@@ -198,7 +209,7 @@ impl AgentShellStage {
         scope_context: OperationAuthorizationScopeContext,
     ) -> OperationAuthorizationDecisionRequest {
         OperationAuthorizationDecisionRequest {
-            caller: None,
+            caller: Some(CallerPrincipal::from_scope(origin, &scope_context)),
             argument_provenance: Default::default(),
             pipeline_input: None,
             resources: Vec::new(),

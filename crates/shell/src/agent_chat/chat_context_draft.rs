@@ -1,6 +1,7 @@
 use super::ChatContextDraftId;
 use crate::agent_chat::ChatMessage;
 use crate::agent_chat::ChatSnapshot;
+use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use eyre::Result;
 use facet::Facet;
@@ -11,10 +12,15 @@ use jiff::Timestamp;
 /// Later chat activity never updates the draft. It records the source revision
 /// so a commit can report exactly which context it was prepared from.
 #[derive(Clone, Debug, Facet)]
+#[cfg_attr(debug_assertions, facet(deny_unknown_fields))]
 pub struct ChatContextDraft {
     pub id: ChatContextDraftId,
     pub source_chat_id: crate::AgentChatThreadId,
     pub source_revision: u64,
+    #[facet(default)]
+    pub created_by: Option<CallerPrincipal>,
+    #[facet(default)]
+    pub last_edited_by: Option<CallerPrincipal>,
     pub revision: u32,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -23,23 +29,26 @@ pub struct ChatContextDraft {
 }
 
 impl ChatContextDraft {
-    pub fn new(author: ExecutionOrigin, snapshot: &ChatSnapshot) -> Self {
+    pub fn new(caller: CallerPrincipal, snapshot: &ChatSnapshot) -> Self {
         let now = Timestamp::now();
         Self {
             id: ChatContextDraftId::default(),
             source_chat_id: snapshot.status.chat_id,
             source_revision: snapshot.status.revision,
+            created_by: Some(caller.clone()),
+            last_edited_by: Some(caller.clone()),
             revision: 1,
             created_at: now,
             updated_at: now,
-            author,
+            author: caller.origin(),
             messages: snapshot.messages.clone(),
         }
     }
 
     /// Replace the draft contents while preserving its identity and source revision.
-    pub fn revised(&self, messages: Vec<ChatMessage>) -> Self {
+    pub fn revised(&self, editor: CallerPrincipal, messages: Vec<ChatMessage>) -> Self {
         Self {
+            last_edited_by: Some(editor),
             revision: self.revision + 1,
             updated_at: Timestamp::now(),
             messages,

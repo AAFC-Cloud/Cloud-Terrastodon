@@ -1,4 +1,5 @@
 use crate::ExecutionOrigin;
+use crate::OperationAuthorizationScopeContext;
 use facet::Facet;
 
 /// Authenticated identity for an invocation. Anonymous agents have no owner identity.
@@ -21,6 +22,29 @@ pub enum CallerPrincipal {
 }
 
 impl CallerPrincipal {
+    pub fn from_scope(
+        origin: ExecutionOrigin,
+        context: &OperationAuthorizationScopeContext,
+    ) -> Self {
+        match origin {
+            ExecutionOrigin::User => match (&context.notebook_id, &context.cell_id) {
+                (Some(n), Some(c)) => CallerPrincipal::NotebookCell {
+                    notebook_id: n.clone(),
+                    cell_id: c.clone(),
+                    origin,
+                    chat_id: context.thread_id.clone(),
+                },
+                _ => CallerPrincipal::Human,
+            },
+            ExecutionOrigin::Agent => context
+                .thread_id
+                .clone()
+                .map_or(CallerPrincipal::AnonymousAgent, |chat_id| {
+                    CallerPrincipal::AgentChat { chat_id }
+                }),
+        }
+    }
+
     pub fn is_human(&self) -> bool {
         self.origin() == ExecutionOrigin::User
     }

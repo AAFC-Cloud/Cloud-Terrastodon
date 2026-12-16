@@ -10,6 +10,7 @@ use super::transcript_copy::TranscriptCopy;
 use crate::app::MyApp;
 use crate::chat_view::ChatView;
 use crate::portal_tab_target::PortalTabTarget;
+use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::ExecutionOrigin::User;
 use cloud_terrastodon_ollama_types::OllamaMessage;
 use cloud_terrastodon_ollama_types::OllamaMessageRole;
@@ -38,7 +39,10 @@ pub(super) fn create(
             status.chat_id,
             None,
             User,
-            ChatChange::Edit(ChatEdit::DraftCreated(ChatDraft::new(User, message))),
+            ChatChange::Edit(ChatEdit::DraftCreated(ChatDraft::new(
+                CallerPrincipal::Human,
+                message,
+            ))),
         )?;
     }
     Ok(PortalTabTarget::Chat {
@@ -539,7 +543,10 @@ pub(super) fn render(
                         .collect();
                     let save = composer.save;
                     let change = if save {
-                        ChatChange::Edit(ChatEdit::DraftCreated(ChatDraft::new(User, msg)))
+                        ChatChange::Edit(ChatEdit::DraftCreated(ChatDraft::new(
+                            CallerPrincipal::Human,
+                            msg,
+                        )))
                     } else {
                         ChatChange::Enqueued(QueuedMessage {
                             delivery: if composer.steer {
@@ -652,7 +659,10 @@ pub(super) fn render(
                                     .desired_width(f32::INFINITY),
                             );
                             if ui.button("Save and release").clicked() {
-                                let revised = current.revised(current.message.message.clone());
+                                let revised = current.revised(
+                                    CallerPrincipal::Human,
+                                    current.message.message.clone(),
+                                );
                                 let slot = app.agent_chat.editors.entry(key).or_default();
                                 let weak = Arc::downgrade(slot);
                                 background(ui, id, move |_| {

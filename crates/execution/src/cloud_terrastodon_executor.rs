@@ -1,4 +1,5 @@
 use crate::AuthenticationProvider;
+use crate::CallerPrincipal;
 use crate::CanonicalizedOperationArguments;
 use crate::CollectionProgress;
 use crate::ExecutableRequest;
@@ -86,6 +87,8 @@ pub struct CloudTerrastodonExecutor {
     account_scope: Option<Arc<CloudTerrastodonAccountScope>>,
     cancellation: CancellationScope,
     mode: ExecutionMode,
+    caller: CallerPrincipal,
+    explicit_caller: bool,
     origin: ExecutionOrigin,
     scope_context: OperationAuthorizationScopeContext,
     approved_invocation: Option<ApprovedInvocation>,
@@ -360,6 +363,8 @@ impl CloudTerrastodonExecutor {
             account_scope: None,
             cancellation,
             mode: ExecutionMode::Normal(None),
+            caller: CallerPrincipal::Human,
+            explicit_caller: false,
             origin: ExecutionOrigin::User,
             scope_context: OperationAuthorizationScopeContext::default(),
             approved_invocation: None,
@@ -371,12 +376,26 @@ impl CloudTerrastodonExecutor {
 
     /// Bind the command's origin at its dispatch boundary.
     pub fn with_origin(&self, origin: ExecutionOrigin) -> Self {
+        if self.explicit_caller && origin == self.origin {
+            return self.clone();
+        }
         Self {
+            caller: CallerPrincipal::from_scope(origin, &self.scope_context),
+            explicit_caller: false,
             origin,
             ..self.clone()
         }
     }
 
+    pub fn caller(&self) -> &CallerPrincipal {
+        &self.caller
+    }
+    pub fn with_caller(mut self, caller: CallerPrincipal) -> Self {
+        self.origin = caller.origin();
+        self.caller = caller;
+        self.explicit_caller = true;
+        self
+    }
     /// Identify who initiated the command, including from nested work.
     pub fn origin(&self) -> ExecutionOrigin {
         self.origin
@@ -385,6 +404,11 @@ impl CloudTerrastodonExecutor {
     /// Bind the hierarchical authorization scope context (`thread_id`, `turn_id`, `tool_call_id`).
     pub fn with_scope_context(&self, scope_context: OperationAuthorizationScopeContext) -> Self {
         Self {
+            caller: if self.explicit_caller {
+                self.caller.clone()
+            } else {
+                CallerPrincipal::from_scope(self.origin, &scope_context)
+            },
             scope_context,
             ..self.clone()
         }
@@ -516,7 +540,27 @@ impl CloudTerrastodonExecutor {
         decision_request: &OperationAuthorizationDecisionRequest,
         consume: bool,
     ) -> Result<(), InvocationDenied> {
-        if self.authorization_policies.is_empty() {
+        if let Some(OperationAuthorizationDecision::Deny(d)) =
+            decision_request.revoked_denial(Timestamp::now())
+        {
+            return Err(InvocationDenied::new(d.format_diagnostic()));
+        }
+        let needs_command = decision_request.referenced_resources().next().is_some();
+        if needs_command
+            && (decision_request.origin != self.origin
+                || decision_request.effective_caller() != self.caller)
+        {
+            return Err(InvocationDenied::new(
+                "Resource request caller does not match executor".to_owned(),
+            ));
+        }
+        let mut permitted = false;
+        let mut grants = Vec::new();
+        if self.authorization_policies.is_empty()
+            && (!needs_command
+                || (self.caller.is_human()
+                    && decision_request.unowned_resources().next().is_none()))
+        {
             return Ok(());
         }
         let now = Timestamp::now();
@@ -544,6 +588,8 @@ impl CloudTerrastodonExecutor {
                         pending_asks.push(ask);
                     }
                     OperationAuthorizationDecision::Permit(permit) => {
+                        permitted = true;
+                        grants.extend(permit.resource_grants.iter().cloned());
                         if permit.is_expired_at(now).map_err(|error| {
                             InvocationDenied::new(format!(
                                 "Failed to verify permit expiration for `{}`: {error:#}",
@@ -567,6 +613,17 @@ impl CloudTerrastodonExecutor {
                         }
                     }
                 }
+            }
+            if let Some(OperationAuthorizationDecision::Ask(ask)) =
+                decision_request.resource_ask(&grants)
+            {
+                pending_asks.push(ask);
+            }
+            if needs_command && !permitted && pending_asks.is_empty() {
+                return Err(InvocationDenied::new(format!(
+                    "Authorization required for {}",
+                    decision_request.operation
+                )));
             }
             if let Some(ask) = pending_asks.into_iter().next() {
                 return Err(InvocationDenied::new(
@@ -687,7 +744,7 @@ impl CloudTerrastodonExecutor {
 
         if !self.authorization_policies.is_empty() {
             let decision_request = OperationAuthorizationDecisionRequest {
-                caller: None,
+                caller: Some(self.caller.clone()),
                 argument_provenance: Default::default(),
                 pipeline_input: None,
                 resources: Vec::new(),

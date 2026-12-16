@@ -4,8 +4,10 @@ use crate::gui_work_cache::GuiWorkCache;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
+use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_execution::ExpressionSurface;
 use cloud_terrastodon_execution::OperationAuthorizationDecision;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
@@ -18,6 +20,7 @@ use cloud_terrastodon_shell::NotebookCellId;
 use cloud_terrastodon_shell::NotebookCellKind;
 use cloud_terrastodon_shell::NotebookCellName;
 use cloud_terrastodon_shell::NotebookCellState;
+use cloud_terrastodon_shell::ShellRuleEntry;
 use cloud_terrastodon_shell::ShellVariables;
 use eframe::egui::Align;
 use eframe::egui::Button;
@@ -100,6 +103,8 @@ pub(crate) struct NotebookCell {
     auto_evaluate: bool,
     auto_run_due: Option<Instant>,
     evaluating_automatically: bool,
+    pub(crate) review_caller: Option<CallerPrincipal>,
+    pub(crate) agent_rules: Vec<ShellRuleEntry>,
     pub review: Option<Vec<String>>,
     advance_after_review: bool,
     pub(crate) pending_approval: Option<NotebookCellApproval>,
@@ -115,7 +120,7 @@ pub(crate) struct NotebookCell {
     logs: Option<NotebookCellLogs>,
     last_log_cursor: usize,
     last_layout: Option<(f32, bool, f32)>,
-    pending: Option<oneshot::Receiver<Result<NotebookCellRun>>>,
+    pending: Option<(ExecutionOrigin, oneshot::Receiver<Result<NotebookCellRun>>)>,
     events: Option<mpsc::UnboundedReceiver<NotebookCellEvent>>,
     pause: Option<(String, oneshot::Sender<()>)>,
     live_output: Option<CliOutput>,
@@ -128,6 +133,18 @@ pub(crate) struct NotebookCell {
 }
 
 impl NotebookCell {
+    pub(crate) fn cell_caller(
+        &self,
+        notebook_id: &str,
+        initiator: &CallerPrincipal,
+    ) -> CallerPrincipal {
+        CallerPrincipal::NotebookCell {
+            notebook_id: notebook_id.to_owned(),
+            cell_id: self.cell_uuid.to_string(),
+            origin: initiator.origin(),
+            chat_id: initiator.chat_id().map(str::to_owned),
+        }
+    }
     const AUTO_EVALUATE_DELAY: Duration = Duration::from_millis(350);
 
     pub fn new(id: u64, markdown: bool, source: String, trust: NotebookCellTrust) -> Self {
@@ -212,6 +229,7 @@ impl NotebookCell {
 
     pub(crate) fn trust(&mut self) {
         self.trust = NotebookCellTrust::Trusted;
+        self.review_caller = None;
         self.review = None;
         self.advance_after_review = false;
         self.last_layout = None;
@@ -223,7 +241,9 @@ impl NotebookCell {
     ) -> Option<NotebookCellRunCompletion> {
         // Observe completion first so a stream admitted immediately before the task
         // returns always reaches the workspace before the final result is processed.
-        let completion = self.pending.as_mut()?.try_recv();
+        let (origin, receiver) = self.pending.as_mut()?;
+        let actor = *origin;
+        let completion = receiver.try_recv();
         let mut result = match self.poll_events(variables) {
             Ok(()) => match completion {
                 Ok(result) => result,
@@ -314,7 +334,7 @@ impl NotebookCell {
                     NotebookCellState::extract_variable_dependencies(self.kind(), &run.command);
                 let summary = NotebookCellExecutionSummary {
                     executed_at: Timestamp::now(),
-                    actor: ExecutionOrigin::User,
+                    actor,
                     command: run.command,
                     succeeded: true,
                     output_shape,
@@ -341,7 +361,7 @@ impl NotebookCell {
                     NotebookCellState::extract_variable_dependencies(self.kind(), &self.source);
                 let summary = NotebookCellExecutionSummary {
                     executed_at: Timestamp::now(),
-                    actor: ExecutionOrigin::User,
+                    actor,
                     command: self.source.clone(),
                     succeeded: false,
                     output_shape: None,
@@ -527,6 +547,7 @@ impl NotebookCell {
         } else if self.output_revision + 1 == revision {
             self.pending_approval = None;
             self.granting = None;
+            self.review_caller = None;
             self.review = None;
             self.advance_after_review = false;
         }
@@ -694,7 +715,7 @@ impl NotebookCell {
                         .clicked();
                     if run_once || trust {
                         let advance = self.advance_after_review;
-                        match self.start_reviewed_authorized(
+                        let executor=&executor.clone().with_caller(self.review_caller.clone().unwrap_or_else(||executor.caller().clone()));match self.start_reviewed_authorized(
                             ui.ctx(),
                             variables,
                             executor,
@@ -719,7 +740,7 @@ impl NotebookCell {
                         }
                     }
                     if ui.button("Cancel review").clicked() {
-                        self.review = None;
+                        self.review_caller=None;self.review = None;
                         self.advance_after_review = false;
                         ui.memory_mut(|memory| memory.request_focus(editor_id));
                     }
@@ -752,7 +773,7 @@ impl NotebookCell {
             if let Some(result)=crate::background_load::receive(&mut self.granting){
               let result=result.and_then(|(approved,source)|{
                 eyre::ensure!(source==self.source,"Cell changed during approval");
-                self.authorize_in_run(ui.ctx(),variables,executor,cache,tracker,approved.scope_context,human_profile,decision_log,approved.advance_after_approval)
+                let caller=approved.stages.first().ok_or_else(||eyre::eyre!("Missing approval caller"))?.0.effective_caller(); self.authorize_in_run(ui.ctx(),variables,&executor.clone().with_caller(caller),cache,tracker,approved.scope_context,human_profile,decision_log,approved.advance_after_approval)
               });
               match result{
                 Ok(advance)=>{advance_cell=advance;if !advance{ui.memory_mut(|m|m.request_focus(editor_id));}}
@@ -1067,6 +1088,7 @@ impl NotebookCell {
         );
         if response.changed() {
             self.stop_automatic_run("shell cell source changed");
+            self.review_caller = None;
             self.review = None;
             self.advance_after_review = false;
             self.pending_approval = None;
@@ -1248,6 +1270,18 @@ impl NotebookCell {
         decision_log: &OperationAuthorizationDecisionLog,
         advance: bool,
     ) -> Result<bool> {
+        let caller = self.cell_caller(
+            scope_context
+                .notebook_id
+                .as_deref()
+                .ok_or_else(|| eyre::eyre!("Missing notebook identity"))?,
+            executor.caller(),
+        );
+        let mut scope_context = scope_context.with_surface(ExpressionSurface::NotebookCell);
+        scope_context.thread_id = caller.chat_id().map(str::to_owned);
+        let authorized_executor = executor
+            .with_scope_context(scope_context.clone())
+            .with_caller(caller.clone());
         let expression = self.source.parse::<CloudTerrastodonShellExpression>()?;
         let stages = expression
             .review_notebook_with_variables(variables)?
@@ -1256,10 +1290,14 @@ impl NotebookCell {
         let mut asking_stages = Vec::new();
         let mut ask_reason = None;
         for stage in stages.into_iter().filter(|stage| stage.will_execute) {
-            let request = stage.to_decision_request(ExecutionOrigin::User, scope_context.clone());
+            let request = stage.decision_for_executor(&authorized_executor);
             let decision = human_profile.evaluate_sync(
                 &request,
-                &[],
+                if caller.is_human() {
+                    &[]
+                } else {
+                    &self.agent_rules
+                },
                 Some(decision_log),
                 now,
                 executor.cancellation(),
@@ -1281,6 +1319,7 @@ impl NotebookCell {
         if !asking_stages.is_empty() {
             self.pending_approval = Some(NotebookCellApproval::new(
                 asking_stages,
+                &caller,
                 advance,
                 ask_reason,
                 scope_context,
@@ -1290,9 +1329,7 @@ impl NotebookCell {
             self.last_layout = None;
             return Ok(false);
         }
-        let authorized_executor = executor
-            .with_origin(ExecutionOrigin::User)
-            .with_scope_context(scope_context);
+
         self.start_expression(
             self.source.parse::<CloudTerrastodonShellExpression>()?,
             ctx,
@@ -1325,6 +1362,7 @@ impl NotebookCell {
         if trust {
             self.trust();
         } else {
+            self.review_caller = None;
             self.review = None;
             self.advance_after_review = false;
             self.last_layout = None;
@@ -1400,6 +1438,11 @@ impl NotebookCell {
         let (events, event_receiver) = mpsc::unbounded_channel();
         let automatic = matches!(admission, NotebookAdmission::Automatic);
         let (prompts, receiver) = mpsc::unbounded_channel();
+        let agent_rules = if executor.caller().is_human() {
+            Vec::new()
+        } else {
+            self.agent_rules.clone()
+        };
         let job_executor = if automatic {
             executor.with_read_only_policy()
         } else {
@@ -1422,7 +1465,7 @@ impl NotebookCell {
                         let policy = NotebookAuthorizationPolicy::new(
                             CommandProfilePolicy::new(
                                 profile,
-                                Vec::new(),
+                                agent_rules,
                                 log.for_job(executor.cancellation()),
                             ),
                             ctx.clone(),
@@ -1518,10 +1561,11 @@ impl NotebookCell {
         self.runtime_approvals = Some(receiver);
         self.events = Some(event_receiver);
         self.last_execution_summary = None;
-        self.pending = Some(pending);
+        self.pending = Some((executor.origin(), pending));
         self.started_at = Some(Instant::now());
         self.auto_run_due = None;
         self.evaluating_automatically = automatic;
+        self.review_caller = None;
         self.review = None;
         self.advance_after_review = false;
         self.pending_approval = None;
@@ -1622,7 +1666,7 @@ mod tests {
         run.start(&cells);
         assert_eq!(run.poll(&mut cells), Some(0));
         let (_producer, completion) = oneshot::channel();
-        cells[0].pending = Some(completion);
+        cells[0].pending = Some((ExecutionOrigin::User, completion));
         cells[0].cancellation = Some(CancellationToken::new());
         cells[0].background_admitted = true;
         run.track(cells[0].cell_uuid, 0);
@@ -1654,7 +1698,7 @@ mod tests {
         run.start(&cells);
         assert_eq!(run.poll(&mut cells), Some(1));
         let (producer, completion) = oneshot::channel();
-        cells[1].pending = Some(completion);
+        cells[1].pending = Some((ExecutionOrigin::User, completion));
         cells[1].output_revision = 1;
         run.track(cells[1].cell_uuid, 1);
         assert!(run.poll(&mut cells).is_none());
@@ -1673,7 +1717,7 @@ mod tests {
         assert!(variables.get("heard").is_some());
         assert_eq!(run.poll(&mut cells), Some(2));
         let (_wait, response) = oneshot::channel();
-        cells[2].pending = Some(response);
+        cells[2].pending = Some((ExecutionOrigin::User, response));
         cells[2].output_revision = 1;
         cells[2].cancellation = Some(CancellationToken::new());
         let (resume, mut resumed) = oneshot::channel();
@@ -1701,7 +1745,7 @@ mod tests {
         let (events, rx) = mpsc::unbounded_channel();
         let (producer, completion) = oneshot::channel();
         cell.events = Some(rx);
-        cell.pending = Some(completion);
+        cell.pending = Some((ExecutionOrigin::User, completion));
         assert!(
             events
                 .send(NotebookCellEvent::Stream {
@@ -1757,6 +1801,7 @@ mod tests {
         assert_eq!(run.poll(&mut cells), Some(0));
         cells[0].pending_approval = Some(NotebookCellApproval::new(
             Vec::new(),
+            &CallerPrincipal::Human,
             false,
             None,
             OperationAuthorizationScopeContext::default(),

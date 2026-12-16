@@ -1,6 +1,8 @@
 use crate::AgentApprovalStore;
 use crate::agent_chat::*;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_execution::CallerPrincipal;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_ollama_types::OllamaMessage;
 use cloud_terrastodon_ollama_types::OllamaMessageRole;
@@ -34,11 +36,17 @@ pub struct AgentChatContextEditArgs {
     pub revision: Option<u32>,
 }
 impl AgentChatContextEditArgs {
-    pub(crate) fn invoke(
+    pub(crate) async fn invoke(
         self,
         rules: &AgentApprovalStore,
         origin: ExecutionOrigin,
+        executor: Option<&CloudTerrastodonExecutor>,
     ) -> Result<CliOutput> {
+        let caller = executor.map_or_else(
+            || CallerPrincipal::from_scope(origin, &Default::default()),
+            |e| e.caller().clone(),
+        );
+
         let store = rules.chats();
         let snapshot = store.snapshot(self.chat_id)?;
         let draft = snapshot
@@ -81,8 +89,7 @@ impl AgentChatContextEditArgs {
                 OllamaMessage::new(self.role.unwrap_or(OllamaMessageRole::User), text),
             ));
         }
-        let mut revised = draft.revised(messages);
-        revised.author = origin;
+        let revised = draft.revised(caller, messages);
         store.append(
             self.chat_id,
             None,

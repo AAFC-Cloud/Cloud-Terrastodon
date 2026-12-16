@@ -12,6 +12,7 @@ use crate::AgentShellCommand;
 use crate::agent_chat::ChatStatus;
 use crate::agent_chat::QueuedMessage;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use eyre::Result;
 use facet::Facet;
@@ -71,15 +72,16 @@ impl AgentChatDraftArgs {
         }
     }
 
-    pub(crate) fn invoke(
+    pub(crate) async fn invoke(
         self,
         rules: &AgentApprovalStore,
         origin: ExecutionOrigin,
+        executor: Option<&CloudTerrastodonExecutor>,
     ) -> Result<CliOutput> {
         match self.command {
             AgentChatDraftCommand::List(a) => a.invoke(rules),
-            AgentChatDraftCommand::Create(a) => a.invoke(rules, origin),
-            AgentChatDraftCommand::Edit(a) => a.invoke(rules, origin),
+            AgentChatDraftCommand::Create(a) => Box::pin(a.invoke(rules, origin, executor)).await,
+            AgentChatDraftCommand::Edit(a) => Box::pin(a.invoke(rules, origin, executor)).await,
             AgentChatDraftCommand::Remove(a) => a.invoke(rules, origin),
             AgentChatDraftCommand::Queue(a) => a.invoke(rules, origin),
             AgentChatDraftCommand::Dequeue(a) => a.invoke(rules, origin),

@@ -29,7 +29,14 @@ pub struct NotebookRunAllArgs {
 impl NotebookRunAllArgs {
     pub(crate) async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         let notebook = resolve_notebook(self.notebook, executor)?;
-        let reply = request(self.pid, NotebookHostRequest::RunAll { notebook }).await?;
+        let reply = request(
+            self.pid,
+            NotebookHostRequest::RunAll {
+                notebook,
+                caller: Some(executor.caller().clone()),
+            },
+        )
+        .await?;
         if !self.wait {
             return Ok(CliOutput::facet(reply));
         }

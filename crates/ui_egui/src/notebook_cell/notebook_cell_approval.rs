@@ -2,6 +2,7 @@ use crate::agent_chat::PermitCallBudget;
 use crate::agent_chat::PermitDraft;
 use crate::agent_chat::PermitScope;
 use crate::reflected_value_editor::ReflectedValueEditor;
+use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
@@ -25,6 +26,7 @@ pub(crate) struct NotebookCellApproval {
 impl NotebookCellApproval {
     pub fn new(
         stages: Vec<AgentShellStage>,
+        caller: &CallerPrincipal,
         advance_after_approval: bool,
         reason: Option<String>,
         scope_context: OperationAuthorizationScopeContext,
@@ -33,8 +35,8 @@ impl NotebookCellApproval {
         let stages = stages
             .into_iter()
             .map(|stage| {
-                let request =
-                    stage.to_decision_request(ExecutionOrigin::User, scope_context.clone());
+                let mut request = stage.to_decision_request(caller.origin(), scope_context.clone());
+                request.caller = Some(caller.clone());
                 let draft = PermitDraft::for_cell(&request);
                 (request, stage.invocation, draft)
             })
@@ -128,15 +130,23 @@ impl NotebookCellApproval {
         let now = Timestamp::now();
         let mut permits = Vec::new();
         for (request, _, draft) in &self.stages {
-            permits.push(draft.build_for_request(request, now)?);
+            permits.push((request.clone(), draft.build_for_request(request, now)?));
             if self.also_grant_agent {
                 let mut agent_request = request.clone();
                 agent_request.origin = ExecutionOrigin::Agent;
-                permits.push(draft.build_for_request(&agent_request, now)?);
+                agent_request.caller = Some(CallerPrincipal::from_scope(
+                    agent_request.origin,
+                    &agent_request.scope_context,
+                ));
+                let permit = draft.build_for_request(&agent_request, now)?;
+                permits.push((agent_request, permit));
             }
         }
-        for permit in permits {
-            decision_log.record_decision(OperationAuthorizationDecisionResponse::permit(permit))?;
+        for (request, permit) in permits {
+            decision_log.record_decision_for_request(
+                &request,
+                OperationAuthorizationDecisionResponse::permit(permit),
+            )?;
         }
         Ok(())
     }

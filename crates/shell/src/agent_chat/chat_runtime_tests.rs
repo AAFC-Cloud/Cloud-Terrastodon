@@ -1010,7 +1010,7 @@ async fn chat_parity_forced_approval_reviews_the_tool_command_and_result_separat
             let executor =
                 executor.with_authorization_policy(Arc::new(crate::CommandProfilePolicy::new(
                     crate::CommandProfile::strict_ask()?,
-                    Vec::new(),
+                    rules.load()?.shell_rules().to_vec(),
                     log.clone(),
                 )));
             for _ in 0..2 {

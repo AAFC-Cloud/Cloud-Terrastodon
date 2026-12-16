@@ -7,6 +7,7 @@ use super::agent_chat_review::AgentChatReview;
 use super::agent_chat_review_decision::AgentChatReviewDecision;
 use super::agent_chat_transcript_action::AgentChatTranscriptAction;
 use super::durable_page::DurablePage;
+use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::ExecutionOrigin::User;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
@@ -227,7 +228,8 @@ impl DurableReview {
         for permission in permissions {
             match permission {
                 AgentChatPipelinePermission::SaveRule(rule) => saved.push(rule),
-                AgentChatPipelinePermission::RecordPermit(permit) => {
+                AgentChatPipelinePermission::RecordPermit(mut permit) => {
+                    permit.granted_by = Some(CallerPrincipal::Human);
                     OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?
                         .record_decision(OperationAuthorizationDecisionResponse::permit(*permit))?;
                 }

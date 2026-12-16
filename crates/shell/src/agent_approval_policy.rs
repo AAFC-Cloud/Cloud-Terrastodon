@@ -194,7 +194,11 @@ impl AgentApprovalPolicy {
                 .unwrap_or_else(|| AgentApprovalTarget::command_default(command))
         });
         let request = stage.to_decision_request(ExecutionOrigin::Agent, scope_context.clone());
-        if !crate::CommandProfile::permits_chat_access(&request)
+        let engine = self.shell_rule_engine();
+        if !engine
+            .as_ref()
+            .is_ok_and(|e| AgentRuleCatalog::baseline_valid(e.rules()))
+            || !crate::CommandProfile::permits_chat_access(&request)
             || fallback_rule == AgentApprovalRule::Deny
         {
             return Ok(AgentCommandRuleEvaluation {
@@ -210,12 +214,19 @@ impl AgentApprovalPolicy {
             });
         }
 
-        let engine = self.shell_rule_engine()?;
+        let engine = engine?;
         let decision = futures::executor::block_on(
             CancellationToken::new()
                 .with_async_scope(async |scope| engine.evaluate_at(&request, now, &scope).await),
         )?;
 
+        let logged = decision_log
+            .map(|log| log.inspect_at(&request, now))
+            .transpose()?;
+        let decision = match &logged {
+            Some(deny @ OperationAuthorizationDecision::Deny(_)) => deny.clone(),
+            _ => decision,
+        };
         // A profile fills an implicit Ask only. An explicit Ask, a stale
         // snapshot, an interactive command or a denial still needs review.
         let mut profile_reason = None;
@@ -268,8 +279,8 @@ impl AgentApprovalPolicy {
                 (AgentApprovalRule::Ask, Vec::new(), ask.reason)
             }
             OperationAuthorizationDecision::Abstain => {
-                if let Some(log) = decision_log {
-                    match log.inspect_at(&request, now)? {
+                if let (Some(log), Some(logged)) = (decision_log, logged) {
+                    match logged {
                         OperationAuthorizationDecision::Deny(deny) => (
                             AgentApprovalRule::Deny,
                             deny.rule_id.into_iter().collect(),

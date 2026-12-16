@@ -5,8 +5,10 @@ use crate::AgentApprovalStore;
 use crate::AgentApprovalTarget as Target;
 use crate::AgentChatThreadId;
 use crate::ShellToolResults;
+use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_execution::ExpressionSurface;
 use cloud_terrastodon_ollama::OllamaChatRequest;
 use cloud_terrastodon_ollama::OllamaModelListRequest;
 use cloud_terrastodon_ollama_types::*;
@@ -205,6 +207,17 @@ impl ChatStore {
             executor.scope_context().thread_id.as_deref() != Some(id.to_string().as_str()),
             "A tool cannot drive its own chat"
         );
+        let executor = &executor
+            .with_scope_context(
+                executor
+                    .scope_context()
+                    .clone()
+                    .with_thread_id(id.to_string())
+                    .with_surface(ExpressionSurface::AgentChat),
+            )
+            .with_caller(CallerPrincipal::AgentChat {
+                chat_id: id.to_string(),
+            });
         // Observers briefly probe the lock. Allow that probe to finish before
         // concluding that a different persistent driver owns this chat.
         let mut contention = 0;

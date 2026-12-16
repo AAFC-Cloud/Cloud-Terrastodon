@@ -1,6 +1,7 @@
 use crate::notebook_permissions_sort::NotebookPermissionsSort;
 use crate::notebook_permissions_sort_column::NotebookPermissionsSortColumn;
 use cloud_terrastodon_azure::uuid::Uuid;
+use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::OperationAuthorizationArgumentMatch;
 use cloud_terrastodon_execution::OperationAuthorizationDecision;
@@ -125,7 +126,7 @@ impl NotebookPermissionsRow {
             ] {
                 let active_decision = active_by_key.remove(&(operation.clone(), principal));
                 let request = OperationAuthorizationDecisionRequest {
-                    caller: None,
+                    caller: Some(CallerPrincipal::from_scope(principal, &scope_context)),
                     argument_provenance: Default::default(),
                     pipeline_input: None,
                     resources: Vec::new(),
@@ -283,7 +284,7 @@ impl NotebookPermissionsRow {
         let permit = OperationAuthorizationPermitDetails {
             pipeline_match: None,
             resource_grants: Vec::new(),
-            granted_by: None,
+            granted_by: Some(CallerPrincipal::Human),
             review_tx_id: None,
             permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
             operation: self.operation.clone(),

@@ -444,6 +444,7 @@ mod tests {
     use crate::agent_chat::ChatDelivery;
     use crate::agent_chat::ChatMessage;
     use crate::agent_chat::QueuedMessage;
+    use cloud_terrastodon_execution::CallerPrincipal;
     use cloud_terrastodon_ollama_types::OllamaMessage;
     use cloud_terrastodon_ollama_types::OllamaMessageRole;
 
@@ -681,7 +682,7 @@ mod tests {
             .chat_id;
         let make = |s: &str| {
             ChatDraft::new(
-                actor,
+                CallerPrincipal::Human,
                 OllamaMessage::new(OllamaMessageRole::User, s.to_owned()),
             )
         };
@@ -709,13 +710,25 @@ mod tests {
                 .is_err()
         );
         let other_editor = other.lock_draft(id, c.id(), false)?;
-        other_editor.save(actor, c.revision, c.revised(make("edit C").message.message))?;
-        editor.save(actor, b.revision, b.revised(make("edit B").message.message))?;
+        other_editor.save(
+            actor,
+            c.revision,
+            c.revised(CallerPrincipal::Human, make("edit C").message.message),
+        )?;
+        editor.save(
+            actor,
+            b.revision,
+            b.revised(CallerPrincipal::Human, make("edit B").message.message),
+        )?;
         drop(editor);
         let next = other.lock_draft(id, b.id(), false)?;
         assert!(
-            next.save(actor, 1, b.revised(make("stale").message.message))
-                .is_err()
+            next.save(
+                actor,
+                1,
+                b.revised(CallerPrincipal::Human, make("stale").message.message)
+            )
+            .is_err()
         );
         let current = other.snapshot(id)?;
         assert_eq!(
@@ -752,7 +765,7 @@ mod tests {
             actor,
             ChatChange::ReplaceContext(vec![make("earlier")]),
         )?;
-        let draft = ChatContextDraft::new(actor, &first);
+        let draft = ChatContextDraft::new(CallerPrincipal::Human, &first);
         store.append(
             id,
             None,

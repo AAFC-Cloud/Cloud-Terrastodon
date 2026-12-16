@@ -109,6 +109,7 @@ mod tests {
     #[test]
     fn host_request_round_trips_through_the_rpc_payload() -> Result<()> {
         let request = NotebookHostRequest::RunAll {
+            caller: None,
             notebook: NotebookId::new(),
         };
         let payload = facet_json::to_string(&request)?;

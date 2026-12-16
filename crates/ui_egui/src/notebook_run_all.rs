@@ -1,5 +1,6 @@
 use crate::notebook_cell::NotebookCell;
 use crate::notebook_run_progress::NotebookRunProgress;
+use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_shell::NotebookCellId;
 use cloud_terrastodon_shell::NotebookCellRunStatus;
 use cloud_terrastodon_shell::NotebookId;
@@ -17,6 +18,7 @@ pub(crate) enum NotebookRunAll {
     #[default]
     Idle,
     Running {
+        caller: CallerPrincipal,
         run: NotebookRun,
     },
     Stopped {
@@ -29,13 +31,20 @@ pub(crate) enum NotebookRunAll {
 }
 
 impl NotebookRunAll {
+    pub fn caller(&self) -> Option<&CallerPrincipal> {
+        if let Self::Running { caller, .. } = self {
+            Some(caller)
+        } else {
+            None
+        }
+    }
     pub fn running(&self) -> bool {
         matches!(self, Self::Running { .. })
     }
 
     pub fn run(&self) -> Option<&NotebookRun> {
         match self {
-            Self::Running { run } | Self::Complete { run } => Some(run),
+            Self::Running { run, .. } | Self::Complete { run } => Some(run),
             Self::Stopped { run, .. } => run.as_ref(),
             Self::Idle => None,
         }
@@ -52,13 +61,14 @@ impl NotebookRunAll {
 
     #[cfg(test)]
     pub fn start_run_all(&mut self, cells: &[NotebookCell]) -> NotebookRunId {
-        self.start_run_all_at(cells, NotebookRevision::INITIAL)
+        self.start_run_all_at(cells, NotebookRevision::INITIAL, CallerPrincipal::Human)
     }
 
     pub fn start_run_all_at(
         &mut self,
         cells: &[NotebookCell],
         revision: NotebookRevision,
+        caller: CallerPrincipal,
     ) -> NotebookRunId {
         if let Some(run) = self.run()
             && !run.is_idle()
@@ -73,7 +83,7 @@ impl NotebookRunAll {
                 .map(|cell| (cell.cell_uuid, cell.source.clone(), revision)),
         );
         let id = run.id;
-        *self = Self::Running { run };
+        *self = Self::Running { run, caller };
         id
     }
 
@@ -81,6 +91,7 @@ impl NotebookRunAll {
         &mut self,
         cell: &NotebookCell,
         revision: NotebookRevision,
+        caller: CallerPrincipal,
     ) -> Option<NotebookRunId> {
         if self.running() {
             return None;
@@ -90,18 +101,18 @@ impl NotebookRunAll {
             [(cell.cell_uuid, cell.source.clone(), revision)],
         );
         let id = run.id;
-        *self = Self::Running { run };
+        *self = Self::Running { run, caller };
         Some(id)
     }
 
     pub fn pause(&mut self) {
-        if let Self::Running { run } = self {
+        if let Self::Running { run, .. } = self {
             run.pause();
         }
     }
 
     pub fn resume(&mut self) {
-        if let Self::Running { run } = self {
+        if let Self::Running { run, .. } = self {
             run.resume();
         }
     }
@@ -116,7 +127,7 @@ impl NotebookRunAll {
         cell_id: NotebookCellId,
         reason: impl Into<String>,
     ) -> Option<NotebookRunId> {
-        let Self::Running { run } = self else {
+        let Self::Running { run, .. } = self else {
             return None;
         };
         let id = run.id;
@@ -128,7 +139,7 @@ impl NotebookRunAll {
         }
         if run.is_idle() {
             let run = match std::mem::replace(self, Self::Idle) {
-                Self::Running { run } => run,
+                Self::Running { run, .. } => run,
                 other => {
                     *self = other;
                     return Some(id);
@@ -150,7 +161,7 @@ impl NotebookRunAll {
     }
 
     pub fn stop(&mut self, cells: &mut [NotebookCell], reason: String, cancel_task: bool) {
-        let Self::Running { run } = self else {
+        let Self::Running { run, .. } = self else {
             return;
         };
         if let Some(foreground) = run.foreground_cell().cloned()
@@ -170,7 +181,7 @@ impl NotebookRunAll {
     }
 
     pub fn track(&mut self, id: NotebookCellId, revision: u64) {
-        if let Self::Running { run } = self {
+        if let Self::Running { run, .. } = self {
             run.track(id, revision);
         }
     }
@@ -185,7 +196,7 @@ impl NotebookRunAll {
     /// Called once per frame after available bindings and completions were
     /// published. Launch at most one cell before rechecking background failures.
     pub fn poll(&mut self, cells: &mut [NotebookCell]) -> Option<usize> {
-        let Self::Running { run } = self else {
+        let Self::Running { run, .. } = self else {
             return None;
         };
         let observations: Vec<(NotebookCellId, u64)> = run
@@ -250,7 +261,7 @@ impl NotebookRunAll {
                 .clone()
                 .unwrap_or_else(|| run.state.label().into());
             let run = match std::mem::replace(self, Self::Idle) {
-                Self::Running { run } => run,
+                Self::Running { run, .. } => run,
                 other => {
                     *self = other;
                     return None;
@@ -280,7 +291,7 @@ impl NotebookRunAll {
     }
 
     fn settle_terminal(&mut self) -> bool {
-        let Self::Running { run } = self else {
+        let Self::Running { run, .. } = self else {
             return false;
         };
         if !run.state.is_terminal() {
@@ -291,7 +302,7 @@ impl NotebookRunAll {
             .clone()
             .unwrap_or_else(|| run.state.label().into());
         let run = match std::mem::replace(self, Self::Idle) {
-            Self::Running { run } => run,
+            Self::Running { run, .. } => run,
             other => {
                 *self = other;
                 return true;
@@ -310,7 +321,7 @@ impl NotebookRunAll {
     pub fn status(&self, notebook_id: NotebookId) -> NotebookSessionStatus {
         match self {
             Self::Idle => NotebookSessionStatus::stopped(notebook_id),
-            Self::Running { run } => NotebookSessionStatus {
+            Self::Running { run, .. } => NotebookSessionStatus {
                 notebook_id,
                 host_pid: std::process::id(),
                 retained_shell_memory: None,
@@ -348,6 +359,28 @@ mod tests {
     use cloud_terrastodon_shell::NotebookId;
     use teamy_cancellation::CancellationToken;
 
+    #[test]
+    fn agent_run_keeps_caller_across_pause() {
+        let mut cells = vec![NotebookCell::new(
+            1,
+            false,
+            "echo one".into(),
+            NotebookCellTrust::Trusted,
+        )];
+        let mut run = NotebookRunAll::default();
+        let agent = CallerPrincipal::AgentChat {
+            chat_id: "a".into(),
+        };
+        run.start_run_all_at(&cells, NotebookRevision::INITIAL, agent.clone());
+        run.pause();
+        run.start_run_all(&cells);
+        run.resume();
+        assert_eq!(run.poll(&mut cells), Some(0));
+        let caller = cells[0].cell_caller("n", run.caller().unwrap());
+        assert!(!caller.is_human());
+        assert_eq!(caller.chat_id(), Some("a"));
+        assert_eq!(caller.notebook_id(), Some("n"));
+    }
     #[test]
     fn host_pause_continue_and_cancel_drive_real_cells() {
         let mut cells = vec![NotebookCell::new(

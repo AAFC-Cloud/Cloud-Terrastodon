@@ -1,19 +1,27 @@
+use crate::CallerPrincipal;
 use crate::CanonicalOperationArguments;
 use crate::ExecutionOrigin;
+use crate::FieldProvenancePath;
+use crate::OperationAuthorizationAskDetails;
+use crate::OperationAuthorizationDecision;
+use crate::OperationAuthorizationDenyDetails;
 use crate::OperationAuthorizationPermitDetails;
+use crate::OperationAuthorizationScope;
 use crate::OperationAuthorizationScopeContext;
+use crate::PipelineInputAuthorization;
 use crate::PresentedOperationArguments;
-use crate::{
-    CallerPrincipal, FieldProvenancePath, PipelineInputAuthorization, ResourceDescriptor,
-    ValueProvenance,
-};
+use crate::ResourceCapabilityGrant;
+use crate::ResourceDescriptor;
+use crate::ValueProvenance;
 use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
 use facet::Facet;
+use jiff::Timestamp;
 use std::collections::BTreeMap;
 
 /// Invocation metadata evaluated by an [`crate::OperationAuthorizationPolicy`]
 /// before an operation executes.
 #[derive(Debug, Clone, PartialEq, Eq, Facet)]
+#[cfg_attr(debug_assertions, facet(deny_unknown_fields))]
 pub struct OperationAuthorizationDecisionRequest {
     #[facet(default)]
     pub caller: Option<CallerPrincipal>,
@@ -46,24 +54,46 @@ impl OperationAuthorizationDecisionRequest {
         if let Some(caller) = &self.caller {
             return caller.clone();
         }
-        let context = &self.scope_context;
-        match self.origin {
-            ExecutionOrigin::User => match (&context.notebook_id, &context.cell_id) {
-                (Some(n), Some(c)) => CallerPrincipal::NotebookCell {
-                    notebook_id: n.clone(),
-                    cell_id: c.clone(),
-                    origin: self.origin,
-                    chat_id: context.thread_id.clone(),
-                },
-                _ => CallerPrincipal::Human,
-            },
-            ExecutionOrigin::Agent => context
-                .thread_id
-                .clone()
-                .map_or(CallerPrincipal::AnonymousAgent, |chat_id| {
-                    CallerPrincipal::AgentChat { chat_id }
-                }),
-        }
+        CallerPrincipal::from_scope(self.origin, &self.scope_context)
+    }
+    pub fn referenced_resources(&self) -> impl Iterator<Item = &ResourceDescriptor> {
+        self.resources.iter().chain(
+            self.pipeline_input
+                .iter()
+                .filter_map(|input| input.resource.as_ref()),
+        )
+    }
+    pub fn deny(&self, now: Timestamp, reason: String) -> OperationAuthorizationDecision {
+        OperationAuthorizationDecision::Deny(OperationAuthorizationDenyDetails {
+            decided_at: now,
+            operation: self.operation.clone(),
+            reason,
+            scope: OperationAuthorizationScope::GlobalForOrigin(self.origin),
+            rule_id: None,
+        })
+    }
+    pub fn revoked_denial(&self, now: Timestamp) -> Option<OperationAuthorizationDecision> {
+        self.referenced_resources()
+            .find(|r| r.revoked)
+            .map(|r| self.deny(now, format!("Revoked resource {:?} {}", r.kind, r.id)))
+    }
+    pub fn unowned_resources(&self) -> impl Iterator<Item = &ResourceDescriptor> {
+        let caller = self.effective_caller();
+        self.referenced_resources()
+            .filter(move |r| caller == CallerPrincipal::AnonymousAgent || r.owner != caller)
+    }
+    pub fn resource_ask(
+        &self,
+        grants: &[ResourceCapabilityGrant],
+    ) -> Option<OperationAuthorizationDecision> {
+        self.unowned_resources()
+            .find(|r| !grants.iter().any(|g| g.covers(r)))
+            .map(|r| {
+                OperationAuthorizationDecision::Ask(OperationAuthorizationAskDetails {
+                    reason: Some(format!("Missing authorization for {:?} {}", r.kind, r.id)),
+                    ..Default::default()
+                })
+            })
     }
     pub fn has_hidden_inputs(&self) -> bool {
         self.argument_provenance

@@ -4,6 +4,8 @@ use super::chat_edit_cli_support::load_images;
 use crate::AgentApprovalStore;
 use crate::agent_chat::ChatChange;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_execution::CallerPrincipal;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_ollama_types::OllamaMessage;
 use cloud_terrastodon_ollama_types::OllamaMessageRole;
@@ -26,16 +28,24 @@ pub struct AgentChatDraftCreateArgs {
 }
 
 impl AgentChatDraftCreateArgs {
-    pub(crate) fn invoke(
+    pub(crate) async fn invoke(
         self,
         rules: &AgentApprovalStore,
         origin: ExecutionOrigin,
+        executor: Option<&CloudTerrastodonExecutor>,
     ) -> Result<CliOutput> {
+        let caller = executor.map_or_else(
+            || CallerPrincipal::from_scope(origin, &Default::default()),
+            |e| e.caller().clone(),
+        );
+        let images =
+            super::chat_edit_cli_support::authorized_paths(&self.image, executor, &caller).await?;
+
         let message = OllamaMessage {
-            images: load_images(&self.image)?,
+            images: load_images(&images)?,
             ..OllamaMessage::new(OllamaMessageRole::User, self.text)
         };
-        let draft = ChatDraft::new(origin, message);
+        let draft = ChatDraft::new(caller, message);
         rules.chats().append(
             self.chat_id,
             None,

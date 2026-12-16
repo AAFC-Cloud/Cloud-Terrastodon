@@ -188,8 +188,7 @@ impl ShellStageCommand {
     ) -> Result<bool> {
         self.canonicalize_arguments(stage, executor).await?;
 
-        let decision_request =
-            stage.to_decision_request(executor.origin(), executor.scope_context().clone());
+        let decision_request = stage.decision_for_executor(executor);
         if stage.requires_mod_admission() {
             // No provider code, account resolution or filesystem mutation in
             // preparation. Consume any single-use grant only at dispatch.

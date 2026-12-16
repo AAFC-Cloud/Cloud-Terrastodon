@@ -3,6 +3,8 @@ use super::chat_edit_cli_support::draft;
 use super::chat_edit_cli_support::load_images;
 use crate::AgentApprovalStore;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_execution::CallerPrincipal;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_ollama_types::OllamaMessage;
 use eyre::Result;
@@ -37,11 +39,19 @@ pub struct AgentChatDraftEditArgs {
 }
 
 impl AgentChatDraftEditArgs {
-    pub(crate) fn invoke(
+    pub(crate) async fn invoke(
         self,
         rules: &AgentApprovalStore,
         origin: ExecutionOrigin,
+        executor: Option<&CloudTerrastodonExecutor>,
     ) -> Result<CliOutput> {
+        let caller = executor.map_or_else(
+            || CallerPrincipal::from_scope(origin, &Default::default()),
+            |e| e.caller().clone(),
+        );
+        let images =
+            super::chat_edit_cli_support::authorized_paths(&self.image, executor, &caller).await?;
+
         ensure!(
             self.text.is_some() || !self.image.is_empty() || self.clear_images,
             "Specify replacement text, an image, or both"
@@ -63,11 +73,11 @@ impl AgentChatDraftEditArgs {
             } else if self.image.is_empty() {
                 current.message.message.images.clone()
             } else {
-                load_images(&self.image)?
+                load_images(&images)?
             },
             ..current.message.message.clone()
         };
-        let revised = current.revised(message);
+        let revised = current.revised(caller, message);
         editor.save(
             origin,
             self.expected_revision.unwrap_or(current.revision),

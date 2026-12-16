@@ -5,6 +5,7 @@ use crate::chat_view::ChatView;
 use cloud_terrastodon_azure::ArbitraryJson;
 use cloud_terrastodon_cache::WorkCache;
 use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin::Agent;
 use cloud_terrastodon_execution::ExecutionOrigin::User;
@@ -470,7 +471,7 @@ fn chat_parity_reopened_draft_displays_its_saved_attachment() -> Result<()> {
     image::DynamicImage::new_rgba8(16, 8).write_to(&mut png, image::ImageFormat::Png)?;
     let mut message = OllamaMessage::new(OllamaMessageRole::User, "draft caption");
     message.images.push(OllamaImage::from_bytes(png.get_ref())?);
-    let draft = ChatDraft::new(User, message);
+    let draft = ChatDraft::new(CallerPrincipal::Human, message);
     store.append(
         id,
         None,
@@ -672,7 +673,10 @@ async fn leaving_drafts_and_closing_tab_release_the_os_lock() -> Result<()> {
     let id = store
         .create("local".parse()?, "Drafts".into(), String::new(), User)?
         .chat_id;
-    let draft = ChatDraft::new(User, OllamaMessage::new(OllamaMessageRole::User, "edit me"));
+    let draft = ChatDraft::new(
+        CallerPrincipal::Human,
+        OllamaMessage::new(OllamaMessageRole::User, "edit me"),
+    );
     let message = draft.id();
     store.append(
         id,

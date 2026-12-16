@@ -38,9 +38,14 @@ impl<'a> ChatReview<'a> {
         let policy = chat.policy(rules)?;
         let log = OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?
             .for_job(executor.cancellation());
-        let scope = chat.review_scope(call.id);
+        let scope = chat
+            .review_scope(call.id)
+            .with_surface(ExpressionSurface::AgentChat);
         let mut executor = executor
-            .with_origin(ExecutionOrigin::Agent)
+            .clone()
+            .with_caller(CallerPrincipal::AgentChat {
+                chat_id: thread.to_string(),
+            })
             .with_scope_context(scope);
         if policy.settings.read_only {
             executor = executor.with_read_only_policy();
@@ -218,8 +223,7 @@ impl<'a> ChatReview<'a> {
         let output = if let Some(sign_in) = prepared.agent_account_sign_in() {
             let stage = &stages[0].stage;
             let executor = self.stage_executor(stage, &self.executor)?;
-            let request =
-                stage.to_decision_request(executor.origin(), executor.scope_context().clone());
+            let request = stage.decision_for_executor(&executor);
             executor.evaluate_authorization_request(&request).await?;
             host.ok_or_else(|| eyre!("Open the chat in egui to sign in"))?
                 .sign_in(sign_in)

@@ -34,6 +34,7 @@ impl NotebookCellStartArgs {
         let reply = request(
             self.pid,
             NotebookHostRequest::CellStart {
+                caller: Some(executor.caller().clone()),
                 notebook,
                 selector: self.selector,
             },

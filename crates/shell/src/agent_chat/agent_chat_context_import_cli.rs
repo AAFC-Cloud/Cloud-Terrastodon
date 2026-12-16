@@ -5,6 +5,8 @@ use super::validate_context_messages;
 use crate::AgentApprovalStore;
 use crate::agent_chat::ChatChange;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_execution::CallerPrincipal;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use eyre::Result;
 use eyre::WrapErr;
@@ -24,12 +26,24 @@ pub struct AgentChatContextImportArgs {
 }
 
 impl AgentChatContextImportArgs {
-    pub(crate) fn invoke(
+    pub(crate) async fn invoke(
         self,
         rules: &AgentApprovalStore,
         origin: ExecutionOrigin,
+        executor: Option<&CloudTerrastodonExecutor>,
     ) -> Result<CliOutput> {
-        let bytes = std::fs::read(&self.path)
+        let caller = executor.map_or_else(
+            || CallerPrincipal::from_scope(origin, &Default::default()),
+            |e| e.caller().clone(),
+        );
+
+        let paths = super::chat_edit_cli_support::authorized_paths(
+            std::slice::from_ref(&self.path),
+            executor,
+            &caller,
+        )
+        .await?;
+        let bytes = std::fs::read(&paths[0])
             .wrap_err_with(|| format!("Reading {}", self.path.display()))?;
         let document: ChatContextDocument = facet_json::from_slice(&bytes)
             .wrap_err_with(|| format!("Decoding {}", self.path.display()))?;
@@ -38,6 +52,8 @@ impl AgentChatContextImportArgs {
         let snapshot = store.snapshot(self.chat_id)?;
         let now = Timestamp::now();
         let draft = ChatContextDraft {
+            created_by: Some(caller.clone()),
+            last_edited_by: Some(caller),
             id: Default::default(),
             source_chat_id: self.chat_id,
             source_revision: document.source_revision.unwrap_or(snapshot.status.revision),

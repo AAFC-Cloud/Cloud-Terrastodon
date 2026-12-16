@@ -194,6 +194,10 @@ impl AgentApprovalStore {
             legacy_descriptions.extend(self.load_legacy_command_lines()?);
         }
         policy.reconcile_rules(legacy_descriptions)?;
+        eyre::ensure!(
+            AgentRuleCatalog::baseline_valid(policy.shell_rules()),
+            "Invalid mandatory authorization baseline"
+        );
         Ok(policy)
     }
 
@@ -234,7 +238,7 @@ impl AgentApprovalStore {
     fn recover_legacy_approvals(bytes: &[u8]) -> Result<(AgentApprovalPolicy, Vec<String>)> {
         let value: facet_value::Value = facet_json::from_slice(bytes)?;
         let Some(object) = value.as_object() else {
-            return Ok((AgentApprovalPolicy::default(), Vec::new()));
+            eyre::bail!("Malformed approval policy");
         };
         let mut policy = AgentApprovalPolicy::default();
         if let Some(rules_obj) = object.get("rules").and_then(|v| v.as_object()) {
@@ -307,7 +311,7 @@ impl AgentApprovalStore {
                     .map(|s| s.as_str())
                     .unwrap_or_default();
                 if id.starts_with("built-in:") {
-                    continue;
+                    eyre::bail!("Cannot recover malformed built-in rule {id}");
                 }
                 if let Ok(encoded) = facet_json::to_string(record) {
                     legacy.push(format!("{id}: {encoded}"));
@@ -613,13 +617,22 @@ mod tests {
             settings.max_result_tokens = 8000;
             settings.force_approval = true;
         })?;
-        second.review_rule(&"built-in:azure-explicit-identity".parse()?, 1, false)?;
+        assert!(
+            second
+                .review_rule(&"built-in:azure-explicit-identity".parse()?, 1, false)
+                .is_err()
+        );
+        second.review_rule(
+            &ShellRuleExpression::BUILT_IN_AS_WITHOUT_MAX_TOKENS_ID.parse()?,
+            1,
+            false,
+        )?;
         let latest = first.load()?;
         assert_eq!(latest.settings.max_result_tokens, 8000);
         assert_eq!(latest.shell_rules().len(), 2);
         assert_eq!(
             latest.shell_rules()[0].id.as_str(),
-            ShellRuleExpression::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_ID
+            ShellRuleExpression::BUILT_IN_AZURE_EXPLICIT_IDENTITY_ID
         );
         assert_eq!(latest.configured_rule(&target), AgentApprovalRule::Allow);
         assert_eq!(latest.rule(&target), AgentApprovalRule::Ask);

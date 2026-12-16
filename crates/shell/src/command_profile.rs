@@ -348,6 +348,9 @@ impl CommandProfile {
         now: Timestamp,
         cancellation: &CancellationScope,
     ) -> Result<OperationAuthorizationDecision> {
+        if let Some(deny) = request.revoked_denial(now) {
+            return Ok(deny);
+        }
         if !Self::permits_chat_access(request) {
             return Ok(OperationAuthorizationDecision::Deny(
                 OperationAuthorizationDenyDetails {
@@ -365,7 +368,7 @@ impl CommandProfile {
         combined_rules.extend(self.rules.iter().cloned());
         let engine = ShellRuleEngine::new(combined_rules);
 
-        let rule_decision = engine.evaluate_at(request, now, cancellation).await?;
+        let rule_decision = engine.evaluate_rules(request, now, cancellation).await?;
         if let OperationAuthorizationDecision::Deny(deny) = rule_decision {
             return Ok(OperationAuthorizationDecision::Deny(deny));
         }
@@ -401,7 +404,8 @@ impl CommandProfile {
             Some(log) => Some(
                 if consume_log_use
                     && !self.force_ask
-                    && !matches!(&rule_decision, OperationAuthorizationDecision::Permit(_))
+                    && (request.unowned_resources().next().is_some()
+                        || !matches!(&rule_decision, OperationAuthorizationDecision::Permit(_)))
                 {
                     log.evaluate_at(request, now)?
                 } else {
@@ -414,6 +418,19 @@ impl CommandProfile {
             return Ok(OperationAuthorizationDecision::Deny(deny.clone()));
         }
 
+        if let Some(ask) = request.resource_ask(&[]) {
+            if !matches!(
+                log_decision,
+                Some(OperationAuthorizationDecision::Permit(_))
+            ) {
+                return Ok(ask);
+            }
+            if !self.force_ask
+                && let Some(permit) = log_decision
+            {
+                return Ok(permit);
+            }
+        }
         if let OperationAuthorizationDecision::Permit(permit) = rule_decision {
             if self.force_ask {
                 return Ok(OperationAuthorizationDecision::Ask(
@@ -546,6 +563,55 @@ mod tests {
     use std::num::NonZeroU64;
     use teamy_cancellation::CancellationToken;
 
+    #[tokio::test]
+    async fn agent_needs_active_baseline_and_foreign_resource_grant() -> Result<()> {
+        use crate::CommandProfilePolicy;
+        use crate::ShellRuleEngine;
+        use cloud_terrastodon_execution::CallerPrincipal;
+        use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
+        use cloud_terrastodon_execution::OperationAuthorizationPolicy;
+        use cloud_terrastodon_execution::ResourceCapabilityRight;
+        use cloud_terrastodon_execution::ResourceDescriptor;
+        use cloud_terrastodon_execution::ResourceKind;
+        let mut req = request("example", vec![Effect::Read], ExecutionOrigin::Agent, "n");
+        let policy = |rules| {
+            eyre::Ok(CommandProfilePolicy::new(
+                CommandProfile::read_only_core()?,
+                rules,
+                OperationAuthorizationDecisionLog::in_memory(),
+            ))
+        };
+        assert!(matches!(
+            policy(vec![])?.evaluate(&req).await?,
+            OperationAuthorizationDecision::Deny(_)
+        ));
+        let policy = policy(ShellRuleEngine::with_shipped_built_ins()?.rules().to_vec())?;
+        assert!(matches!(
+            policy.evaluate(&req).await?,
+            OperationAuthorizationDecision::Permit(_)
+        ));
+        req.resources.push(ResourceDescriptor {
+            kind: ResourceKind::LiveFileHandle,
+            id: "private".into(),
+            owner: CallerPrincipal::Human,
+            live_handle_id: None,
+            generation: 0,
+            rights: vec![],
+            required_rights: vec![ResourceCapabilityRight::Read],
+            revoked: false,
+            label: None,
+        });
+        assert!(matches!(
+            policy.evaluate(&req).await?,
+            OperationAuthorizationDecision::Ask(_)
+        ));
+        req.resources[0].revoked = true;
+        assert!(matches!(
+            policy.evaluate(&req).await?,
+            OperationAuthorizationDecision::Deny(_)
+        ));
+        Ok(())
+    }
     fn snapshot(operation: &str, effects: Vec<Effect>) -> TransitiveActionSubspaceSnapshot {
         TransitiveActionSubspaceSnapshot {
             operation: operation.to_owned(),

@@ -1,5 +1,6 @@
 use crate::app::MyApp;
 use crate::notebook_workspace::NotebookWorkspace;
+use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_shell::NotebookCellKind;
 use cloud_terrastodon_shell::NotebookHostReply;
 use cloud_terrastodon_shell::NotebookHostRequest;
@@ -98,20 +99,26 @@ impl MyApp {
                 run_all.cancel(cells, "Cancelled by user");
                 accepted("Cancelled the Notebook run", run_all.status(notebook))
             }
-            NotebookHostRequest::RunAll { .. } => {
+            NotebookHostRequest::RunAll { caller, .. } => {
                 let NotebookWorkspace {
                     run_all,
                     cells,
                     revision,
                     ..
                 } = workspace;
-                let run = run_all.start_run_all_at(cells.as_slice(), *revision);
+                let run = run_all.start_run_all_at(
+                    cells.as_slice(),
+                    *revision,
+                    caller.unwrap_or(CallerPrincipal::AnonymousAgent),
+                );
                 NotebookHostReply::Started {
                     run,
                     status: run_all.status(notebook),
                 }
             }
-            NotebookHostRequest::CellStart { selector, .. } => {
+            NotebookHostRequest::CellStart {
+                selector, caller, ..
+            } => {
                 let (_, saved) = snapshot.resolve_cell(&selector)?;
                 ensure!(
                     saved.kind == NotebookCellKind::Code,
@@ -132,7 +139,11 @@ impl MyApp {
                     "cell {selector} has unsaved edits; save them before starting the run"
                 );
                 let run = run_all
-                    .start_cell_at(cell, *revision)
+                    .start_cell_at(
+                        cell,
+                        *revision,
+                        caller.unwrap_or(CallerPrincipal::AnonymousAgent),
+                    )
                     .ok_or_else(|| eyre!("a Notebook run is already active"))?;
                 NotebookHostReply::Started {
                     run,

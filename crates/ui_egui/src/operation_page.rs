@@ -4,11 +4,10 @@ use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_value::ReflectedValue;
 use cloud_terrastodon_app::CliOutput;
-use cloud_terrastodon_execution::ExecutionOrigin;
-use cloud_terrastodon_execution::OperationAuthorizationArgumentMatch;
-use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
-use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
-use cloud_terrastodon_execution::OperationAuthorizationScope;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExpressionSurface;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
+use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::CommandProfile;
 use cloud_terrastodon_shell::CommandProfilePolicy;
 use cloud_terrastodon_shell::OperationAddress;
@@ -21,7 +20,6 @@ use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
 use facet_reflect::Peek;
-use jiff::Timestamp;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -69,11 +67,36 @@ impl OperationPage {
             self.revealed = None;
         }
     }
+    fn page_executor(
+        executor: CloudTerrastodonExecutor,
+        store: AgentApprovalStore,
+        log: OperationAuthorizationDecisionLog,
+        foreign: bool,
+    ) -> Result<CloudTerrastodonExecutor> {
+        let scope = executor
+            .scope_context()
+            .clone()
+            .with_fresh_tool_call_id()
+            .with_surface(ExpressionSurface::Chrome);
+        let mut executor = executor
+            .with_scope_context(scope)
+            .with_caller(executor.caller().clone());
+        if foreign {
+            executor = executor.with_authorization_policy(Arc::new(log.clone()));
+        }
+        Ok(
+            executor.with_authorization_policy(Arc::new(CommandProfilePolicy::new(
+                CommandProfile::read_only()?,
+                store.load()?.shell_rules().to_vec(),
+                log,
+            ))),
+        )
+    }
     async fn execute(
-        executor: cloud_terrastodon_execution::CloudTerrastodonExecutor,
+        executor: CloudTerrastodonExecutor,
         address: OperationAddress,
         owner: String,
-        path: std::path::PathBuf,
+        store: AgentApprovalStore,
     ) -> Result<Vec<Row>> {
         let (expression, stage) = address.resolve()?;
         if stage.operation_name != owner {
@@ -87,44 +110,8 @@ impl OperationPage {
                 "page owner changed"
             );
         }
-        let log =
-            cloud_terrastodon_execution::OperationAuthorizationDecisionLog::open_shared(path)?;
-        let scope = executor.scope_context().clone().with_fresh_tool_call_id();
-        let call = scope
-            .tool_call_id
-            .clone()
-            .ok_or_else(|| eyre!("missing page scope"))?;
-        let profile = CommandProfile::strict_ask()?;
-        if stage.built_in()?.is_none() {
-            log.record_decision(OperationAuthorizationDecisionResponse::permit(
-                OperationAuthorizationPermitDetails {
-                    pipeline_match: None,
-                    resource_grants: Vec::new(),
-                    granted_by: None,
-                    review_tx_id: None,
-                    permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
-                    operation: stage.operation_name.clone(),
-                    granted_at: Timestamp::now(),
-                    grant_timespan: None,
-                    execution_timeout: None,
-                    max_uses: Some(1),
-                    scope: OperationAuthorizationScope::ToolCall(call),
-                    argument_match: OperationAuthorizationArgumentMatch::StructurallyEquivalent(
-                        stage
-                            .canonical_arguments
-                            .clone()
-                            .ok_or_else(|| eyre!("missing arguments"))?,
-                    ),
-                    approved_subspace_snapshot: stage.subspace_snapshot(),
-                    rule_id: None,
-                    note: Some("Run operation page once".into()),
-                },
-            ))?;
-        }
-        let executor = executor
-            .with_origin(ExecutionOrigin::User)
-            .with_scope_context(scope)
-            .with_authorization_policy(Arc::new(CommandProfilePolicy::new(profile, vec![], log)));
+        let log = OperationAuthorizationDecisionLog::open_shared(store.decision_log_path())?;
+        let executor = Self::page_executor(executor, store, log, stage.built_in()?.is_none())?;
         let prepared = expression.prepare_read_only(&executor, None).await?;
         let result = prepared.invoke(&executor).await?;
         OperationPage::rows(&result)
@@ -373,7 +360,7 @@ impl MyApp {
     ) -> Result<PendingRun> {
         let address = address.clone();
         let owner = owner.to_owned();
-        let path = self.agent_chat.approval_store().decision_log_path();
+        let store = self.agent_chat.approval_store();
         let executor = self.work_cache.job_executor(&self.executor)?;
         let (send, receive) = mpsc::channel();
         let context = ui.ctx().clone();
@@ -385,7 +372,7 @@ impl MyApp {
                 let executor = executor.clone();
                 async move |scope| {
                     let executor = executor.with_cancellation_scope(scope);
-                    let result = OperationPage::execute(executor, address, owner, path).await;
+                    let result = OperationPage::execute(executor, address, owner, store).await;
                     let _ = send.send(result);
                     context.request_repaint();
                     Ok(())
@@ -457,10 +444,10 @@ mod tests {
     }
     #[test]
     fn cancel_requests_only_the_pending_operation() {
-        use eframe::egui::{
-            self,
-            accesskit::{Action, ActionRequest, TreeId},
-        };
+        use eframe::egui::accesskit::Action;
+        use eframe::egui::accesskit::ActionRequest;
+        use eframe::egui::accesskit::TreeId;
+        use eframe::egui::{self};
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let (send, rx) = mpsc::channel();
@@ -501,6 +488,52 @@ mod tests {
                 .iter()
                 .any(|(_, n)| n.value().or(n.label()) == Some("operation cancelled"))
         );
+    }
+    #[tokio::test]
+    async fn page_policy_preserves_agent_and_never_issues_foreign_permits() -> Result<()> {
+        use cloud_terrastodon_cache::WorkCache;
+        use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+        use cloud_terrastodon_execution::CallerPrincipal;
+        use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
+        use cloud_terrastodon_shell::ShellVariables;
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let dir = tempfile::tempdir()?;
+                let caller = CallerPrincipal::AgentChat {
+                    chat_id: "a".into(),
+                };
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                )
+                .with_caller(caller.clone());
+                let log = OperationAuthorizationDecisionLog::in_memory();
+                let revision = log.revision();
+                for (source, foreign) in [("agent prompt set hello", false), ("echo hello", true)] {
+                    let page = OperationPage::page_executor(
+                        executor.clone(),
+                        AgentApprovalStore::new(dir.path().into()),
+                        log.clone(),
+                        foreign,
+                    )?;
+                    let stage = source
+                        .parse::<CloudTerrastodonShellExpression>()?
+                        .review_notebook_with_variables(&ShellVariables::default())?
+                        .unwrap()
+                        .remove(0);
+                    let request = stage.decision_for_executor(&page);
+                    assert_eq!(request.effective_caller(), caller);
+                    assert_eq!(
+                        request.scope_context.surface,
+                        Some(ExpressionSurface::Chrome)
+                    );
+                    assert!(page.evaluate_authorization_request(&request).await.is_err());
+                    assert_eq!(log.revision(), revision);
+                }
+                eyre::Ok(())
+            })
+            .await
     }
     #[test]
     fn operation_page_address_round_trip() -> Result<()> {

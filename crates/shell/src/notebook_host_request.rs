@@ -1,5 +1,6 @@
 use crate::NotebookId;
 use crate::NotebookRunId;
+use cloud_terrastodon_execution::CallerPrincipal;
 use facet::Facet;
 
 /// Typed request sent to a running window host over the existing window RPC.
@@ -30,9 +31,13 @@ pub enum NotebookHostRequest {
         run: Option<NotebookRunId>,
     },
     RunAll {
+        #[facet(default)]
+        caller: Option<CallerPrincipal>,
         notebook: NotebookId,
     },
     CellStart {
+        #[facet(default)]
+        caller: Option<CallerPrincipal>,
         notebook: NotebookId,
         selector: String,
     },
@@ -58,7 +63,7 @@ impl NotebookHostRequest {
             | Self::Pause { notebook }
             | Self::Continue { notebook, .. }
             | Self::Cancel { notebook, .. }
-            | Self::RunAll { notebook }
+            | Self::RunAll { notebook, .. }
             | Self::CellStart { notebook, .. }
             | Self::CellApprove { notebook, .. }
             | Self::CellCancel { notebook, .. } => *notebook,

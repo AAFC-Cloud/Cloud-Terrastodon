@@ -19,6 +19,25 @@ pub(crate) struct AgentRuleCatalog {
 }
 
 impl AgentRuleCatalog {
+    fn mandatory(id: &str) -> bool {
+        matches!(
+            id,
+            ShellRuleExpression::BUILT_IN_AZURE_EXPLICIT_IDENTITY_ID
+                | ShellRuleExpression::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_ID
+        )
+    }
+    pub(crate) fn baseline_valid(rules: &[ShellRuleEntry]) -> bool {
+        ShellRuleExpression::shipped_built_ins().is_ok_and(|shipped| {
+            shipped
+                .into_iter()
+                .filter(|(id, ..)| Self::mandatory(id))
+                .all(|(id, _, _, expression)| {
+                    rules
+                        .iter()
+                        .any(|r| r.id.as_str() == id && r.expression == expression)
+                })
+        })
+    }
     /// Build a fresh catalog with shipped `built-in:` `ct` shell rules enabled and
     /// any pre-revamp legacy rule lines preserved as non-executing `Legacy` review items.
     pub(crate) fn migrate(legacy_lines: Vec<String>) -> Result<Self> {
@@ -116,6 +135,16 @@ impl AgentRuleCatalog {
             if let Some(existing) = self.records.iter_mut().find(|record| record.id == id) {
                 if revision > existing.current.revision {
                     existing.replace(revision, definition);
+                    if Self::mandatory(id_str) {
+                        existing.review(revision, true)?;
+                    }
+                } else if Self::mandatory(id_str) {
+                    ensure!(
+                        revision == existing.current.revision
+                            && existing.current.definition == definition
+                            && existing.active() == Some(&existing.current),
+                        "Invalid mandatory baseline {id}"
+                    );
                 } else if revision == existing.current.revision {
                     ensure!(
                         existing.current.definition == definition,
@@ -128,7 +157,11 @@ impl AgentRuleCatalog {
                     current: AgentRuleRevision {
                         revision,
                         definition,
-                        state: AgentRuleState::DisabledAwaitingReview,
+                        state: if Self::mandatory(id_str) {
+                            AgentRuleState::Enabled
+                        } else {
+                            AgentRuleState::DisabledAwaitingReview
+                        },
                         diagnostic: None,
                     },
                     previous: None,
@@ -204,6 +237,10 @@ impl AgentRuleCatalog {
     }
 
     pub(crate) fn review(&mut self, id: &AgentRuleId, revision: u32, enabled: bool) -> Result<()> {
+        ensure!(
+            enabled || !Self::mandatory(id.as_str()),
+            "Mandatory rules cannot be disabled"
+        );
         self.records
             .iter_mut()
             .find(|record| &record.id == id)
@@ -217,7 +254,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn new_and_revised_built_ins_wait_for_review() -> Result<()> {
+    fn mandatory_upgrades_activate_while_optional_rules_wait_for_review() -> Result<()> {
         let mut catalog = AgentRuleCatalog::default();
         let shipped = ShellRuleExpression::shipped_built_ins()?;
         catalog.reconcile_shipped(shipped.clone())?;
@@ -225,10 +262,24 @@ mod tests {
             catalog
                 .records()
                 .iter()
-                .all(|record| record.active().is_none())
+                .all(|record| record.active().is_some()
+                    == AgentRuleCatalog::mandatory(record.id.as_str()))
         );
 
-        let (id_str, _, desc, expr) = &shipped[0];
+        assert!(AgentRuleCatalog::baseline_valid(
+            &catalog.active_shell_rules()
+        ));
+        let (mandatory, version, description, expression) = shipped[0].clone();
+        catalog.records[0].current.state = AgentRuleState::Disabled;
+        assert!(!AgentRuleCatalog::baseline_valid(
+            &catalog.active_shell_rules()
+        ));
+        catalog.reconcile_shipped([(mandatory, version + 1, description, expression)])?;
+        assert_eq!(catalog.records[0].active().unwrap().revision, version + 1);
+        let (id_str, _, desc, expr) = shipped
+            .iter()
+            .find(|(id, ..)| !AgentRuleCatalog::mandatory(id))
+            .unwrap();
         let id: AgentRuleId = id_str.parse()?;
         catalog.review(&id, 1, true)?;
         let revised_expr: ShellRuleExpression =

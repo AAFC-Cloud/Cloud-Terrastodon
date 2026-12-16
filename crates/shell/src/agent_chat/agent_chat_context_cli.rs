@@ -14,6 +14,7 @@ use super::ChatContextDraft;
 use crate::AgentApprovalStore;
 use crate::AgentShellCommand;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use eyre::Result;
 use facet::Facet;
@@ -77,19 +78,20 @@ impl AgentChatContextArgs {
         }
     }
 
-    pub(crate) fn invoke(
+    pub(crate) async fn invoke(
         self,
         rules: &AgentApprovalStore,
         origin: ExecutionOrigin,
+        executor: Option<&CloudTerrastodonExecutor>,
     ) -> Result<CliOutput> {
         match self.command {
-            AgentChatContextCommand::Create(a) => a.invoke(rules, origin),
-            AgentChatContextCommand::Edit(a) => a.invoke(rules, origin),
+            AgentChatContextCommand::Create(a) => Box::pin(a.invoke(rules, origin, executor)).await,
+            AgentChatContextCommand::Edit(a) => Box::pin(a.invoke(rules, origin, executor)).await,
             AgentChatContextCommand::List(a) => a.invoke(rules),
             AgentChatContextCommand::Show(a) => a.invoke(rules),
             AgentChatContextCommand::Diff(a) => a.invoke(rules),
             AgentChatContextCommand::Commit(a) => a.invoke(rules, origin),
-            AgentChatContextCommand::Import(a) => a.invoke(rules, origin),
+            AgentChatContextCommand::Import(a) => Box::pin(a.invoke(rules, origin, executor)).await,
             AgentChatContextCommand::Export(a) => a.invoke(rules),
             AgentChatContextCommand::Remove(a) => a.invoke(rules, origin),
         }

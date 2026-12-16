@@ -18,6 +18,7 @@ use crate::reflected_value::ReflectedValue;
 use crate::scope_navigation::navigation_tile;
 use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
 use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
+use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_shell::AgentShellCommand;
 use cloud_terrastodon_shell::CloudTerrastodonShellContext;
@@ -557,11 +558,27 @@ pub(crate) fn poll_notebook_runs(app: &mut MyApp, ctx: &Context) {
         let started =
             cell.prepare_scheduled_run(&workspace.variables)
                 .and_then(|(revision, review)| {
+                    let caller = workspace
+                        .run_all
+                        .caller()
+                        .ok_or_else(|| eyre::eyre!("Missing Notebook run caller"))?
+                        .clone();
+                    cell.review_caller = review.then(|| caller.clone());
+                    cell.agent_rules = if caller.is_human() {
+                        Vec::new()
+                    } else {
+                        app.agent_chat
+                            .approval_store()
+                            .load()?
+                            .shell_rules()
+                            .to_vec()
+                    };
+
                     if !review {
                         cell.authorize_and_start(
                             ctx,
                             &workspace.variables,
-                            &app.executor,
+                            &app.executor.clone().with_caller(caller),
                             &app.work_cache,
                             &app.work_tracker,
                             &workspace.id.to_string(),
@@ -642,7 +659,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                     .clicked()
                 {
                     workspace.remember_finished_run();
-                    workspace.run_all.start_run_all_at(&workspace.cells, workspace.revision);
+                    workspace.run_all.start_run_all_at(&workspace.cells, workspace.revision,CallerPrincipal::Human);
                     ui.ctx().request_repaint();
                 }
                 match &workspace.run_all {
