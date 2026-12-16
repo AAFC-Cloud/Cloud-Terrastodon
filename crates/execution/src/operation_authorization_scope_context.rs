@@ -1,3 +1,4 @@
+use crate::ExpressionSurface;
 use facet::Facet;
 use uuid::Uuid;
 
@@ -5,6 +6,8 @@ use uuid::Uuid;
 /// against scoped authorization decisions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Facet)]
 pub struct OperationAuthorizationScopeContext {
+    #[facet(default)]
+    pub surface: Option<ExpressionSurface>,
     #[facet(default)]
     pub notebook_id: Option<String>,
     #[facet(default)]
@@ -22,6 +25,10 @@ pub struct OperationAuthorizationScopeContext {
 }
 
 impl OperationAuthorizationScopeContext {
+    pub fn with_surface(mut self, surface: ExpressionSurface) -> Self {
+        self.surface = Some(surface);
+        self
+    }
     /// Attach the active notebook identifier to this scope context.
     pub fn with_notebook_id(mut self, notebook_id: impl Into<String>) -> Self {
         self.notebook_id = Some(notebook_id.into());

@@ -22,6 +22,8 @@ mod cli_command;
 mod cli_command_arguments;
 mod cli_family;
 mod cli_pipeline_input;
+mod figue_provenance_bridge;
+pub use figue_provenance_bridge::{figue_field_provenance, figue_provenance_source};
 mod global_args;
 mod html_text;
 pub mod output;

@@ -147,6 +147,10 @@ mod tests {
 
         let now = Timestamp::UNIX_EPOCH;
         let request = OperationAuthorizationDecisionRequest {
+            caller: None,
+            argument_provenance: Default::default(),
+            pipeline_input: None,
+            resources: Vec::new(),
             operation: "example::Operation".to_owned(),
             argument_shapes: vec!["example::Operation".to_owned()],
             canonical_arguments: None,

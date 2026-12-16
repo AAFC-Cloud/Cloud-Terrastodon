@@ -164,6 +164,10 @@ impl PermitCommand {
         };
 
         let details = OperationAuthorizationPermitDetails {
+            pipeline_match: None,
+            resource_grants: Vec::new(),
+            granted_by: None,
+            review_tx_id: None,
             permit_id: Uuid::new_v4(),
             operation: context.request.operation.clone(),
             granted_at: context.now,
@@ -267,6 +271,10 @@ mod tests {
 
     fn sample_request(with_snapshot: bool) -> OperationAuthorizationDecisionRequest {
         OperationAuthorizationDecisionRequest {
+            caller: None,
+            argument_provenance: Default::default(),
+            pipeline_input: None,
+            resources: Vec::new(),
             operation: "example::Operation".to_owned(),
             argument_shapes: vec!["example::Operation".to_owned()],
             canonical_arguments: Some(CanonicalOperationArguments::new(value!({ "name": "demo" }))),

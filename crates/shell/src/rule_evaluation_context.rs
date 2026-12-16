@@ -92,6 +92,10 @@ mod tests {
 
     fn sample_request() -> OperationAuthorizationDecisionRequest {
         OperationAuthorizationDecisionRequest {
+            caller: None,
+            argument_provenance: Default::default(),
+            pipeline_input: None,
+            resources: Vec::new(),
             operation: "example::Operation".to_owned(),
             argument_shapes: vec!["example::Operation".to_owned()],
             canonical_arguments: None,

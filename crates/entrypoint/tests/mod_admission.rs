@@ -245,6 +245,10 @@ async fn exact_management_grants() -> Result<()> {
             let id = OperationAuthorizationPermitDetails::new_permit_id();
             log.record_decision(OperationAuthorizationDecisionResponse::permit(
                 OperationAuthorizationPermitDetails {
+                    pipeline_match: None,
+                    resource_grants: Vec::new(),
+                    granted_by: None,
+                    review_tx_id: None,
                     permit_id: id,
                     operation: stage.operation_name.clone(),
                     granted_at: Timestamp::now(),
@@ -341,6 +345,10 @@ async fn exact_management_grants() -> Result<()> {
                 );
                 assert!(!store.snapshot()?.row(&target)?.permitted);
                 let permit = OperationAuthorizationPermitDetails {
+                    pipeline_match: None,
+                    resource_grants: Vec::new(),
+                    granted_by: None,
+                    review_tx_id: None,
                     permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
                     operation: stage.operation_name.clone(),
                     granted_at: Timestamp::now(),
@@ -702,6 +710,10 @@ async fn admitted_companion_calls() -> Result<()> {
                     .unwrap();
                 let stage = stages.last().unwrap();
                 let permit = OperationAuthorizationPermitDetails {
+                    pipeline_match: None,
+                    resource_grants: Vec::new(),
+                    granted_by: None,
+                    review_tx_id: None,
                     permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
                     operation: stage.operation_name.clone(),
                     granted_at: Timestamp::now(),
@@ -820,6 +832,10 @@ async fn authorized_vox() -> Result<()> {
             .unwrap();
         let stage = &stages[0];
         Ok(OperationAuthorizationPermitDetails {
+            pipeline_match: None,
+            resource_grants: Vec::new(),
+            granted_by: None,
+            review_tx_id: None,
             permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
             operation: stage.operation_name.clone(),
             granted_at: Timestamp::now(),

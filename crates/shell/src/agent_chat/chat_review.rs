@@ -166,6 +166,10 @@ impl<'a> ChatReview<'a> {
         }
         let stage = &item.stage;
         let permit = OperationAuthorizationPermitDetails {
+            pipeline_match: None,
+            resource_grants: Vec::new(),
+            granted_by: None,
+            review_tx_id: None,
             permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
             operation: stage.operation_name.clone(),
             granted_at: Timestamp::now(),

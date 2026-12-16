@@ -381,7 +381,7 @@ impl NotebookCell {
                         }
                         self.background_admitted = true;
                     }
-                    self.live_output = Some(value);
+                    self.live_output = Some(*value);
                     self.next_preview = None;
                     self.preview_error = None;
                 }
@@ -1473,7 +1473,7 @@ impl NotebookCell {
                                     let _ = events.send(NotebookCellEvent::Stream {
                                         background,
                                         binding: binding.clone(),
-                                        value,
+                                        value: Box::new(value),
                                     });
                                     stream_ctx.request_repaint();
                                 },
@@ -1665,7 +1665,7 @@ mod tests {
                 .send(NotebookCellEvent::Stream {
                     background: true,
                     binding: Some("heard".into()),
-                    value: CliOutput::facet(Vec::<String>::new()),
+                    value: Box::new(CliOutput::facet(Vec::<String>::new())),
                 })
                 .is_ok()
         );
@@ -1707,7 +1707,7 @@ mod tests {
                 .send(NotebookCellEvent::Stream {
                     background: true,
                     binding: Some("heard".into()),
-                    value: CliOutput::facet(1_u32),
+                    value: Box::new(CliOutput::facet(1_u32)),
                 })
                 .is_ok()
         );

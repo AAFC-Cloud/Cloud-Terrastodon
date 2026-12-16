@@ -154,7 +154,7 @@ impl AgentChatPermitDraft {
                     fields: fields.clone(),
                 };
                 eyre::ensure!(
-                    constraint.matches(request.canonical_arguments.as_ref()),
+                    constraint.matches(request),
                     "Choose one or more existing arguments to vary"
                 );
                 constraint
@@ -166,13 +166,17 @@ impl AgentChatPermitDraft {
                     prefix: starts_with.clone(),
                 };
                 eyre::ensure!(
-                    constraint.matches(request.canonical_arguments.as_ref()),
+                    constraint.matches(request),
                     "Choose a scalar text field and a prefix matching the reviewed call"
                 );
                 constraint
             }
         };
         Ok(OperationAuthorizationPermitDetails {
+            pipeline_match: None,
+            resource_grants: Vec::new(),
+            granted_by: None,
+            review_tx_id: None,
             permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
             operation: request.operation.clone(),
             granted_at: now,

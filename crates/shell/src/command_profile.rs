@@ -488,6 +488,10 @@ impl CommandProfile {
         {
             return Ok(OperationAuthorizationDecision::permit(
                 OperationAuthorizationPermitDetails {
+                    pipeline_match: None,
+                    resource_grants: Vec::new(),
+                    granted_by: None,
+                    review_tx_id: None,
                     permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
                     operation: request.operation.clone(),
                     granted_at: now,
@@ -558,6 +562,10 @@ mod tests {
         notebook_id: &str,
     ) -> OperationAuthorizationDecisionRequest {
         OperationAuthorizationDecisionRequest {
+            caller: None,
+            argument_provenance: Default::default(),
+            pipeline_input: None,
+            resources: Vec::new(),
             operation: operation.to_owned(),
             argument_shapes: Vec::new(),
             canonical_arguments: None,
@@ -645,6 +653,10 @@ mod tests {
         let canonical =
             CanonicalOperationArguments::from_json_str(&facet_json::to_string(&command)?)?;
         Ok(OperationAuthorizationDecisionRequest {
+            caller: None,
+            argument_provenance: Default::default(),
+            pipeline_input: None,
+            resources: Vec::new(),
             operation: operation.clone(),
             argument_shapes: Vec::new(),
             canonical_arguments: Some(canonical),
@@ -695,6 +707,10 @@ mod tests {
                 let operation = canonical_operation_name(AsCommand::SHAPE);
                 log.record_decision(OperationAuthorizationDecisionResponse::permit(
                     OperationAuthorizationPermitDetails {
+                        pipeline_match: None,
+                        resource_grants: Vec::new(),
+                        granted_by: None,
+                        review_tx_id: None,
                         permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
                         operation: operation.clone(),
                         granted_at: now,
@@ -766,6 +782,10 @@ mod tests {
                 // Grant Human on nb-1: Human is permitted, Agent still asks!
                 log.record_decision(OperationAuthorizationDecisionResponse::permit(
                     OperationAuthorizationPermitDetails {
+                        pipeline_match: None,
+                        resource_grants: Vec::new(),
+                        granted_by: None,
+                        review_tx_id: None,
                         permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
                         operation: "example::OrgAdd".to_owned(),
                         granted_at: now,

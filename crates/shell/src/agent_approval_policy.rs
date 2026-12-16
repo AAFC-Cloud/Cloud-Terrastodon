@@ -519,6 +519,10 @@ mod tests {
         let log = OperationAuthorizationDecisionLog::in_memory();
         log.record_decision(OperationAuthorizationDecisionResponse::permit(
             OperationAuthorizationPermitDetails {
+                pipeline_match: None,
+                resource_grants: Vec::new(),
+                granted_by: None,
+                review_tx_id: None,
                 permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
                 operation: stage.operation_name.clone(),
                 granted_at: Timestamp::now(),

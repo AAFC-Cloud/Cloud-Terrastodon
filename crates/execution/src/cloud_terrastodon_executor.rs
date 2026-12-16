@@ -687,6 +687,10 @@ impl CloudTerrastodonExecutor {
 
         if !self.authorization_policies.is_empty() {
             let decision_request = OperationAuthorizationDecisionRequest {
+                caller: None,
+                argument_provenance: Default::default(),
+                pipeline_input: None,
+                resources: Vec::new(),
                 operation: operation.clone(),
                 argument_shapes,
                 canonical_arguments: canonicalized.as_ref().map(|args| args.canonical.clone()),
@@ -1885,6 +1889,10 @@ mod account_scope_tests {
                 let mut permitted_executor = executor.clone();
                 permitted_executor.active_permits.push(Arc::new(
                     OperationAuthorizationPermitDetails {
+                        pipeline_match: None,
+                        resource_grants: Vec::new(),
+                        granted_by: None,
+                        review_tx_id: None,
                         permit_id: Uuid::new_v4(),
                         operation: "azure resource-group list".to_owned(),
                         scope: OperationAuthorizationScope::Turn(Uuid::new_v4().to_string()),

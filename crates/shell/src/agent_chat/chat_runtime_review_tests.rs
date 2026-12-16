@@ -349,6 +349,10 @@ async fn a_permit_saved_in_chat_applies_to_the_next_tool_call() -> Result<()> {
             };
             let stage = waiting.call(call)?.stages[0].restored();
             let permit = OperationAuthorizationPermitDetails {
+                pipeline_match: None,
+                resource_grants: Vec::new(),
+                granted_by: None,
+                review_tx_id: None,
                 permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
                 operation: stage.stage.operation_name.clone(),
                 granted_at: jiff::Timestamp::now(),
@@ -404,6 +408,10 @@ async fn thread_scoped_permit_applies_within_budget_and_stops_after_revocation()
             let stage = waiting.call(call)?.stages[0].restored();
             let log = OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?;
             let permit = OperationAuthorizationPermitDetails {
+                pipeline_match: None,
+                resource_grants: Vec::new(),
+                granted_by: None,
+                review_tx_id: None,
                 permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
                 operation: stage.stage.operation_name.clone(),
                 granted_at: jiff::Timestamp::now(),
@@ -467,6 +475,10 @@ async fn a_revoked_thread_permit_stops_covering_the_next_call() -> Result<()> {
         .remove(0);
     let log = OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?;
     let permit = OperationAuthorizationPermitDetails {
+        pipeline_match: None,
+        resource_grants: Vec::new(),
+        granted_by: None,
+        review_tx_id: None,
         permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
         operation: stage.operation_name.clone(),
         granted_at: jiff::Timestamp::now(),
@@ -560,6 +572,10 @@ async fn deferred_permit_decision_pauses_after_results_and_covers_subsequent_cal
             ));
             let stage = snapshot.call(calls[0])?.stages[0].restored();
             let permit = OperationAuthorizationPermitDetails {
+                pipeline_match: None,
+                resource_grants: Vec::new(),
+                granted_by: None,
+                review_tx_id: None,
                 permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
                 operation: stage.stage.operation_name.clone(),
                 granted_at: jiff::Timestamp::now(),
@@ -1001,6 +1017,10 @@ async fn max_tokens_ceiling_asks_then_runs_under_an_any_arguments_permit() -> Re
             OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?
                 .record_decision(OperationAuthorizationDecisionResponse::permit(
                     OperationAuthorizationPermitDetails {
+                        pipeline_match: None,
+                        resource_grants: Vec::new(),
+                        granted_by: None,
+                        review_tx_id: None,
                         permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
                         operation: stage.stage.operation_name.clone(),
                         granted_at: jiff::Timestamp::now(),

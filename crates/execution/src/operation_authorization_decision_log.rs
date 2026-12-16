@@ -9,6 +9,7 @@ use crate::OperationAuthorizationPermitDetails;
 use crate::OperationAuthorizationPolicy;
 use crate::OperationAuthorizationScopeContext;
 use crate::OperationAuthorizationStalePermit;
+use crate::PipelineInputMatch;
 use crate::operation_authorization_decision_log_state::OperationAuthorizationDecisionLogState;
 use eyre::Context;
 use eyre::Result;
@@ -192,6 +193,45 @@ impl OperationAuthorizationDecisionLog {
     ///
     /// Persists the entry to disk only when a backing file is configured and
     /// `response.is_persistent()` is true.
+    pub fn record_decision_for_request(
+        &self,
+        request: &OperationAuthorizationDecisionRequest,
+        mut response: OperationAuthorizationDecisionResponse,
+    ) -> Result<()> {
+        if let OperationAuthorizationDecisionResponse::Permit(permit) = &mut response {
+            permit.argument_match = permit.argument_match.redacted_for_request(request)?;
+            if let Some(input) = &request.pipeline_input
+                && input.provenance.has_hidden_content()
+            {
+                eyre::ensure!(
+                    permit
+                        .pipeline_match
+                        .as_ref()
+                        .is_none_or(|m| m.matches(Some(input))),
+                    "Pipeline differs from reviewed input"
+                );
+                if permit.pipeline_match.is_none() {
+                    let audit = input.redacted_for_audit();
+                    let pinned = if let Some(value_digest) = audit.value_digest {
+                        PipelineInputMatch::ExactValueDigest {
+                            shape: audit.shape,
+                            value_digest,
+                        }
+                    } else if let Some(resource) = audit.resource {
+                        PipelineInputMatch::ResourceIdentity {
+                            kind: resource.kind,
+                            id: resource.id,
+                        }
+                    } else {
+                        eyre::bail!("Missing hidden pipeline digest or resource identity");
+                    };
+                    permit.pipeline_match = Some(pinned);
+                }
+            }
+        }
+        self.record_decision(response)
+    }
+    /// For legacy decisions without protected inputs. Use [`Self::record_decision_for_request`] for reviewed requests.
     pub fn record_decision(&self, response: OperationAuthorizationDecisionResponse) -> Result<()> {
         let persist = response.is_persistent();
         let mut state = self.lock_state()?;
@@ -862,6 +902,10 @@ mod tests {
         snapshot: TransitiveActionSubspaceSnapshot,
     ) -> OperationAuthorizationPermitDetails {
         OperationAuthorizationPermitDetails {
+            pipeline_match: None,
+            resource_grants: Vec::new(),
+            granted_by: None,
+            review_tx_id: None,
             permit_id: Uuid::new_v4(),
             operation: operation.to_owned(),
             granted_at,
@@ -882,6 +926,10 @@ mod tests {
         scope_context: OperationAuthorizationScopeContext,
     ) -> OperationAuthorizationDecisionRequest {
         OperationAuthorizationDecisionRequest {
+            caller: None,
+            argument_provenance: Default::default(),
+            pipeline_input: None,
+            resources: Vec::new(),
             operation: operation.to_owned(),
             argument_shapes: Vec::new(),
             canonical_arguments: Some(CanonicalOperationArguments {
@@ -1610,6 +1658,146 @@ mod tests {
     }
 
     #[test]
+    fn caller_relative_requires_authenticated_identity_and_fixed_fields() {
+        use crate::CallerPrincipal;
+        let mut request =
+            sample_request("read", None, OperationAuthorizationScopeContext::default());
+        let rule = OperationAuthorizationArgumentMatch::CallerRelative {
+            reviewed: CanonicalOperationArguments::new(value!({"chat_id":["a"],"key":1})),
+            caller_bound_fields: vec!["chat_id".into()],
+        };
+        request.canonical_arguments = Some(CanonicalOperationArguments::new(
+            value!({"chat_id":["b"],"key":1}),
+        ));
+        assert!(!rule.matches(&request));
+        request.scope_context = request.scope_context.with_thread_id("b");
+        assert!(rule.matches(&request));
+        request.caller = Some(CallerPrincipal::AnonymousAgent);
+        assert!(!rule.matches(&request));
+        request.caller = Some(CallerPrincipal::AgentChat {
+            chat_id: "a".into(),
+        });
+        assert!(!rule.matches(&request));
+        request.caller = None;
+        request.canonical_arguments = Some(CanonicalOperationArguments::new(
+            value!({"chat_id":["b"],"key":2}),
+        ));
+        assert!(!rule.matches(&request));
+    }
+    #[test]
+    fn hidden_values_are_hashed_and_match_only_the_original_input() -> Result<()> {
+        use crate::{
+            FieldProvenancePath, OutputDisclosureChoice, PipelineInputAuthorization,
+            ReviewResponseDraft, ValueProvenance,
+        };
+        let dir = tempdir()?;
+        let path = dir.path().join("decision-log.ndjson");
+        let now = base_time()?;
+        let mut request = sample_request(
+            "read",
+            Some(read_snapshot("read")),
+            OperationAuthorizationScopeContext::default().with_fresh_tool_call_id(),
+        );
+        let hidden = ValueProvenance::new().mark_hidden();
+        request.canonical_arguments = Some(CanonicalOperationArguments::new(
+            value!({"key":"private-argument"}),
+        ));
+        request
+            .argument_provenance
+            .insert(FieldProvenancePath::parse("key")?, hidden.clone());
+        request.pipeline_input = Some(PipelineInputAuthorization {
+            shape: "text".into(),
+            canonical_value: Some(value!("private-pipe")),
+            value_digest: None,
+            bound_field: None,
+            resource: None,
+            provenance: hidden,
+        });
+        let ReviewResponseDraft::Permit(mut draft) = ReviewResponseDraft::allow_once(&request)?
+        else {
+            panic!()
+        };
+        assert_eq!(
+            draft.output_disclosure,
+            OutputDisclosureChoice::KeepHiddenFromModel
+        );
+        draft.max_uses = Some(2);
+        assert!(draft.validate().is_err());
+        draft.scope = OperationAuthorizationScope::Global;
+        let permit = draft.into_permit_details(&request, now)?;
+        OperationAuthorizationDecisionLog::open(path.clone())?.record_decision_for_request(
+            &request,
+            OperationAuthorizationDecisionResponse::permit(permit),
+        )?;
+        let data = std::fs::read_to_string(&path)?;
+        for secret in ["private-argument", "private-pipe"] {
+            assert!(!data.contains(secret));
+            assert!(
+                data.contains(&PipelineInputAuthorization::compute_value_digest(
+                    &facet_value::Value::from(secret)
+                ))
+            );
+        }
+        let log = OperationAuthorizationDecisionLog::open(path)?;
+        assert!(matches!(
+            log.evaluate_at(&request, now)?,
+            OperationAuthorizationDecision::Permit(_)
+        ));
+        request.pipeline_input.as_mut().unwrap().canonical_value = Some(value!("changed"));
+        assert!(matches!(
+            log.evaluate_at(&request, now)?,
+            OperationAuthorizationDecision::Ask(_)
+        ));
+        request.pipeline_input.as_mut().unwrap().canonical_value = Some(value!("private-pipe"));
+        let digest = PipelineInputAuthorization::compute_value_digest(&value!("private-argument"));
+        request.canonical_arguments =
+            Some(CanonicalOperationArguments::new(value!({"key":digest})));
+        assert!(matches!(
+            log.evaluate_at(&request, now)?,
+            OperationAuthorizationDecision::Ask(_)
+        ));
+        Ok(())
+    }
+    #[test]
+    fn legacy_log_omitting_v2_fields_still_authorizes() -> Result<()> {
+        let dir = tempdir()?;
+        let path = dir.path().join("decision-log.ndjson");
+        let now = base_time()?;
+        let snapshot = read_snapshot("read");
+        let permit = sample_permit(
+            "read",
+            now,
+            OperationAuthorizationScope::Global,
+            snapshot.clone(),
+        );
+        let entry = OperationAuthorizationDecisionLogEntry::DecisionRecorded(
+            OperationAuthorizationDecisionResponse::permit(permit),
+        );
+        let mut line = facet_json::to_string(&entry)?;
+        for field in [
+            "pipeline_match",
+            "resource_grants",
+            "granted_by",
+            "review_tx_id",
+        ] {
+            for empty in ["null", "[]"] {
+                line = line.replace(&format!("\"{field}\":{empty},"), "");
+            }
+            assert!(!line.contains(field));
+        }
+        std::fs::write(&path, format!("{line}\n"))?;
+        let request = sample_request(
+            "read",
+            Some(snapshot),
+            OperationAuthorizationScopeContext::default(),
+        );
+        assert!(matches!(
+            OperationAuthorizationDecisionLog::open(path)?.evaluate_at(&request, now)?,
+            OperationAuthorizationDecision::Permit(_)
+        ));
+        Ok(())
+    }
+    #[test]
     fn revoke_permit_invalidates_active_permit_across_reload() -> Result<()> {
         let dir = tempdir()?;
         let path = dir.path().join("decisions.ndjson");
@@ -1684,6 +1872,10 @@ mod tests {
         let thread_b = OperationAuthorizationScopeContext::default().with_thread_id("thread-b");
 
         let single_use = OperationAuthorizationPermitDetails {
+            pipeline_match: None,
+            resource_grants: Vec::new(),
+            granted_by: None,
+            review_tx_id: None,
             permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
             operation: "example::InspectOp".to_owned(),
             granted_at: now,
@@ -1697,6 +1889,10 @@ mod tests {
             note: Some("one-shot".to_owned()),
         };
         let expired = OperationAuthorizationPermitDetails {
+            pipeline_match: None,
+            resource_grants: Vec::new(),
+            granted_by: None,
+            review_tx_id: None,
             permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
             operation: "example::ExpiredOp".to_owned(),
             granted_at: now - 2.hours(),
@@ -1710,6 +1906,10 @@ mod tests {
             note: None,
         };
         let global_active = OperationAuthorizationPermitDetails {
+            pipeline_match: None,
+            resource_grants: Vec::new(),
+            granted_by: None,
+            review_tx_id: None,
             permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
             operation: "example::GlobalOp".to_owned(),
             granted_at: now,

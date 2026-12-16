@@ -125,6 +125,10 @@ impl NotebookPermissionsRow {
             ] {
                 let active_decision = active_by_key.remove(&(operation.clone(), principal));
                 let request = OperationAuthorizationDecisionRequest {
+                    caller: None,
+                    argument_provenance: Default::default(),
+                    pipeline_input: None,
+                    resources: Vec::new(),
                     operation: operation.clone(),
                     argument_shapes: Vec::new(),
                     canonical_arguments: None,
@@ -277,6 +281,10 @@ impl NotebookPermissionsRow {
         notebook_id: NotebookId,
     ) -> Result<()> {
         let permit = OperationAuthorizationPermitDetails {
+            pipeline_match: None,
+            resource_grants: Vec::new(),
+            granted_by: None,
+            review_tx_id: None,
             permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
             operation: self.operation.clone(),
             granted_at: Timestamp::now(),

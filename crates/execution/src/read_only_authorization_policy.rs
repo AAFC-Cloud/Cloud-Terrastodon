@@ -75,6 +75,10 @@ mod tests {
         snapshot: Option<TransitiveActionSubspaceSnapshot>,
     ) -> OperationAuthorizationDecisionRequest {
         OperationAuthorizationDecisionRequest {
+            caller: None,
+            argument_provenance: Default::default(),
+            pipeline_input: None,
+            resources: Vec::new(),
             operation: "example::ModifyWidget".to_owned(),
             argument_shapes: Vec::new(),
             canonical_arguments: None,

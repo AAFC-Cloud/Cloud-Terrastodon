@@ -1,0 +1,68 @@
+use crate::{LiveHandle, LiveHandleId, ResourceDescriptor};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, Weak};
+type Entry = (Weak<dyn LiveHandle>, ResourceDescriptor);
+/// Weak leases. Retain tombstones so re-registration cannot revive old grants.
+#[derive(Default)]
+pub struct LiveHandleRegistry {
+    entries: Mutex<BTreeMap<LiveHandleId, Entry>>,
+}
+impl LiveHandleRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn register(&self, handle: &Arc<dyn LiveHandle>) -> ResourceDescriptor {
+        let id = handle.handle_id();
+        let mut descriptor = handle.descriptor();
+        descriptor.live_handle_id = Some(id);
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let (weak, stored) = entries
+            .entry(id)
+            .or_insert_with(|| (Arc::downgrade(handle), descriptor.clone()));
+        if weak.ptr_eq(&Arc::downgrade(handle)) {
+            stored.clone()
+        } else {
+            descriptor.revoked = true;
+            descriptor
+        }
+    }
+    fn entry(&self, id: LiveHandleId) -> Option<Entry> {
+        self.entries.lock().ok()?.get(&id).cloned()
+    }
+    pub fn lookup(&self, id: LiveHandleId) -> Option<ResourceDescriptor> {
+        let (weak, d) = self.entry(id)?;
+        weak.upgrade()?;
+        Some(d)
+    }
+    pub fn resolve_live(&self, id: LiveHandleId) -> Option<Arc<dyn LiveHandle>> {
+        let (weak, d) = self.entry(id)?;
+        if d.revoked {
+            return None;
+        }
+        weak.upgrade()
+    }
+    pub fn revoke(&self, id: LiveHandleId) -> bool {
+        let handle = {
+            let Ok(mut entries) = self.entries.lock() else {
+                return false;
+            };
+            let Some((weak, d)) = entries.get_mut(&id) else {
+                return false;
+            };
+            if d.revoked {
+                return false;
+            }
+            d.revoked = true;
+            d.generation = d.generation.saturating_add(1);
+            weak.upgrade()
+        };
+        if let Some(handle) = handle {
+            handle.revoke();
+        }
+        true
+    }
+    pub fn is_valid_lease(&self, id: LiveHandleId, expected_generation: u64) -> bool {
+        self.lookup(id)
+            .is_some_and(|d| !d.revoked && d.generation == expected_generation)
+    }
+}

@@ -1520,6 +1520,7 @@ dependencies = [
  "eyre",
  "futures",
  "jiff",
+ "sha2 0.10.9",
  "teamy-cancellation",
  "teamy-facet",
  "teamy-facet-json",

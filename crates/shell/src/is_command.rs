@@ -41,7 +41,7 @@ impl IsCommand {
             fields: facet_json::from_str(fields)?,
         };
         eyre::ensure!(
-            constraint.matches(Some(&reviewed)),
+            constraint.matches_arguments(Some(&reviewed)),
             "Choose one or more existing arguments to vary"
         );
         Ok(Some(constraint))
@@ -59,7 +59,7 @@ impl IsCommand {
             scope.bail_if_cancelled()?;
             let actual = peek_to_value(actual)?;
             Ok(match &constraint {
-                Some(rule) => rule.matches(canonical(&actual).as_ref()),
+                Some(rule) => rule.matches_arguments(canonical(&actual).as_ref()),
                 None => actual == expected,
             })
         })

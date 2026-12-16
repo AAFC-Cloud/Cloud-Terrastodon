@@ -2,6 +2,7 @@ use crate::OperationAuthorizationArgumentMatch;
 use crate::OperationAuthorizationDecisionRequest;
 use crate::OperationAuthorizationScope;
 use crate::OptionalJiffSpanProxy;
+use crate::{CallerPrincipal, PipelineInputMatch, ResourceCapabilityGrant};
 use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
 use eyre::Context;
 use eyre::Result;
@@ -17,6 +18,14 @@ use uuid::Uuid;
 /// subspace snapshot.
 #[derive(Debug, Clone, Facet)]
 pub struct OperationAuthorizationPermitDetails {
+    #[facet(default)]
+    pub pipeline_match: Option<PipelineInputMatch>,
+    #[facet(default)]
+    pub resource_grants: Vec<ResourceCapabilityGrant>,
+    #[facet(default)]
+    pub granted_by: Option<CallerPrincipal>,
+    #[facet(default)]
+    pub review_tx_id: Option<Uuid>,
     pub permit_id: Uuid,
     pub operation: String,
     pub granted_at: Timestamp,
@@ -37,7 +46,11 @@ pub struct OperationAuthorizationPermitDetails {
 
 impl PartialEq for OperationAuthorizationPermitDetails {
     fn eq(&self, other: &Self) -> bool {
-        self.permit_id == other.permit_id
+        self.pipeline_match == other.pipeline_match
+            && self.resource_grants == other.resource_grants
+            && self.granted_by == other.granted_by
+            && self.review_tx_id == other.review_tx_id
+            && self.permit_id == other.permit_id
             && self.operation == other.operation
             && self.granted_at == other.granted_at
             && self.grant_timespan.map(Span::fieldwise) == other.grant_timespan.map(Span::fieldwise)
@@ -94,9 +107,11 @@ impl OperationAuthorizationPermitDetails {
             && self
                 .scope
                 .matches_for_origin(request.origin, &request.scope_context)
+            && self.argument_match.matches(request)
             && self
-                .argument_match
-                .matches(request.canonical_arguments.as_ref())
+                .pipeline_match
+                .as_ref()
+                .is_none_or(|m| m.matches(request.pipeline_input.as_ref()))
     }
 }
 

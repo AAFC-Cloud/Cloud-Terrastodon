@@ -10,6 +10,6 @@ pub(super) enum NotebookCellEvent {
     Stream {
         background: bool,
         binding: Option<String>,
-        value: CliOutput,
+        value: Box<CliOutput>,
     },
 }

@@ -198,6 +198,10 @@ impl AgentShellStage {
         scope_context: OperationAuthorizationScopeContext,
     ) -> OperationAuthorizationDecisionRequest {
         OperationAuthorizationDecisionRequest {
+            caller: None,
+            argument_provenance: Default::default(),
+            pipeline_input: None,
+            resources: Vec::new(),
             operation: self.operation_name.clone(),
             argument_shapes: self.argument_shapes.clone(),
             canonical_arguments: self.canonical_arguments.clone(),

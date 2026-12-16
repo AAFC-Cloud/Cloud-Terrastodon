@@ -1196,7 +1196,7 @@ impl CloudTerrastodonShellExpression {
                     admit,
                     source: match rewrite {
                         Some(rewrite) => ShellPipelineSource::Inspection(rewrite.evaluate),
-                        None => ShellPipelineSource::Input(self.input),
+                        None => ShellPipelineSource::Input(self.input.map(Box::new)),
                     },
                     following,
                 },

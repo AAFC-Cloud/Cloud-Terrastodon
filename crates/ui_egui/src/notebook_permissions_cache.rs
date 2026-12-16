@@ -184,6 +184,10 @@ mod tests {
         let permit_id = OperationAuthorizationPermitDetails::new_permit_id();
         log.record_decision(OperationAuthorizationDecisionResponse::permit(
             OperationAuthorizationPermitDetails {
+                pipeline_match: None,
+                resource_grants: Vec::new(),
+                granted_by: None,
+                review_tx_id: None,
                 permit_id,
                 operation: operation.clone(),
                 granted_at: now,

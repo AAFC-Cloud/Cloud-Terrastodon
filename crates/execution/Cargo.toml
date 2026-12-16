@@ -28,6 +28,7 @@ facet-reflect.workspace = true
 facet-value.workspace = true
 futures.workspace = true
 jiff.workspace = true
+sha2.workspace = true
 teamy-cancellation = { workspace = true, features = ["inheritance"] }
 tracing.workspace = true
 tokio.workspace = true

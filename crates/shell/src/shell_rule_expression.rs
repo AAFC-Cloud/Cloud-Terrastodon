@@ -186,7 +186,7 @@ impl ShellRuleExpression {
                 fields: fields.to_vec(),
             };
         ensure!(
-            constraint.matches(Some(reviewed)),
+            constraint.matches_arguments(Some(reviewed)),
             "Choose one or more existing arguments to vary"
         );
         Self::operation_decision(

@@ -33,7 +33,7 @@ impl ShellToolResults {
             .map_or(0, |(key, _)| key + 1);
         outputs
             .values
-            .insert(index, output.without_max_share_tokens());
+            .insert(index, output.clone_receipt().without_max_share_tokens());
         Ok(index)
     }
 
@@ -55,7 +55,7 @@ impl ShellToolResults {
         outputs.calls.insert(id, index);
         outputs
             .values
-            .insert(index, output.without_max_share_tokens());
+            .insert(index, output.clone_receipt().without_max_share_tokens());
         Ok(())
     }
 

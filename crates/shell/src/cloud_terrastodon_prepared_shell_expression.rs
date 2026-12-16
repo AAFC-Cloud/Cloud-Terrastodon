@@ -396,7 +396,7 @@ impl CloudTerrastodonPreparedShellExpression {
                             output_shape: None,
                             stage_count,
                             tool_results,
-                            source: ShellPipelineSource::Input(Some(handle)),
+                            source: ShellPipelineSource::Input(Some(Box::new(handle))),
                             admit,
                             following,
                         },
@@ -411,7 +411,7 @@ impl CloudTerrastodonPreparedShellExpression {
                 return consumer;
             }
             let mut input = match source {
-                ShellPipelineSource::Input(input) => input,
+                ShellPipelineSource::Input(input) => input.map(|value| *value),
                 ShellPipelineSource::Inspection(evaluate) => {
                     executor.cancellation().bail_if_cancelled()?;
                     Some(evaluate(executor.cancellation())?)

@@ -282,6 +282,10 @@ fn permit_for_op(
     max_uses: Option<u64>,
 ) -> Result<OperationAuthorizationPermitDetails> {
     Ok(OperationAuthorizationPermitDetails {
+        pipeline_match: None,
+        resource_grants: Vec::new(),
+        granted_by: None,
+        review_tx_id: None,
         permit_id: Uuid::new_v4(),
         operation: canonical_operation_name(CompositeParentOp::OPERATION_SHAPE),
         granted_at: Timestamp::now(),
@@ -504,6 +508,10 @@ async fn expired_permit_and_post_upgrade_subspace_drift_fail_closed_with_diagnos
 
             // 1. Expired permit (granted 2 hours ago with 1 hour timespan) fails closed.
             let expired_permit = OperationAuthorizationPermitDetails {
+                pipeline_match: None,
+                resource_grants: Vec::new(),
+                granted_by: None,
+                review_tx_id: None,
                 permit_id: Uuid::new_v4(),
                 operation: canonical_operation_name(CompositeParentOp::OPERATION_SHAPE),
                 granted_at: Timestamp::now()
@@ -543,6 +551,10 @@ async fn expired_permit_and_post_upgrade_subspace_drift_fail_closed_with_diagnos
                 children: Vec::new(),
             };
             let drifted_permit = OperationAuthorizationPermitDetails {
+                pipeline_match: None,
+                resource_grants: Vec::new(),
+                granted_by: None,
+                review_tx_id: None,
                 permit_id: Uuid::new_v4(),
                 operation: canonical_operation_name(CompositeParentOp::OPERATION_SHAPE),
                 granted_at: Timestamp::now(),

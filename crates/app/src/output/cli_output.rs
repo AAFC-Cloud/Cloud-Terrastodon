@@ -5,6 +5,9 @@ use super::facet_cli_output::FacetCliOutput;
 use super::facet_output_view::FacetOutputView;
 use super::facet_with_text_cli_output::FacetWithTextCliOutput;
 use super::output_writer::OutputWriter;
+use cloud_terrastodon_execution::{
+    DisclosurePolicy, LiveHandle, ProvenanceSource, ResourceDescriptor, ValueProvenance,
+};
 use eyre::Context;
 use facet::Facet;
 use facet_reflect::Peek;
@@ -17,6 +20,9 @@ use teamy_cancellation::CancellationScope;
 
 /// A command's output and optional result to return after emission.
 pub struct CliOutput {
+    provenance: ValueProvenance,
+    live_handle: Option<Arc<dyn LiveHandle>>,
+    historical_receipt: Option<ResourceDescriptor>,
     value: Option<Arc<dyn CliOutputValue>>,
     result: eyre::Result<()>,
     presentation: Option<OutputPresentation>,
@@ -38,6 +44,51 @@ impl core::fmt::Debug for CliOutput {
 }
 
 impl CliOutput {
+    pub fn provenance(&self) -> &ValueProvenance {
+        &self.provenance
+    }
+    #[must_use]
+    pub fn with_provenance(mut self, provenance: ValueProvenance) -> Self {
+        self.provenance = self.provenance.join(&provenance);
+        self
+    }
+    #[must_use]
+    pub fn with_disclosure(mut self, disclosure: DisclosurePolicy) -> Self {
+        self.provenance = self.provenance.with_disclosure(disclosure);
+        self
+    }
+    pub fn from_live_handle(
+        value: impl CliOutputValue + 'static,
+        handle: Arc<dyn LiveHandle>,
+    ) -> Self {
+        let mut output = Self::new(value);
+        output.provenance = ValueProvenance::new().with_source(ProvenanceSource::LiveHandle {
+            handle_id: handle.handle_id(),
+            kind: handle.descriptor().kind,
+        });
+        output.live_handle = Some(handle);
+        output
+    }
+    pub fn live_handle(&self) -> Option<&Arc<dyn LiveHandle>> {
+        self.live_handle.as_ref()
+    }
+    pub fn historical_receipt(&self) -> Option<&ResourceDescriptor> {
+        self.historical_receipt.as_ref()
+    }
+    /// Historical values never retain a live renderer or its lease.
+    #[must_use]
+    pub fn clone_receipt(&self) -> Self {
+        let Some(handle) = &self.live_handle else {
+            return self.clone_value();
+        };
+        let mut receipt = Self::facet(handle.receipt_summary());
+        receipt.historical_receipt = Some(handle.descriptor());
+        receipt.provenance = self.provenance.clone();
+        receipt.max_share_tokens = self.max_share_tokens;
+        receipt.presentation = self.presentation;
+        receipt
+    }
+
     /// Borrow a specific renderer, including live handles that have no immutable Facet view.
     pub fn renderer<T: CliOutputValue>(&self) -> Option<&T> {
         let renderer: &dyn std::any::Any = self.value.as_deref()?;
@@ -52,6 +103,9 @@ impl CliOutput {
             presentation: None,
             max_share_tokens: None,
             required_emission: None,
+            provenance: ValueProvenance::new(),
+            live_handle: None,
+            historical_receipt: None,
         }
     }
 
@@ -64,6 +118,9 @@ impl CliOutput {
             presentation: None,
             max_share_tokens: None,
             required_emission: None,
+            provenance: ValueProvenance::new(),
+            live_handle: None,
+            historical_receipt: None,
         }
     }
 
@@ -74,6 +131,9 @@ impl CliOutput {
     pub fn clone_value(&self) -> Self {
         Self {
             value: self.value.clone(),
+            provenance: self.provenance.clone(),
+            live_handle: self.live_handle.clone(),
+            historical_receipt: self.historical_receipt.clone(),
             presentation: self.presentation,
             max_share_tokens: self.max_share_tokens,
             ..Self::none()
@@ -231,6 +291,8 @@ impl CliOutput {
             "command output projection is unavailable"
         );
         self.value = Some(Arc::new(view));
+        self.live_handle = None;
+        self.historical_receipt = None;
         Ok(self)
     }
 
@@ -252,6 +314,9 @@ impl CliOutput {
     /// Use an already evaluated Facet projection without materializing it again.
     /// The input retains its format, deferred result, and required emission policy.
     pub fn project_facet_output(mut self, projection: Self) -> eyre::Result<Self> {
+        self.provenance = self.provenance.join(&projection.provenance);
+        self.live_handle = projection.live_handle;
+        self.historical_receipt = projection.historical_receipt;
         let Self { value, result, .. } = projection;
         result?;
         eyre::ensure!(
@@ -313,6 +378,8 @@ impl CliOutput {
         };
         let value = project(value)?;
         self.value = render(value).value;
+        self.live_handle = None;
+        self.historical_receipt = None;
         Ok(self)
     }
 
@@ -439,5 +506,77 @@ impl CliOutput {
 impl Default for CliOutput {
     fn default() -> Self {
         Self::none()
+    }
+}
+
+#[cfg(test)]
+mod lease_tests {
+    use super::*;
+    use cloud_terrastodon_execution::{
+        CallerPrincipal, LiveHandleId, LiveHandleRegistry, ResourceKind,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Handle(LiveHandleId, AtomicBool);
+    impl LiveHandle for Handle {
+        fn handle_id(&self) -> LiveHandleId {
+            self.0
+        }
+        fn descriptor(&self) -> ResourceDescriptor {
+            ResourceDescriptor {
+                kind: ResourceKind::LiveFileHandle,
+                id: self.0.to_string(),
+                owner: CallerPrincipal::Human,
+                live_handle_id: Some(self.0),
+                generation: 0,
+                rights: vec![],
+                required_rights: vec![],
+                revoked: self.1.load(Ordering::SeqCst),
+                label: None,
+            }
+        }
+        fn revoke(&self) {
+            self.1.store(true, Ordering::SeqCst)
+        }
+        fn receipt_summary(&self) -> String {
+            "file".into()
+        }
+    }
+    #[test]
+    fn receipt_does_not_retain_lease() -> eyre::Result<()> {
+        let registry = LiveHandleRegistry::new();
+        let id = LiveHandleId::new();
+        let handle: Arc<dyn LiveHandle> = Arc::new(Handle(id, AtomicBool::new(false)));
+        let weak = Arc::downgrade(&handle);
+        registry.register(&handle);
+        let output = CliOutput::from_live_handle(
+            FacetCliOutput {
+                value: 1u32,
+                pipeline_rows: |v: &u32| v,
+            },
+            handle,
+        )
+        .with_disclosure(DisclosurePolicy::Hidden);
+        let receipt = output.clone_receipt();
+        assert!(receipt.live_handle().is_none());
+        assert_eq!(
+            receipt.historical_receipt().unwrap().live_handle_id,
+            Some(id)
+        );
+        let projection = receipt
+            .clone_value()
+            .project_facet_output(CliOutput::facet(2u32))?
+            .with_disclosure(DisclosurePolicy::ModelVisible);
+        assert!(projection.provenance().has_hidden_content());
+        assert!(registry.is_valid_lease(id, 0));
+        assert!(registry.revoke(id));
+        assert!(!registry.is_valid_lease(id, 0));
+        assert!(registry.resolve_live(id).is_none());
+        assert_eq!(registry.lookup(id).unwrap().generation, 1);
+        assert!(output.live_handle().unwrap().descriptor().revoked);
+        drop(output);
+        assert!(weak.upgrade().is_none());
+        assert!(registry.lookup(id).is_none());
+        assert!(receipt.has_value());
+        Ok(())
     }
 }
