@@ -1,7 +1,10 @@
 //! Standalone local transport fixture. The harness uses an isolated directory
 //! to observe launches, inject a bad handshake and delay a single request.
+use cloud_terrastodon_ctmp::{CtmpCallRequest, CtmpControlMessage, CtmpStreamEvent};
 use cloud_terrastodon_ctmp::{Manifest, ModDescriptor, Navigation, PROTOCOL};
-use cloud_terrastodon_ctmp_vox::{Provider, ProviderDispatcher, Status, StreamLink, acceptor_on};
+use cloud_terrastodon_ctmp_vox::{
+    CtmpService, CtmpServiceDispatcher, Rx, Status, StreamLink, Tx, acceptor_on, dispatch,
+};
 use cloud_terrastodon_registry::{
     ActionSubspaceSpec, Effect, ExecutionFuture, ProviderOperation, SingleActionSubspace,
     register_operation, register_thing,
@@ -20,6 +23,10 @@ struct Cli {
 #[repr(u8)]
 enum Command {
     /// Report readiness and the lifetime count for this process.
+    #[expect(
+        dead_code,
+        reason = "CLI reflection only, RPC decodes the payload directly"
+    )]
     Status(StatusQuery),
 }
 
@@ -85,8 +92,11 @@ struct Service {
     instrument: bool,
 }
 
-impl Provider for Service {
+impl CtmpService for Service {
     async fn describe(&self) -> String {
+        if self.instrument && std::path::Path::new("stall").exists() {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        }
         if self.instrument && std::path::Path::new("mismatch").exists() {
             let Ok(mut manifest) = registration() else {
                 return String::new();
@@ -97,39 +107,37 @@ impl Provider for Service {
             self.registration.clone()
         }
     }
-    async fn status(&self, command: String, arguments: String) -> Status {
-        let unavailable = Status {
-            ready: false,
-            pid: std::process::id(),
-            calls: 0,
+    async fn invoke(
+        &self,
+        request: CtmpCallRequest,
+        events: Tx<CtmpStreamEvent>,
+        control: Rx<CtmpControlMessage>,
+    ) -> bool {
+        let Ok(manifest) = registration() else {
+            return false;
         };
-        let Ok(args) =
-            facet_json::from_str::<std::collections::BTreeMap<String, Vec<String>>>(&arguments)
-        else {
-            return unavailable;
-        };
-        if command != "probe status" || args.keys().any(|key| key != "label") {
-            return unavailable;
-        }
-        let mut argv = vec!["status"];
-        if let Some(values) = args.get("label") {
-            argv.push("--");
-            argv.extend(values.iter().map(String::as_str));
-        }
-        let Ok(parsed) = figue::from_slice::<Cli>(&argv).into_result() else {
-            return unavailable;
-        };
-        let Command::Status(query) = parsed.get().command;
-        if self.instrument
-            && std::fs::write("invoked", query.label.as_deref().unwrap_or_default()).is_err()
-        {
-            return unavailable;
-        }
-        static CALLS: AtomicU32 = AtomicU32::new(0);
-        CancellationToken::new()
-            .with_async_scope(async |scope| query.invoke(&CALLS, &scope).await)
-            .await
-            .unwrap_or(unavailable)
+        dispatch(
+            &manifest.mods[0],
+            request,
+            events,
+            control,
+            async |request, tx, mut controls| {
+                let query: StatusQuery = facet_json::from_str(&request.arguments_json)?;
+                if self.instrument {
+                    std::fs::write("invoked", query.label.as_deref().unwrap_or_default())?;
+                }
+                static CALLS: AtomicU32 = AtomicU32::new(0);
+                let token = CancellationToken::new();
+                tokio::select! {
+                    _ = controls.recv() => {},
+                    value = token.with_async_scope(async |scope| query.invoke(&CALLS,&scope).await) => {
+                        tx.send(CtmpStreamEvent::Item(Ok(facet_json::to_string(&value?)?))).await?;
+                    }
+                }
+                Ok(None)
+            },
+        )
+        .await
     }
 }
 
@@ -144,7 +152,7 @@ async fn main() -> eyre::Result<()> {
                 std::fs::write("started", std::process::id().to_string())?;
             }
             let connection = acceptor_on(StreamLink::stdio().max_receive_frame_bytes(1024 * 1024))
-                .on_lane(ProviderDispatcher::new(Service {
+                .on_lane(CtmpServiceDispatcher::new(Service {
                     registration: manifest,
                     instrument,
                 }))

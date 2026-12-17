@@ -17,6 +17,7 @@ facet.workspace = true
 facet-json.workspace = true
 jiff.workspace = true
 tempfile.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

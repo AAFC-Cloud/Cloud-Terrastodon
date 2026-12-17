@@ -1,55 +1,45 @@
-use cloud_terrastodon_ctmp::Manifest;
-use cloud_terrastodon_ctmp_vox::ProviderClient;
-use cloud_terrastodon_ctmp_vox::Status;
-use cloud_terrastodon_ctmp_vox::StreamLink;
-use cloud_terrastodon_ctmp_vox::initiator_on;
-use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::ExecutionOrigin;
+use crate::provider_daemon::Handles;
+use crate::provider_daemon_pool::{Stamp, current};
+use cloud_terrastodon_ctmp::{
+    CtmpCallRequest, CtmpControlMessage as Control, CtmpStreamEvent as Event, ModDescriptor,
+    Output, validate_ctmp_payload,
+};
+use cloud_terrastodon_ctmp_vox::{CtmpClient, StreamLink, channel, initiator_on};
+use cloud_terrastodon_execution::{CloudTerrastodonExecutor, LiveHandle, ValueProvenance};
 use cloud_terrastodon_mods::Build;
-use cloud_terrastodon_mods::Snapshot;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
+use facet_value::Value;
 use jiff::Timestamp;
 use std::fs::File;
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use teamy_cancellation::CancellationToken;
 use tokio::process::Child;
 use tokio::process::Command;
-use tokio::sync::Mutex;
 
-/// One bounded warm connection. Taking the session out of the slot before any
-/// await means every error, timeout or cancelled future drops and kills it.
-pub(crate) struct ProviderSession {
-    key: String,
-    principal: ExecutionOrigin,
-    client: ProviderClient,
-    child: Child,
-    _files: Vec<File>,
-    used: tokio::time::Instant,
+pub(super) struct ProviderSession {
+    client: Mutex<Option<Arc<CtmpClient>>>,
+    child: tokio::sync::Mutex<Child>,
+    files: Mutex<Vec<File>>,
+    epoch: u64,
+    stamp: Stamp,
+    revoked: CancellationToken,
+    handles: Mutex<Handles>,
 }
-
-type Admission<'a> = (
-    &'a Snapshot,
-    (u64, std::time::SystemTime, Option<std::time::SystemTime>),
-);
-static WARM: Mutex<Option<ProviderSession>> = Mutex::const_new(None);
-
 impl ProviderSession {
-    fn authorize(
-        admission: Admission<'_>,
+    pub(super) fn authorize(
         executor: &CloudTerrastodonExecutor,
-        key: &str,
+        epoch: u64,
+        stamp: Stamp,
     ) -> Result<()> {
-        executor.cancellation().bail_if_cancelled()?;
-        let (snapshot, stamp) = admission;
-        let store = crate::mod_store()?;
-        if store.catalogue_stamp()? == stamp {
-            snapshot.require_active(key)?;
-        } else {
-            // A concurrent revocation still takes effect before disclosing arguments.
-            store.snapshot()?.require_active(key)?;
-        }
+        ensure!(
+            executor.caller().origin() == executor.origin(),
+            "inconsistent provider caller"
+        );
+        ensure!(current(epoch, stamp), "provider activation changed");
         for permit in executor.active_permits() {
             ensure!(
                 !permit.is_expired_at(Timestamp::now())?,
@@ -83,133 +73,6 @@ impl ProviderSession {
         Ok(files)
     }
 
-    pub(crate) async fn call(
-        admission: Admission<'_>,
-        executor: &CloudTerrastodonExecutor,
-        key: &str,
-        build: Build,
-        call: cloud_terrastodon_ctmp::StdioCall,
-        many: bool,
-    ) -> Result<Vec<Result<String, String>>> {
-        use cloud_terrastodon_ctmp_vox::AudioClient;
-        use cloud_terrastodon_ctmp_vox::AudioEvent;
-        use cloud_terrastodon_ctmp_vox::channel;
-        use tokio::io::AsyncBufReadExt;
-        use tokio::io::BufReader;
-        ensure!(
-            build.manifest.protocol == cloud_terrastodon_ctmp::PROTOCOL,
-            "unsupported CTMP version"
-        );
-        let (_files, build) =
-            tokio::task::spawn_blocking(move || Self::lock_bundle(&build).map(|f| (f, build)))
-                .await??;
-        let mut command = Self::command(&build, "--ctmp-call")?;
-        for name in [
-            // The Windows speech engine resolves its installed voices through WINDIR.
-            "WINDIR",
-            "USERPROFILE",
-            "APPDATA",
-            "LOCALAPPDATA",
-            "TEMP",
-            "TMP",
-            "ProgramData",
-            "HOME",
-        ] {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
-        }
-        Self::authorize(admission, executor, key)?;
-        let mut child = command.stderr(Stdio::piped()).spawn()?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| eyre!("missing provider diagnostics"))?;
-        let link = StreamLink::new(
-            child
-                .stdout
-                .take()
-                .ok_or_else(|| eyre!("missing CTMP stdout"))?,
-            child
-                .stdin
-                .take()
-                .ok_or_else(|| eyre!("missing CTMP stdin"))?,
-        )
-        .max_receive_frame_bytes(9 * 1024 * 1024);
-        let client = initiator_on(link)
-            .establish::<AudioClient>()
-            .await
-            .map_err(|e| eyre!("Vox connect: {e:?}"))?;
-        let described = client
-            .describe()
-            .await
-            .map_err(|e| eyre!("Vox describe: {e:?}"))?;
-        ensure!(
-            Manifest::decode(described.as_bytes())? == build.manifest,
-            "CTMP registration mismatch"
-        );
-        Self::authorize(admission, executor, key)?;
-        let (events, mut receiver) = channel::<AudioEvent>();
-        let (cancel, cancel_rx) = channel::<bool>();
-        let request = facet_json::to_string(&call)?;
-        ensure!(request.len() <= 8 * 1024 * 1024, "oversized CTMP request");
-        let invoke = async {
-            ensure!(
-                client
-                    .invoke(request, events, cancel_rx)
-                    .await
-                    .map_err(|e| eyre!("Vox invoke: {e:?}"))?,
-                "provider failed to deliver results"
-            );
-            eyre::Ok(())
-        };
-        let drain = move |executor: CloudTerrastodonExecutor| async move {
-            let mut cancelling = false;
-            let mut lines = BufReader::new(stderr).lines();
-            let mut logging = true;
-            let mut results = Vec::new();
-            loop {
-                tokio::select! {
-                    _=executor.cancellation().cancelled(),if !cancelling=>{
-                        cancelling=true;
-                        cancel.send(true).await.map_err(|e|eyre!("Vox cancellation: {e:?}"))?;
-                    }
-                    line=lines.next_line(),if logging=>match line?{
-                        Some(message)=>tracing::info!(provider=%build.manifest.provider,"{message}"),
-                        None=>logging=false,
-                    },
-                    frame=receiver.recv()=>{
-                        let frame=frame.map_err(|e|eyre!("Vox receive: {e:?}"))?.ok_or_else(||eyre!("provider disconnected before terminal event"))?;
-                        let mut event=None;
-                        frame.map(|owned|event=Some(owned));
-                        match event.ok_or_else(||eyre!("missing audio event"))?{
-                            AudioEvent::Batch(batch)=>{
-                                ensure!(many||results.len()+batch.len()<=1,"extra scalar result");
-                                if many{
-                                    let rows=batch.iter().map(|v|crate::result_projection::ResultProjection::materialize(facet_reflect::Peek::new(v))).collect::<Result<Vec<_>,_>>()?;
-                                    crate::shell_stream::emit(rows)?;
-                                }
-                                results.extend(batch);
-                            }
-                            AudioEvent::Diagnostic(message)=>tracing::info!(provider=%build.manifest.provider,"{message}"),
-                            AudioEvent::Progress{items,bytes}=>crate::shell_stream::progress(items,bytes),
-                            AudioEvent::Completed=>break,
-                            AudioEvent::Cancelled if executor.cancellation().is_cancelled()=>break,
-                            AudioEvent::Cancelled=>return Err(eyre!("unexpected provider cancellation")),
-                            AudioEvent::Failed(reason)=>return Err(eyre!("provider failed: {reason}")),
-                        }
-                    }
-                }
-            }
-            eyre::Ok(results)
-        };
-        let (_, results) = executor.join2(|_| invoke, drain).await?;
-        if !executor.cancellation().is_cancelled() {
-            Self::authorize(admission, executor, key)?;
-        }
-        Ok(results)
-    }
-
     fn command(build: &Build, mode: &str) -> Result<Command> {
         let exe = build
             .origin
@@ -235,16 +98,30 @@ impl ProviderSession {
         Ok(cmd)
     }
 
-    async fn connect(
-        admission: Admission<'_>,
-        executor: &CloudTerrastodonExecutor,
-        key: &str,
-        build: &Build,
-        files: Vec<File>,
-    ) -> Result<Self> {
-        let mut cmd = Self::command(build, "--ctmp-serve")?;
-        Self::authorize(admission, executor, key)?;
-        let mut child = cmd.spawn()?;
+    pub(super) async fn connect(build: Build, epoch: u64, stamp: Stamp) -> Result<Self> {
+        let (files, build) = tokio::task::spawn_blocking(move || {
+            Self::lock_bundle(&build).map(|files| (files, build))
+        })
+        .await??;
+        let mut command = Self::command(&build, "--ctmp-serve")?;
+        for name in [
+            // The Windows speech engine resolves its installed voices through WINDIR.
+            "WINDIR",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "TEMP",
+            "TMP",
+            "ProgramData",
+            "HOME",
+        ] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+
+        ensure!(current(epoch, stamp), "revoked before spawn");
+        let mut child = command.spawn()?;
         let link = StreamLink::new(
             child
                 .stdout
@@ -257,67 +134,201 @@ impl ProviderSession {
         )
         .max_receive_frame_bytes(9 * 1024 * 1024);
         let client = initiator_on(link)
-            .establish::<ProviderClient>()
+            .establish::<CtmpClient>()
             .await
             .map_err(|e| eyre!("Vox connection failed: {e:?}"))?;
-        Ok(Self {
-            key: key.into(),
-            principal: executor.origin(),
-            client,
-            child,
-            _files: files,
-            used: tokio::time::Instant::now(),
-        })
-    }
 
-    pub(crate) async fn status(
-        admission: Admission<'_>,
-        executor: &CloudTerrastodonExecutor,
-        key: &str,
-        build: Build,
-        command: String,
-        arguments: String,
-    ) -> Result<Status> {
-        let mut slot = WARM.lock().await;
-        let (files, build) =
-            tokio::task::spawn_blocking(move || Self::lock_bundle(&build).map(|f| (f, build)))
-                .await??;
-        Self::authorize(admission, executor, key)?;
-        let mut session = match slot.take() {
-            Some(mut old) if old.key == key && old.principal == executor.origin() => {
-                ensure!(old.child.try_wait()?.is_none(), "provider exited");
-                old
-            }
-            _ => Self::connect(admission, executor, key, &build, files).await?,
-        };
-        // Describe includes no caller-controlled values. Require exact protocol,
-        // linked registry and provider identity before disclosing any arguments.
-        let registration = session
-            .client
+        let described = client
             .describe()
             .await
-            .map_err(|e| eyre!("Vox describe failed: {e:?}"))?;
+            .map_err(|e| eyre!("describe: {e:?}"))?;
         ensure!(
-            Manifest::decode(registration.as_bytes())? == build.manifest,
-            "Vox registration mismatch"
+            described == build.manifest.encode()?,
+            "CTMP registration mismatch"
         );
-        Self::authorize(admission, executor, key)?;
-        let result = session
-            .client
-            .status(command, arguments)
-            .await
-            .map_err(|e| eyre!("Vox status failed: {e:?}"))?;
-        Self::authorize(admission, executor, key)?;
-        session.used = tokio::time::Instant::now();
-        let used = session.used;
-        *slot = Some(session);
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(30)).await;
-            let mut slot = WARM.lock().await;
-            if slot.as_ref().is_some_and(|s| s.used == used) {
-                slot.take();
-            }
-        });
-        Ok(result)
+        Ok(Self {
+            client: Mutex::new(Some(Arc::new(client))),
+            child: child.into(),
+            files: files.into(),
+            epoch,
+            stamp,
+            revoked: CancellationToken::new(),
+            handles: Mutex::default(),
+        })
     }
+    pub(super) fn valid(&self) -> bool {
+        current(self.epoch, self.stamp)
+            && !self.revoked.is_cancelled()
+            && match self.child.try_lock() {
+                Ok(mut child) => matches!(child.try_wait(), Ok(None)),
+                Err(_) => true,
+            }
+    }
+    pub(super) async fn exited(&self) {
+        let mut child = self.child.lock().await;
+        if let Err(error) = child.wait().await {
+            tracing::warn!(%error,"provider wait failed");
+        }
+        self.revoked.request_cancel("provider exited");
+    }
+    pub(super) async fn shutdown(&self) {
+        // Close the client to let the provider finish its stdio loop.
+        self.client.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if tokio::time::timeout(Duration::from_secs(1), self.exited())
+            .await
+            .is_err()
+        {
+            self.revoke().await;
+        }
+    }
+    pub(super) fn has_handles(&self) -> bool {
+        let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+        handles.retain(|h| h.upgrade().is_some_and(|h| !h.descriptor().revoked));
+        !handles.is_empty()
+    }
+    pub(super) async fn revoke(&self) {
+        self.revoked.request_cancel("provider revoked");
+        let handles = std::mem::take(&mut *self.handles.lock().unwrap_or_else(|e| e.into_inner()));
+        for handle in handles.into_iter().filter_map(|h| h.upgrade()) {
+            handle.revoke();
+        }
+        if let Err(error) = self.child.lock().await.kill().await {
+            tracing::debug!(%error,"provider already exited");
+        }
+        self.files.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+    fn attach(
+        &self,
+        executor: &CloudTerrastodonExecutor,
+        handle: &Arc<dyn LiveHandle>,
+    ) -> Result<()> {
+        let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+        ensure!(
+            !self.revoked.is_cancelled()
+                && handle.descriptor().owner == *executor.caller()
+                && executor
+                    .live_handles()
+                    .resolve_live(handle.handle_id())
+                    .is_some_and(|h| Arc::ptr_eq(&h, handle)),
+            "invalid provider stream owner or lease"
+        );
+        handles.push(Arc::downgrade(handle));
+        Ok(())
+    }
+    pub(super) async fn call(
+        &self,
+        executor: &CloudTerrastodonExecutor,
+        d: &ModDescriptor,
+        request: CtmpCallRequest,
+        lineage: &ValueProvenance,
+    ) -> Result<Vec<Result<Value, String>>> {
+        let node = request.validate(d)?;
+        let contract = node
+            .contract
+            .as_ref()
+            .ok_or_else(|| eyre!("missing contract"))?;
+        let many = request.streaming;
+        let (events, mut rx) = channel::<Event>();
+        let (tx, control) = channel::<Control>();
+        let (lease, mut commands) = crate::shell_stream::provider_commands(node.supports_pause);
+        if let Some(handle) = &lease {
+            self.attach(executor, handle)?;
+        }
+        Self::authorize(executor, self.epoch, self.stamp)?;
+        ensure!(
+            facet_json::to_string(&request)?.len() <= 8 * 1024 * 1024,
+            "oversized CTMP request"
+        );
+        let client = self
+            .client
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| eyre!("provider stopped"))?;
+        let invoke = client.invoke(request, events, control);
+        tokio::pin!(invoke);
+        let mut acknowledged = false;
+        let mut ended = false;
+        let mut cancelling = false;
+        let mut results = vec![];
+        let mut deadline = tokio::time::interval(Duration::from_millis(100));
+        while !ended || !acknowledged {
+            tokio::select! {
+                biased;
+                _ = self.revoked.cancelled() => return Err(eyre!("provider revoked")),
+                _ = deadline.tick() => Self::authorize(executor,self.epoch,self.stamp)?,
+                _ = executor.cancellation().cancelled(), if !cancelling => {
+                    cancelling = true;
+                    tx.send(Control::Cancel { reason: None }).await.map_err(|e| eyre!("{e:?}"))?;
+                }
+                Some(message) = commands.recv(), if !ended && !cancelling => {
+                    Self::authorize(executor,self.epoch,self.stamp)?;
+                    message.validate_for(d,node)?;
+                    tx.send(message).await.map_err(|e| eyre!("{e:?}"))?;
+                }
+                result = &mut invoke, if !acknowledged => {
+                    ensure!(result.map_err(|e| eyre!("Vox call: {e:?}"))?, "provider delivery failed");
+                    acknowledged = true;
+                }
+                packet = rx.recv(), if !ended => {
+                    let frame = packet.map_err(|e| eyre!("Vox receive: {e:?}"))?
+                        .ok_or_else(|| eyre!("missing terminal event"))?;
+                    let mut event = None;
+                    frame.map(|v| event = Some(v));
+                    Self::authorize(executor,self.epoch,self.stamp)?;
+                    match event.ok_or_else(|| eyre!("missing event"))? {
+                        Event::Item(item) => {
+                            ensure!(many || results.is_empty(), "extra scalar");
+                            let (Output::Value(id) | Output::Stream(id)) = &contract.output else {
+                                eyre::bail!("unexpected item");
+                            };
+                            let value = match item {
+                                Ok(json) => Ok(validate_ctmp_payload(d,id,&json)?),
+                                Err(e) => Err(format!("{}: {}",e.code,e.message)),
+                            };
+                            crate::shell_stream::observe(lineage);
+                            if many {
+                                let row = match &value {
+                                    Ok(v) => v.clone(),
+                                    Err(e) => error_row(e.clone())?,
+                                };
+                                crate::shell_stream::emit(vec![row])?;
+                            }
+                            results.push(value);
+                        }
+                        Event::StateUpdate { type_name, payload_json } => {
+                            let state = validate_ctmp_payload(d,&type_name,&payload_json)?;
+                            crate::shell_stream::observe(lineage);
+                            crate::shell_stream::provider_state(state,lineage);
+                        }
+                        Event::Progress { items, bytes } => crate::shell_stream::progress(items,bytes),
+                        Event::Diagnostic(message) => {
+                            if !lineage.has_hidden_content() {
+                                tracing::info!(provider = %d.id, "{message}");
+                            }
+                        }
+                        Event::Failed(reason) => return Err(eyre!("provider failed: {reason}")),
+                        terminal @ (Event::Completed { .. } | Event::Cancelled { .. }) => {
+                            let cancelled = matches!(terminal, Event::Cancelled { .. });
+                            if let Event::Completed { summary_json: Some(json) }
+                                | Event::Cancelled { summary_json: Some(json) } = terminal {
+                                let ty = node.summary_type.as_deref()
+                                    .ok_or_else(|| eyre!("undeclared summary"))?;
+                                validate_ctmp_payload(d,ty,&json)?;
+                            }
+                            ensure!(!cancelled || cancelling,"unexpected provider cancellation");
+                            ended = true;
+                        }
+                    }
+                }
+            }
+        }
+        executor.cancellation().bail_if_cancelled()?;
+        Ok(results)
+    }
+}
+
+pub(super) fn error_row(message: String) -> Result<Value> {
+    let row = Result::<(), _>::Err(message);
+    Ok(facet_json::from_str(&facet_json::to_string(&row)?)?)
 }

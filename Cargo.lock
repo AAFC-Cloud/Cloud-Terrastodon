@@ -1387,6 +1387,7 @@ dependencies = [
  "teamy-cancellation",
  "teamy-facet",
  "teamy-facet-json",
+ "teamy-facet-value",
  "teamy-figue",
  "tempfile",
  "windows-sys 0.61.2",
@@ -1681,6 +1682,7 @@ dependencies = [
  "teamy-facet",
  "teamy-facet-json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

@@ -82,6 +82,7 @@ impl TypeGraph {
         }
         self.seen.insert(id.clone(), shape);
         let thing = match shape.def {
+            _ if shape.has_any_proxy() => Thing::Opaque,
             Def::List(list) => Thing::List(self.export(list.t())?),
             Def::Set(set) => Thing::List(self.export(set.t())?),
             Def::Array(array) => Thing::List(self.export(array.t())?),
@@ -100,7 +101,6 @@ impl TypeGraph {
                 ok: self.export(result.t())?,
                 error: self.export(result.e())?,
             },
-            _ if shape.has_any_proxy() => Thing::Opaque,
             _ => match shape.ty {
                 Type::User(UserType::Struct(record)) => Thing::Record(self.fields(record.fields)?),
                 Type::User(UserType::Enum(enumeration)) => {

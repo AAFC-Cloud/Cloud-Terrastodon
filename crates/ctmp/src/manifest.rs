@@ -132,6 +132,20 @@ fn validate_commands(
                 "invalid or ambiguous command {name:?}"
             );
         }
+        if let Some(id) = &command.summary_type {
+            ensure!(types.contains_key(id), "undeclared summary type {id}");
+        }
+        for (name, ty) in &command.controls {
+            crate::CtmpControlMessage::Command {
+                name: name.clone(),
+                arguments_json: String::new(),
+            }
+            .validate()?;
+            ensure!(
+                !name.is_empty() && types.contains_key(ty),
+                "invalid control {name}"
+            );
+        }
         if let Some(field) = &command.pipeline_text {
             ensure!(
                 command.transport.as_deref() == Some(crate::StdioCall::TRANSPORT)

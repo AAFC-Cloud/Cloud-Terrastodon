@@ -105,7 +105,7 @@ pub(crate) async fn run<'a>(
         CloudTerrastodonExecutor,
     ) -> cloud_terrastodon_execution::ExecutionFuture<'a, CliOutput>,
 ) -> Result<CliOutput> {
-    let provider = PROVIDER.try_with(Arc::clone).unwrap_or_default();
+    let provider = Arc::new(crate::provider_control::ProviderControl::default());
     let control = provider.clone();
     let lineage = Arc::new(Mutex::new(ValueProvenance::new()));
     let active = lineage.clone();
@@ -152,6 +152,11 @@ pub(crate) async fn run<'a>(
     let output = ShellStreamHandle(shared.clone()).into_output();
     if let Some(handle) = output.live_handle() {
         executor.live_handles().register(handle);
+        *shared
+            .provider
+            .handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(handle));
     }
     HANDLER.try_with(|handler| handler(output))?;
     tx.send(writer)
@@ -401,4 +406,30 @@ async fn hidden_batch_survives_later_public_batches() -> Result<()> {
             .await
         })
         .await
+}
+
+use cloud_terrastodon_ctmp::CtmpControlMessage;
+use cloud_terrastodon_execution::LiveHandle;
+use tokio::sync::mpsc::Receiver;
+pub(crate) fn provider_commands(
+    supported: bool,
+) -> (Option<Arc<dyn LiveHandle>>, Receiver<CtmpControlMessage>) {
+    let p = PROVIDER.try_with(Arc::clone).unwrap_or_default();
+    let handle = p
+        .handle
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(Weak::upgrade);
+    (handle, p.subscribe(supported))
+}
+pub(crate) fn provider_state(value: Value, lineage: &ValueProvenance) {
+    let _ = PROVIDER.try_with(|p| {
+        *p.state.lock().unwrap_or_else(|e| e.into_inner()) = Some((value, lineage.clone()))
+    });
+}
+pub fn stream_provider_state(output: &CliOutput) -> Option<CliOutput> {
+    let stream = handle(output)?;
+    let (v, p) = stream.provider.state.lock().ok()?.clone()?;
+    Some(CliOutput::facet(v).with_provenance(p.join(&stream.provenance())))
 }

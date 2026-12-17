@@ -10,7 +10,7 @@ pub struct StdioCall {
 }
 
 impl StdioCall {
-    pub const TRANSPORT: &'static str = "ctmp-vox-audio-v2";
+    pub const TRANSPORT: &'static str = "ctmp-vox-v3";
     pub fn argv(mut self, command: &str, spec: Vec<crate::Argument>) -> Result<Vec<String>> {
         ensure!(self.command == command, "unregistered call");
         let mut argv = Vec::new();

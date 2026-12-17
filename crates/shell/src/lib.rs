@@ -49,7 +49,11 @@ mod mod_event_kind;
 pub use mod_event::ModEvent;
 pub use mod_event_kind::ModEventKind;
 mod operation_address;
+mod provider_daemon;
+mod provider_daemon_pool;
 mod provider_session;
+mod stream_pause_cli;
+mod stream_resume_cli;
 mod table_presentation;
 pub use mod_catalogue::host_catalogue_enabled;
 pub use operation_address::OperationAddress;
@@ -501,3 +505,5 @@ pub use tool_result_command::ToolResultCommand;
 pub use tool_result_command::ToolResultSubcommand;
 pub use tool_result_list_command::ToolResultListCommand;
 pub use tool_result_show_command::ToolResultShowCommand;
+
+pub use shell_stream::stream_provider_state;

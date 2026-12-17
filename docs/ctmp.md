@@ -107,8 +107,16 @@ The [verification script](../tools/test-ctmp.ps1) uses staged companion director
 ./tools/test-ctmp.ps1 -Companions $companions -Scratch $scratch
 ```
 
-The [rain gauge](../crates/ctmp/examples/rain_gauge.rs) tests offline discovery, custom Things and navigation. The [status provider](../crates/ctmp_vox/examples/status_provider.rs) tests the first supported runtime operation, `probe status`. It runs over private child-process pipes. The transport checks an exact registration, accepts the read-only status contract, and returns a typed value. CTMP v2 uses Vox for the audio operations too. Each invocation owns a fresh process and a private event channel. The host verifies the linked registration before disclosing arguments. Transcriber advertises a stream of `Result<String, String>` items. TTS advertises one `Result<String, String>`. Diagnostics travel separately on stderr. Cancelling requests cooperative shutdown, and the host reads accepted items through the terminal event. A disconnect without that event fails the invocation.
+## CTMP v3 runtime
 
-Packaged v1 executables require rebuilding. Add the new build and explicitly permit and activate it in Mods. The old digest cannot grant permission to a new binary. The TTS local SDK patch expects a sibling `teamy-broker` checkout whose `sdk` sources match revision `80fc469`. It uses the same Facet dependencies as Vox to avoid linking incompatible Weavy releases.
+The [rain gauge](../crates/ctmp/examples/rain_gauge.rs) demonstrates offline discovery. The [status provider](../crates/ctmp_vox/examples/status_provider.rs) serves `probe status` over private child-process pipes. Rebuild v1 and v2 providers for `PROTOCOL = 3`, then permit and activate the new digest.
+
+CT trusts installed native binaries. SHA-256 checks and manifest pinning bind approval to the executable and declared dependencies. They provide no OS sandbox. CT locks the verified files and compares the generic Vox `CtmpService.describe` response byte for byte with the pinned registration before sending arguments.
+
+The host's `ProviderDaemonPool` shares one daemon per mod key and activation generation across human sessions and agent chats. Each `CtmpClient.invoke` has independent authorization, expiry checks, stream ownership and control channels. A catalogue change or crash retires the connection and revokes its handles. Idle daemons drain after 30 seconds without calls or live handles.
+
+A call carries a canonical path, typed JSON arguments, optional pipeline text and a streaming flag. CT checks payloads against the exported TypeGraph, including items, state updates, declared controls and summaries. Unknown fields and unmodeled proxies fail validation. Explicit ArbitraryJson and OpaqueBytes declarations allow open JSON and byte arrays respectively. Each call requires a terminal event and RPC acknowledgement. Use `stream pause ID` and `stream resume ID` with an owned stream whose producer advertises pause support.
+
+The TTS local SDK patch expects a sibling `teamy-broker` checkout whose `sdk` sources match revision `80fc469`. It uses the same Facet dependencies as Vox to avoid linking incompatible Weavy releases.
 
 The [live voice notebook](../crates/ui_egui/assets/live-voice.notebook.json) runs the microphone, drafting and playback as separate jobs. Choose an installed model and use headphones. Continue at the pause to request microphone cancellation. Already accepted utterances can still produce replies and playback. Check `job list` before assuming the whole chain has finished. Use Cancel on individual downstream cells to stop that work as well.

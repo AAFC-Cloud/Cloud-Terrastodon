@@ -1,41 +1,13 @@
-mod audio;
-mod audio_event;
-mod audio_service;
+mod ctmp_service;
+mod ctmp_service_dispatch;
 #[cfg(test)]
-mod audio_tests;
-pub use audio::{Audio, AudioClient, dispatch};
-pub use audio_event::AudioEvent;
-pub use vox::channel;
-mod status;
-use cloud_terrastodon_ctmp::{Contract, ModDescriptor, Output, TypeGraph};
-use eyre::{Result, ensure};
-use facet::Facet;
-pub use status::Status;
-
-/// Ensure the advertised status graph matches the registered codec.
-pub fn check_status(descriptor: &ModDescriptor, contract: &Contract) -> Result<()> {
-    let mut graph = TypeGraph::new(&descriptor.id);
-    let output = graph.export(Status::SHAPE)?;
-    ensure!(
-        contract.output == Output::Value(output)
-            && graph
-                .finish()
-                .iter()
-                .all(|(name, thing)| descriptor.things.get(name) == Some(thing)),
-        "no matching Vox status codec for {}",
-        contract.input
-    );
-    Ok(())
-}
-pub use vox::{acceptor_on, initiator_on};
+mod ctmp_v3_tests;
+pub use ctmp_service::{CtmpService, CtmpServiceClient as CtmpClient, CtmpServiceDispatcher};
+pub use ctmp_service_dispatch::dispatch;
+pub use vox::{Rx, Tx, acceptor_on, channel, initiator_on};
 pub use vox_stream::StreamLink;
-
-#[vox::service]
-pub trait Provider {
-    /// Returns the linked registration before receiving any call arguments.
-    async fn describe(&self) -> String;
-    async fn status(&self, command: String, arguments: String) -> Status;
-}
+mod status;
+pub use status::Status;
 mod window_action;
 mod window_event;
 mod window_event_kind;

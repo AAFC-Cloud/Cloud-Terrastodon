@@ -14,6 +14,14 @@ use figue::Schema;
 /// A spelling tree. The host only resolves a route within an active mod.
 #[derive(Debug, Clone, PartialEq, Eq, Facet)]
 pub struct Command {
+    #[facet(default)]
+    pub supports_pause: bool,
+    #[facet(default)]
+    /// Qualified Thing for optional terminal summaries.
+    pub summary_type: Option<String>,
+    #[facet(default)]
+    /// Custom control name to argument Thing.
+    pub controls: std::collections::BTreeMap<String, String>,
     pub name: String,
     pub aliases: Vec<String>,
     pub description: Option<String>,
@@ -38,6 +46,9 @@ pub struct Command {
 impl Command {
     pub fn new(name: &str, aliases: &[&str]) -> Self {
         Self {
+            supports_pause: false,
+            summary_type: None,
+            controls: Default::default(),
             name: name.to_owned(),
             aliases: aliases.iter().map(|alias| (*alias).to_owned()).collect(),
             description: None,

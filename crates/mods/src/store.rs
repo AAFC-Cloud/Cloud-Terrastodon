@@ -15,9 +15,11 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::time::SystemTime;
 use tempfile::NamedTempFile;
+use tokio::sync::watch;
 
 type VerifiedFiles = Vec<(PathBuf, u64, SystemTime)>;
 type VerifiedMod = (cloud_terrastodon_ctmp::Manifest, VerifiedFiles);
@@ -32,11 +34,15 @@ pub struct Store {
     verified: Mutex<VerifiedMods>,
 }
 
-static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static GENERATION: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::channel(0).0);
 impl Store {
     /// Process-local invalidation for catalogue views, including shell mutations.
     pub fn generation() -> u64 {
-        GENERATION.load(std::sync::atomic::Ordering::Acquire)
+        *GENERATION.borrow()
+    }
+    /// Wake managed providers immediately after a local catalogue commit.
+    pub fn subscribe_generation() -> watch::Receiver<u64> {
+        GENERATION.subscribe()
     }
 
     pub fn profile() -> PathBuf {
@@ -86,7 +92,7 @@ impl Store {
             file.write_all(facet_json::to_string(&snapshot.catalogue)?.as_bytes())?;
             file.as_file().sync_all()?;
             file.persist(path).map_err(|e| e.error)?;
-            GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
+            GENERATION.send_modify(|generation| *generation += 1);
         }
         Ok(snapshot)
     }

@@ -2,23 +2,31 @@ use crate::AgentShellStage;
 use crate::CloudTerrastodonShellExpression;
 use crate::ShellStageGlobalArgs;
 use crate::foreign_shape::ForeignShape;
+use crate::provider_daemon_pool::POOL;
 use crate::shell_pipeline_shape::ShellPipelineShape;
 use crate::shell_pipeline_stage::ShellPipelineStage;
 use crate::shell_stage_command::ShellStageCommand;
+use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_ctmp::Argument;
 use cloud_terrastodon_ctmp::Output;
+use cloud_terrastodon_ctmp::{CtmpCallRequest, Thing};
 use cloud_terrastodon_execution::CanonicalOperationArguments;
 use cloud_terrastodon_execution::InvocationPlan;
+use cloud_terrastodon_execution::{CloudTerrastodonExecutor, ValueProvenance};
 use cloud_terrastodon_mods::Snapshot;
+use cloud_terrastodon_mods::Store;
 use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
+use facet_value::Value;
 use std::collections::BTreeMap;
 
 /// A resolved provider call. The build key pins the complete embedded contract
 /// through the executable digest, even if the selection changes during review.
 pub(crate) struct ForeignInvocation {
+    lineage: ValueProvenance,
+    pipeline_json: Option<String>,
     command: String,
     pub key: String,
     pub pipeline_text: Option<String>,
@@ -48,6 +56,8 @@ impl ForeignInvocation {
             "no text to pass to {}",
             self.command
         );
+        self.lineage = self.lineage.join(input.provenance());
+        self.pipeline_json = Some(facet_json::to_string(&text.to_owned())?);
         self.arguments.insert(field.clone(), vec![text.to_owned()]);
         let mut bound = stage.clone();
         bound
@@ -61,101 +71,135 @@ impl ForeignInvocation {
         Ok(bound)
     }
 
-    pub(crate) async fn invoke(
-        self,
-        executor: &cloud_terrastodon_execution::CloudTerrastodonExecutor,
-    ) -> Result<cloud_terrastodon_app::CliOutput> {
-        use crate::provider_session::ProviderSession;
-        use cloud_terrastodon_app::CliOutput;
-        use cloud_terrastodon_registry::Effect;
-        use std::time::Duration;
+    pub(crate) async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         let store = crate::mod_store()?;
+        let epoch = Store::generation();
         let stamp = store.catalogue_stamp()?;
         let snapshot = store.snapshot()?;
         snapshot.require_active(&self.key)?;
-        let (build, descriptor) = snapshot.catalogue.resolve(&self.key)?;
-        let mut path = self.command.split_whitespace();
-        let root = path.next().ok_or_else(|| eyre!("empty provider path"))?;
-        let mut node = descriptor
+        let (build, d) = snapshot.catalogue.resolve(&self.key)?;
+        let command_path: Vec<_> = self.command.split_whitespace().map(str::to_owned).collect();
+        let mut node = d
             .commands
             .iter()
-            .find(|c| c.name == root)
-            .ok_or_else(|| eyre!("unknown provider"))?;
-        for name in path {
-            node = node.child(name).ok_or_else(|| eyre!("unknown operation"))?;
+            .find(|c| Some(&c.name) == command_path.first())
+            .ok_or_else(|| eyre!("missing root"))?;
+        for name in command_path.iter().skip(1) {
+            node = node.child(name).ok_or_else(|| eyre!("unknown command"))?;
         }
         let contract = node
             .contract
             .as_ref()
             .ok_or_else(|| eyre!("missing contract"))?;
-        let audio = node.transport.as_deref() == Some(cloud_terrastodon_ctmp::StdioCall::TRANSPORT);
-        if audio {
-            ensure!(
-                self.output
-                    .as_ref()
-                    .is_some_and(ForeignShape::is_text_result),
-                "unsupported CTMP result type"
+        let Some(Thing::Record(fields)) = d.things.get(&contract.input) else {
+            eyre::bail!("expected CTMP argument record");
+        };
+        let mut args = BTreeMap::new();
+        for (name, values) in &self.arguments {
+            let mut ty = fields
+                .get(name)
+                .ok_or_else(|| eyre!("undeclared argument {name}"))?;
+            if let Some(Thing::Optional(inner)) = d.things.get(ty) {
+                ty = inner;
+            }
+            let list = matches!(d.things.get(ty), Some(Thing::List(_)));
+            if let Some(Thing::List(inner)) = d.things.get(ty) {
+                ty = inner;
+            }
+            let textual = match d.things.get(ty) {
+                Some(Thing::Scalar(name)) => matches!(name.as_str(), "String" | "str" | "char"),
+                Some(Thing::Enum(_)) => true,
+                _ => false,
+            };
+            let mut parsed = values
+                .iter()
+                .map(|value| {
+                    if textual {
+                        Ok(Value::from(value.clone()))
+                    } else {
+                        eyre::Ok(facet_json::from_str::<Value>(value)?)
+                    }
+                })
+                .collect::<Result<Vec<_>>>()?;
+            args.insert(
+                name.clone(),
+                if list {
+                    facet_json::from_str(&facet_json::to_string(&parsed)?)?
+                } else {
+                    ensure!(parsed.len() == 1, "expected scalar {name}");
+                    parsed.remove(0)
+                },
             );
-        } else {
-            ensure!(
-                node.name == "status" && contract.effects == [Effect::Read],
-                "{} has no supported runtime codec",
-                self.command
-            );
-            cloud_terrastodon_ctmp_vox::check_status(descriptor, contract)?;
         }
-        let arguments = facet_json::to_string(&self.arguments)?;
-        let canonical = CanonicalOperationArguments::new(facet_json::from_str(&arguments)?);
+        let request = CtmpCallRequest {
+            command_path,
+            arguments_json: facet_json::to_string(&args)?,
+            pipeline_input_json: self.pipeline_json,
+            streaming: self.streaming,
+        };
+        request.validate(d)?;
+        let canonical = CanonicalOperationArguments::new(facet_json::from_str(
+            &facet_json::to_string(&self.arguments)?,
+        )?);
         let (admitted, timeout) = executor
             .admit_provider(self.plan, contract.input.clone(), canonical)
             .await?;
-        if audio {
-            let work = ProviderSession::call(
-                (&snapshot, stamp),
-                &admitted,
-                &self.key,
-                build.clone(),
-                cloud_terrastodon_ctmp::StdioCall {
-                    command: self.command,
-                    arguments: self.arguments,
-                },
-                self.streaming,
-            );
-            let work = crate::shell_stream::supervise_provider(work);
-            let mut results = if let Some(limit) = timeout {
-                tokio::time::timeout(limit, work)
-                    .await
-                    .map_err(|_| eyre!("CTMP invocation timed out"))??
-            } else {
-                work.await?
-            };
+        let work = crate::shell_stream::supervise_provider(async {
+            let session = POOL
+                .acquire(&self.key, epoch, stamp, build.clone(), &admitted)
+                .await?;
+            session.call(&admitted, d, request, &self.lineage).await
+        });
+        let mut rows = if let Some(limit) = timeout {
+            tokio::time::timeout(limit, work)
+                .await
+                .map_err(|_| eyre!("CTMP invocation timed out"))??
+        } else {
+            work.await?
+        };
+        let output = if self
+            .output
+            .as_ref()
+            .is_some_and(ForeignShape::is_text_result)
+        {
+            let mut values = rows
+                .into_iter()
+                .map(|row| match row {
+                    Ok(v) => eyre::Ok(facet_json::from_str::<Result<String, String>>(
+                        &facet_json::to_string(&v)?,
+                    )?),
+                    Err(e) => Ok(Err(e)),
+                })
+                .collect::<Result<Vec<_>>>()?;
             if self.streaming {
-                return Ok(CliOutput::facet(results));
+                CliOutput::facet(values)
+            } else {
+                CliOutput::facet(values.pop().ok_or_else(|| eyre!("missing result"))?)
             }
-            return Ok(CliOutput::facet(
-                results
-                    .pop()
-                    .ok_or_else(|| eyre!("missing scalar result"))?,
-            ));
-        }
-        let cap = Duration::from_secs(15);
-        let work = ProviderSession::status(
-            (&snapshot, stamp),
-            &admitted,
-            &self.key,
-            build.clone(),
-            self.command,
-            arguments,
-        );
-        tokio::select! {
-            biased;
-            _ = admitted.cancellation().cancelled() => Err(eyre!("Vox invocation cancelled")),
-            response = tokio::time::timeout(timeout.unwrap_or(cap).min(cap),work) => {
-                Ok(CliOutput::facet(response.map_err(|_|eyre!("Vox invocation timed out"))??))
+        } else if self.streaming {
+            CliOutput::facet(
+                rows.into_iter()
+                    .map(|row| match row {
+                        Ok(v) => eyre::Ok(v),
+                        Err(e) => crate::provider_session::error_row(e),
+                    })
+                    .collect::<Result<Vec<Value>>>()?,
+            )
+        } else if matches!(contract.output, Output::Unit) {
+            CliOutput::none()
+        } else {
+            let value = rows
+                .pop()
+                .ok_or_else(|| eyre!("missing result"))?
+                .map_err(|e| eyre!("{e}"))?;
+            if let Some(text) = value.as_string() {
+                CliOutput::facet(text.as_str().to_owned())
+            } else {
+                CliOutput::facet(value)
             }
-        }
+        };
+        Ok(output.with_provenance(self.lineage))
     }
-
     pub(crate) fn resolve(
         snapshot: &Snapshot,
         args: &[String],
@@ -273,6 +317,8 @@ impl ForeignInvocation {
             };
             return Ok(Some(ShellPipelineStage {
                 args: ShellStageCommand::Foreign(Box::new(Self {
+                    lineage: Default::default(),
+                    pipeline_json: None,
                     command: command.clone(),
                     streaming: matches!(contract.output, Output::Stream(_)),
                     pipeline_text,

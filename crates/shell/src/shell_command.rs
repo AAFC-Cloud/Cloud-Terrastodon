@@ -473,7 +473,7 @@ impl ShellCommandArgs {
                 crate::pause_command::pause(args.message, executor, input).await
             }
             ShellCommand::Job(args) => args.invoke(executor, variables).await,
-            ShellCommand::Stream(args) => args.query().inspect(variables, false),
+            ShellCommand::Stream(args) => args.invoke(executor, variables),
             ShellCommand::Hide(_) => Ok(input
                 .ok_or_else(|| eyre::eyre!("hide requires input"))?
                 .with_disclosure(DisclosurePolicy::Hidden)),

@@ -785,6 +785,12 @@ async fn admitted_companion_calls() -> Result<()> {
 #[ignore = "requires the packaged status-provider example"]
 async fn authorized_vox() -> Result<()> {
     use cloud_terrastodon_ctmp_vox::Status;
+    use cloud_terrastodon_execution::CallerPrincipal;
+    let status = |out: &cloud_terrastodon_app::CliOutput| -> eyre::Result<Status> {
+        Ok(facet_json::from_str(&facet_json::to_string(
+            out.peek_facet().unwrap().get::<facet_value::Value>()?,
+        )?)?)
+    };
     use std::fs;
     use std::path::PathBuf;
     use std::time::Duration;
@@ -909,7 +915,7 @@ async fn authorized_vox() -> Result<()> {
                 .await?
                 .invoke(&guarded)
                 .await?;
-            let first = result.peek_facet().unwrap().get::<Status>()?.clone();
+            let first = status(&result)?;
             assert!(first.ready);
             assert_eq!(first.calls, 1);
             assert!(
@@ -925,19 +931,49 @@ async fn authorized_vox() -> Result<()> {
                 .await?
                 .invoke(&allowed)
                 .await?;
-            let second = second.peek_facet().unwrap().get::<Status>()?;
+            let second = status(&second)?;
             assert_eq!(second.pid, first.pid);
             assert_eq!(second.calls, 2);
+            let mut grant = permit("ok")?;
+            grant.scope = OperationAuthorizationScope::GlobalForOrigin(ExecutionOrigin::Agent);
+            let agent = policy(Decision::permit(grant)).with_caller(CallerPrincipal::AgentChat {
+                chat_id: "independent".into(),
+            });
+            let third = parse("ok")?.prepare(&agent).await?.invoke(&agent).await?;
+            assert_eq!(status(&third)?.pid, first.pid);
             let projected = "probe status ok | select ready"
                 .parse::<CloudTerrastodonShellExpression>()?
                 .prepare(&allowed)
                 .await?
                 .invoke(&allowed)
                 .await?;
-            assert!(*projected.peek_facet().unwrap().get::<bool>()?);
+            assert!(
+                projected
+                    .peek_facet()
+                    .unwrap()
+                    .get::<facet_value::Value>()?
+                    .is_true()
+            );
             let prepared = parse("ok")?.prepare(&allowed).await?;
             store.change(&[Change::Deactivate(key("probe"))])?;
             assert!(prepared.invoke(&allowed).await.is_err());
+            store.change(&[Change::Activate(key("probe"))])?;
+            fs::write(dir.join("stall"), "")?;
+            let startup = parse("ok")?.prepare(&allowed).await?;
+            let disable = async {
+                while fs::read_to_string(dir.join("started"))? == first.pid.to_string() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                store.change(&[Change::Deactivate(key("probe"))])?;
+                eyre::Ok(())
+            };
+            let (failed, disabled) = tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::join!(startup.invoke(&allowed), disable)
+            })
+            .await?;
+            disabled?;
+            assert!(failed.is_err());
+            fs::remove_file(dir.join("stall"))?;
             store.change(&[Change::Activate(key("probe"))])?;
             fs::write(dir.join("mismatch"), "")?;
             let wrong = policy(Decision::permit(permit("private")?));
@@ -975,7 +1011,52 @@ async fn authorized_vox() -> Result<()> {
                 .await?
                 .invoke(&allowed)
                 .await?;
-            assert_eq!(recovered.peek_facet().unwrap().get::<Status>()?.calls, 1);
+            assert_eq!(status(&recovered)?.calls, 1);
+            let active = "probe status slow | background"
+                .parse::<CloudTerrastodonShellExpression>()?
+                .prepare(&slow)
+                .await?;
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let active = cloud_terrastodon_shell::with_stream_handler(
+                move |output| {
+                    tx.send(output).unwrap();
+                },
+                active.invoke(&slow),
+            );
+            let disable = async {
+                while fs::read_to_string(dir.join("invoked"))? != "slow" {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let concurrent = parse("ok")?.prepare(&agent).await?.invoke(&agent).await?;
+                assert_eq!(status(&concurrent)?.pid, status(&recovered)?.pid);
+                store.change(&[Change::Deactivate(key("probe"))])?;
+                eyre::Ok(())
+            };
+            let (_, disabled) = tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::join!(active, disable)
+            })
+            .await?;
+            disabled?;
+            let stream = rx.try_recv()?;
+            let handle = stream.live_handle().unwrap();
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !handle.descriptor().revoked {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await?;
+            assert!(
+                slow.live_handles()
+                    .resolve_live(handle.handle_id())
+                    .is_none()
+            );
+            store.change(&[Change::Activate(key("probe"))])?;
+            let fresh = parse("ok")?
+                .prepare(&allowed)
+                .await?
+                .invoke(&allowed)
+                .await?;
+            assert_ne!(status(&fresh)?.pid, status(&recovered)?.pid);
             Ok(())
         })
         .await
