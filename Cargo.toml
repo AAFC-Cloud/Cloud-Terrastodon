@@ -567,25 +567,41 @@ unneeded_field_pattern = "warn"
 unused_result_ok = "warn"
 # module_inception = "allow"
 
-# Temporary local dev override while iterating on `feat/teamy/positional-enum-help`
-# in the sibling Figue checkout (patched with matching Facet/Format release trees so
-# every participating Facet/Figue package shares one identity); replace with published
-# pins before release per `docs/UPDATING_FACET.md`.
+# Keep the Facet family on matching revisions while testing Figue provenance.
+# Restore published pins before release per docs/UPDATING_FACET.md.
 [patch.crates-io]
-teamy-facet = { path = "G:/Programming/Repos/facet/facet" }
-teamy-facet-core = { path = "G:/Programming/Repos/facet/facet-core" }
-teamy-facet-error = { path = "G:/Programming/Repos/facet/facet-error" }
-teamy-facet-macro-parse = { path = "G:/Programming/Repos/facet/facet-macro-parse" }
-teamy-facet-macro-types = { path = "G:/Programming/Repos/facet/facet-macro-types" }
-teamy-facet-macros = { path = "G:/Programming/Repos/facet/facet-macros" }
-teamy-facet-macros-impl = { path = "G:/Programming/Repos/facet/facet-macros-impl" }
-teamy-facet-path = { path = "G:/Programming/Repos/facet/facet-path" }
-teamy-facet-pretty = { path = "G:/Programming/Repos/facet/facet-pretty" }
-teamy-facet-reflect = { path = "G:/Programming/Repos/facet/facet-reflect" }
-teamy-facet-solver = { path = "G:/Programming/Repos/facet/facet-solver" }
-teamy-facet-dessert = { path = "G:/Programming/Repos/facet-format/facet-dessert" }
-teamy-facet-format = { path = "G:/Programming/Repos/facet-format/facet-format" }
-teamy-facet-json = { path = "G:/Programming/Repos/facet-format/facet-json" }
-teamy-facet-value = { path = "G:/Programming/Repos/facet-format/facet-value" }
-teamy-figue = { path = "G:/Programming/Repos/figue/figue" }
-teamy-figue-attrs = { path = "G:/Programming/Repos/figue/figue-attrs" }
+teamy-facet = { git = "https://github.com/TeamDman/facet.git", rev = "f570b6e2eefe888b870242836ea40c13e08d5a5f" }
+teamy-facet-core = { git = "https://github.com/TeamDman/facet.git", rev = "f570b6e2eefe888b870242836ea40c13e08d5a5f" }
+teamy-facet-error = { git = "https://github.com/TeamDman/facet.git", rev = "f570b6e2eefe888b870242836ea40c13e08d5a5f" }
+teamy-facet-macro-parse = { git = "https://github.com/TeamDman/facet.git", rev = "f570b6e2eefe888b870242836ea40c13e08d5a5f" }
+teamy-facet-macro-types = { git = "https://github.com/TeamDman/facet.git", rev = "f570b6e2eefe888b870242836ea40c13e08d5a5f" }
+teamy-facet-macros = { git = "https://github.com/TeamDman/facet.git", rev = "f570b6e2eefe888b870242836ea40c13e08d5a5f" }
+teamy-facet-macros-impl = { git = "https://github.com/TeamDman/facet.git", rev = "f570b6e2eefe888b870242836ea40c13e08d5a5f" }
+teamy-facet-path = { git = "https://github.com/TeamDman/facet.git", rev = "f570b6e2eefe888b870242836ea40c13e08d5a5f" }
+teamy-facet-pretty = { git = "https://github.com/TeamDman/facet.git", rev = "f570b6e2eefe888b870242836ea40c13e08d5a5f" }
+teamy-facet-reflect = { git = "https://github.com/TeamDman/facet.git", rev = "f570b6e2eefe888b870242836ea40c13e08d5a5f" }
+teamy-facet-solver = { git = "https://github.com/TeamDman/facet.git", rev = "f570b6e2eefe888b870242836ea40c13e08d5a5f" }
+teamy-facet-dessert = { git = "https://github.com/TeamDman/facet-format.git", rev = "1f4ea72eb05e178a8e80b3232022cf9f13f693a2" }
+teamy-facet-format = { git = "https://github.com/TeamDman/facet-format.git", rev = "1f4ea72eb05e178a8e80b3232022cf9f13f693a2" }
+teamy-facet-json = { git = "https://github.com/TeamDman/facet-format.git", rev = "1f4ea72eb05e178a8e80b3232022cf9f13f693a2" }
+teamy-facet-value = { git = "https://github.com/TeamDman/facet-format.git", rev = "1f4ea72eb05e178a8e80b3232022cf9f13f693a2" }
+teamy-figue = { git = "https://github.com/TeamDman/figue.git", rev = "1c9291a38abfd06dc6384b179f00230ba7e24ab4" }
+teamy-figue-attrs = { git = "https://github.com/TeamDman/figue.git", rev = "1c9291a38abfd06dc6384b179f00230ba7e24ab4" }
+
+# Both upstream workspaces use sibling paths. Cargo treats those packages as
+# part of the referring Git source, so redirect them to the same pins above.
+[patch."https://github.com/TeamDman/facet-format.git"]
+teamy-facet = { git = "https://github.com/TeamDman/facet.git", rev = "f570b6e2eefe888b870242836ea40c13e08d5a5f" }
+teamy-facet-core = { git = "https://github.com/TeamDman/facet.git", rev = "f570b6e2eefe888b870242836ea40c13e08d5a5f" }
+teamy-facet-path = { git = "https://github.com/TeamDman/facet.git", rev = "f570b6e2eefe888b870242836ea40c13e08d5a5f" }
+teamy-facet-reflect = { git = "https://github.com/TeamDman/facet.git", rev = "f570b6e2eefe888b870242836ea40c13e08d5a5f" }
+teamy-facet-solver = { git = "https://github.com/TeamDman/facet.git", rev = "f570b6e2eefe888b870242836ea40c13e08d5a5f" }
+
+[patch."https://github.com/TeamDman/figue.git"]
+teamy-facet = { git = "https://github.com/TeamDman/facet.git", rev = "f570b6e2eefe888b870242836ea40c13e08d5a5f" }
+teamy-facet-core = { git = "https://github.com/TeamDman/facet.git", rev = "f570b6e2eefe888b870242836ea40c13e08d5a5f" }
+teamy-facet-error = { git = "https://github.com/TeamDman/facet.git", rev = "f570b6e2eefe888b870242836ea40c13e08d5a5f" }
+teamy-facet-pretty = { git = "https://github.com/TeamDman/facet.git", rev = "f570b6e2eefe888b870242836ea40c13e08d5a5f" }
+teamy-facet-reflect = { git = "https://github.com/TeamDman/facet.git", rev = "f570b6e2eefe888b870242836ea40c13e08d5a5f" }
+teamy-facet-format = { git = "https://github.com/TeamDman/facet-format.git", rev = "1f4ea72eb05e178a8e80b3232022cf9f13f693a2" }
+teamy-facet-json = { git = "https://github.com/TeamDman/facet-format.git", rev = "1f4ea72eb05e178a8e80b3232022cf9f13f693a2" }

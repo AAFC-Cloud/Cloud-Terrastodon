@@ -6,42 +6,15 @@ This guide captures everything needed to check out, build, smoke-test, and revie
 
 ## 1. New Computer Setup
 
-`feature/ctmp` currently uses temporary local path dependencies while iterating on `teamy-figue` (before publishing to crates.io) and `teamy-vox`.
-
-### 1.1 Clone / pull the required repositories
-
-Place the sibling repositories under a common root (shown below as `<repos>`):
-
-| Repo | Remote | Branch | Verified Commit |
-| --- | --- | --- | --- |
-| **Cloud Terrastodon** | `https://github.com/aafc-cloud/Cloud-Terrastodon` | `feature/ctmp` | `1d84abc0` (+ this guide) |
-| **Teamy Figue** | `https://github.com/TeamDman/figue` | `feat/teamy/positional-enum-help` | `1c9291a` |
-| **Teamy Facet** | `https://github.com/TeamDman/facet` | `teamy-main` | `f570b6e2e` |
-| **Teamy Facet Format** | `https://github.com/TeamDman/facet-format` | `teamy-main` | `1f4ea72` |
-| **Teamy Vox** | `https://github.com/TeamDman/vox` | `teamy-main` | `db3d7b4e` |
-| **Makepad (`relax`, optional)** | `https://github.com/TeamDman/makepad` | `fix/relax-rust2024-ctfe-and-windows-fixes` | `fbf5edacb` |
-
-Example PowerShell setup:
+Check out `feature/ctmp` and run the following from the repository root. Cargo fetches the pinned Facet, Facet Format, Figue, and Vox revisions from GitHub. You can keep the checkout anywhere without cloning sibling repositories or editing manifests.
 
 ```powershell
-$repos = "<path-to-your-repos-root>" # e.g. C:\Repos or G:\Programming\Repos
-New-Item -ItemType Directory -Force -Path $repos | Out-Null
-
-git clone -b feature/ctmp https://github.com/aafc-cloud/Cloud-Terrastodon.git "$repos\Cloud-Terrastodon"
-git clone -b feat/teamy/positional-enum-help https://github.com/TeamDman/figue.git "$repos\figue"
-git clone -b teamy-main https://github.com/TeamDman/facet.git "$repos\facet"
-git clone -b teamy-main https://github.com/TeamDman/facet-format.git "$repos\facet-format"
-git clone -b teamy-main https://github.com/TeamDman/vox.git "$repos\vox"
+cargo fetch --locked
 ```
 
-### 1.2 Adjust the two local path blocks for your machine
+The [workspace manifest](../../Cargo.toml) also redirects the sibling dependencies declared by Figue and Facet Format. Keep those patches in sync with the crates.io patches when changing revisions. The [CTMP Vox manifest](../../crates/ctmp_vox/Cargo.toml) pins both Vox crates to the same commit.
 
-Update the drive/root prefix in these two manifests if your sibling checkouts are not under `G:/Programming/Repos`:
-
-1. **`Cargo.toml` (`[patch.crates-io]` at the bottom of the file):** point `facet`, `facet-format`, and `figue` to your `<repos>` path.
-2. **`crates/ctmp_vox/Cargo.toml` (`vox` and `vox-stream`):** point both paths to `<repos>/vox/rust/vox` and `<repos>/vox/rust/vox-stream`.
-
-### 1.3 Fast build & test commands
+### Fast build & test commands
 
 To keep incremental builds fast and avoid unnecessary feature-unification rebuilds of `azure_types`, keep a consistent `-p` set:
 
@@ -59,7 +32,7 @@ cargo clippy -p cloud_terrastodon_ctmp -p cloud_terrastodon_ctmp_vox -p cloud_te
 cargo test --lib -p cloud_terrastodon_execution -p cloud_terrastodon_app -p cloud_terrastodon_shell -p cloud_terrastodon_ui_egui
 ```
 
-If you also clone and build Makepad `relax` (`cargo build --release -p makepad-relax`), see [docs/makepad-relax-compatibility.md](../makepad-relax-compatibility.md) for fast inner-loop checks (`RUST_MIN_STACK=16777216`, `--test-threads=1` on `cloud_terrastodon_shell`).
+For optional `relax` checks, the tested [Makepad revision](https://github.com/TeamDman/makepad/commit/fbf5edacb) is `fbf5edacb` on `fix/relax-rust2024-ctfe-and-windows-fixes`. Build it with `cargo build --release -p makepad-relax` and follow the [Relax compatibility notes](../makepad-relax-compatibility.md) for the shell test settings.
 
 ---
 

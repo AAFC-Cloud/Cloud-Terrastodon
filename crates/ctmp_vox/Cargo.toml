@@ -13,8 +13,8 @@ cloud_terrastodon_ctmp.workspace = true
 eyre.workspace = true
 facet.workspace = true
 tokio.workspace = true
-vox = { package = "teamy-vox", path = "G:/Programming/Repos/vox/rust/vox", default-features = false, features = ["runtime", "transport-local"] }
-vox-stream = { package = "teamy-vox-stream", path = "G:/Programming/Repos/vox/rust/vox-stream" }
+vox = { package = "teamy-vox", git = "https://github.com/TeamDman/vox.git", rev = "db3d7b4e4f76658eda22221a72d9fbf22fa9cce5", default-features = false, features = ["runtime", "transport-local"] }
+vox-stream = { package = "teamy-vox-stream", git = "https://github.com/TeamDman/vox.git", rev = "db3d7b4e4f76658eda22221a72d9fbf22fa9cce5" }
 
 facet-json.workspace = true
 teamy-cancellation.workspace = true

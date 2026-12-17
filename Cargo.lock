@@ -7586,6 +7586,7 @@ dependencies = [
 [[package]]
 name = "teamy-facet"
 version = "0.50.0-rc.11"
+source = "git+https://github.com/TeamDman/facet.git?rev=f570b6e2eefe888b870242836ea40c13e08d5a5f#f570b6e2eefe888b870242836ea40c13e08d5a5f"
 dependencies = [
  "autocfg",
  "teamy-facet-core",
@@ -7596,6 +7597,7 @@ dependencies = [
 [[package]]
 name = "teamy-facet-core"
 version = "0.50.0-rc.9"
+source = "git+https://github.com/TeamDman/facet.git?rev=f570b6e2eefe888b870242836ea40c13e08d5a5f#f570b6e2eefe888b870242836ea40c13e08d5a5f"
 dependencies = [
  "autocfg",
  "bstr",
@@ -7614,6 +7616,7 @@ dependencies = [
 [[package]]
 name = "teamy-facet-dessert"
 version = "0.50.0-rc.9"
+source = "git+https://github.com/TeamDman/facet-format.git?rev=1f4ea72eb05e178a8e80b3232022cf9f13f693a2#1f4ea72eb05e178a8e80b3232022cf9f13f693a2"
 dependencies = [
  "teamy-facet-core",
  "teamy-facet-reflect",
@@ -7622,6 +7625,7 @@ dependencies = [
 [[package]]
 name = "teamy-facet-error"
 version = "0.50.0-rc.11"
+source = "git+https://github.com/TeamDman/facet.git?rev=f570b6e2eefe888b870242836ea40c13e08d5a5f#f570b6e2eefe888b870242836ea40c13e08d5a5f"
 dependencies = [
  "teamy-facet",
 ]
@@ -7629,6 +7633,7 @@ dependencies = [
 [[package]]
 name = "teamy-facet-format"
 version = "0.50.0-rc.12"
+source = "git+https://github.com/TeamDman/facet-format.git?rev=1f4ea72eb05e178a8e80b3232022cf9f13f693a2#1f4ea72eb05e178a8e80b3232022cf9f13f693a2"
 dependencies = [
  "teamy-facet-core",
  "teamy-facet-dessert",
@@ -7640,6 +7645,7 @@ dependencies = [
 [[package]]
 name = "teamy-facet-json"
 version = "0.50.0-rc.13"
+source = "git+https://github.com/TeamDman/facet-format.git?rev=1f4ea72eb05e178a8e80b3232022cf9f13f693a2#1f4ea72eb05e178a8e80b3232022cf9f13f693a2"
 dependencies = [
  "teamy-facet",
  "teamy-facet-core",
@@ -7650,6 +7656,7 @@ dependencies = [
 [[package]]
 name = "teamy-facet-macro-parse"
 version = "0.50.0-rc.7"
+source = "git+https://github.com/TeamDman/facet.git?rev=f570b6e2eefe888b870242836ea40c13e08d5a5f#f570b6e2eefe888b870242836ea40c13e08d5a5f"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7659,6 +7666,7 @@ dependencies = [
 [[package]]
 name = "teamy-facet-macro-types"
 version = "0.50.0-rc.7"
+source = "git+https://github.com/TeamDman/facet.git?rev=f570b6e2eefe888b870242836ea40c13e08d5a5f#f570b6e2eefe888b870242836ea40c13e08d5a5f"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7668,6 +7676,7 @@ dependencies = [
 [[package]]
 name = "teamy-facet-macros"
 version = "0.50.0-rc.9"
+source = "git+https://github.com/TeamDman/facet.git?rev=f570b6e2eefe888b870242836ea40c13e08d5a5f#f570b6e2eefe888b870242836ea40c13e08d5a5f"
 dependencies = [
  "teamy-facet-macros-impl",
 ]
@@ -7675,6 +7684,7 @@ dependencies = [
 [[package]]
 name = "teamy-facet-macros-impl"
 version = "0.50.0-rc.9"
+source = "git+https://github.com/TeamDman/facet.git?rev=f570b6e2eefe888b870242836ea40c13e08d5a5f#f570b6e2eefe888b870242836ea40c13e08d5a5f"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7687,6 +7697,7 @@ dependencies = [
 [[package]]
 name = "teamy-facet-path"
 version = "0.50.0-rc.9"
+source = "git+https://github.com/TeamDman/facet.git?rev=f570b6e2eefe888b870242836ea40c13e08d5a5f#f570b6e2eefe888b870242836ea40c13e08d5a5f"
 dependencies = [
  "teamy-facet-core",
 ]
@@ -7694,6 +7705,7 @@ dependencies = [
 [[package]]
 name = "teamy-facet-pretty"
 version = "0.50.0-rc.9"
+source = "git+https://github.com/TeamDman/facet.git?rev=f570b6e2eefe888b870242836ea40c13e08d5a5f#f570b6e2eefe888b870242836ea40c13e08d5a5f"
 dependencies = [
  "owo-colors",
  "teamy-facet-core",
@@ -7704,6 +7716,7 @@ dependencies = [
 [[package]]
 name = "teamy-facet-reflect"
 version = "0.50.0-rc.9"
+source = "git+https://github.com/TeamDman/facet.git?rev=f570b6e2eefe888b870242836ea40c13e08d5a5f#f570b6e2eefe888b870242836ea40c13e08d5a5f"
 dependencies = [
  "hashbrown 0.17.1",
  "smallvec 2.0.0-alpha.12",
@@ -7714,6 +7727,7 @@ dependencies = [
 [[package]]
 name = "teamy-facet-solver"
 version = "0.50.0-rc.9"
+source = "git+https://github.com/TeamDman/facet.git?rev=f570b6e2eefe888b870242836ea40c13e08d5a5f#f570b6e2eefe888b870242836ea40c13e08d5a5f"
 dependencies = [
  "strsim",
  "teamy-facet-core",
@@ -7723,6 +7737,7 @@ dependencies = [
 [[package]]
 name = "teamy-facet-value"
 version = "0.50.0-rc.12"
+source = "git+https://github.com/TeamDman/facet-format.git?rev=1f4ea72eb05e178a8e80b3232022cf9f13f693a2#1f4ea72eb05e178a8e80b3232022cf9f13f693a2"
 dependencies = [
  "indexmap",
  "teamy-facet-core",
@@ -7733,6 +7748,7 @@ dependencies = [
 [[package]]
 name = "teamy-figue"
 version = "6.0.0-rc.10"
+source = "git+https://github.com/TeamDman/figue.git?rev=1c9291a38abfd06dc6384b179f00230ba7e24ab4#1c9291a38abfd06dc6384b179f00230ba7e24ab4"
 dependencies = [
  "arbitrary",
  "ariadne",
@@ -7760,6 +7776,7 @@ dependencies = [
 [[package]]
 name = "teamy-figue-attrs"
 version = "6.0.0-rc.7"
+source = "git+https://github.com/TeamDman/figue.git?rev=1c9291a38abfd06dc6384b179f00230ba7e24ab4#1c9291a38abfd06dc6384b179f00230ba7e24ab4"
 dependencies = [
  "teamy-facet",
 ]
@@ -7767,6 +7784,7 @@ dependencies = [
 [[package]]
 name = "teamy-phon"
 version = "0.2.0-rc.9"
+source = "git+https://github.com/TeamDman/vox.git?rev=db3d7b4e4f76658eda22221a72d9fbf22fa9cce5#db3d7b4e4f76658eda22221a72d9fbf22fa9cce5"
 dependencies = [
  "teamy-facet",
  "teamy-facet-value",
@@ -7779,6 +7797,7 @@ dependencies = [
 [[package]]
 name = "teamy-phon-engine"
 version = "0.2.0-rc.9"
+source = "git+https://github.com/TeamDman/vox.git?rev=db3d7b4e4f76658eda22221a72d9fbf22fa9cce5#db3d7b4e4f76658eda22221a72d9fbf22fa9cce5"
 dependencies = [
  "teamy-facet-value",
  "teamy-phon-ir",
@@ -7789,6 +7808,7 @@ dependencies = [
 [[package]]
 name = "teamy-phon-ir"
 version = "0.2.0-rc.9"
+source = "git+https://github.com/TeamDman/vox.git?rev=db3d7b4e4f76658eda22221a72d9fbf22fa9cce5#db3d7b4e4f76658eda22221a72d9fbf22fa9cce5"
 dependencies = [
  "teamy-phon-schema",
  "teamy-weavy",
@@ -7797,6 +7817,7 @@ dependencies = [
 [[package]]
 name = "teamy-phon-jit"
 version = "0.2.0-rc.9"
+source = "git+https://github.com/TeamDman/vox.git?rev=db3d7b4e4f76658eda22221a72d9fbf22fa9cce5#db3d7b4e4f76658eda22221a72d9fbf22fa9cce5"
 dependencies = [
  "copypatch",
  "teamy-phon-ir",
@@ -7807,6 +7828,7 @@ dependencies = [
 [[package]]
 name = "teamy-phon-schema"
 version = "0.2.0-rc.7"
+source = "git+https://github.com/TeamDman/vox.git?rev=db3d7b4e4f76658eda22221a72d9fbf22fa9cce5#db3d7b4e4f76658eda22221a72d9fbf22fa9cce5"
 dependencies = [
  "blake3",
  "taxon",
@@ -7832,6 +7854,7 @@ dependencies = [
 [[package]]
 name = "teamy-vox"
 version = "0.10.0-rc.9"
+source = "git+https://github.com/TeamDman/vox.git?rev=db3d7b4e4f76658eda22221a72d9fbf22fa9cce5#db3d7b4e4f76658eda22221a72d9fbf22fa9cce5"
 dependencies = [
  "teamy-facet",
  "teamy-facet-pretty",
@@ -7849,6 +7872,7 @@ dependencies = [
 [[package]]
 name = "teamy-vox-core"
 version = "0.10.0-rc.9"
+source = "git+https://github.com/TeamDman/vox.git?rev=db3d7b4e4f76658eda22221a72d9fbf22fa9cce5#db3d7b4e4f76658eda22221a72d9fbf22fa9cce5"
 dependencies = [
  "futures-util",
  "teamy-facet",
@@ -7865,6 +7889,7 @@ dependencies = [
 [[package]]
 name = "teamy-vox-fdpass"
 version = "0.10.0-rc.8"
+source = "git+https://github.com/TeamDman/vox.git?rev=db3d7b4e4f76658eda22221a72d9fbf22fa9cce5#db3d7b4e4f76658eda22221a72d9fbf22fa9cce5"
 dependencies = [
  "libc",
  "passfd",
@@ -7875,6 +7900,7 @@ dependencies = [
 [[package]]
 name = "teamy-vox-macros-core"
 version = "0.10.0-rc.8"
+source = "git+https://github.com/TeamDman/vox.git?rev=db3d7b4e4f76658eda22221a72d9fbf22fa9cce5#db3d7b4e4f76658eda22221a72d9fbf22fa9cce5"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -7885,6 +7911,7 @@ dependencies = [
 [[package]]
 name = "teamy-vox-macros-parse"
 version = "0.10.0-rc.8"
+source = "git+https://github.com/TeamDman/vox.git?rev=db3d7b4e4f76658eda22221a72d9fbf22fa9cce5#db3d7b4e4f76658eda22221a72d9fbf22fa9cce5"
 dependencies = [
  "proc-macro2",
  "unsynn",
@@ -7893,6 +7920,7 @@ dependencies = [
 [[package]]
 name = "teamy-vox-phon"
 version = "0.10.0-rc.9"
+source = "git+https://github.com/TeamDman/vox.git?rev=db3d7b4e4f76658eda22221a72d9fbf22fa9cce5#db3d7b4e4f76658eda22221a72d9fbf22fa9cce5"
 dependencies = [
  "teamy-facet",
  "teamy-phon",
@@ -7906,6 +7934,7 @@ dependencies = [
 [[package]]
 name = "teamy-vox-rt"
 version = "0.10.0-rc.8"
+source = "git+https://github.com/TeamDman/vox.git?rev=db3d7b4e4f76658eda22221a72d9fbf22fa9cce5#db3d7b4e4f76658eda22221a72d9fbf22fa9cce5"
 dependencies = [
  "futures-channel",
  "futures-util",
@@ -7921,10 +7950,12 @@ dependencies = [
 [[package]]
 name = "teamy-vox-rt-macros"
 version = "0.10.0-rc.8"
+source = "git+https://github.com/TeamDman/vox.git?rev=db3d7b4e4f76658eda22221a72d9fbf22fa9cce5#db3d7b4e4f76658eda22221a72d9fbf22fa9cce5"
 
 [[package]]
 name = "teamy-vox-schema"
 version = "0.10.0-rc.8"
+source = "git+https://github.com/TeamDman/vox.git?rev=db3d7b4e4f76658eda22221a72d9fbf22fa9cce5#db3d7b4e4f76658eda22221a72d9fbf22fa9cce5"
 dependencies = [
  "blake3",
  "teamy-facet",
@@ -7934,6 +7965,7 @@ dependencies = [
 [[package]]
 name = "teamy-vox-service-macros"
 version = "0.10.0-rc.8"
+source = "git+https://github.com/TeamDman/vox.git?rev=db3d7b4e4f76658eda22221a72d9fbf22fa9cce5#db3d7b4e4f76658eda22221a72d9fbf22fa9cce5"
 dependencies = [
  "proc-macro2",
  "teamy-vox-macros-core",
@@ -7942,6 +7974,7 @@ dependencies = [
 [[package]]
 name = "teamy-vox-stream"
 version = "0.10.0-rc.9"
+source = "git+https://github.com/TeamDman/vox.git?rev=db3d7b4e4f76658eda22221a72d9fbf22fa9cce5#db3d7b4e4f76658eda22221a72d9fbf22fa9cce5"
 dependencies = [
  "libc",
  "teamy-vox-core",
@@ -7955,6 +7988,7 @@ dependencies = [
 [[package]]
 name = "teamy-vox-types"
 version = "0.10.0-rc.9"
+source = "git+https://github.com/TeamDman/vox.git?rev=db3d7b4e4f76658eda22221a72d9fbf22fa9cce5#db3d7b4e4f76658eda22221a72d9fbf22fa9cce5"
 dependencies = [
  "blake3",
  "heck",
@@ -7973,6 +8007,7 @@ dependencies = [
 [[package]]
 name = "teamy-weavy"
 version = "0.2.3-rc.1"
+source = "git+https://github.com/TeamDman/vox.git?rev=db3d7b4e4f76658eda22221a72d9fbf22fa9cce5#db3d7b4e4f76658eda22221a72d9fbf22fa9cce5"
 dependencies = [
  "copypatch",
 ]
