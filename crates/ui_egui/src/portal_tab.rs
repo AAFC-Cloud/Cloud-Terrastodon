@@ -2,12 +2,18 @@ use crate::portal_pane_id::PortalPaneId;
 use crate::portal_tab_group_id::PortalTabGroupId;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
+use cloud_terrastodon_execution::CallerPrincipal;
+use cloud_terrastodon_shell::{
+    PaneSemanticsSnapshot, PortalTabUiState, SemanticActionKind, SemanticNode, SemanticRole,
+};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_VISITS: usize = 64;
 
 /// A tab's visits, active destination, and preview replacement policy.
 #[derive(Clone)]
 pub(crate) struct PortalTab {
+    pub ui: PortalTabUiState,
     visits: Vec<PortalTabTarget>,
     position: usize,
     pub id: PortalTabId,
@@ -19,7 +25,8 @@ pub(crate) struct PortalTab {
 
 impl PortalTab {
     pub fn new(id: PortalTabId, target: PortalTabTarget, preview: bool) -> Self {
-        Self {
+        let mut tab = Self {
+            ui: Default::default(),
             visits: vec![target],
             position: 0,
             id,
@@ -27,9 +34,56 @@ impl PortalTab {
             preview,
             pinned: false,
             group: None,
-        }
+        };
+        tab.reset_ui();
+        tab
     }
 
+    pub fn reset_ui(&mut self) {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let mut state = PortalTabUiState {
+            tab_id: self.id.0,
+            generation: NEXT.fetch_add(1, Ordering::Relaxed),
+            title: self.target().title().into_owned(),
+            ..Default::default()
+        };
+        if let PortalTabTarget::Operation { address, .. } = self.target() {
+            state.table = address.table.clone();
+            state.address = address.to_string()
+        } else {
+            state.address = state.title.clone()
+        }
+        self.ui = state;
+    }
+    /// A window capability establishes access, but conveys no chat or disclosure grants.
+    pub fn inspect(&self, active: bool, caller: &CallerPrincipal) -> PortalTabUiState {
+        let mut state = self.ui.clone();
+        state.is_active = active;
+        let mut root = SemanticNode::guest("pane", SemanticRole::Pane, &state.title);
+        root.actions.push(SemanticActionKind::Scroll);
+        let mut nodes = vec![root];
+        if let Some(tree) = &state.semantics {
+            nodes.extend(tree.nodes.iter().skip(1).cloned())
+        }
+        let tree = PaneSemanticsSnapshot {
+            generation: state.generation,
+            revision: state.revision,
+            root: "pane".into(),
+            focused: state.focused_node.clone(),
+            nodes,
+        };
+        state.semantics = Some(tree.project_for_caller(caller, &Default::default()));
+        if !caller.is_human() {
+            state.title.clear();
+            state.address.clear();
+            state.table = Default::default();
+            state.selected_ids.clear();
+            state.hovered_node = None;
+            state.focused_node = None;
+            state.expanded_action_cells.clear();
+        }
+        state
+    }
     pub fn target(&self) -> &PortalTabTarget {
         &self.visits[self.position]
     }
@@ -48,12 +102,14 @@ impl PortalTab {
         }
         self.visits.push(target);
         self.position = self.visits.len() - 1;
+        self.reset_ui();
         true
     }
 
     /// Replace the displayed visit while preserving the back and forward history.
     pub fn replace_current(&mut self, target: PortalTabTarget) {
         self.visits[self.position] = target;
+        self.reset_ui();
     }
 
     pub fn go_to(&mut self, position: usize) -> bool {
@@ -61,6 +117,7 @@ impl PortalTab {
             return false;
         }
         self.position = position;
+        self.reset_ui();
         true
     }
 }

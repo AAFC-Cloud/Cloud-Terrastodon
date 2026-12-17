@@ -145,6 +145,42 @@ impl ModManager {
 
     fn update_builtins(ui: &mut Ui, snapshot: &Snapshot, busy: bool, edits: &mut Vec<Change>) {
         let updates = snapshot.builtin_updates().collect::<Vec<_>>();
+        if updates.is_empty() {
+            let shipped: Vec<_> = snapshot
+                .rows
+                .iter()
+                .filter(|r| {
+                    r.present
+                        && !snapshot
+                            .rows
+                            .iter()
+                            .any(|row| row.id == r.id && row.selected)
+                        && snapshot.catalogue.resolve(&r.key).is_ok_and(|(b, _)| {
+                            matches!(b.origin, cloud_terrastodon_mods::Origin::BuiltIn)
+                        })
+                })
+                .collect();
+            if !shipped.is_empty() {
+                if ui
+                    .add_enabled(!busy, Button::new("Enable built-ins"))
+                    .on_hover_ui(|ui| {
+                        ui.strong("Permit and activate shipped built-ins");
+                        for row in &shipped {
+                            ui.label(&row.id);
+                        }
+                    })
+                    .clicked()
+                {
+                    for row in shipped {
+                        edits.extend([
+                            Change::Permit(row.key.clone()),
+                            Change::Activate(row.key.clone()),
+                        ]);
+                    }
+                }
+                return;
+            }
+        }
         let update = ui.add_enabled(
             !busy && !updates.is_empty(),
             Button::new("Update built-ins").corner_radius(6),
@@ -190,18 +226,23 @@ impl ModManager {
             return (true, false);
         }
         if self.snapshot.is_none() && self.error.is_none() {
-            ui.weak("Checking the help command…");
+            self.show_catalogue_status(ui);
             return (false, false);
         }
         let mut edits = vec![];
         let mut open = false;
-        ui.horizontal_wrapped(|ui|{
-            if let Some(error)=&self.error{ui.colored_label(ui.visuals().error_fg_color,error);}
-            if let Some(snapshot)=&self.snapshot {
-                ui.colored_label(ui.visuals().warn_fg_color,"No active mod provides help. Update built-ins or enable the shell mod before sending.");
-                Self::update_builtins(ui,snapshot,busy,&mut edits);
+        ui.horizontal_wrapped(|ui| {
+            if let Some(error) = &self.error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
             }
-            open=ui.button("Go to Mods").clicked();
+            if let Some(snapshot) = &self.snapshot {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "No active mod provides help. Enable the shipped shell mod before sending.",
+                );
+                Self::update_builtins(ui, snapshot, busy, &mut edits);
+            }
+            open = ui.button("Go to Mods").clicked();
         });
         if !edits.is_empty() {
             self.submit(ui, move |store| store.change(&edits));
@@ -760,6 +801,28 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn fresh_profile_can_enable() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut host = fixture_host();
+        host.manifest.mods[1].commands = vec![cloud_terrastodon_ctmp::Command::new("help", &[])];
+        let key = host.key("standard");
+        let store = std::sync::Arc::new(Store::new(root.path().into(), host)?);
+        let mut page = ModManager {
+            test_store: Some(store.clone()),
+            ..Default::default()
+        };
+        page.accept(Ok(store.snapshot()?));
+        click_row(
+            &mut page,
+            &Context::default(),
+            "Enable built-ins",
+            Modifiers::NONE,
+        );
+        assert!(page.error.is_none(), "{:?}", page.error);
+        store.snapshot()?.require_active(&key)?;
+        Ok(())
+    }
     #[tokio::test]
     async fn mods_page_updates_selected_builtins_across_rebuilds() -> Result<()> {
         let root = tempfile::tempdir()?;

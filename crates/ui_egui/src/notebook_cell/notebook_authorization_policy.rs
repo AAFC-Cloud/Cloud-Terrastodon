@@ -12,11 +12,11 @@ use tokio::sync::Mutex;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 
-pub(super) type ApprovalPrompt = (NotebookCellApproval, oneshot::Sender<bool>);
+pub(crate) type ApprovalPrompt = (NotebookCellApproval, oneshot::Sender<bool>);
 
-/// Only installed on a manually launched notebook execution. An unapproved
+/// Installed on manually launched notebook cells and Omnibar refreshes. An unapproved
 /// invocation suspends in its own future, preserving the row and its cursor.
-pub(super) struct NotebookAuthorizationPolicy {
+pub(crate) struct NotebookAuthorizationPolicy {
     inner: CommandProfilePolicy,
     ctx: Context,
     prompts: mpsc::UnboundedSender<ApprovalPrompt>,
@@ -69,18 +69,17 @@ impl NotebookAuthorizationPolicy {
                 ask.reason,
                 self.inner.profile().force_ask,
             );
-            self.prompts
-                .send((prompt, sender))
-                .map_err(|_| eyre!("No notebook available to review {}", request.operation))?;
+            self.prompts.send((prompt, sender)).map_err(|_| {
+                eyre!(
+                    "No interactive page available to review {}",
+                    request.operation
+                )
+            })?;
             self.ctx.request_repaint();
             let approved = receiver
                 .await
-                .map_err(|_| eyre!("Notebook approval cancelled for {}", request.operation))?;
-            ensure!(
-                approved,
-                "Notebook permission denied for {}",
-                request.operation
-            );
+                .map_err(|_| eyre!("Approval cancelled for {}", request.operation))?;
+            ensure!(approved, "Permission denied for {}", request.operation);
             decide().await
         })
     }

@@ -1,12 +1,15 @@
 use crate::app::MyApp;
 use crate::chat_view::ChatView;
 use crate::portal_page::PortalPage;
+use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::window_capture::WindowCapture;
+use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_shell::NotebookHostRequest;
 use cloud_terrastodon_shell::WindowAction;
 use cloud_terrastodon_shell::WindowReply;
 use cloud_terrastodon_shell::WindowRequest;
+use cloud_terrastodon_shell::{PortalTabUiPatch, SemanticAction, SemanticActionKind};
 use eframe::egui::Context;
 use eframe::egui::ViewportCommand;
 use eyre::Result;
@@ -188,7 +191,82 @@ impl MyApp {
     }
 
     fn window_action(&mut self, ctx: &Context, action: WindowAction) -> Result<String> {
+        let (caller, action) = match action {
+            WindowAction::TabDelegated { ticket } => {
+                cloud_terrastodon_shell::take_window_tab_grant(&ticket)?
+            }
+            other => (CallerPrincipal::AnonymousAgent, other),
+        };
         match action {
+            WindowAction::TabDelegated { .. } => {
+                bail!("Nested delegation rejected");
+            }
+            WindowAction::TabList => Ok(facet_json::to_string(
+                &self
+                    .tabs
+                    .iter()
+                    .map(|(_, tab, active)| tab.inspect(active, &caller))
+                    .collect::<Vec<_>>(),
+            )?),
+            WindowAction::TabShow { tab_id }
+            | WindowAction::TabPatch { tab_id, .. }
+            | WindowAction::TabInvoke { tab_id, .. } => {
+                let id = PortalTabId(tab_id);
+                let active = self.tabs.active_id() == id;
+                let tab = self
+                    .tabs
+                    .tab_mut(id)
+                    .ok_or_else(|| eyre::eyre!("tab closed"))?;
+                match action {
+                    WindowAction::TabPatch { patch_json, .. } => {
+                        let patch: PortalTabUiPatch = facet_json::from_str(&patch_json)?;
+                        tab.ui.apply(patch)?;
+                    }
+                    WindowAction::TabInvoke { action_json, .. } => {
+                        let a: SemanticAction = facet_json::from_str(&action_json)?;
+                        if let Err(stale) = a.validate(tab.ui.generation, tab.ui.revision) {
+                            bail!("{}", facet_json::to_string(&stale)?);
+                        }
+                        let projection = tab
+                            .inspect(active, &caller)
+                            .semantics
+                            .ok_or_else(|| eyre::eyre!("no semantic tree"))?;
+                        let index = projection
+                            .nodes
+                            .iter()
+                            .position(|n| n.id == a.node_id && n.actions.contains(&a.kind))
+                            .ok_or_else(|| eyre::eyre!("action unavailable"))?;
+                        match a.kind {
+                            SemanticActionKind::Scroll => tab.ui.apply(PortalTabUiPatch {
+                                scroll_fraction_y: Some(
+                                    a.value
+                                        .ok_or_else(|| eyre::eyre!("fraction required"))?
+                                        .parse()?,
+                                ),
+                                ..Default::default()
+                            })?,
+                            SemanticActionKind::Expand | SemanticActionKind::Collapse => {
+                                let cell = tab
+                                    .ui
+                                    .semantics
+                                    .as_ref()
+                                    .and_then(|t| t.nodes.get(index))
+                                    .ok_or_else(|| eyre::eyre!("cell unavailable"))?
+                                    .id
+                                    .clone();
+                                tab.ui
+                                    .set_expanded(&cell, a.kind == SemanticActionKind::Expand);
+                            }
+                            _ => {
+                                bail!("unsupported action");
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                ctx.request_repaint();
+                Ok(facet_json::to_string(&tab.inspect(active, &caller))?)
+            }
             WindowAction::Ping => Ok(std::process::id().to_string()),
             WindowAction::Navigate { page, current } => {
                 let target = if let Some(id) = page.strip_prefix("chat/") {

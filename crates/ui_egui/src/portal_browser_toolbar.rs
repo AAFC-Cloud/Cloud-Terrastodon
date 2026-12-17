@@ -80,6 +80,20 @@ impl MyApp {
         let can_open_history = *target != PortalTabTarget::Page(PortalPage::History);
 
         let error_id = ui.make_persistent_id(("address-error", self.tabs.active_id()));
+        let studio_key = error_id.with("studio");
+        let mut studio = ui
+            .data(|d| d.get_temp::<bool>(studio_key))
+            .unwrap_or_default();
+        let mut submit = false;
+        if studio {
+            ui.add(
+                eframe::egui::TextEdit::multiline(&mut self.azure.resource_search)
+                    .code_editor()
+                    .desired_rows(5)
+                    .desired_width(f32::INFINITY),
+            );
+            submit = ui.button("Open expression").clicked();
+        }
         let action = ui
             .allocate_ui_with_layout(
                 Vec2::new(ui.available_width(), PortalBrowserControl::SIZE),
@@ -115,9 +129,23 @@ impl MyApp {
                             action = Some((PortalBrowserControl::History, response));
                         }
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            if self.show_portal_address(ui, target, focus_search) {
+                            if ui.toggle_value(&mut studio, "Studio").changed() {
+                                ui.data_mut(|d| d.insert_temp(studio_key, studio));
+                                if studio
+                                    && self.azure.resource_search.is_empty()
+                                    && let PortalTabTarget::Operation { address, .. } = target
+                                {
+                                    self.azure.resource_search = address.to_string();
+                                }
+                            }
+                            if submit
+                                || (!studio && self.show_portal_address(ui, target, focus_search))
+                            {
                                 let search = self.azure.resource_search.clone();
-                                if search.contains('|') {
+                                if submit
+                                    || search.contains('|')
+                                    || search.trim_start().starts_with("ct ")
+                                {
                                     let parsed = search
                                         .parse::<cloud_terrastodon_shell::OperationAddress>()
                                         .and_then(|address| Ok((address.resolve()?.1, address)));

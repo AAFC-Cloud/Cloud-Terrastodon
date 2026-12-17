@@ -1,4 +1,12 @@
 use crate::app::MyApp;
+use crate::background_load::{launch, receive};
+use crate::notebook_cell::notebook_authorization_policy::{
+    ApprovalPrompt, NotebookAuthorizationPolicy,
+};
+use crate::notebook_registry::NotebookRegistry;
+use eframe::egui::Context;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
@@ -12,10 +20,15 @@ use cloud_terrastodon_shell::CommandProfile;
 use cloud_terrastodon_shell::CommandProfilePolicy;
 use cloud_terrastodon_shell::OperationAddress;
 use cloud_terrastodon_shell::TablePresentation;
+use cloud_terrastodon_shell::{
+    PaneSemanticsSnapshot, PortalTabUiState, ScrollState, SemanticActionKind, SemanticNode,
+    SemanticRole, ShellNotebookCell, SplitDirection, UiNode, resolve_area_constraints,
+};
 use eframe::egui::Align;
 use eframe::egui::Grid;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
+use eframe::egui::{Rect, TextEdit, UiBuilder, vec2};
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
@@ -28,15 +41,23 @@ use teamy_cancellation::CancellationToken;
 use tokio::runtime::Handle;
 
 type Row = BTreeMap<String, String>;
-type PendingRun = (mpsc::Receiver<Result<Vec<Row>>>, CancellationToken);
+type PageContent = (Vec<Row>, Option<UiNode>);
+type PendingRun = (mpsc::Receiver<Result<PageContent>>, CancellationToken);
 
 /// Results are transient. The tab history contains only the address and
 /// owner, never an approval, credentials or a copy of service data.
 #[derive(Default)]
 pub(crate) struct OperationPage {
+    pub generation: u64,
+    prompts: Option<UnboundedReceiver<ApprovalPrompt>>,
+    prompt: Option<ApprovalPrompt>,
+    grant: Option<mpsc::Receiver<Result<()>>>,
     source: Option<(String, String)>,
     pending: Option<PendingRun>,
-    result: Option<Result<Vec<Row>>>,
+    result: Option<Result<PageContent>>,
+    loaded: Option<jiff::Timestamp>,
+    editors: HashMap<String, String>,
+    new_notebook: Option<(String, String)>,
     draft: Option<OperationAddress>,
     previous: Option<OperationAddress>,
     revealed: Option<String>,
@@ -56,10 +77,8 @@ impl OperationPage {
     fn bind(&mut self, owner: &str, address: &OperationAddress) {
         let key = (owner.to_owned(), address.operation());
         if self.source.as_ref() != Some(&key) {
-            *self = Self {
-                source: Some(key),
-                ..Default::default()
-            };
+            *self = Self::default();
+            self.source = Some(key);
         }
         if self.previous.as_ref() != Some(address) {
             self.previous = Some(address.clone());
@@ -72,23 +91,28 @@ impl OperationPage {
         store: AgentApprovalStore,
         log: OperationAuthorizationDecisionLog,
         foreign: bool,
+        context: Context,
+        prompts: UnboundedSender<ApprovalPrompt>,
     ) -> Result<CloudTerrastodonExecutor> {
         let scope = executor
             .scope_context()
             .clone()
             .with_fresh_tool_call_id()
-            .with_surface(ExpressionSurface::Chrome);
+            .with_surface(ExpressionSurface::Omnibar);
         let mut executor = executor
             .with_scope_context(scope)
             .with_caller(executor.caller().clone());
         if foreign {
             executor = executor.with_authorization_policy(Arc::new(log.clone()));
         }
+        let policy = CommandProfilePolicy::new(
+            CommandProfile::read_only()?,
+            store.load()?.shell_rules().to_vec(),
+            log,
+        );
         Ok(
-            executor.with_authorization_policy(Arc::new(CommandProfilePolicy::new(
-                CommandProfile::read_only()?,
-                store.load()?.shell_rules().to_vec(),
-                log,
+            executor.with_authorization_policy(Arc::new(NotebookAuthorizationPolicy::new(
+                policy, context, prompts,
             ))),
         )
     }
@@ -97,7 +121,9 @@ impl OperationPage {
         address: OperationAddress,
         owner: String,
         store: AgentApprovalStore,
-    ) -> Result<Vec<Row>> {
+        context: Context,
+        prompts: UnboundedSender<ApprovalPrompt>,
+    ) -> Result<PageContent> {
         let (expression, stage) = address.resolve()?;
         if stage.operation_name != owner {
             let snapshot = cloud_terrastodon_shell::mod_store()?.snapshot()?;
@@ -105,16 +131,28 @@ impl OperationPage {
                 OperationAddress::destinations(&snapshot)
                     .into_iter()
                     .any(|(id, _, _, page)| id == owner
+                        && page.pipeline == address.pipeline
                         && page.source == address.source
                         && stage.operation_name.split('/').nth(2) == id.split('/').next()),
                 "page owner changed"
             );
         }
         let log = OperationAuthorizationDecisionLog::open_shared(store.decision_log_path())?;
-        let executor = Self::page_executor(executor, store, log, stage.built_in()?.is_none())?;
+        let executor = Self::page_executor(
+            executor,
+            store,
+            log,
+            stage.built_in()?.is_none(),
+            context,
+            prompts,
+        )?;
         let prepared = expression.prepare_read_only(&executor, None).await?;
         let result = prepared.invoke(&executor).await?;
-        OperationPage::rows(&result)
+        if let Some(tree) = result.peek_facet().and_then(|v| v.get::<UiNode>().ok()) {
+            tree.validate_bounds()?;
+            return Ok((vec![], Some(tree.clone())));
+        }
+        Ok((OperationPage::rows(&result)?, None))
     }
 
     fn row(value: Peek<'_, 'static>) -> Row {
@@ -192,10 +230,13 @@ impl OperationPage {
         result
     }
 
-    fn show_rows(&mut self, ui: &mut Ui, table: &TablePresentation) {
+    fn show_rows(&mut self, ui: &mut Ui, state: &mut PortalTabUiState) {
         if let Some((rx, cancel)) = &self.pending {
             match rx.try_recv() {
                 Ok(result) => {
+                    self.loaded = Some(jiff::Timestamp::now());
+                    state.revision += 1;
+                    state.semantics = None;
                     self.result = Some(result);
                     self.pending = None;
                     self.revealed = None;
@@ -221,50 +262,244 @@ impl OperationPage {
         let Some(result) = &self.result else {
             return;
         };
-        let rows = match result {
+        let (rows, tree) = match result {
             Ok(rows) => rows,
             Err(e) => {
                 ui.colored_label(ui.visuals().error_fg_color, format!("{e:#}"));
                 return;
             }
         };
+        if let Some(at) = self.loaded {
+            ui.weak(format!("Snapshot {at}"));
+        }
+        if let Some(tree) = tree {
+            state.hovered_node = None;
+            let mut nodes = vec![SemanticNode::guest("pane", SemanticRole::Pane, "Page")];
+            Self::render_node(
+                ui,
+                tree,
+                state,
+                &mut self.editors,
+                &mut self.new_notebook,
+                &mut nodes,
+            );
+            state.semantics = Some(PaneSemanticsSnapshot {
+                generation: state.generation,
+                revision: state.revision,
+                root: "pane".into(),
+                focused: state.focused_node.clone(),
+                nodes,
+            });
+            return;
+        }
+        let table = &state.table;
         let visible = Self::visible(rows, table);
         ui.label(format!("{} of {} rows", visible.len(), rows.len()));
         let Some(first) = rows.first() else {
             return;
         };
-        ScrollArea::both().show(ui, |ui| {
-            Grid::new("operation-results").striped(true).show(ui, |ui| {
-                for key in first.keys() {
-                    ui.strong(key);
-                }
-                ui.end_row();
-                let mut group = None;
-                for row in visible {
-                    if let Some(name) = row.get(&table.group)
-                        && group != Some(name)
-                    {
-                        group = Some(name);
-                        ui.strong(name);
-                        ui.end_row();
-                    }
-                    let reveal = !table.reveal.is_empty() && row.get("id") == Some(&table.reveal);
+        let output = ScrollArea::both()
+            .id_salt(state.tab_id)
+            .scroll_offset(vec2(state.scroll.offset_x, state.scroll.offset_y))
+            .show(ui, |ui| {
+                Grid::new("operation-results").striped(true).show(ui, |ui| {
                     for key in first.keys() {
-                        let text = row.get(key).map(String::as_str).unwrap_or_default();
-                        let response = if reveal {
-                            ui.strong(text)
-                        } else {
-                            ui.label(text)
-                        };
-                        if reveal && self.revealed.as_ref() != Some(&table.reveal) {
-                            response.scroll_to_me(Some(Align::Center));
-                            self.revealed = Some(table.reveal.clone());
-                        }
+                        ui.strong(key);
                     }
                     ui.end_row();
-                }
+                    let mut group = None;
+                    for row in visible {
+                        if let Some(name) = row.get(&table.group)
+                            && group != Some(name)
+                        {
+                            group = Some(name);
+                            ui.strong(name);
+                            ui.end_row();
+                        }
+                        let reveal =
+                            !table.reveal.is_empty() && row.get("id") == Some(&table.reveal);
+                        for key in first.keys() {
+                            let text = row.get(key).map(String::as_str).unwrap_or_default();
+                            let response = if key == "id" {
+                                let selected = state.selected_ids.iter().any(|id| id == text);
+                                let response = ui.selectable_label(selected, text);
+                                if response.clicked() {
+                                    if selected {
+                                        state.selected_ids.retain(|id| id != text)
+                                    } else {
+                                        state.selected_ids.push(text.to_owned())
+                                    }
+                                    state.revision += 1;
+                                }
+                                response
+                            } else if reveal {
+                                ui.strong(text)
+                            } else {
+                                ui.label(text)
+                            };
+                            if reveal && self.revealed.as_ref() != Some(&table.reveal) {
+                                response.scroll_to_me(Some(Align::Center));
+                                self.revealed = Some(table.reveal.clone());
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
             });
-        });
+        let scroll = ScrollState {
+            offset_x: output.state.offset.x,
+            offset_y: output.state.offset.y,
+            content_width: output.content_size.x,
+            content_height: output.content_size.y,
+            viewport_width: output.inner_rect.width(),
+            viewport_height: output.inner_rect.height(),
+        };
+        if state.scroll != scroll {
+            state.scroll = scroll;
+            state.revision += 1;
+        }
+    }
+    fn render_node(
+        ui: &mut Ui,
+        node: &UiNode,
+        state: &mut PortalTabUiState,
+        editors: &mut HashMap<String, String>,
+        notebook: &mut Option<(String, String)>,
+        nodes: &mut Vec<SemanticNode>,
+    ) {
+        match node {
+            UiNode::Split {
+                direction,
+                constraints,
+                children,
+            } => {
+                let horizontal = *direction == SplitDirection::Horizontal;
+                let size = ui.available_size();
+                let (area, _) = ui.allocate_exact_size(size, eframe::egui::Sense::hover());
+                let mut start = area.min;
+                for (i, (child, n)) in children
+                    .iter()
+                    .zip(resolve_area_constraints(
+                        if horizontal { size.x } else { size.y } as u32,
+                        constraints,
+                    ))
+                    .enumerate()
+                {
+                    let extent = if horizontal {
+                        vec2(n as f32, size.y)
+                    } else {
+                        vec2(size.x, n as f32)
+                    };
+                    let rect = Rect::from_min_size(start, extent);
+                    if n > 0 {
+                        let mut pane = ui.new_child(UiBuilder::new().id_salt(i).max_rect(rect));
+                        pane.set_clip_rect(ui.clip_rect().intersect(rect));
+                        Self::render_node(&mut pane, child, state, editors, notebook, nodes);
+                    }
+                    if horizontal {
+                        start.x += extent.x
+                    } else {
+                        start.y += extent.y
+                    }
+                }
+            }
+            UiNode::Text(v) => {
+                ui.label(&v.text);
+            }
+            UiNode::Icon(v) => {
+                ui.label(&v.glyph);
+            }
+            UiNode::Status(v) => {
+                ui.weak(&v.message);
+            }
+            UiNode::Card(v) => {
+                ui.group(|ui| {
+                    ui.strong(&v.title);
+                    ui.label(&v.body);
+                });
+            }
+            UiNode::List(v) => {
+                for item in &v.items {
+                    ui.label(item);
+                }
+            }
+            UiNode::Table(v) => {
+                let table = if state.table == TablePresentation::default() {
+                    &v.presentation
+                } else {
+                    &state.table
+                };
+                let rows = Self::visible(&v.rows, table);
+                let output = ScrollArea::both()
+                    .scroll_offset(vec2(state.scroll.offset_x, state.scroll.offset_y))
+                    .show_rows(ui, 20., rows.len(), |ui, range| {
+                        for row in &rows[range] {
+                            ui.horizontal(|ui| {
+                                for (k, v) in *row {
+                                    ui.strong(k);
+                                    ui.label(v);
+                                }
+                            });
+                        }
+                    });
+                let scroll = ScrollState {
+                    offset_x: output.state.offset.x,
+                    offset_y: output.state.offset.y,
+                    content_width: output.content_size.x,
+                    content_height: output.content_size.y,
+                    viewport_width: output.inner_rect.width(),
+                    viewport_height: output.inner_rect.height(),
+                };
+                if state.scroll != scroll {
+                    state.scroll = scroll;
+                    state.revision += 1;
+                }
+            }
+            UiNode::ActionCell(cell) => {
+                let mut semantic =
+                    SemanticNode::guest(&cell.id, SemanticRole::ActionCell, &cell.label);
+                semantic.actions = vec![SemanticActionKind::Expand, SemanticActionKind::Collapse];
+                nodes.push(semantic);
+                let open = state.expanded_action_cells.contains(&cell.id);
+                let response = ui.selectable_label(open, &cell.label);
+                if response.hovered() {
+                    state.hovered_node = Some(cell.id.clone());
+                }
+                if state.focused_node.as_ref() == Some(&cell.id)
+                    && !response.has_focus()
+                    && !response.lost_focus()
+                {
+                    response.request_focus();
+                }
+                if response.gained_focus() {
+                    state.focused_node = Some(cell.id.clone());
+                    state.revision += 1;
+                }
+                if response.lost_focus() && state.focused_node.as_ref() == Some(&cell.id) {
+                    state.focused_node = None;
+                    state.revision += 1;
+                }
+                if response.clicked() {
+                    state.set_expanded(&cell.id, !open)
+                }
+                if state.expanded_action_cells.contains(&cell.id) {
+                    let source = editors
+                        .entry(cell.id.clone())
+                        .or_insert_with(|| cell.expression.clone());
+                    ui.add(TextEdit::multiline(source).code_editor());
+                    if ui.button("Review in notebook").clicked() {
+                        *notebook = Some((cell.label.clone(), source.clone()))
+                    }
+                }
+            }
+        }
+    }
+}
+impl Drop for OperationPage {
+    fn drop(&mut self) {
+        if let Some((_, token)) = &self.pending {
+            token.request_cancel("Page disposed");
+        }
     }
 }
 
@@ -276,23 +511,14 @@ impl MyApp {
         address: OperationAddress,
     ) {
         let tab = self.tabs.active_id();
+        let state = self.tabs.active_ui_mut();
+        let mut address = address;
+        address.table = state.table.clone();
         let page = OperationPage::for_tab(&mut self.operation_pages, tab, &owner, &address);
-        let provider = owner
-            .split_once('/')
-            .map(|(version, _)| version)
-            .filter(|v| v.contains('@'))
-            .or_else(|| owner.strip_prefix("ctmp/")?.split('/').nth(1));
-        if let Some(version) = provider {
-            let Some(snapshot) = self.mods.inventory(ui) else {
-                self.mods.show_catalogue_status(ui);
-                page.show_rows(ui, &address.table);
-                return;
-            };
-            if snapshot.require_active(version).is_err() {
-                ui.label("This provider version is inactive. Open Mods to review it.");
-                page.show_rows(ui, &address.table);
-                return;
-            }
+        if page.generation != state.generation {
+            *page = OperationPage::default();
+            page.bind(&owner, &address);
+            page.generation = state.generation;
         }
         ui.monospace(address.to_string());
         let Some(draft) = page.draft.as_mut() else {
@@ -336,27 +562,82 @@ impl MyApp {
             .apply(self);
             return;
         }
-        if page.pending.is_none() && ui.button("Approve and run once").clicked() {
-            let run = self.run_operation_page(ui, &owner, &address);
+        if page.pending.is_none() && ui.button("Refresh").clicked() {
+            let (tx, rx) = unbounded_channel();
+            page.prompts = Some(rx);
+            page.prompt = None;
+            let run = self.run_operation_page(ui, &owner, &address, tx);
             let page = self.operation_pages.entry(tab).or_default();
             match run {
                 Ok(pending) => {
                     page.pending = Some(pending);
+                    let state = self.tabs.active_ui_mut();
+                    state.semantics = None;
+                    state.expanded_action_cells.clear();
+                    state.revision += 1;
+                    page.editors.clear();
                     page.result = None;
                 }
                 Err(error) => page.result = Some(Err(error)),
             }
         }
-        self.operation_pages
-            .entry(tab)
-            .or_default()
-            .show_rows(ui, &address.table);
+        let page = self.operation_pages.entry(tab).or_default();
+        page.show_rows(ui, self.tabs.active_ui_mut());
+        if let Some(Err(error)) = receive(&mut page.grant) {
+            page.result = Some(Err(error));
+        }
+        if page.pending.is_none() {
+            page.prompts = None;
+            page.prompt = None;
+        }
+        if page
+            .prompt
+            .as_ref()
+            .is_some_and(|(_, sender)| sender.is_closed())
+        {
+            page.prompt = None;
+        }
+        if page.prompt.is_none() {
+            page.prompt = page.prompts.as_mut().and_then(|rx| rx.try_recv().ok());
+        }
+        if let Some((approval, _)) = &mut page.prompt {
+            ui.strong("Waiting for permission");
+            if let Some(resume) = approval.show(ui)
+                && let Some((approval, sender)) = page.prompt.take()
+            {
+                let store = self.agent_chat.approval_store();
+                page.grant = Some(launch(ui, move || {
+                    if !sender.is_closed() {
+                        let log = OperationAuthorizationDecisionLog::open_shared(
+                            store.decision_log_path(),
+                        )?;
+                        approval.record_grants(&log)?;
+                        let _ = sender.send(resume);
+                    }
+                    Ok(())
+                }));
+            }
+        }
+        if let Some((title, source)) = self
+            .operation_pages
+            .get_mut(&tab)
+            .and_then(|p| p.new_notebook.take())
+        {
+            self.notebooks.start(ui, move |store| {
+                NotebookRegistry::create(&store, title, vec![ShellNotebookCell::Code(source)])
+            });
+            PortalTabOpen::Current(PortalTabTarget::Page(
+                crate::portal_page::PortalPage::Notebooks,
+            ))
+            .apply(self);
+        }
     }
     fn run_operation_page(
         &mut self,
         ui: &Ui,
         owner: &str,
         address: &OperationAddress,
+        prompts: UnboundedSender<ApprovalPrompt>,
     ) -> Result<PendingRun> {
         let address = address.clone();
         let owner = owner.to_owned();
@@ -372,7 +653,15 @@ impl MyApp {
                 let executor = executor.clone();
                 async move |scope| {
                     let executor = executor.with_cancellation_scope(scope);
-                    let result = OperationPage::execute(executor, address, owner, store).await;
+                    let result = OperationPage::execute(
+                        executor,
+                        address,
+                        owner,
+                        store,
+                        context.clone(),
+                        prompts,
+                    )
+                    .await;
                     let _ = send.send(result);
                     context.request_repaint();
                     Ok(())
@@ -388,6 +677,48 @@ mod tests {
     use super::*;
     use crate::portal_tabs::PortalTabs;
 
+    #[test]
+    fn independent_idle_frames() -> Result<()> {
+        use cloud_terrastodon_shell::PortalTabUiPatch;
+        let ctx = eframe::egui::Context::default();
+        let mut tabs = PortalTabs::default();
+        let address = "ct az resource-group list | table".parse::<OperationAddress>()?;
+        let target = PortalTabTarget::Operation {
+            owner: "test".into(),
+            address: Box::new(address.clone()),
+        };
+        tabs.navigate_current(target.clone());
+        let first = tabs.active_id();
+        let second = tabs.open_background(target);
+        let state = tabs.active_ui_mut();
+        state.scroll.content_height = 900.;
+        state.scroll.viewport_height = 100.;
+        state.apply(PortalTabUiPatch {
+            scroll_fraction_y: Some(0.5),
+            table: Some(TablePresentation {
+                search: "needle".into(),
+                ..Default::default()
+            }),
+            expanded_action_cells: Some(vec!["cell".into()]),
+            ..Default::default()
+        })?;
+        let mut pages = HashMap::new();
+        for _ in 0..4 {
+            let mut frame = ctx.run_ui(Default::default(), |ui| {
+                for id in [first, second] {
+                    let page = OperationPage::for_tab(&mut pages, id, "test", &address);
+                    let state = &mut tabs.tab_mut(id).unwrap().ui;
+                    page.show_rows(ui, state);
+                    assert!(page.pending.is_none() && page.result.is_none());
+                    assert_eq!(state.scroll.offset_y, if id == first { 400. } else { 0. });
+                    assert_eq!(state.table.search.is_empty(), id == second);
+                    assert_eq!(state.expanded_action_cells.is_empty(), id == second);
+                }
+            });
+            frame.textures_delta.clear();
+        }
+        Ok(())
+    }
     #[test]
     fn split_operations_keep_drafts_and_results() -> Result<()> {
         let ctx = eframe::egui::Context::default();
@@ -421,12 +752,12 @@ mod tests {
                         if frame == 0 {
                             page.draft.as_mut().unwrap().table.search = owner.into();
                             let (send, receive) = mpsc::channel();
-                            send.send(Ok(vec![Row::from([("name".into(), owner.into())])]))
+                            send.send(Ok((vec![Row::from([("name".into(), owner.into())])], None)))
                                 .unwrap();
                             page.pending = Some((receive, CancellationToken::new()));
                         }
                         assert_eq!(page.draft.as_ref().unwrap().table.search, owner);
-                        page.show_rows(column, &address.table);
+                        page.show_rows(column, &mut tabs.tab_mut(id).unwrap().ui);
                     }
                 });
             });
@@ -452,17 +783,15 @@ mod tests {
         ctx.enable_accesskit();
         let (send, rx) = mpsc::channel();
         let token = CancellationToken::new();
-        let mut page = OperationPage {
-            pending: Some((rx, token.clone())),
-            ..Default::default()
-        };
+        let mut page = OperationPage::default();
+        page.pending.replace((rx, token.clone()));
         let mut frame = |events| {
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     events,
                     ..Default::default()
                 },
-                |ui| page.show_rows(ui, &TablePresentation::default()),
+                |ui| page.show_rows(ui, &mut PortalTabUiState::default()),
             );
             output.textures_delta.clear();
             output.platform_output.accesskit_update.unwrap()
@@ -516,6 +845,8 @@ mod tests {
                         AgentApprovalStore::new(dir.path().into()),
                         log.clone(),
                         foreign,
+                        Context::default(),
+                        unbounded_channel().0,
                     )?;
                     let stage = source
                         .parse::<CloudTerrastodonShellExpression>()?
@@ -526,7 +857,7 @@ mod tests {
                     assert_eq!(request.effective_caller(), caller);
                     assert_eq!(
                         request.scope_context.surface,
-                        Some(ExpressionSurface::Chrome)
+                        Some(ExpressionSurface::Omnibar)
                     );
                     assert!(page.evaluate_authorization_request(&request).await.is_err());
                     assert_eq!(log.revision(), revision);

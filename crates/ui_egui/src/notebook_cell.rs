@@ -59,7 +59,7 @@ use tokio::sync::oneshot::error::TryRecvError;
 use tracing::Instrument;
 
 mod notebook_admission;
-mod notebook_authorization_policy;
+pub(crate) mod notebook_authorization_policy;
 mod notebook_cell_action;
 mod notebook_cell_approval;
 mod notebook_cell_error;

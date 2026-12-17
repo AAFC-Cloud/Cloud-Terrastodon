@@ -30,4 +30,19 @@ pub enum WindowAction {
     Events {
         after: u64,
     },
+    TabDelegated {
+        ticket: String,
+    },
+    TabList,
+    TabShow {
+        tab_id: u64,
+    },
+    TabPatch {
+        tab_id: u64,
+        patch_json: String,
+    },
+    TabInvoke {
+        tab_id: u64,
+        action_json: String,
+    },
 }

@@ -61,6 +61,13 @@ impl Default for PortalTabs {
 }
 
 impl PortalTabs {
+    pub fn active_ui_mut(&mut self) -> &mut cloud_terrastodon_shell::PortalTabUiState {
+        &mut self.tabs[self.active].ui
+    }
+    pub fn tab_mut(&mut self, id: PortalTabId) -> Option<&mut PortalTab> {
+        self.tabs.iter_mut().find(|tab| tab.id == id)
+    }
+
     pub fn active(&self) -> &PortalTabTarget {
         self.tabs[self.active].target()
     }
@@ -412,6 +419,7 @@ impl PortalTabs {
         };
         let mut tab = self.tabs[index].clone();
         tab.id = self.next_tab_id();
+        tab.reset_ui();
         tab.preview = false;
         tab.pinned = false;
         self.insert_and_select((index + 1).max(self.pinned_count()), tab);
@@ -596,6 +604,7 @@ impl PortalTabs {
         let Some((position, mut tab)) = self.closed.pop() else {
             return false;
         };
+        tab.reset_ui();
         if !self.panes.contains_key(&tab.pane) {
             tab.pane = self.active_pane();
         }
@@ -1498,7 +1507,11 @@ mod tests {
         let mut tabs = PortalTabs::default();
         let root_pane = tabs.active_pane();
         assert!(!tabs.pane_tabs_rail(root_pane).collapsed_vertically);
-        assert!(!tabs.pane_resource_navigation(root_pane).collapsed_vertically);
+        assert!(
+            !tabs
+                .pane_resource_navigation(root_pane)
+                .collapsed_vertically
+        );
 
         let right_tab = tabs.open_in_split(
             PortalTabTarget::Page(PortalPage::Notebooks),
@@ -1511,17 +1524,27 @@ mod tests {
         assert!(tabs.is_split());
         assert_eq!(tabs.active_id(), right_tab);
         assert!(!tabs.pane_tabs_rail(root_pane).collapsed_vertically);
-        assert!(!tabs.pane_resource_navigation(root_pane).collapsed_vertically);
+        assert!(
+            !tabs
+                .pane_resource_navigation(root_pane)
+                .collapsed_vertically
+        );
         assert!(tabs.pane_tabs_rail(right_pane).collapsed_vertically);
         assert!(tabs.pane_tabs_rail(right_pane).expanded);
-        assert!(tabs.pane_resource_navigation(right_pane).collapsed_vertically);
+        assert!(
+            tabs.pane_resource_navigation(right_pane)
+                .collapsed_vertically
+        );
         assert!(tabs.pane_resource_navigation(right_pane).expanded);
 
         // Repositioning the collapsed pane preserves its vertical collapse state.
         tabs.split_tabs(&[right_tab], right_pane, root_pane, PortalSplitSide::Bottom);
         let moved_pane = tabs.tab(right_tab).unwrap().pane;
         assert!(tabs.pane_tabs_rail(moved_pane).collapsed_vertically);
-        assert!(tabs.pane_resource_navigation(moved_pane).collapsed_vertically);
+        assert!(
+            tabs.pane_resource_navigation(moved_pane)
+                .collapsed_vertically
+        );
 
         // Normal split keeps the destination pane's non-collapsed vertical state.
         let uncollapsed_tab = tabs.open_in_split(

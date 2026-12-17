@@ -48,6 +48,13 @@ impl AgentArgs {
     ) -> Result<CliOutput> {
         executor.cancellation().bail_if_cancelled()?;
         match self.command {
+            AgentCommand::Window(crate::AgentWindowArgs {
+                command: crate::agent_window_cli::AgentWindowCommand::Tab(args),
+            }) => {
+                let output =
+                    Box::pin(args.invoke(executor.origin(), Some(executor.caller()))).await?;
+                Ok(crate::AgentPromptShowArgs::output(output))
+            }
             AgentCommand::Chat(args) => {
                 Box::pin(args.invoke(store, executor.origin(), Some(executor), variables)).await
             }
@@ -75,7 +82,7 @@ impl AgentArgs {
         scope.bail_if_cancelled()?;
         match self.command {
             AgentCommand::Chat(args) => Box::pin(args.invoke(store, origin, None, None)).await,
-            AgentCommand::Window(args) => args.invoke(origin, scope).await,
+            AgentCommand::Window(args) => Box::pin(args.invoke(origin, scope)).await,
             AgentCommand::Prompt(args) => args.invoke(scope, &store.prompt_store(), origin),
             AgentCommand::Rule(args) => {
                 ensure!(

@@ -5,22 +5,29 @@ use crate::shell_token::ShellToken;
 use crate::shell_token_stream::ShellTokenStream;
 use cloud_terrastodon_ctmp::Command;
 use cloud_terrastodon_mods::Snapshot;
-use eyre::Result;
 use eyre::ensure;
+use eyre::{Result, WrapErr};
 use facet::Facet;
 use std::fmt::Display;
 use std::str::FromStr;
 
-/// UI expressions have one read operation and a terminal presentation stage.
+/// UI expressions have a read-only pipeline and a terminal presentation stage.
 /// Navigating to an address never runs the source.
 #[derive(Clone, Debug, Eq, PartialEq, Facet)]
+#[cfg_attr(debug_assertions, facet(deny_unknown_fields))]
 pub struct OperationAddress {
+    /// Structured expressions preserve quoting and block boundaries. Legacy addresses store argv.
+    #[facet(default,skip_serializing_if=Option::is_none)]
+    pub pipeline: Option<String>,
     pub source: Vec<String>,
     pub table: TablePresentation,
 }
 
 impl OperationAddress {
     pub fn operation(&self) -> String {
+        if let Some(raw) = &self.pipeline {
+            return raw.clone();
+        }
         self.source
             .iter()
             .map(|s| ShellTokenStream::quote_argument(s))
@@ -29,19 +36,31 @@ impl OperationAddress {
     }
 
     pub fn resolve(&self) -> Result<(CloudTerrastodonShellExpression, AgentShellStage)> {
-        let expression = self
+        let mut expression = self
             .operation()
             .parse::<CloudTerrastodonShellExpression>()?;
-        let stage = expression.single_stage()?.clone();
-        ensure!(
-            stage.global_args.is_empty() && stage.is_read_only()?,
-            "a page requires one read-only operation"
-        );
-        ensure!(
-            stage.built_in()?.is_none() || stage.command == "azure resource-group list",
-            "unsupported operation page {}",
-            stage.command
-        );
+        let stages = expression.review_stages(None).wrap_err(
+            "Expected a read-only page. Use an ActionCell or Notebook for effectful commands",
+        )?;
+        for stage in &stages {
+            ensure!(
+                stage.is_read_only()?
+                    && !matches!(
+                        stage.command.as_str(),
+                        "ollama run"
+                            | "tts speak"
+                            | "tts say"
+                            | "transcriber listen"
+                            | "transcriber microphone"
+                    ),
+                "{} cannot run in a page. Use an ActionCell or Notebook",
+                stage.command
+            );
+        }
+        let stage = stages
+            .into_iter()
+            .next()
+            .ok_or_else(|| eyre::eyre!("missing page source"))?;
         ensure!(
             !stage.needs_pipeline_input,
             "a page requires a complete source"
@@ -65,6 +84,7 @@ impl OperationAddress {
                     nav.icon.clone(),
                     nav.label.clone(),
                     OperationAddress {
+                        pipeline: None,
                         source,
                         table: Default::default(),
                     },
@@ -104,26 +124,40 @@ impl OperationAddress {
 impl FromStr for OperationAddress {
     type Err = eyre::Report;
     fn from_str(text: &str) -> Result<Self> {
+        let text = text.trim();
+        let text = text.strip_prefix("ct ").unwrap_or(text).trim();
+        ensure!(
+            ShellTokenStream::split_top_level(text, &[';'])?.len() == 1,
+            "A page accepts one pipeline. Use Notebook cells for multiple statements"
+        );
+        let mut stages = ShellTokenStream::split_top_level(text, &['|'])?;
+        let mut table_args = vec!["table".to_owned()];
+        if stages.len() > 1
+            && stages.last().and_then(|s| s.split_whitespace().next()) == Some("table")
+        {
+            table_args = ShellTokenStream::new(stages.pop().unwrap_or_default())
+                .map(|t| match t? {
+                    ShellToken::Literal(a) => Ok(a),
+                    _ => {
+                        eyre::bail!("expected table arguments");
+                    }
+                })
+                .collect::<Result<Vec<_>>>()?;
+        }
+        let raw = stages.join("|").trim().to_owned();
+        ensure!(!raw.is_empty(), "missing source");
         let mut source = vec![];
-        let mut table_args = vec![];
-        let mut presentation = false;
-        for token in ShellTokenStream::new(text) {
-            match token? {
-                ShellToken::Pipe if !presentation => presentation = true,
-                ShellToken::Literal(arg) if presentation => table_args.push(arg),
-                ShellToken::Literal(arg) => source.push(arg),
+        let mut pipeline = None;
+        for t in ShellTokenStream::new(&raw) {
+            match t? {
+                ShellToken::Literal(a) => source.push(a),
                 _ => {
-                    eyre::bail!("expected one operation followed by a table");
+                    pipeline = Some(raw.clone());
+                    source.clear();
+                    break;
                 }
             }
         }
-        if source.first().is_some_and(|arg| arg == "ct") {
-            source.remove(0);
-        }
-        ensure!(
-            !source.is_empty() && table_args.first().is_some_and(|s| s == "table"),
-            "expected a source and | table"
-        );
         let table = figue::from_slice::<TablePresentation>(
             &table_args[1..]
                 .iter()
@@ -137,7 +171,15 @@ impl FromStr for OperationAddress {
             table.filter.is_empty() || table.filter.contains('='),
             "use --filter field=value"
         );
-        Ok(Self { source, table })
+        let address = Self {
+            source,
+            table,
+            pipeline,
+        };
+        address.resolve().wrap_err(
+            "Use a read-only pipeline here. Use an ActionCell or Notebook for writes and streams",
+        )?;
+        Ok(address)
     }
 }
 
@@ -161,4 +203,22 @@ impl Display for OperationAddress {
         }
         Ok(())
     }
+}
+
+cloud_terrastodon_registry::register_thing!(OperationAddress);
+#[test]
+fn page_pipeline() -> Result<()> {
+    let a = "ct echo hello | count".parse::<OperationAddress>()?;
+    assert_eq!(a, a.to_string().parse()?);
+    for s in [
+        "agent prompt set hello",
+        "ollama run",
+        "tts speak",
+        "tts say",
+        "transcriber listen",
+        "transcriber microphone",
+    ] {
+        assert!(s.parse::<OperationAddress>().is_err());
+    }
+    Ok(())
 }

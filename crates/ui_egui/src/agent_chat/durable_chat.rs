@@ -71,9 +71,70 @@ pub(super) fn inventory(app: &mut MyApp, ui: &mut Ui) -> Result<Option<usize>> {
     let Some(inventory) = load_inventory(ui, app.agent_chat.approval_store().chats())? else {
         return Ok(None);
     };
-    let rows = &inventory.rows;
-    if rows.is_empty() {
+    if inventory.rows.is_empty() {
         return Ok(Some(0));
+    }
+    let key = ui.make_persistent_id("chat-filters");
+    let (mut search, mut sort, mut archived) = ui
+        .data(|d| d.get_temp::<(String, u8, bool)>(key))
+        .unwrap_or_default();
+    ui.horizontal_wrapped(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut search).hint_text("Search chats"));
+        for (i, label) in ["Updated", "Created", "Title"].iter().enumerate() {
+            ui.selectable_value(&mut sort, i as u8, *label);
+        }
+        ui.checkbox(&mut archived, "Archived");
+    });
+    ui.data_mut(|d| d.insert_temp(key, (search.clone(), sort, archived)));
+    let search = search.to_lowercase();
+    let mut rows: Vec<_> = inventory
+        .rows
+        .iter()
+        .filter(|s| {
+            inventory.archived.contains(&s.chat_id) == archived
+                && (s.title.to_lowercase().contains(&search)
+                    || s.model.as_str().to_lowercase().contains(&search)
+                    || s.chat_id.to_string().contains(&search))
+        })
+        .collect();
+    match sort {
+        0 => rows.sort_by_key(|s| std::cmp::Reverse(inventory.updated.get(&s.chat_id))),
+        2 => rows.sort_by_cached_key(|s| s.title.to_lowercase()),
+        _ => {}
+    }
+    let confirmation = key.with("confirm");
+    let failure = key.with("error");
+    if let Some(e) = ui.data_mut(|d| d.remove_temp::<String>(failure)) {
+        ui.colored_label(ui.visuals().error_fg_color, &e);
+        ui.data_mut(|d| d.insert_temp(failure, e.clone()));
+    }
+    if let Some((id, title, value)) =
+        ui.data(|d| d.get_temp::<(AgentChatThreadId, String, bool)>(confirmation))
+    {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!(
+                "{} {title}?",
+                if value { "Archive" } else { "Restore" }
+            ));
+            let confirm = ui.button("Confirm").clicked();
+            if confirm || ui.button("Cancel").clicked() {
+                ui.data_mut(|d| d.remove::<(AgentChatThreadId, String, bool)>(confirmation));
+            }
+            if confirm {
+                let store = app.agent_chat.approval_store().chats();
+                let ctx = ui.ctx().clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = store.set_archived(id, value);
+                    ctx.data_mut(|d| {
+                        d.remove::<String>(failure);
+                        if let Err(e) = result {
+                            d.insert_temp(failure, format!("{e:#}"));
+                        }
+                    });
+                    ctx.request_repaint();
+                });
+            }
+        });
     }
     use egui_extras::Column;
     let mut open = None;
@@ -84,9 +145,10 @@ pub(super) fn inventory(app: &mut MyApp, ui: &mut Ui) -> Result<Option<usize>> {
             .column(Column::initial(164.).clip(true))
             .column(Column::initial(160.).clip(true))
             .column(Column::initial(70.))
+            .column(Column::initial(130.))
             .column(Column::remainder())
             .header(28., |mut h| {
-                for title in ["Title", "Created", "Model", "Queued", "State"] {
+                for title in ["Title", "Created", "Model", "Queued", "State", "Actions"] {
                     h.col(|ui| {
                         ui.strong(title);
                     });
@@ -126,7 +188,21 @@ pub(super) fn inventory(app: &mut MyApp, ui: &mut Ui) -> Result<Option<usize>> {
                             status.state.label().to_string()
                         });
                     });
-                    if row.response().clicked() {
+                    let mut clicked = false;
+                    row.col(|ui| {
+                        clicked = ui
+                            .button(if archived { "Restore" } else { "Archive" })
+                            .clicked();
+                        if clicked {
+                            ui.data_mut(|d| {
+                                d.insert_temp(
+                                    confirmation,
+                                    (status.chat_id, status.title.clone(), !archived),
+                                )
+                            });
+                        }
+                    });
+                    if !clicked && row.response().clicked() {
                         open = Some(target);
                     }
                 })
@@ -140,7 +216,7 @@ pub(super) fn inventory(app: &mut MyApp, ui: &mut Ui) -> Result<Option<usize>> {
         }
         app.navigate_current_tab(target)
     }
-    Ok(Some(rows.len()))
+    Ok(Some(inventory.rows.len()))
 }
 
 fn pump(app: &MyApp, ui: &Ui, id: AgentChatThreadId, one: bool) -> Result<()> {
@@ -343,10 +419,38 @@ pub(super) fn render(
         };
         json = ui.data(|d| d.get_temp::<bool>(tab)).unwrap_or_default();
         rev = ui.data(|d| d.get_temp::<u64>(key)).unwrap_or(rev).min(rev);
+        let history_store = store.clone();
+        let through = status.revision;
+        let steps = if !json {
+            load(
+                ui,
+                key.with("rich-steps"),
+                through,
+                Duration::MAX,
+                move |_| history_store.rich_revisions(id, through).map(Arc::new),
+            )?
+        } else {
+            None
+        };
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut json, false, "Rich");
             ui.selectable_value(&mut json, true, "JSON");
-            ui.add(egui::Slider::new(&mut rev, 1..=status.revision).text("Revision"));
+            if !json && let Some(steps) = steps.as_ref().filter(|s| !s.is_empty()) {
+                let mut index = steps.partition_point(|&n| n < rev).min(steps.len() - 1);
+                if ui
+                    .add(
+                        egui::Slider::new(&mut index, 0..=steps.len() - 1)
+                            .show_value(false)
+                            .text("Revision"),
+                    )
+                    .changed()
+                {
+                    rev = steps[index];
+                }
+                ui.label(rev.to_string());
+            } else {
+                ui.add(egui::Slider::new(&mut rev, 1..=status.revision).text("Revision"));
+            }
             if rev != status.revision || view == ChatView::History || json {
                 ui.strong(if rev != status.revision {
                     "Archive · read only"

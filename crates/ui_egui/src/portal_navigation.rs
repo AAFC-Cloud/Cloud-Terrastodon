@@ -25,7 +25,7 @@ use eframe::egui::Vec2;
 use eframe::egui::WidgetInfo;
 use eframe::egui::WidgetType;
 
-const NAVIGATION_PAGES: [(PortalPage, &str); 21] = [
+pub(crate) const NAVIGATION_PAGES: [(PortalPage, &str); 21] = [
     (PortalPage::Home, "home"),
     (PortalPage::Resources, "resources"),
     (PortalPage::Subscriptions, "subscriptions"),
@@ -108,31 +108,37 @@ impl MyApp {
                     }
                     ui.add_space(8.0);
                     ui.separator();
-                    let destinations = self
-                        .mods
-                        .inventory(ui)
-                        .map(cloud_terrastodon_shell::OperationAddress::destinations)
-                        .unwrap_or_default();
-                    for (key, icon, label, address) in destinations {
+                    let destinations = self.nav_worker.current.clone();
+                    for item in destinations.iter() {
+                        let entry = &item.entry;
+                        let Some(address) = &entry.address else {
+                            continue;
+                        };
+                        if !entry.presentation.visible {
+                            continue;
+                        }
+                        let key = &entry.key;
+                        let label = &entry.presentation.label;
+                        let icon = &entry.presentation.icon;
                         let text = if expanded {
                             format!("{icon}  {label}")
                         } else {
-                            icon
+                            icon.clone()
                         };
                         let response = ui
-                            .push_id(&key, |ui| {
+                            .push_id((key, address.to_string()), |ui| {
                                 ui.add_sized(
                                     [ui.available_width(), 40.0],
                                     Button::new(text).frame(false),
                                 )
                             })
                             .inner
-                            .on_hover_text(&label);
+                            .on_hover_text(item.diagnostic.as_ref().unwrap_or(label));
                         if let Some(open) =
                             PortalTabOpen::from_navigation_response(&response, || {
                                 PortalTabTarget::Operation {
-                                    owner: key,
-                                    address: Box::new(address),
+                                    owner: key.clone(),
+                                    address: Box::new(address.clone()),
                                 }
                             })
                         {
@@ -191,6 +197,14 @@ impl MyApp {
         );
         response
             .widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), page.title()));
+        if let Some(diagnostic) = NAVIGATION_PAGES
+            .iter()
+            .position(|(p, _)| *p == page)
+            .and_then(|i| self.nav_worker.current.get(i))
+            .and_then(|item| item.diagnostic.as_deref())
+        {
+            response.clone().on_hover_text(diagnostic);
+        }
         let current = self.current_page();
         let active = current == page
             || (page == PortalPage::Entra && current.is_entra())
@@ -219,9 +233,19 @@ impl MyApp {
                 response.rect.left_center() + Vec2::new(44.0, 0.0),
                 Align2::LEFT_CENTER,
                 if page == PortalPage::Pim {
-                    "PIM"
+                    "PIM".to_owned()
+                } else if let Some(item) = NAVIGATION_PAGES
+                    .iter()
+                    .position(|(p, _)| *p == page)
+                    .and_then(|i| self.nav_worker.current.get(i))
+                {
+                    let p = &item.entry.presentation;
+                    match &p.badge {
+                        Some(b) => format!("{} ({b})", p.label),
+                        None => p.label.clone(),
+                    }
                 } else {
-                    page.title()
+                    page.title().to_owned()
                 },
                 FontId::proportional(13.0),
                 Color32::from_rgb(50, 49, 48),

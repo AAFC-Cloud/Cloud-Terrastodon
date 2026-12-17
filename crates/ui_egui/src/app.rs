@@ -85,6 +85,7 @@ pub struct MyApp {
     pub(crate) window_control: crate::window_control::WindowControl,
     pub(crate) window_events: crate::window_event_log::WindowEventLog,
     pub(crate) notebooks: NotebookRegistry,
+    pub(crate) nav_worker: crate::nav_snapshot_worker::NavSnapshotWorker,
     pub(crate) mods: crate::mod_manager::ModManager,
     pub(crate) operation_pages: HashMap<PortalTabId, crate::operation_page::OperationPage>,
     // The displayed content is attached while invoking its existing page widgets.
@@ -202,6 +203,7 @@ impl MyApp {
             window_control: crate::window_control::WindowControl::start(),
             window_events: Default::default(),
             notebooks: NotebookRegistry::default(),
+            nav_worker: Default::default(),
             mods: Default::default(),
 
             operation_pages: Default::default(),
@@ -717,6 +719,17 @@ impl App for MyApp {
         #[cfg(windows)]
         track_file_drop_position(ui.ctx(), _frame);
         self.mods.inventory(ui);
+        let pins = self
+            .tabs
+            .iter()
+            .filter_map(|(_, tab, _)| match tab.target() {
+                PortalTabTarget::Operation { owner, address } if tab.pinned => {
+                    Some((owner.clone(), address.as_ref().clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        self.nav_worker.update(ui, self.mods.snapshot.clone(), pins);
         cloud_terrastodon_shell::with_display_catalogue(self.mods.snapshot.clone(), || {
             self.sync_azure_content();
             if self.executor.cancellation().is_cancelled() {

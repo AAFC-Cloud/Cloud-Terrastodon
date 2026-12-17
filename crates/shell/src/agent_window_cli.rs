@@ -15,6 +15,7 @@ pub struct AgentWindowArgs {
 #[derive(Debug, Facet)]
 #[repr(u8)]
 pub enum AgentWindowCommand {
+    Tab(crate::AgentWindowTabArgs),
     /// List process IDs of reachable windows.
     List(crate::AgentWindowListArgs),
     /// Open resource-groups, subscriptions, resources, home, mods, notebooks, agent-chat, chat/ID or chat/ID/context[/rich|/json]. Defaults to a new tab.
@@ -34,6 +35,7 @@ pub enum AgentWindowCommand {
 impl AgentWindowArgs {
     pub(crate) fn prepare(&self) -> Result<&'static AgentShellCommand> {
         match &self.command {
+            AgentWindowCommand::Tab(args) => args.prepare(),
             AgentWindowCommand::List(args) => AgentShellCommand::for_args(args),
             AgentWindowCommand::Navigate(args) => AgentShellCommand::for_args(args),
             AgentWindowCommand::Move(args) => AgentShellCommand::for_args(args),
@@ -62,11 +64,14 @@ impl AgentWindowArgs {
             origin == ExecutionOrigin::User
                 || matches!(
                     self.command,
-                    AgentWindowCommand::Navigate(_) | AgentWindowCommand::Event(_)
+                    AgentWindowCommand::Navigate(_)
+                        | AgentWindowCommand::Tab(_)
+                        | AgentWindowCommand::Event(_)
                 ),
             "Only the user can inspect or move an open window"
         );
         let output = match self.command {
+            AgentWindowCommand::Tab(args) => Box::pin(args.invoke(origin, None)).await?,
             AgentWindowCommand::List(_) => request(None, WindowAction::Ping, None).await?,
             AgentWindowCommand::Navigate(args) => {
                 let pid = if origin == ExecutionOrigin::Agent {

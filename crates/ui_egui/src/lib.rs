@@ -363,3 +363,5 @@ pub async fn egui_main_with_shared_cache(
     )
     .await
 }
+
+mod nav_snapshot_worker;
