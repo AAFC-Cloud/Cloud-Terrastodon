@@ -224,6 +224,15 @@ impl AgentApprovalPolicy {
             .transpose()?;
         let decision = match &logged {
             Some(deny @ OperationAuthorizationDecision::Deny(_)) => deny.clone(),
+            // Let the logged-permit branch account for uses only when the grant
+            // covers every capability requested by the reviewed open.
+            Some(OperationAuthorizationDecision::Permit(p))
+                if !request.resources.is_empty()
+                    && matches!(decision, OperationAuthorizationDecision::Ask(_))
+                    && request.resource_ask(&p.resource_grants).is_none() =>
+            {
+                OperationAuthorizationDecision::Abstain
+            }
             _ => decision,
         };
         // A profile fills an implicit Ask only. An explicit Ask, a stale

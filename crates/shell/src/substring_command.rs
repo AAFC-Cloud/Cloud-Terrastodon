@@ -1,6 +1,8 @@
 use crate::AgentShellCommand;
+use crate::ReadCommand;
 use crate::shell_text::project_text;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
 use facet::Facet;
 use teamy_cancellation::CancellationScope;
@@ -25,6 +27,21 @@ impl SubstringCommand {
         Ok((command, invocation, false))
     }
 
+    pub(crate) fn invoke_with_executor(
+        &self,
+        input: Option<CliOutput>,
+        executor: &CloudTerrastodonExecutor,
+    ) -> Result<CliOutput> {
+        if input.as_ref().and_then(CliOutput::live_handle).is_some() {
+            return ReadCommand {
+                char_start: Some(self.start),
+                char_length: self.length,
+                ..Default::default()
+            }
+            .invoke(input, executor);
+        }
+        self.invoke(input, executor.cancellation())
+    }
     pub(crate) fn invoke(
         &self,
         input: Option<CliOutput>,

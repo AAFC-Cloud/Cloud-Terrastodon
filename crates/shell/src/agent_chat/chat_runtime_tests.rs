@@ -13,6 +13,64 @@ use std::sync::Arc;
 use teamy_cancellation::CancellationToken;
 
 #[tokio::test]
+async fn context_meter_preserves_active_and_native_windows() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(dir.path().into());
+    let store = rules.chats();
+    let id = store
+        .create("local".parse()?, "Meter".into(), String::new(), User)?
+        .chat_id;
+    assert!(!store.snapshot(id)?.limits.auto_meter);
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            let run = async |source: String| {
+                source
+                    .parse::<crate::CloudTerrastodonShellExpression>()?
+                    .prepare(&executor)
+                    .await?
+                    .invoke_with_rule_store(&executor, &rules)
+                    .await
+            };
+            run(format!(
+                "agent chat context auto-meter {id} --enabled true --threshold-percent 72"
+            ))
+            .await?;
+            let output = run(format!("agent chat context usage {id}")).await?;
+            let usage = output.peek_facet().unwrap().get::<ChatUsage>()?;
+            assert_eq!(usage.limits.threshold_percent, Some(72));
+            assert!(usage.limits.auto_meter);
+            eyre::Ok(())
+        })
+        .await?;
+    let mut chat = rules.chats().snapshot(id)?;
+    assert!(chat.limits.auto_meter);
+    assert_eq!(chat.limits.threshold_percent, Some(72));
+    chat.measurement.loaded_context = Some(4096);
+    chat.measurement.model_maximum = Some(131072);
+    chat.limits.context_tokens = Some(8192);
+    let usage = chat.usage(None)?;
+    assert_eq!(usage.context_window_tokens, Some(4096));
+    assert_eq!(usage.model_maximum_tokens, Some(131072));
+    let reminder = |chat: &ChatSnapshot| -> Result<bool> {
+        let body = ChatStore::request_body(chat, "local".parse()?, &rules.load()?)?;
+        Ok(body.messages[0].content.contains("Estimated context usage"))
+    };
+    chat.measurement.loaded_context = Some(1);
+    assert!(reminder(&chat)?);
+    chat.limits.auto_meter = false;
+    assert!(!reminder(&chat)?);
+    assert_eq!(
+        usage.estimated_remaining,
+        Some(4096_u64.saturating_sub(usage.used_tokens))
+    );
+    Ok(())
+}
+#[tokio::test]
 async fn executor_cancellation_ends_inference_and_execution_without_disclosure() -> Result<()> {
     use ChatProgress as P;
     CancellationToken::new()
@@ -65,6 +123,7 @@ fn approved_max_tokens_can_raise_the_default_only_to_headroom() -> Result<()> {
         ChatChange::Limits(ChatLimits {
             context_tokens: Some(100000),
             share_tokens: Some(4096),
+            ..Default::default()
         }),
     )?;
     let usage = chat.usage(None)?;
@@ -792,6 +851,7 @@ fn chat_parity_limits_resolve_model_overrides_and_charge_previous_batch_replies(
         ChatChange::Limits(ChatLimits {
             context_tokens: None,
             share_tokens: Some(42),
+            ..Default::default()
         }),
     )?;
     let mut events = store.history(id)?;

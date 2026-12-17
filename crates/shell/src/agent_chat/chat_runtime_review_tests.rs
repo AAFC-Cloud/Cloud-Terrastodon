@@ -195,6 +195,7 @@ async fn as_text_sends_plain_text_instead_of_json() -> Result<()> {
         ChatChange::Limits(ChatLimits {
             context_tokens: Some(100_000),
             share_tokens: Some(20_000),
+            ..Default::default()
         }),
     )?;
     let call = propose_commands(&store, id, &["help --text | as text"])?[0];
@@ -966,6 +967,7 @@ async fn max_tokens_ceiling_asks_then_runs_under_an_any_arguments_permit() -> Re
         ChatChange::Limits(ChatLimits {
             context_tokens: Some(100_000),
             share_tokens: None,
+            ..Default::default()
         }),
     )?;
     CancellationToken::new()
@@ -1082,6 +1084,7 @@ async fn too_large_notice_reports_measurements_and_context_aware_guidance() -> R
                     ChatChange::Limits(ChatLimits {
                         context_tokens: context_window,
                         share_tokens: Some(10),
+                        ..Default::default()
                     }),
                 )?;
                 let value = "line ".repeat(800);
@@ -1248,7 +1251,8 @@ async fn review_respond_authenticates_and_bounds_supervisors() -> Result<()> {
                     assert!(escalation.invoke(&reviewer, &rules).is_err());
                 }
                 if decision == "permit" && !supervisor {
-                    use cloud_terrastodon_execution::{PermitResponseDraft, ReviewResponseDraft};
+                    use cloud_terrastodon_execution::PermitResponseDraft;
+                    use cloud_terrastodon_execution::ReviewResponseDraft;
                     let request = waiting.call(call)?.stages[0]
                         .restored()
                         .stage

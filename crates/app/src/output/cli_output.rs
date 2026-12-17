@@ -5,9 +5,11 @@ use super::facet_cli_output::FacetCliOutput;
 use super::facet_output_view::FacetOutputView;
 use super::facet_with_text_cli_output::FacetWithTextCliOutput;
 use super::output_writer::OutputWriter;
-use cloud_terrastodon_execution::{
-    DisclosurePolicy, LiveHandle, ProvenanceSource, ResourceDescriptor, ValueProvenance,
-};
+use cloud_terrastodon_execution::DisclosurePolicy;
+use cloud_terrastodon_execution::LiveHandle;
+use cloud_terrastodon_execution::ProvenanceSource;
+use cloud_terrastodon_execution::ResourceDescriptor;
+use cloud_terrastodon_execution::ValueProvenance;
 use eyre::Context;
 use facet::Facet;
 use facet_reflect::Peek;
@@ -61,6 +63,19 @@ impl CliOutput {
     pub fn with_disclosure(mut self, disclosure: DisclosurePolicy) -> Self {
         self.provenance = self.provenance.with_disclosure(disclosure);
         self
+    }
+    /// Pair a reflected summary with the owning lease. Receipts retain only metadata.
+    pub fn facet_live_handle<T: Facet<'static> + Send + Sync + 'static>(
+        value: T,
+        handle: Arc<dyn LiveHandle>,
+    ) -> Self {
+        Self::from_live_handle(
+            FacetCliOutput {
+                value,
+                pipeline_rows: |v: &T| v,
+            },
+            handle,
+        )
     }
     pub fn from_live_handle(
         value: impl CliOutputValue + 'static,
@@ -517,10 +532,12 @@ impl Default for CliOutput {
 #[cfg(test)]
 mod lease_tests {
     use super::*;
-    use cloud_terrastodon_execution::{
-        CallerPrincipal, LiveHandleId, LiveHandleRegistry, ResourceKind,
-    };
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use cloud_terrastodon_execution::CallerPrincipal;
+    use cloud_terrastodon_execution::LiveHandleId;
+    use cloud_terrastodon_execution::LiveHandleRegistry;
+    use cloud_terrastodon_execution::ResourceKind;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
     struct Handle(LiveHandleId, AtomicBool);
     impl LiveHandle for Handle {
         fn handle_id(&self) -> LiveHandleId {

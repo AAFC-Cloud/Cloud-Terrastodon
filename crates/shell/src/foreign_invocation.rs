@@ -248,6 +248,7 @@ impl ForeignInvocation {
             notes.extend(defaults);
             notes.extend(global_args.notes());
             let approval = AgentShellStage {
+                resources: Vec::new(),
                 argument_provenance: Default::default(),
                 pipeline_input: None,
                 required_contexts,

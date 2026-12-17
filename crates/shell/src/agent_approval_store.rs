@@ -71,57 +71,11 @@ impl AgentApprovalStore {
         crate::agent_chat::ChatStore::new(self.directory.join("chats"))
     }
 
-    pub(crate) fn checkout(&self) -> Result<PathBuf> {
-        let path = fs::read_to_string(self.directory.join("checkout.txt"))
-            .wrap_err("No Cloud Terrastodon checkout configured. Ask the user to run ct agent repo set PATH. Nothing was changed")?;
-        crate::agent_repo::checkout(std::path::Path::new(&path))
+    pub fn repos(&self) -> crate::RepoStore {
+        crate::RepoStore::new(self.directory.clone())
     }
-
-    // Named locations support discovery only. They never become roots for repo read.
-    fn location_file(name: &str) -> Result<String> {
-        eyre::ensure!(
-            (1..=64).contains(&name.len())
-                && name
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')),
-            "Use a repository name containing letters, numbers, hyphens or underscores"
-        );
-        Ok(format!("repo-{}.txt", name.to_ascii_lowercase()))
-    }
-
-    pub(crate) fn repo_location(&self, name: &str) -> Result<PathBuf> {
-        let file = Self::location_file(name)?;
-        let path = fs::read_to_string(self.directory.join(file)).wrap_err_with(|| {
-            format!(
-                "No readable location for {name}. Ask the user to run \
-                 ct agent repo set PATH --name {name}. Nothing was changed"
-            )
-        })?;
-        crate::agent_repo::git_root(std::path::Path::new(&path))
-    }
-
-    pub(crate) fn set_repo_location(&self, name: &str, path: &std::path::Path) -> Result<PathBuf> {
-        let file = Self::location_file(name)?;
-        let root = crate::agent_repo::git_root(path)?;
-        let _lock = self.lock_for_update()?;
-        self.replace(
-            &file,
-            root.to_str()
-                .ok_or_else(|| eyre::eyre!("Checkout path is not UTF-8"))?
-                .as_bytes(),
-        )?;
-        Ok(root)
-    }
-
-    pub(crate) fn set_checkout(&self, path: &std::path::Path) -> Result<()> {
-        let root = crate::agent_repo::checkout(path)?;
-        let _lock = self.lock_for_update()?;
-        self.replace(
-            "checkout.txt",
-            root.to_str()
-                .ok_or_else(|| eyre::eyre!("Checkout path is not UTF-8"))?
-                .as_bytes(),
-        )
+    pub(crate) fn directory(&self) -> &std::path::Path {
+        &self.directory
     }
 
     /// Derive the prompt store from the same local or demo configuration scope.

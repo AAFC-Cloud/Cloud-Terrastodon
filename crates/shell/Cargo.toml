@@ -40,10 +40,14 @@ linkme.workspace = true
 strip-ansi-escapes.workspace = true
 teamy-cancellation.workspace = true
 tempfile.workspace = true
+same-file.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 
 tokio.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1"
 
 [lints]
 workspace = true

@@ -1,9 +1,11 @@
+use crate::AuthPreflightReport;
+use crate::AuthPreflightStage;
+use crate::CloudTerrastodonShellExpression;
+use crate::ShellVariables;
 use crate::pipeline_authorization::pipeline_input;
-use crate::{
-    AuthPreflightReport, AuthPreflightStage, CloudTerrastodonShellExpression, ShellVariables,
-};
 use cloud_terrastodon_app::CliOutput;
-use cloud_terrastodon_execution::{CloudTerrastodonExecutor, PipelineInputAuthorization};
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::PipelineInputAuthorization;
 use eyre::Result;
 use facet::Facet;
 #[derive(Facet)]
@@ -24,6 +26,18 @@ impl AuthPreflightArgs {
         for mut stage in expression.review_stages(variables)? {
             stage.pipeline_input = prior.take();
             stage.bind_variables(variables)?;
+            if !stage.needs_pipeline_input
+                && let Some(open) = stage
+                    .args_snapshot
+                    .as_ref()
+                    .and_then(|s| s.peek_facet())
+                    .and_then(|v| v.get::<crate::OpenCommand>().ok())
+            {
+                stage.resources = vec![
+                    crate::file_open_target::FileOpenTarget::pin(&open.path, open.mode)?
+                        .descriptor()?,
+                ];
+            }
             let request = stage.decision_for_executor(executor);
             let ask = stage
                 .built_in()?

@@ -319,6 +319,7 @@ impl AgentShellCommand {
         });
         AgentShellStage {
             argument_provenance: Default::default(),
+            resources: Vec::new(),
             pipeline_input: None,
             required_contexts: self
                 .context_requirement()
@@ -769,7 +770,7 @@ mod tests {
         assert!(notebook.is_subset(&terminal));
         assert!(terminal.contains("agent window capture"));
         assert!(!agent_normal.contains("agent window capture"));
-        assert!(!agent_normal.contains("agent repo set"));
+        assert!(agent_normal.contains("repo set"));
         assert!(agent_normal.contains("agent window navigate"));
         for workspace_command in [
             "for-each",

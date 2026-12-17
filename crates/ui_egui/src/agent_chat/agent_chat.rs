@@ -12,12 +12,14 @@ use cloud_terrastodon_shell::AgentApprovalPolicy;
 use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::AgentChatThreadId;
 use cloud_terrastodon_shell::AgentRuleState;
-use cloud_terrastodon_shell::agent_chat::{ChatDraft, ChatDraftLock, ChatMessageId};
+use cloud_terrastodon_shell::agent_chat::ChatDraft;
+use cloud_terrastodon_shell::agent_chat::ChatDraftLock;
+use cloud_terrastodon_shell::agent_chat::ChatMessageId;
 use eframe::egui::Context;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
-
 use teamy_tracing::DiagnosticReport;
 
 // Only the visible editor owns a strong reference. Workers may return the
@@ -50,8 +52,10 @@ pub(crate) struct AgentChat {
     pub(super) shell_rule_draft: AgentChatShellRuleDraft,
     pub(super) max_result_tokens_edit: Option<usize>,
     pub(super) unknown_context_tokens_edit: Option<usize>,
-    pub(super) prompt: Option<String>,
-    pub(super) prompt_job: Option<std::sync::mpsc::Receiver<eyre::Result<String>>>,
+    pub(super) prompt: Option<cloud_terrastodon_shell::SystemPromptSelection>,
+    pub(super) prompt_job: Option<
+        std::sync::mpsc::Receiver<eyre::Result<cloud_terrastodon_shell::SystemPromptSelection>>,
+    >,
     pub(super) creating:
         Option<std::sync::mpsc::Receiver<eyre::Result<crate::portal_tab_target::PortalTabTarget>>>,
     approval_job: Option<std::sync::mpsc::Receiver<eyre::Result<AgentApprovalPolicy>>>,

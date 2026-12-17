@@ -8,17 +8,28 @@ use crate::EchoCommand;
 use crate::HelpCommand;
 use crate::IfCommand;
 use crate::NotebookArgs;
+use crate::OpenCommand;
+use crate::PathArgs;
 use crate::PermitCommand;
+use crate::ReadCommand;
+use crate::RepoArgs;
+use crate::RepoCommand;
+use crate::RepoLocationRecord;
 use crate::RequestCommand;
 use crate::RuleEvaluationContext;
 use crate::ShellRuleExpression;
 use crate::ShellToolResults;
 use crate::ShellVariables;
 use crate::TimeCommand;
+use crate::TutorCommand;
+use crate::WriteCommand;
 use crate::as_command::AsCommand;
+use crate::auth_command::AuthCommand;
+use crate::auth_command::AuthSubcommand;
 use crate::chars_command::CharsCommand;
 use crate::count_command::CountCommand;
 use crate::debug_command::DebugCommand;
+use crate::disclose_command::DiscloseCommand;
 use crate::error_command::ErrorCommand;
 use crate::extend_command::ExtendCommand;
 use crate::field_command::FieldCommand;
@@ -26,6 +37,7 @@ use crate::find_command::FindCommand;
 use crate::flatten_command::FlattenCommand;
 use crate::for_each_command::ForEachCommand;
 use crate::from_command::FromCommand;
+use crate::hide_command::HideCommand;
 use crate::info_command::InfoCommand;
 use crate::is_command::IsCommand;
 use crate::last_command::LastCommand;
@@ -52,11 +64,6 @@ use crate::variable_command::VariableCommand;
 use crate::warn_command::WarnCommand;
 use crate::where_command::WhereCommand;
 use crate::where_variant_command::WhereVariantCommand;
-use crate::{
-    auth_command::{AuthCommand, AuthSubcommand},
-    disclose_command::DiscloseCommand,
-    hide_command::HideCommand,
-};
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::DisclosurePolicy;
@@ -65,9 +72,11 @@ use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
 use cloud_terrastodon_execution::OperationAuthorizationDenyDetails;
 use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
+use cloud_terrastodon_execution::ResourceDescriptor;
 use eyre::Result;
 use eyre::bail;
 use facet::Facet;
+use std::path::PathBuf;
 use tracing::Level;
 
 /// Arguments for one command in the standalone Cloud Terrastodon shell.
@@ -80,6 +89,18 @@ pub struct ShellCommandArgs {
 #[derive(Facet)]
 #[repr(u8)]
 pub enum ShellCommand {
+    /// Locate configured checkouts.
+    Repo(RepoArgs),
+    /// Build paths without touching disk.
+    Path(PathArgs),
+    /// Open an absolute file path as a scoped capability.
+    Open(OpenCommand),
+    /// Read lines, Unicode scalars or bytes from a file.
+    Read(ReadCommand),
+    /// Write text through a writable file handle.
+    Write(WriteCommand),
+    /// Learn CT commands with worked examples.
+    Tutor(TutorCommand),
     /// Schedule this pipeline in the background of its session.
     Background(crate::background_command::BackgroundCommand),
     /// Cancel the producer while preserving already accepted items.
@@ -245,6 +266,14 @@ impl ShellCommandArgs {
     /// The source schema is available without opening any account or service state.
     pub(crate) fn static_source_shape(&self) -> Option<ShellPipelineShape> {
         match self.command.as_ref()? {
+            ShellCommand::Repo(a) if matches!(a.command, RepoCommand::List(_)) => Some(
+                ShellPipelineShape::reflected(Vec::<RepoLocationRecord>::SHAPE),
+            ),
+            ShellCommand::Repo(_) | ShellCommand::Path(_) => {
+                Some(ShellPipelineShape::reflected(PathBuf::SHAPE))
+            }
+            ShellCommand::Tutor(_) => Some(ShellPipelineShape::reflected(String::SHAPE)),
+            ShellCommand::Open(_) => Some(ShellPipelineShape::reflected(ResourceDescriptor::SHAPE)),
             ShellCommand::Account(args) => args.static_source_shape(),
             ShellCommand::Agent(args) => args.static_source_shape(),
             ShellCommand::Deny(_) => Some(ShellPipelineShape::reflected(
@@ -281,6 +310,30 @@ impl ShellCommandArgs {
             .as_mut()
             .ok_or_else(|| eyre::eyre!("missing shell command"))?
         {
+            ShellCommand::Repo(a) => {
+                let command = a.prepare()?;
+                Ok((command, command.name.clone(), false))
+            }
+            ShellCommand::Path(a) => {
+                let command = AgentShellCommand::for_args(a.join())?;
+                Ok((command, command.name.clone(), false))
+            }
+            ShellCommand::Tutor(a) => {
+                let command = AgentShellCommand::for_args(a)?;
+                Ok((command, command.name.clone(), false))
+            }
+            ShellCommand::Open(a) => {
+                let command = AgentShellCommand::for_args(a)?;
+                Ok((command, command.name.clone(), false))
+            }
+            ShellCommand::Read(a) => {
+                let command = AgentShellCommand::for_args(a)?;
+                Ok((command, command.name.clone(), false))
+            }
+            ShellCommand::Write(a) => {
+                let command = AgentShellCommand::for_args(a)?;
+                Ok((command, command.name.clone(), false))
+            }
             ShellCommand::Account(args) => args.prepare(approval_notes),
             ShellCommand::Agent(args) => {
                 let command = args.prepare(rule_change)?;
@@ -497,7 +550,15 @@ impl ShellCommandArgs {
             ShellCommand::Find(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Lines(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Chars(args) => args.invoke(input, executor.cancellation()),
-            ShellCommand::Substring(args) => args.invoke(input, executor.cancellation()),
+            ShellCommand::Repo(a) => a.invoke(rule_store.repos()),
+            ShellCommand::Path(a) => a.join().invoke(input),
+            ShellCommand::Tutor(a) => Ok(a.invoke()),
+            ShellCommand::Open(_) => {
+                bail!("Missing authorized file target");
+            }
+            ShellCommand::Read(a) => a.invoke(input, executor),
+            ShellCommand::Write(a) => a.invoke(input, executor),
+            ShellCommand::Substring(args) => args.invoke_with_executor(input, executor),
             ShellCommand::Map(args) => args.invoke(input, executor, variables).await,
             ShellCommand::Mod(args) => args.into_events().invoke(executor).await,
             ShellCommand::Notebook(args) => {
@@ -629,6 +690,8 @@ impl ShellCommandArgs {
                 ShellCommand::Find(args) => args.clone().invoke(input, cancellation),
                 ShellCommand::Lines(args) => args.clone().invoke(input, cancellation),
                 ShellCommand::Chars(args) => args.invoke(input, cancellation),
+                ShellCommand::Path(a) => a.join().invoke(input),
+                ShellCommand::Tutor(a) => Ok(a.invoke()),
                 ShellCommand::Substring(args) => args.invoke(input, cancellation),
                 ShellCommand::Map(args) => {
                     args.clone().invoke(input, executor, Some(variables)).await
@@ -656,6 +719,10 @@ impl ShellCommandArgs {
                     bail!("shape must be resolved during pipeline planning");
                 }
                 ShellCommand::Account(_)
+                | ShellCommand::Repo(_)
+                | ShellCommand::Open(_)
+                | ShellCommand::Read(_)
+                | ShellCommand::Write(_)
                 | ShellCommand::Auth(_)
                 | ShellCommand::Disclose(_)
                 | ShellCommand::Hide(_)

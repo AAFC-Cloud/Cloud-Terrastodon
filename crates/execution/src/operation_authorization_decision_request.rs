@@ -12,6 +12,7 @@ use crate::PipelineInputAuthorization;
 use crate::PresentedOperationArguments;
 use crate::ResourceCapabilityGrant;
 use crate::ResourceDescriptor;
+use crate::ResourceKind;
 use crate::ValueProvenance;
 use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
 use facet::Facet;
@@ -50,6 +51,24 @@ pub struct OperationAuthorizationDecisionRequest {
 cloud_terrastodon_registry::register_thing!(OperationAuthorizationDecisionRequest);
 
 impl OperationAuthorizationDecisionRequest {
+    /// An approved open grants exactly the reviewed target and mode, even
+    /// when the command argument constraint is broader. Never delegate a lease.
+    pub fn reviewed_file_grants(&self) -> Vec<ResourceCapabilityGrant> {
+        self.resources
+            .iter()
+            .filter(|r| {
+                r.kind == ResourceKind::LiveFileHandle && r.live_handle_id.is_none() && !r.revoked
+            })
+            .map(|r| ResourceCapabilityGrant {
+                kind: r.kind,
+                id: Some(r.id.clone()),
+                allowed_rights: r.required_rights.clone(),
+                live_handle_id: None,
+                generation: Some(r.generation),
+                delegatable: false,
+            })
+            .collect()
+    }
     pub fn effective_caller(&self) -> CallerPrincipal {
         if let Some(caller) = &self.caller {
             return caller.clone();

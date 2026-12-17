@@ -4,7 +4,16 @@
 //! owning file stays beside the existing chat schema while remaining a separate
 //! module.
 
+#[path = "agent_chat_context_usage_cli.rs"]
+mod agent_chat_context_usage_cli;
+pub use agent_chat_context_usage_cli::AgentChatContextUsageArgs;
+#[path = "agent_chat_context_auto_meter_cli.rs"]
+mod agent_chat_context_auto_meter_cli;
+pub use agent_chat_context_auto_meter_cli::AgentChatContextAutoMeterArgs;
+#[path = "meter_enabled.rs"]
+mod meter_enabled;
 use super::ChatMessageId;
+pub use meter_enabled::MeterEnabled;
 #[path = "chat_context_commit.rs"]
 mod chat_context_commit;
 pub use chat_context_commit::ChatContextCommit;

@@ -52,6 +52,8 @@ impl ShellRuleExpression {
             AgentChatResumeArgs::SHAPE,
             AgentChatSendArgs::SHAPE,
             AgentChatLimitsSetArgs::SHAPE,
+            AgentChatContextUsageArgs::SHAPE,
+            AgentChatContextAutoMeterArgs::SHAPE,
             AgentChatPermissionsArgs::SHAPE,
             AgentChatToolCallReplaceArgs::SHAPE,
             AgentChatToolCallApproveArgs::SHAPE,
@@ -237,7 +239,7 @@ impl ShellRuleExpression {
             ),
             (
                 Self::CHAT_SCOPE_ID,
-                2,
+                3,
                 "Protect chat ownership and private drafts",
                 Self::chat_scope()?,
             ),

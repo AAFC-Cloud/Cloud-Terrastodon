@@ -306,6 +306,47 @@ impl CloudTerrastodonShellExpression {
             ));
             return Ok(());
         }
+        // Lower path substitutions to ordinary, separately authorized pipeline stages.
+        let slot = match stage {
+            [ShellToken::Literal(cmd), ..] if cmd == "open" => Some(1),
+            [ShellToken::Literal(cmd), ShellToken::Literal(op), ..]
+                if cmd == "path" && op == "join" =>
+            {
+                Some(2)
+            }
+            _ => None,
+        };
+        if let Some(slot) = slot
+            && let Some(ShellToken::Literal(value)) = stage.get(slot)
+            && let Some(body) = value.strip_prefix("$(").and_then(|s| s.strip_suffix(')'))
+        {
+            let nested = Self::parse_single_statement(body.trim())?;
+            ensure!(
+                nested.following_statements.is_empty()
+                    && nested.commands.iter().all(|cmd| matches!(
+                        cmd.args.shell_command(),
+                        Some(
+                            ShellCommand::Repo(_)
+                                | ShellCommand::Path(_)
+                                | ShellCommand::Variable(_)
+                        )
+                    ) && matches!(
+                        cmd.command_path.as_str(),
+                        "repo show" | "path join" | "variable show" | "var show"
+                    )),
+                "Use repo show, var show or path join to build a path"
+            );
+            for mut cmd in nested.commands {
+                cmd.position = commands.len() + 1;
+                commands.push(cmd);
+            }
+            let mut tokens = tokens;
+            let slot = slot
+                + usize::from(matches!(tokens.first(),Some(ShellToken::Literal(s)) if s=="ct"));
+            tokens[slot] = ShellToken::Literal("$_".into());
+            commands.push(Self::parse_stage(tokens, commands.len() + 1)?);
+            return Ok(());
+        }
         commands.push(Self::parse_stage(tokens, commands.len() + 1)?);
         Ok(())
     }
@@ -410,6 +451,17 @@ impl CloudTerrastodonShellExpression {
             !stage_args.is_empty(),
             "Shell stage {position} needs a command"
         );
+        let hint = match stage_args[0].as_str() {
+            "ls" | "pwd" | "cd" => Some(
+                "Use repo list or repo show and path join for explicit locations. Run 'tutor files'.",
+            ),
+            "cat" => Some("Use open PATH | read. Run 'tutor files'."),
+            "grep" => Some("Use lines | find TERM. Run 'tutor search'."),
+            "head" => Some("Use limit 5. Run 'tutor pipes'."),
+            "tail" => Some("Use last 5. Run 'tutor pipes'."),
+            _ => None,
+        };
+
         let catalogue = match PARSE_CATALOGUE.try_with(Clone::clone) {
             Ok(value) => value,
             Err(_) => crate::mod_catalogue::live_catalogue()?,
@@ -546,7 +598,7 @@ impl CloudTerrastodonShellExpression {
                 {
                     shell_args_snapshot = Some(ShellCommandArgsSnapshot::new(output));
                 }
-                Ok(ShellStageCommand::Shell(decoded))
+                Ok(ShellStageCommand::Shell(decoded, None))
             })
             .into_result()
         {
@@ -556,12 +608,18 @@ impl CloudTerrastodonShellExpression {
                     return Self::parse_command(help, position);
                 }
                 return Err(error).wrap_err_with(|| {
-                    format!("Parsing shell stage {position} (`{command_path}`)")
+                    format!(
+                        "Parsing shell stage {position} (`{command_path}`) {}",
+                        hint.unwrap_or("")
+                    )
                 });
             }
         };
         let argument_provenance = cloud_terrastodon_app::figue_field_provenance(&parsed)?;
         let mut args = parsed.value;
+        if let Some(ShellCommand::Open(open)) = args.shell_command() {
+            open.validate()?;
+        }
         let args_snapshot = args.args_snapshot().or(shell_args_snapshot);
         let invocation_plan = args.invocation_plan();
         let leaf = args.planning_arguments()?;
@@ -757,7 +815,7 @@ impl CloudTerrastodonShellExpression {
                     break;
                 }
                 let output = match &stage.args {
-                    ShellStageCommand::Shell(args) => args
+                    ShellStageCommand::Shell(args, _) => args
                         .invoke_in_rule_evaluation(executor, input, variables, rule_eval)
                         .await
                         .wrap_err_with(|| {
@@ -1432,7 +1490,10 @@ impl CloudTerrastodonShellExpression {
                     args.static_output_shape()?
                 }
                 ShellCommand::Find(_) => {
-                    ensure!(has_input, "find requires pipeline input");
+                    ensure!(
+                        has_input,
+                        "find requires pipeline input. Use lines | find TERM. Run 'tutor search'."
+                    );
                     input_shape.and_then(|shape| {
                         if shape.source_shape().is_some_and(|s| {
                             s.is_shape(String::SHAPE) || s.is_shape(Vec::<String>::SHAPE)
@@ -1447,6 +1508,19 @@ impl CloudTerrastodonShellExpression {
                     ensure!(has_input, "chars requires text from a previous command");
                     Some(ShellPipelineShape::reflected(Vec::<char>::SHAPE))
                 }
+                ShellCommand::Read(a) => {
+                    ensure!(has_input, "read requires open");
+                    a.validate()?;
+                    Some(ShellPipelineShape::reflected(if a.bytes() {
+                        Vec::<u8>::SHAPE
+                    } else {
+                        String::SHAPE
+                    }))
+                }
+                ShellCommand::Write(_) => {
+                    ensure!(has_input, "write requires open");
+                    Some(ShellPipelineShape::reflected(usize::SHAPE))
+                }
                 ShellCommand::Substring(_) => {
                     ensure!(has_input, "substring requires text from a previous command");
                     Some(ShellPipelineShape::reflected(String::SHAPE))
@@ -1457,7 +1531,7 @@ impl CloudTerrastodonShellExpression {
                 | ShellCommand::Unique(_) => {
                     ensure!(
                         has_input,
-                        "{} requires input from a previous command",
+                        "{} requires input from a previous command. Try lines | limit 5 or lines | last 5. Run 'tutor pipes'.",
                         stage.command_path
                     );
                     input_shape.and_then(ShellPipelineShape::materialized_rows)

@@ -237,6 +237,12 @@ impl ChatSnapshot {
             }
             ChatChange::Progress(progress) => self.advance(progress, event)?,
             ChatChange::Limits(limits) => {
+                ensure!(
+                    limits
+                        .threshold_percent
+                        .is_none_or(|p| (1..=100).contains(&p)),
+                    "Threshold must be 1–100 percent"
+                );
                 ensure!(limits.context_tokens != Some(0), "Context must be positive");
                 self.limits = limits.clone();
             }

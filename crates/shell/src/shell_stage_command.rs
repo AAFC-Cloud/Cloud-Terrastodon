@@ -28,11 +28,15 @@ use facet_reflect::Peek;
 use figue::ToArgs;
 use jiff::Timestamp;
 use std::ffi::OsString;
+use std::path::PathBuf;
 
 /// The executable command selected for a parsed shell stage.
 pub(crate) enum ShellStageCommand {
     Foreign(Box<crate::foreign_invocation::ForeignInvocation>),
-    Shell(ShellCommandArgs),
+    Shell(
+        ShellCommandArgs,
+        Option<Box<crate::file_open_target::FileOpenTarget>>,
+    ),
     Registered(Box<dyn CliCommand>),
 }
 
@@ -41,7 +45,7 @@ impl ShellStageCommand {
         match self {
             Self::Foreign(call) => call.streaming,
             Self::Registered(leaf) => leaf.streams_rows(),
-            Self::Shell(_) => match self.shell_command() {
+            Self::Shell(..) => match self.shell_command() {
                 Some(ShellCommand::Mod(_)) => true,
                 Some(ShellCommand::Job(args)) => {
                     matches!(&args.command, crate::job_command::JobSubcommand::Watch(_))
@@ -68,12 +72,13 @@ impl ShellStageCommand {
         match self {
             Self::Foreign(_) => true,
             Self::Registered(leaf) => leaf.admits_operation_at_dispatch(),
-            Self::Shell(_) => false,
+            Self::Shell(..) => false,
         }
     }
 
     pub(crate) fn needs_pipeline_input(&self) -> bool {
-        matches!(self, Self::Registered(leaf) if matches!(leaf.pipeline_input(), CliPipelineInput::Required(_)))
+        matches!(self.shell_command(),Some(ShellCommand::Open(a)) if a.path.as_os_str()=="$_")
+            || matches!(self, Self::Registered(leaf) if matches!(leaf.pipeline_input(), CliPipelineInput::Required(_)))
             || matches!(self, Self::Foreign(call) if call.pipeline_text.is_some())
     }
 
@@ -85,7 +90,7 @@ impl ShellStageCommand {
                 CliPipelineInput::Required(String::SHAPE)
             }
             Self::Foreign(_) => CliPipelineInput::Forbidden,
-            Self::Shell(_) => return Ok(()),
+            Self::Shell(..) => return Ok(()),
         };
         match requirement {
             CliPipelineInput::Ignored => (),
@@ -121,6 +126,14 @@ impl ShellStageCommand {
         stage: &AgentShellStage,
         position: usize,
     ) -> Result<AgentShellStage> {
+        if let Self::Shell(args, _) = self
+            && let Some(ShellCommand::Open(a)) = &mut args.command
+        {
+            let value = input.peek_facet().ok_or_else(|| eyre!("Expected path"))?;
+            a.path = value.get::<PathBuf>()?.clone();
+            a.validate()?;
+            return self.bound_stage(stage, position);
+        }
         if let Self::Foreign(call) = self {
             return call.bind_text(input, stage);
         }
@@ -150,7 +163,7 @@ impl ShellStageCommand {
     pub(crate) fn args_snapshot(&self) -> Option<ShellCommandArgsSnapshot> {
         match self {
             Self::Foreign(_) => None,
-            Self::Shell(_) => None,
+            Self::Shell(..) => None,
             Self::Registered(leaf) => leaf.args_output().map(ShellCommandArgsSnapshot::new),
         }
     }
@@ -186,6 +199,13 @@ impl ShellStageCommand {
         executor: &CloudTerrastodonExecutor,
         tool_results: Option<&ShellToolResults>,
     ) -> Result<bool> {
+        if let Self::Shell(args, pin) = self
+            && let Some(ShellCommand::Open(open)) = &mut args.command
+        {
+            let target = crate::file_open_target::FileOpenTarget::pin(&open.path, open.mode)?;
+            stage.resources = vec![target.descriptor()?];
+            *pin = Some(Box::new(target));
+        }
         self.canonicalize_arguments(stage, executor).await?;
 
         let decision_request = stage.decision_for_executor(executor);
@@ -234,7 +254,7 @@ impl ShellStageCommand {
     pub(crate) fn planning_arguments(&self) -> Result<Option<Peek<'_, 'static>>> {
         match self {
             Self::Foreign(_) => Ok(None),
-            Self::Shell(args) => RegisteredCliLeaf::selected_value(Peek::new(args)),
+            Self::Shell(args, _) => RegisteredCliLeaf::selected_value(Peek::new(args)),
             Self::Registered(leaf) => Ok(Some(leaf.as_ref().peek())),
         }
     }
@@ -242,7 +262,7 @@ impl ShellStageCommand {
     pub(crate) fn shell_command(&self) -> Option<&ShellCommand> {
         match self {
             Self::Foreign(_) => None,
-            Self::Shell(args) => args.command.as_ref(),
+            Self::Shell(args, _) => args.command.as_ref(),
             Self::Registered(_) => None,
         }
     }
@@ -250,7 +270,7 @@ impl ShellStageCommand {
     pub(crate) fn into_shell_command(self) -> Option<ShellCommand> {
         match self {
             Self::Foreign(_) => None,
-            Self::Shell(args) => args.command,
+            Self::Shell(args, _) => args.command,
             Self::Registered(_) => None,
         }
     }
@@ -258,7 +278,7 @@ impl ShellStageCommand {
     pub(crate) fn invocation_plan(&mut self) -> Option<InvocationPlan> {
         match self {
             Self::Foreign(call) => Some(call.plan.clone()),
-            Self::Shell(_) => None,
+            Self::Shell(..) => None,
             Self::Registered(leaf) => leaf.invocation_plan(),
         }
     }
@@ -266,7 +286,7 @@ impl ShellStageCommand {
     pub(crate) fn bound_arguments(&self, command: &str) -> Result<Vec<OsString>> {
         match self {
             Self::Foreign(_) => Err(eyre!("provider arguments are already bound")),
-            Self::Shell(args) => Ok(args.to_args()?),
+            Self::Shell(args, _) => Ok(args.to_args()?),
             Self::Registered(leaf) => Ok(command
                 .split_whitespace()
                 .map(OsString::from)
@@ -278,7 +298,7 @@ impl ShellStageCommand {
     pub(crate) fn static_source_shape(&self) -> Option<ShellPipelineShape> {
         match self {
             Self::Foreign(call) => call.shape(),
-            Self::Shell(args) => args.static_source_shape(),
+            Self::Shell(args, _) => args.static_source_shape(),
             Self::Registered(leaf) => Some(ShellPipelineShape::reflected(leaf.output_shape())),
         }
     }
@@ -293,7 +313,7 @@ impl ShellStageCommand {
     ) -> Result<bool> {
         match self {
             Self::Foreign(_) => Ok(false),
-            Self::Shell(args) => {
+            Self::Shell(args, _) => {
                 let (_, _, uses_cache) = args
                     .prepare(executor, tool_results, approval_notes, rule_change)
                     .await?;
@@ -316,7 +336,13 @@ impl ShellStageCommand {
     ) -> Result<CliOutput> {
         match self {
             Self::Foreign(call) => call.invoke(executor).await,
-            Self::Shell(args) => {
+            Self::Shell(
+                ShellCommandArgs {
+                    command: Some(ShellCommand::Open(open)),
+                },
+                Some(target),
+            ) => open.invoke(executor, rule_store, *target),
+            Self::Shell(args, _) => {
                 Box::pin(args.invoke(executor, input, tool_results, rule_store, variables)).await
             }
             Self::Registered(leaf) => leaf.invoke_with_input(input, executor).await,

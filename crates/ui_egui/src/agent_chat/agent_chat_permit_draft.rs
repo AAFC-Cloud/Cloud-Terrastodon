@@ -158,7 +158,7 @@ impl AgentChatPermitDraft {
         };
         Ok(OperationAuthorizationPermitDetails {
             pipeline_match: None,
-            resource_grants: Vec::new(),
+            resource_grants: request.reviewed_file_grants(),
             granted_by: None,
             review_tx_id: None,
             permit_id: OperationAuthorizationPermitDetails::new_permit_id(),

@@ -9,6 +9,7 @@ use crate::shell_row_scope::ShellRowScope;
 use crate::shell_row_value_expression::ShellRowValueExpression;
 use crate::shell_token_stream::ShellTokenStream;
 use eyre::Result;
+use eyre::WrapErr;
 use eyre::ensure;
 use facet::Facet;
 
@@ -39,6 +40,10 @@ impl WhereCommand {
     }
 
     pub(crate) fn program(&self) -> Result<ShellRowProgram> {
+        self.parse_program()
+            .wrap_err(r#"Try where name == "example". Run 'tutor search'."#)
+    }
+    fn parse_program(&self) -> Result<ShellRowProgram> {
         let source = self.expression.join(" ");
         let body = source
             .strip_prefix('{')

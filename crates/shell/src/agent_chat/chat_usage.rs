@@ -8,6 +8,10 @@ use facet::Facet;
 /// Offline text estimate. Image encoding and model templates are excluded.
 #[derive(Clone, Debug, Facet)]
 pub struct ChatUsage {
+    /// Last observed Ollama num_ctx, falling back to requested size before measurement.
+    pub context_window_tokens: Option<u64>,
+    pub model_maximum_tokens: Option<u64>,
+    pub used_tokens: u64,
     pub revision: u64,
     pub estimated_percent: Option<u64>,
     pub limits: ChatLimits,
@@ -76,9 +80,10 @@ impl ChatSnapshot {
         }
         let estimated_text_tokens = (bytes as u64).div_ceil(4);
         let resolved_limits = self.resolved_limits(policy);
-        let window = resolved_limits
-            .context_tokens
-            .or(self.measurement.loaded_context);
+        let window = self
+            .measurement
+            .loaded_context
+            .or(resolved_limits.context_tokens);
         // Only a pending tool batch extends the last measured prompt. A draft
         // or explicitly rewritten context must use its own estimate.
         let measured = if draft.is_none() && self.batch.is_some() {
@@ -98,6 +103,9 @@ impl ChatSnapshot {
             |n| n.saturating_sub(response_reserve),
         );
         Ok(ChatUsage {
+            context_window_tokens: window,
+            model_maximum_tokens: self.measurement.model_maximum,
+            used_tokens: used,
             revision: self.status.revision,
             estimated_percent: window.and_then(|n| used.saturating_mul(100).checked_div(n)),
             limits: self.limits.clone(),

@@ -2,6 +2,8 @@ use crate::AgentApprovalPolicy;
 use crate::AgentApprovalRule;
 use crate::AgentShellCommand;
 use crate::AgentShellStageEvaluation;
+use crate::FileOpenMode;
+use crate::OpenCommand;
 use crate::ShellCommandArgsSnapshot;
 use crate::ShellRuleExpression;
 use crate::ShellStageGlobalArgs;
@@ -9,15 +11,16 @@ use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::CanonicalOperationArguments;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_execution::FieldProvenancePath;
 use cloud_terrastodon_execution::InvocationPlan;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
+use cloud_terrastodon_execution::PipelineInputAuthorization;
 use cloud_terrastodon_execution::PresentedOperationArguments;
 use cloud_terrastodon_execution::ResolvedAuthenticationScope;
-use cloud_terrastodon_execution::{
-    FieldProvenancePath, PipelineInputAuthorization, ValueProvenance,
-};
+use cloud_terrastodon_execution::ValueProvenance;
+use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
 use eyre::Result;
 use eyre::ensure;
@@ -29,6 +32,8 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, Eq, PartialEq, Facet)]
 #[cfg_attr(debug_assertions, facet(deny_unknown_fields))]
 pub struct AgentShellStage {
+    #[facet(default,skip_serializing_if=Vec::is_empty)]
+    pub resources: Vec<cloud_terrastodon_execution::ResourceDescriptor>,
     #[facet(default)]
     pub argument_provenance: BTreeMap<FieldProvenancePath, ValueProvenance>,
     #[facet(default)]
@@ -128,8 +133,17 @@ impl AgentShellStage {
         }))
     }
 
+    fn opens_for_read(&self) -> bool {
+        self.command == "open"
+            && self
+                .args_snapshot
+                .as_ref()
+                .and_then(|a| a.peek_facet())
+                .and_then(|v| v.get::<OpenCommand>().ok())
+                .is_some_and(|a| a.mode == FileOpenMode::Read)
+    }
     pub(crate) fn is_read_only(&self) -> Result<bool> {
-        if !self.will_execute {
+        if !self.will_execute || self.opens_for_read() {
             return Ok(true);
         }
         if let Some(plan) = &self.invocation_plan {
@@ -190,7 +204,13 @@ impl AgentShellStage {
             .unwrap_or_else(|| {
                 let direct_effects = AgentShellCommand::resolve(&self.command)
                     .ok()
-                    .map(|command| command.registration.effects().collect())
+                    .map(|command| {
+                        command
+                            .registration
+                            .effects()
+                            .filter(|effect| !self.opens_for_read() || *effect == Effect::Read)
+                            .collect()
+                    })
                     .unwrap_or_default();
                 TransitiveActionSubspaceSnapshot {
                     operation: self.operation_name.clone(),
@@ -220,7 +240,7 @@ impl AgentShellStage {
             caller: Some(CallerPrincipal::from_scope(origin, &scope_context)),
             argument_provenance: self.argument_provenance.clone(),
             pipeline_input: self.pipeline_input.clone(),
-            resources: Vec::new(),
+            resources: self.resources.clone(),
             operation: self.operation_name.clone(),
             argument_shapes: self.argument_shapes.clone(),
             canonical_arguments: self.canonical_arguments.clone(),

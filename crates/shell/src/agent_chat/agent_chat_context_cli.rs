@@ -1,3 +1,6 @@
+use super::super::ChatLimits;
+use super::super::ChatUsage;
+use super::AgentChatContextAutoMeterArgs;
 use super::AgentChatContextCommitArgs;
 use super::AgentChatContextCreateArgs;
 use super::AgentChatContextDiffArgs;
@@ -7,6 +10,7 @@ use super::AgentChatContextImportArgs;
 use super::AgentChatContextListArgs;
 use super::AgentChatContextRemoveArgs;
 use super::AgentChatContextShowArgs;
+use super::AgentChatContextUsageArgs;
 use super::ChatContextCommit;
 use super::ChatContextDiff;
 use super::ChatContextDocument;
@@ -29,6 +33,10 @@ pub struct AgentChatContextArgs {
 #[derive(Debug, Facet)]
 #[repr(u8)]
 pub enum AgentChatContextCommand {
+    /// Configure automatic context usage reminders for this chat.
+    AutoMeter(AgentChatContextAutoMeterArgs),
+    /// Show active context, model maximum and remaining tokens.
+    Usage(AgentChatContextUsageArgs),
     /// Capture the active context at a revision without attaching to later activity.
     Create(AgentChatContextCreateArgs),
     /// Edit messages in a detached context.
@@ -52,6 +60,8 @@ pub enum AgentChatContextCommand {
 impl AgentChatContextArgs {
     pub(crate) fn prepare(&self) -> Result<&'static AgentShellCommand> {
         match &self.command {
+            AgentChatContextCommand::Usage(a) => AgentShellCommand::for_args(a),
+            AgentChatContextCommand::AutoMeter(a) => AgentShellCommand::for_args(a),
             AgentChatContextCommand::Create(a) => AgentShellCommand::for_args(a),
             AgentChatContextCommand::Edit(a) => AgentShellCommand::for_args(a),
             AgentChatContextCommand::List(a) => AgentShellCommand::for_args(a),
@@ -66,6 +76,8 @@ impl AgentChatContextArgs {
 
     pub(crate) fn shape(&self) -> &'static facet::Shape {
         match &self.command {
+            AgentChatContextCommand::Usage(_) => ChatUsage::SHAPE,
+            AgentChatContextCommand::AutoMeter(_) => ChatLimits::SHAPE,
             AgentChatContextCommand::Create(_) => <ChatContextDraft as Facet>::SHAPE,
             AgentChatContextCommand::Edit(_) => <ChatContextDraft as Facet>::SHAPE,
             AgentChatContextCommand::List(_) => <Vec<ChatContextDraft> as Facet>::SHAPE,
@@ -85,6 +97,13 @@ impl AgentChatContextArgs {
         executor: Option<&CloudTerrastodonExecutor>,
     ) -> Result<CliOutput> {
         match self.command {
+            AgentChatContextCommand::Usage(a) => Ok(CliOutput::facet(
+                rules
+                    .chats()
+                    .snapshot(a.chat_id)?
+                    .usage_with_policy(None, &rules.load()?)?,
+            )),
+            AgentChatContextCommand::AutoMeter(a) => a.invoke(rules, origin),
             AgentChatContextCommand::Create(a) => Box::pin(a.invoke(rules, origin, executor)).await,
             AgentChatContextCommand::Edit(a) => Box::pin(a.invoke(rules, origin, executor)).await,
             AgentChatContextCommand::List(a) => a.invoke(rules),

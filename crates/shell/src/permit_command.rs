@@ -3,6 +3,8 @@ use crate::RuleDecisionScopeArg;
 use crate::RuleEvaluationContext;
 use crate::ShellCommandContextRequirement;
 use crate::ShellContextKind;
+use crate::file_path_normalization::absolute;
+use crate::file_path_normalization::identity;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
@@ -12,6 +14,8 @@ use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
 use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
 use cloud_terrastodon_execution::OperationAuthorizationScope;
 use cloud_terrastodon_execution::Peek;
+use cloud_terrastodon_execution::ResourceCapabilityRight as Right;
+use cloud_terrastodon_execution::ResourceKind;
 use cloud_terrastodon_registry::ActionSubspaceSpec;
 use cloud_terrastodon_registry::SingleActionSubspace;
 use eyre::Report;
@@ -23,12 +27,17 @@ use eyre::eyre;
 use facet::Facet;
 use facet::Shape;
 use jiff::Span;
+use std::path::Path;
+use std::path::PathBuf;
 use std::time::Duration;
 use uuid::Uuid;
 
 /// Emit an authorization permit for the evaluated request inside rule evaluation.
 #[derive(Debug, Clone, Default, Facet)]
 pub struct PermitCommand {
+    /// Restrict this permit to read-only opens under a canonical absolute directory.
+    #[facet(figue::named, default)]
+    pub read_under: Option<PathBuf>,
     /// Explicitly grant access to the matched chat or inventory. Ordinary command permits do not cross chat boundaries.
     #[facet(figue::named, default)]
     pub chat_access: bool,
@@ -62,6 +71,9 @@ impl PermitCommand {
             !(self.any_args && self.equivalent_args),
             "permit cannot combine --any-args and --equivalent-args"
         );
+        if let Some(dir) = &self.read_under {
+            absolute(dir)?;
+        }
         if let Some(timespan) = &self.timespan {
             Self::parse_timespan(timespan)?;
         }
@@ -130,6 +142,27 @@ impl PermitCommand {
         context: &RuleEvaluationContext,
     ) -> Result<CliOutput> {
         self.validate_flags()?;
+        let resource_grants = if let Some(dir) = &self.read_under {
+            // The request identity has already been canonicalized during preparation.
+            // Rule evaluation itself must never perform filesystem I/O.
+            let root = identity(dir)?;
+            let [target] = context.request.resources.as_slice() else {
+                return Ok(CliOutput::none());
+            };
+            if target.kind != ResourceKind::LiveFileHandle
+                || target.live_handle_id.is_some()
+                || !target
+                    .required_rights
+                    .iter()
+                    .all(|r| matches!(r, Right::Read | Right::Seek))
+                || !Path::new(&target.id).starts_with(root)
+            {
+                return Ok(CliOutput::none());
+            }
+            context.request.reviewed_file_grants()
+        } else {
+            Vec::new()
+        };
         let grant_timespan = self
             .timespan
             .as_deref()
@@ -165,7 +198,7 @@ impl PermitCommand {
 
         let details = OperationAuthorizationPermitDetails {
             pipeline_match: None,
-            resource_grants: Vec::new(),
+            resource_grants,
             granted_by: None,
             review_tx_id: None,
             permit_id: Uuid::new_v4(),
@@ -360,6 +393,7 @@ mod tests {
         let context =
             RuleEvaluationContext::new(sample_request(true), Some("allow-demo".to_owned()), now);
         let command = PermitCommand {
+            read_under: None,
             chat_access: false,
             timespan: Some("8h".to_owned()),
             timeout: Some("30s".to_owned()),

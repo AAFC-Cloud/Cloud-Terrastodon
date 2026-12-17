@@ -128,9 +128,13 @@ impl ShellRuleEngine {
         if matches!(decision, OperationAuthorizationDecision::Deny(_)) {
             return Ok(decision);
         }
+        let grants = match &decision {
+            OperationAuthorizationDecision::Permit(p) => p.resource_grants.as_slice(),
+            _ => &[],
+        };
         if let Some(log) = &self.decision_log {
             if matches!(decision, OperationAuthorizationDecision::Permit(_))
-                && request.unowned_resources().next().is_none()
+                && request.resource_ask(grants).is_none()
             {
                 if let deny @ OperationAuthorizationDecision::Deny(_) =
                     log.inspect_at(request, now)?
@@ -145,7 +149,7 @@ impl ShellRuleEngine {
                 log.inspect_at(request, now)
             };
         }
-        if let Some(ask) = request.resource_ask(&[]) {
+        if let Some(ask) = request.resource_ask(grants) {
             return Ok(ask);
         }
         if self.ask_on_abstain && matches!(decision, OperationAuthorizationDecision::Abstain) {
@@ -198,7 +202,10 @@ impl ShellRuleEngine {
                     return Ok(OperationAuthorizationDecision::Deny(deny));
                 }
                 Some(OperationAuthorizationDecisionResponse::Permit(permit))
-                    if permitted.is_none() =>
+                    if permitted.as_ref().is_none_or(|prior| {
+                        request.resource_ask(&prior.resource_grants).is_some()
+                            && request.resource_ask(&permit.resource_grants).is_none()
+                    }) =>
                 {
                     permitted = Some(permit);
                 }

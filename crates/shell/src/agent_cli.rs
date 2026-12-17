@@ -24,8 +24,6 @@ pub struct AgentArgs {
 pub enum AgentCommand {
     /// Manage durable Agent Chat conversations.
     Chat(crate::agent_chat::AgentChatArgs),
-    /// Locate and inspect the user-configured Cloud Terrastodon checkout.
-    Repo(crate::AgentRepoArgs),
     /// Control an open Cloud Terrastodon window via local Vox RPC.
     Window(crate::AgentWindowArgs),
     /// Manage the instructions used by new Agent Chat threads.
@@ -77,7 +75,6 @@ impl AgentArgs {
         scope.bail_if_cancelled()?;
         match self.command {
             AgentCommand::Chat(args) => Box::pin(args.invoke(store, origin, None, None)).await,
-            AgentCommand::Repo(args) => args.invoke(store, origin),
             AgentCommand::Window(args) => args.invoke(origin, scope).await,
             AgentCommand::Prompt(args) => args.invoke(scope, &store.prompt_store(), origin),
             AgentCommand::Rule(args) => {
@@ -97,7 +94,6 @@ impl AgentArgs {
     ) -> Result<&'static AgentShellCommand> {
         match &self.command {
             AgentCommand::Chat(args) => args.prepare(),
-            AgentCommand::Repo(args) => args.prepare(),
             AgentCommand::Window(args) => args.prepare(),
             AgentCommand::Prompt(args) => args.prepare(),
             AgentCommand::Rule(args) => args.prepare(rule_change),
@@ -107,7 +103,6 @@ impl AgentArgs {
     pub(crate) fn static_source_shape(&self) -> Option<ShellPipelineShape> {
         match &self.command {
             AgentCommand::Chat(args) => Some(ShellPipelineShape::reflected(args.shape())),
-            AgentCommand::Repo(_) => Some(ShellPipelineShape::reflected(String::SHAPE)),
             AgentCommand::Window(args) => {
                 Some(ShellPipelineShape::reflected(args.static_source_shape()))
             }

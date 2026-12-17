@@ -43,7 +43,8 @@ impl<'a> ShellTokenStream<'a> {
         if !argument.is_empty()
             && !argument.starts_with("@$")
             && !argument.starts_with(['{', '['])
-            && !argument.contains(|c: char| c.is_whitespace() || matches!(c, '|' | ';' | '\'' | '"'))
+            && !argument
+                .contains(|c: char| c.is_whitespace() || matches!(c, '|' | ';' | '\'' | '"'))
         {
             return argument.to_owned();
         }
@@ -143,6 +144,15 @@ impl Iterator for ShellTokenStream<'_> {
             return Some(self.read_array(index));
         }
         self.characters.peek()?;
+        if self.remainder().starts_with("$(") {
+            let start = self.characters.next()?.0;
+            self.characters.next();
+            return Some(match self.scan_until_top_level(&[')']) {
+                Ok(Some((end, _))) => Ok(ShellToken::Literal(self.source[start..=end].to_owned())),
+                Ok(None) => Err(eyre::eyre!("Unclosed path expression")),
+                Err(e) => Err(e),
+            });
+        }
         let splat = self.remainder().starts_with("@$");
 
         let mut literal = String::new();

@@ -1877,6 +1877,7 @@ dependencies = [
  "humantime",
  "jiff",
  "linkme",
+ "same-file",
  "strip-ansi-escapes",
  "teamy-cancellation",
  "teamy-facet",
@@ -1888,6 +1889,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "winapi-util",
 ]
 
 [[package]]

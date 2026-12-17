@@ -135,7 +135,19 @@ impl ChatStore {
         model: OllamaModelName,
         policy: &crate::AgentApprovalPolicy,
     ) -> Result<OllamaChatBody> {
-        let prompt = chat.model_system_prompt();
+        let mut prompt = chat.model_system_prompt();
+        if chat.limits.auto_meter {
+            let usage = chat.usage_with_policy(None, policy)?;
+            if let (Some(window), Some(percent)) =
+                (usage.context_window_tokens, usage.estimated_percent)
+                && percent >= u64::from(chat.limits.threshold_percent.unwrap_or_default())
+            {
+                prompt.push_str(&format!(
+ "\nEstimated context usage {}/{window} tokens ({percent}%). Tool headroom {} tokens.",
+ usage.used_tokens, usage.headroom_tokens
+ ));
+            }
+        }
         let mut messages = vec![OllamaMessage::new(OllamaMessageRole::System, prompt)];
         messages.extend(chat.messages.iter().map(|m| m.message.clone()));
         Ok(OllamaChatBody {

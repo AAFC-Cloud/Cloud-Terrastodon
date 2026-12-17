@@ -138,6 +138,7 @@ impl<'a> ChatReview<'a> {
                             && p.effects == b.subspace_snapshot()
                             && a.command == b.command
                             && a.operation_name == b.operation_name
+                            && a.resources == b.resources
                             && a.global_args == b.global_args
                             && a.invocation == b.invocation
                             && a.will_execute == b.will_execute
@@ -172,7 +173,9 @@ impl<'a> ChatReview<'a> {
         let stage = &item.stage;
         let permit = OperationAuthorizationPermitDetails {
             pipeline_match: None,
-            resource_grants: Vec::new(),
+            resource_grants: stage
+                .decision_for_executor(&self.executor)
+                .reviewed_file_grants(),
             granted_by: None,
             review_tx_id: None,
             permit_id: OperationAuthorizationPermitDetails::new_permit_id(),

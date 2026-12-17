@@ -2,7 +2,8 @@ use super::agent_chat_state::AgentChat;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::portal_tab_id::PortalTabId;
 use cloud_terrastodon_shell::AGENT_CHAT_SYSTEM_PROMPT_TEMPLATE;
-use eframe::egui::Button;
+use cloud_terrastodon_shell::BUILT_IN_SYSTEM_PROMPT_UPDATED_AT;
+use cloud_terrastodon_shell::SystemPromptSelection;
 use eframe::egui::ComboBox;
 use eframe::egui::Label;
 use eframe::egui::RichText;
@@ -99,97 +100,77 @@ fn show_prompt_template(
         ui.spinner();
         return;
     }
-    if let Some(mut draft) = chat.prompt_draft.take() {
-        let mut keep_editing = true;
-        ui.horizontal(|ui| {
-            if ui.button("Save prompt").clicked() {
-                let text = draft.clone();
-                chat.prompt_job = Some(crate::background_load::launch(ui, move || {
-                    store.save(&text)?;
-                    store.load()
-                }));
-            }
-            if ui.button("Discard changes").clicked() {
-                keep_editing = false;
-                chat.prompt_error = None;
-            }
-            if ui
-                .add_enabled(
-                    draft != AGENT_CHAT_SYSTEM_PROMPT_TEMPLATE,
-                    Button::new("Load built-in default"),
-                )
-                .on_hover_text("Replace the draft with the current built-in system prompt template")
-                .clicked()
-            {
-                draft = AGENT_CHAT_SYSTEM_PROMPT_TEMPLATE.to_owned();
-            }
-            if ui.button("Copy prompt").clicked() {
-                ui.ctx().copy_text(draft.clone());
-            }
-        });
-        if keep_editing {
-            if let Some(error) = &chat.prompt_error {
-                ui.collapsing("System prompt could not be saved", |ui| {
-                    DiagnosticReportView::new(error).show(ui);
-                });
-            }
-            ui.separator();
-            ScrollArea::vertical()
-                .id_salt("edit-prompt-template")
-                .show(ui, |ui| {
-                    ui.add(
-                        TextEdit::multiline(&mut draft)
-                            .code_editor()
-                            .desired_width(f32::INFINITY)
-                            .desired_rows(12),
-                    );
-                });
-            chat.prompt_draft = Some(draft);
-        } else {
-            ui.ctx().request_repaint();
-        }
-        return;
-    }
-
     let Some(prompt) = chat.prompt.as_ref() else {
-        if let Some(error) = &chat.prompt_error {
-            DiagnosticReportView::new(error).show(ui);
+        if let Some(e) = &chat.prompt_error {
+            DiagnosticReportView::new(e).show(ui);
             if !ui.button("Retry").clicked() {
                 return;
             }
         }
-        chat.prompt_job = Some(crate::background_load::launch(ui, move || store.load()));
+        chat.prompt_job = Some(crate::background_load::launch(ui, move || {
+            store.selection()
+        }));
         ui.spinner();
         return;
     };
-    ui.horizontal(|ui| {
-        if ui.button("Edit prompt").clicked() {
-            chat.prompt_draft = Some(prompt.clone());
-        }
-        if prompt != AGENT_CHAT_SYSTEM_PROMPT_TEMPLATE
-            && ui
-                .button("Reset to default")
-                .on_hover_text("Save the current built-in system prompt template for new threads")
-                .clicked()
-        {
-            chat.prompt_job = Some(crate::background_load::launch(ui, move || {
-                store.save(AGENT_CHAT_SYSTEM_PROMPT_TEMPLATE)?;
-                store.load()
-            }));
-        }
-        if ui.button("Copy prompt").clicked() {
-            ui.ctx().copy_text(prompt.clone());
-        }
-    });
-    if let Some(error) = &chat.prompt_error {
-        ui.collapsing("System prompt could not be saved", |ui| {
-            DiagnosticReportView::new(error).show(ui);
-        });
+    if let Some(e) = &chat.prompt_error {
+        DiagnosticReportView::new(e).show(ui);
     }
-    ui.separator();
-    ScrollArea::vertical()
-        .id_salt("prompt-template")
-        .show(ui, |ui| show_prompt_text(ui, prompt));
+    let draft = chat
+        .prompt_draft
+        .get_or_insert_with(|| prompt.text().to_owned());
+    ui.columns(2, |columns| {
+        let left = &mut columns[0];
+        left.heading(format!("Built-in · {BUILT_IN_SYSTEM_PROMPT_UPDATED_AT}"));
+        ScrollArea::vertical().id_salt("builtin").show(left, |ui| {
+            show_prompt_text(ui, AGENT_CHAT_SYSTEM_PROMPT_TEMPLATE)
+        });
+        let ui = &mut columns[1];
+        ui.heading("User prompt");
+        match prompt {
+            SystemPromptSelection::BuiltInDefault => {
+                ui.label("Using built-in default");
+            }
+            SystemPromptSelection::Customized { updated_at, .. } => {
+                ui.label(format!("Customized · {updated_at}"));
+                if prompt.built_in_newer() {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        "Built-in prompt updated. Review changes before saving.",
+                    );
+                }
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            let save = ui.button("Save prompt").clicked();
+            if ui.button("Discard changes").clicked() {
+                *draft = prompt.text().to_owned();
+            }
+            let reset = ui.button("Reset to built-in default").clicked();
+            if ui.button("Copy prompt").clicked() {
+                ui.ctx().copy_text(draft.clone());
+            }
+            if save || reset {
+                let text = if reset {
+                    AGENT_CHAT_SYSTEM_PROMPT_TEMPLATE.to_owned()
+                } else {
+                    draft.clone()
+                };
+                chat.prompt_job = Some(crate::background_load::launch(ui, move || {
+                    store.save(&text)?;
+                    store.selection()
+                }));
+            }
+        });
+        ScrollArea::vertical().id_salt("user").show(ui, |ui| {
+            ui.add(
+                TextEdit::multiline(draft)
+                    .code_editor()
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(16),
+            );
+        });
+    });
 }
 
 fn show_prompt_text(ui: &mut Ui, prompt: &str) {
@@ -237,14 +218,26 @@ async fn template_idle_frames_reuse_loaded_prompt() -> eyre::Result<()> {
     use cloud_terrastodon_shell::AgentPromptStore;
     let dir = tempfile::tempdir()?;
     let store = AgentPromptStore::new(dir.path().into());
-    store.save("Temporary prompt")?;
+    std::fs::write(dir.path().join("system-prompt.txt"), "Temporary prompt")?;
     let mut chat = AgentChat::default();
     let ctx = eframe::egui::Context::default();
+    ctx.enable_accesskit();
     let frame = |state: &mut AgentChat| {
         let mut output = ctx.run_ui(Default::default(), |ui| {
             show_prompt_template(ui, state, store.clone())
         });
         output.textures_delta.clear();
+        output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|(_, node)| {
+                node.label()
+                    .or(node.value())
+                    .is_some_and(|s| s.contains("Built-in prompt updated"))
+            })
     };
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while chat.prompt.is_none() {
@@ -255,8 +248,16 @@ async fn template_idle_frames_reuse_loaded_prompt() -> eyre::Result<()> {
     .await?;
     store.save("Changed externally")?;
     for _ in 0..6 {
-        frame(&mut chat);
-        assert_eq!(chat.prompt.as_deref(), Some("Temporary prompt"));
+        assert!(frame(&mut chat));
+        assert_eq!(
+            chat.prompt.as_ref().map(SystemPromptSelection::text),
+            Some("Temporary prompt")
+        );
+        assert!(
+            chat.prompt
+                .as_ref()
+                .is_some_and(SystemPromptSelection::built_in_newer)
+        );
         assert!(chat.prompt_job.is_none());
     }
     Ok(())

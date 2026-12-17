@@ -787,6 +787,7 @@ mod tests {
             ChatChange::Limits(ChatLimits {
                 share_tokens: Some(42),
                 context_tokens: Some(1000),
+                ..Default::default()
             }),
         )?;
         let commit = ChatChange::Commit {
