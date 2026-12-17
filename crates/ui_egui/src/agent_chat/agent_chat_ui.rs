@@ -44,7 +44,6 @@ use eframe::egui::text::LayoutJob;
 use eframe::egui::text::TextFormat;
 use egui_extras::Column;
 use std::path::PathBuf;
-use teamy_tracing::gui::DiagnosticReportView;
 fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
     let mut open = None;
     match target {
@@ -116,7 +115,8 @@ fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
 
 pub(crate) fn show_agent_chat(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
     let page = target.page();
-    app.agent_chat.poll_rules(ui);
+    app.agent_chat
+        .poll_rules(ui.ctx(), &app.work_tracker, app.executor.cancellation());
     let awaiting_review = app.agent_chat.awaiting_rule_review_count();
     let pane = app.tabs.active_pane();
     let mut sidebar = app.tabs.pane_resource_navigation(pane);
@@ -201,9 +201,7 @@ pub(crate) fn show_agent_chat(app: &mut MyApp, ui: &mut Ui, target: PortalTabTar
         PortalPage::AgentChatPrompt => {
             CentralPanel::default()
                 .frame(Frame::NONE.inner_margin(Margin::symmetric(16, 12)))
-                .show(ui, |ui| {
-                    show_system_prompt(ui, &mut app.agent_chat, app.tabs.active_id())
-                })
+                .show(ui, |ui| show_system_prompt(ui, app))
                 .inner
         }
         _ => {}
@@ -409,16 +407,12 @@ pub(super) fn show_agent_chat_header_bar(
 }
 
 fn show_models(ui: &mut Ui, app: &mut MyApp) {
-    app.agent_chat.poll_rules(ui);
     ui.heading("Installed models");
     if let Some(server) = &app.agent_chat.models.server {
         ui.weak(server.to_string());
     }
     show_model_status(ui, app);
-    let global_result_tokens = app.agent_chat.rules.as_ref().map_or_else(
-        || AgentChatSettings::default().max_result_tokens,
-        |rules| rules.settings.max_result_tokens,
-    );
+    app.agent_chat.show_rules_status(ui);
     let catalogue = &app.agent_chat.models;
     if catalogue.models.is_empty() {
         return;
@@ -530,21 +524,20 @@ fn show_models(ui: &mut Ui, app: &mut MyApp) {
                         }
                     });
                     row.col(|ui| {
-                        let defaults = app
-                            .agent_chat
-                            .rules
-                            .as_ref()
-                            .map(|rules| rules.model_defaults(model.name.as_str()))
-                            .unwrap_or_default();
+                        let Some(rules) = app.agent_chat.ready_rules() else {
+                            ui.weak("—");
+                            return;
+                        };
+                        let defaults = rules.model_defaults(model.name.as_str());
                         edit_model_context_default(ui, app, model.name.as_str(), *maximum, defaults);
                     });
                     row.col(|ui| {
-                        let defaults = app
-                            .agent_chat
-                            .rules
-                            .as_ref()
-                            .map(|rules| rules.model_defaults(model.name.as_str()))
-                            .unwrap_or_default();
+                        let Some(rules) = app.agent_chat.ready_rules() else {
+                            ui.weak("—");
+                            return;
+                        };
+                        let defaults = rules.model_defaults(model.name.as_str());
+                        let global_result_tokens = rules.settings.max_result_tokens;
                         edit_model_result_default(
                             ui,
                             app,
@@ -706,13 +699,19 @@ fn capabilities(model: &OllamaModel) -> String {
 }
 
 fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
-    if ui.button("Reload approvals").clicked() {
+    if ui
+        .add_enabled(
+            chat.ready_rules().is_some() || chat.rules_error.is_some(),
+            Button::new("Reload approvals"),
+        )
+        .clicked()
+    {
         chat.reload_approvals();
+        ui.ctx().request_repaint();
     }
-    if let Some(error) = &chat.rules_error {
-        ui.collapsing("Approval preferences error", |ui| {
-            DiagnosticReportView::new(error).show(ui)
-        });
+    chat.show_rules_status(ui);
+    if chat.ready_rules().is_none() {
+        return;
     }
     let Some(rules) = &chat.rules else {
         return;

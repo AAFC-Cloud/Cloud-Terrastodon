@@ -153,8 +153,8 @@ impl DurableReview {
         revision: u64,
     ) -> Result<bool> {
         let id = chat.status.chat_id;
-        if app.agent_chat.rules.is_none() {
-            ui.spinner();
+        if app.agent_chat.ready_rules().is_none() {
+            app.agent_chat.show_rules_status(ui);
             return Ok(false);
         }
         let mut review = match app.agent_chat.pending_reviews.remove(&id) {

@@ -1,4 +1,5 @@
 use super::agent_chat_state::AgentChat;
+use crate::app::MyApp;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::portal_tab_id::PortalTabId;
 use cloud_terrastodon_shell::AGENT_CHAT_SYSTEM_PROMPT_TEMPLATE;
@@ -12,10 +13,10 @@ use eframe::egui::TextEdit;
 use eframe::egui::Ui;
 use teamy_tracing::gui::DiagnosticReportView;
 
-pub(super) fn show_system_prompt(ui: &mut Ui, chat: &mut AgentChat, tab: PortalTabId) {
+pub(super) fn show_system_prompt(ui: &mut Ui, app: &mut MyApp) {
     ui.heading("System prompt");
-    let store = chat.approval_store().chats();
-    let inventory = match super::durable_chat::load_inventory(ui, store.clone()) {
+    let store = app.agent_chat.approval_store().chats();
+    let inventory = match super::durable_chat::load_inventory(ui, app, store.clone()) {
         Ok(Some(inventory)) => inventory,
         Ok(None) => return,
         Err(error) => {
@@ -23,6 +24,8 @@ pub(super) fn show_system_prompt(ui: &mut Ui, chat: &mut AgentChat, tab: PortalT
             return;
         }
     };
+    let chat = &mut app.agent_chat;
+    let tab = app.tabs.active_id();
     let rows = &inventory.rows;
     let view_id = ui.make_persistent_id("system-prompt-rendered");
     let mut rendered = !rows.is_empty()

@@ -21,8 +21,8 @@ use eframe::egui::Ui;
 use eframe::egui::{self};
 use eyre::Result;
 use std::sync::Arc;
+use std::sync::Weak;
 use std::time::Duration;
-use std::time::Instant;
 
 pub(super) fn create(
     rules: &cloud_terrastodon_shell::AgentApprovalStore,
@@ -53,22 +53,36 @@ pub(super) fn create(
 
 use crate::background_load::Loaded;
 use crate::background_load::load;
+use crate::background_load::load_with_activity;
 
 fn invalidate_chat(data: &mut egui::util::IdTypeMap, key: egui::Id) {
     data.remove::<Loaded<ChatSnapshot>>(key);
-    data.remove::<Instant>(key.with("loading"));
+    data.remove::<Weak<()>>(key.with("loading"));
 }
 
-pub(crate) fn load_inventory(ui: &mut Ui, store: ChatStore) -> Result<Option<Arc<ChatInventory>>> {
+pub(crate) fn load_inventory(
+    ui: &mut Ui,
+    app: &MyApp,
+    store: ChatStore,
+) -> Result<Option<Arc<ChatInventory>>> {
     ui.ctx().request_repaint_after(Duration::from_millis(500));
     let key = ui.make_persistent_id("durable-chat-inventory");
-    load(ui, key, 0, Duration::from_millis(450), move |previous| {
-        store.inventory(previous.as_deref()).map(Arc::new)
-    })
+    load_with_activity(
+        ui,
+        key,
+        0,
+        Duration::from_millis(450),
+        Some((
+            &app.work_tracker,
+            app.executor.cancellation(),
+            "Loading chats",
+        )),
+        move |previous| store.inventory(previous.as_deref()).map(Arc::new),
+    )
 }
 
 pub(super) fn inventory(app: &mut MyApp, ui: &mut Ui) -> Result<Option<usize>> {
-    let Some(inventory) = load_inventory(ui, app.agent_chat.approval_store().chats())? else {
+    let Some(inventory) = load_inventory(ui, app, app.agent_chat.approval_store().chats())? else {
         return Ok(None);
     };
     if inventory.rows.is_empty() {
@@ -274,9 +288,18 @@ pub(super) fn show(
     let store = rules.chats();
     ui.ctx().request_repaint_after(Duration::from_millis(350));
     let key = egui::Id::new(("chat-projection", id));
-    let Some(chat) = load(ui, key, 0, Duration::from_millis(300), move |_| {
-        store.shared_snapshot(id)
-    })?
+    let Some(chat) = load_with_activity(
+        ui,
+        key,
+        0,
+        Duration::from_millis(300),
+        Some((
+            &app.work_tracker,
+            app.executor.cancellation(),
+            "Loading conversation",
+        )),
+        move |_| store.shared_snapshot(id),
+    )?
     else {
         return Ok(());
     };

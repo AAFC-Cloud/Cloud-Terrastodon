@@ -177,7 +177,7 @@ fn show_notebook_examples(app: &mut MyApp, ui: &mut Ui) {
             ("Context monitor", include_str!("../assets/agent-monitor.notebook.json")),
         ] {
             ui.menu_button(format!("Create {title} and assign to…"), |ui| {
-                let inventory = match crate::agent_chat::load_inventory(ui, store.clone()) {
+                let inventory = match crate::agent_chat::load_inventory(ui, app, store.clone()) {
                     Ok(Some(inventory)) => inventory,
                     Ok(None) => return,
                     Err(error) => {

@@ -7,6 +7,7 @@ use crate::app::MyApp;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::portal_tab_id::PortalTabId;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
+use cloud_terrastodon_command::app_work::AppWorkTracker;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_shell::AgentApprovalPolicy;
 use cloud_terrastodon_shell::AgentApprovalStore;
@@ -16,11 +17,14 @@ use cloud_terrastodon_shell::agent_chat::ChatDraft;
 use cloud_terrastodon_shell::agent_chat::ChatDraftLock;
 use cloud_terrastodon_shell::agent_chat::ChatMessageId;
 use eframe::egui::Context;
+use eframe::egui::Ui;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
+use teamy_cancellation::CancellationScope;
 use teamy_tracing::DiagnosticReport;
+use teamy_tracing::gui::DiagnosticReportView;
 
 // Only the visible editor owns a strong reference. Workers may return the
 // acquired lock or failed save to that editor, but cannot recreate it.
@@ -117,7 +121,12 @@ impl AgentChat {
         self.approval_job = Some(crate::background_load::launch(ui, move || work(store)));
     }
 
-    pub(super) fn poll_rules(&mut self, ui: &mut eframe::egui::Ui) {
+    pub(super) fn poll_rules(
+        &mut self,
+        ctx: &Context,
+        tracker: &AppWorkTracker,
+        scope: &CancellationScope,
+    ) {
         if let Some(result) = crate::background_load::receive(&mut self.approval_job) {
             match result {
                 Ok(policy) => {
@@ -137,10 +146,49 @@ impl AgentChat {
             && ((self.rules.is_none() && self.rules_error.is_none())
                 || self.loaded_generation != self.approval_store().generation())
         {
-            self.update_rules(ui, |store| store.load());
+            let store = self.approval_store();
+            self.loaded_generation = store.generation();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ctx = ctx.clone();
+            match crate::background_load::spawn_read(
+                tracker,
+                scope,
+                "Loading chat approvals",
+                move || {
+                    let _ = tx.send(store.load());
+                    ctx.request_repaint();
+                },
+            ) {
+                Ok(()) => self.approval_job = Some(rx),
+                Err(error) => {
+                    self.rules_error =
+                        Some(capture_gui_failure(error, "Could not load chat approvals"))
+                }
+            }
         }
-        if self.approval_job.is_some() {
-            ui.disable();
+    }
+
+    pub(super) fn ready_rules(&self) -> Option<&AgentApprovalPolicy> {
+        self.rules
+            .as_ref()
+            .filter(|_| self.approval_job.is_none() && self.rules_error.is_none())
+    }
+
+    pub(super) fn show_rules_status(&self, ui: &mut Ui) {
+        if self.approval_job.is_some() || (self.rules.is_none() && self.rules_error.is_none()) {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(if self.rules.is_some() {
+                    "Updating chat approvals…"
+                } else {
+                    "Loading chat approvals…"
+                });
+            });
+        } else if let Some(error) = &self.rules_error {
+            ui.collapsing(
+                "Could not load approvals. Reload in Rules & Profiles.",
+                |ui| DiagnosticReportView::new(error).show(ui),
+            );
         }
     }
 
@@ -205,5 +253,84 @@ impl AgentChat {
         && matches!(current.target(), PortalTabTarget::Chat { id: active, view: ChatView::Drafts } if active == id)
 });
         self.follow_latest.retain(|tab, _| tabs.tab(*tab).is_some());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::agent_chat_ui::show_agent_chat_navigation;
+    use super::*;
+    use crate::portal_page::PortalPage;
+    use crate::portal_tab_open::PortalTabOpen;
+    use crate::portal_tab_target::PortalTabTarget;
+    use crate::sidebar_state::SidebarState;
+    use eframe::egui::Event;
+    use eframe::egui::RawInput;
+    use eframe::egui::accesskit::Action;
+    use eframe::egui::accesskit::ActionRequest;
+    use eframe::egui::accesskit::TreeId;
+    use teamy_cancellation::CancellationToken;
+
+    #[test]
+    fn pending_approvals_leave_chat_navigation_enabled() -> eyre::Result<()> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let mut chat = AgentChat {
+            approval_job: Some(receiver),
+            ..AgentChat::default()
+        };
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let tracker = AppWorkTracker::new();
+        CancellationToken::new().with_scope(|scope| {
+            let mut sidebar = SidebarState::expanded();
+            let mut frame = |events| {
+                let mut destination = None;
+                let mut output = ctx.run_ui(
+                    RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        chat.poll_rules(ui.ctx(), &tracker, &scope);
+                        assert!(chat.ready_rules().is_none());
+                        destination = show_agent_chat_navigation(
+                            ui,
+                            PortalPage::AgentChat,
+                            &mut sidebar,
+                            0,
+                            &PortalTabTarget::Page(PortalPage::AgentChat),
+                        );
+                        chat.show_rules_status(ui);
+                    },
+                );
+                output.textures_delta.clear();
+                (output, destination)
+            };
+            let tree = frame(vec![]).0.platform_output.accesskit_update.unwrap();
+            let (models, _) = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some("Models"))
+                .unwrap();
+            let (_, destination) = frame(vec![Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: *models,
+                data: None,
+            })]);
+            assert!(matches!(
+                destination,
+                Some(PortalTabOpen::Current(PortalTabTarget::Page(
+                    PortalPage::AgentChatModels
+                )))
+            ));
+            chat.rules = Some(AgentApprovalPolicy::default());
+            assert!(chat.ready_rules().is_none());
+            chat.loaded_generation = chat.approval_store().generation();
+            sender.send(Ok(AgentApprovalPolicy::default())).unwrap();
+            chat.poll_rules(&ctx, &tracker, &scope);
+            assert!(chat.ready_rules().is_some());
+            eyre::Ok(())
+        })
     }
 }
