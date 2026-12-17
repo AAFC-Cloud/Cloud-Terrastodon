@@ -22,7 +22,8 @@ impl AgentRuleCatalog {
     fn mandatory(id: &str) -> bool {
         matches!(
             id,
-            ShellRuleExpression::BUILT_IN_AZURE_EXPLICIT_IDENTITY_ID
+            ShellRuleExpression::CHAT_SCOPE_ID
+                | ShellRuleExpression::BUILT_IN_AZURE_EXPLICIT_IDENTITY_ID
                 | ShellRuleExpression::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_ID
         )
     }

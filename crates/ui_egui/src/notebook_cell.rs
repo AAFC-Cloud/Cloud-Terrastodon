@@ -108,6 +108,8 @@ pub(crate) struct NotebookCell {
     pub review: Option<Vec<String>>,
     advance_after_review: bool,
     pub(crate) pending_approval: Option<NotebookCellApproval>,
+    checking:
+        Option<std::sync::mpsc::Receiver<Result<(NotebookCellApproval, String, CallerPrincipal)>>>,
     granting: Option<std::sync::mpsc::Receiver<Result<(NotebookCellApproval, String)>>>,
     runtime_grant: Option<std::sync::mpsc::Receiver<Result<()>>>,
     runtime_approvals: Option<mpsc::UnboundedReceiver<ApprovalPrompt>>,
@@ -218,6 +220,7 @@ impl NotebookCell {
             || self.auto_run_due.is_some()
             || self.review.is_some()
             || self.pending_approval.is_some()
+            || self.checking.is_some()
             || self.granting.is_some()
             || self.result_expansion.is_some()
         {
@@ -462,18 +465,18 @@ impl NotebookCell {
         self.last_layout = None;
         ui.separator();
         ui.strong("Waiting for permission");
-        approval.show(ui);
-        let resume = ui.button("Approve & resume").clicked();
-        let deny = ui.button("Deny").clicked();
+        let choice = approval.show(ui);
+        let resume = choice == Some(true);
+        let deny = choice == Some(false) || ui.button("Cancel").clicked();
         if (resume || deny)
             && let Some((approval, sender)) = self.runtime_approval.take()
         {
-            if resume {
+            if choice.is_some() {
                 let log = log.clone();
                 self.runtime_grant = Some(crate::background_load::launch(ui, move || {
                     if !sender.is_closed() {
                         approval.record_grants(&log)?;
-                        let _ = sender.send(true);
+                        let _ = sender.send(resume);
                     }
                     Ok(())
                 }));
@@ -531,6 +534,7 @@ impl NotebookCell {
 
     pub(crate) fn needs_response(&self) -> bool {
         self.pause.is_some()
+            || self.checking.is_some()
             || self.granting.is_some()
             || self.pending_approval.is_some()
             || self.review.is_some()
@@ -547,6 +551,7 @@ impl NotebookCell {
         } else if self.output_revision + 1 == revision {
             self.pending_approval = None;
             self.granting = None;
+            self.checking = None;
             self.review_caller = None;
             self.review = None;
             self.advance_after_review = false;
@@ -747,38 +752,66 @@ impl NotebookCell {
                 });
             }
             self.show_pause(ui);
+            if let Some(result) = crate::background_load::receive(&mut self.checking) {
+                let started = result.and_then(|(approval, source, caller)| {
+                    eyre::ensure!(source == self.source, "Cell changed during authorization");
+                    if !approval.stages.is_empty() {
+                        self.pending_approval = Some(approval);
+                        self.last_layout = None;
+                        return Ok(false);
+                    }
+                    let authorized = executor.with_scope_context(approval.scope_context).with_caller(caller);
+                    self.start_expression(
+                        source.parse()?, ui.ctx(), variables, &authorized, cache, tracker,
+                        NotebookAdmission::Manual(human_profile.clone(), decision_log.clone()),
+                    )?;
+                    Ok(approval.advance_after_approval)
+                });
+                match started {
+                    Ok(advance) => advance_cell = advance,
+                    Err(error) => self.error = Some(capture_gui_failure(error, "Notebook authorization failed")),
+                }
+            }
             self.show_runtime_approval(ui, decision_log);
             if let Some(approval) = &mut self.pending_approval {
                 ui.separator();
-                ui.strong("Approve operation");
-                approval.show(ui);
-                let approve_and_run = ui.button("Approve & run").clicked();
-                let cancel_approval = ui.button("Cancel").clicked();
-                if approve_and_run {
-                    if let Some(approval)=self.pending_approval.take(){
-                       self.last_layout=None;
-                       let source=self.source.clone();
-                       let log=decision_log.clone();
-                       self.granting=Some(crate::background_load::launch(ui,move ||{
-                         approval.record_grants(&log)?;
-                         Ok((approval,source))
-                       }));
+                ui.strong("Review operation");
+                let submission = approval.show(ui);
+                let cancel = ui.button("Cancel").clicked();
+                if let Some(resume) = submission && let Some(approval) = self.pending_approval.take() {
+                    self.last_layout = None;
+                    let log = decision_log.clone();
+                    if resume {
+                        let source = self.source.clone();
+                        self.granting = Some(crate::background_load::launch(ui, move || {
+                            approval.record_grants(&log)?;
+                            Ok((approval, source))
+                        }));
+                    } else {
+                        self.runtime_grant = Some(crate::background_load::launch(ui, move || {
+                            approval.record_grants(&log)
+                        }));
                     }
-                } else if cancel_approval {
+                } else if cancel {
                     self.pending_approval = None;
                     self.last_layout = None;
                     ui.memory_mut(|memory| memory.request_focus(editor_id));
                 }
             }
-            if let Some(result)=crate::background_load::receive(&mut self.granting){
-              let result=result.and_then(|(approved,source)|{
-                eyre::ensure!(source==self.source,"Cell changed during approval");
-                let caller=approved.stages.first().ok_or_else(||eyre::eyre!("Missing approval caller"))?.0.effective_caller(); self.authorize_in_run(ui.ctx(),variables,&executor.clone().with_caller(caller),cache,tracker,approved.scope_context,human_profile,decision_log,approved.advance_after_approval)
-              });
-              match result{
-                Ok(advance)=>{advance_cell=advance;if !advance{ui.memory_mut(|m|m.request_focus(editor_id));}}
-                Err(error)=>self.error=Some(capture_gui_failure(error,"Could not apply Notebook permission")),
-              }
+            if let Some(result) = crate::background_load::receive(&mut self.granting) {
+                let result = result.and_then(|(approved, source)| {
+                    eyre::ensure!(source == self.source, "Cell changed during approval");
+                    let caller = approved.stages.first()
+                        .ok_or_else(|| eyre::eyre!("Missing approval caller"))?.0.effective_caller();
+                    self.authorize_in_run(
+                        ui.ctx(), variables, &executor.clone().with_caller(caller),
+                        approved.scope_context, human_profile, decision_log, approved.advance_after_approval,
+                    )
+                });
+                match result {
+                    Ok(advance) => advance_cell = advance,
+                    Err(error) => self.error = Some(capture_gui_failure(error, "Could not apply Notebook permission")),
+                }
             }
             let resize_id = ui.make_persistent_id("result-height");
             if let Some(error) = &self.error {
@@ -1092,6 +1125,7 @@ impl NotebookCell {
             self.review = None;
             self.advance_after_review = false;
             self.pending_approval = None;
+            self.checking = None;
             self.output = None;
             self.error = None;
             self.last_layout = None;
@@ -1230,8 +1264,8 @@ impl NotebookCell {
         ctx: &Context,
         variables: &ShellVariables,
         executor: &CloudTerrastodonExecutor,
-        cache: &GuiWorkCache,
-        tracker: &AppWorkTracker,
+        _cache: &GuiWorkCache,
+        _tracker: &AppWorkTracker,
         notebook_id: &str,
         human_profile: &CommandProfile,
         decision_log: &OperationAuthorizationDecisionLog,
@@ -1245,8 +1279,6 @@ impl NotebookCell {
             ctx,
             variables,
             executor,
-            cache,
-            tracker,
             scope_context,
             human_profile,
             decision_log,
@@ -1263,8 +1295,6 @@ impl NotebookCell {
         ctx: &Context,
         variables: &ShellVariables,
         executor: &CloudTerrastodonExecutor,
-        cache: &GuiWorkCache,
-        tracker: &AppWorkTracker,
         scope_context: OperationAuthorizationScopeContext,
         human_profile: &CommandProfile,
         decision_log: &OperationAuthorizationDecisionLog,
@@ -1282,64 +1312,59 @@ impl NotebookCell {
         let authorized_executor = executor
             .with_scope_context(scope_context.clone())
             .with_caller(caller.clone());
-        let expression = self.source.parse::<CloudTerrastodonShellExpression>()?;
-        let stages = expression
-            .review_notebook_with_variables(variables)?
-            .unwrap_or_default();
-        let now = Timestamp::now();
-        let mut asking_stages = Vec::new();
-        let mut ask_reason = None;
-        for stage in stages.into_iter().filter(|stage| stage.will_execute) {
-            let request = stage.decision_for_executor(&authorized_executor);
-            let decision = human_profile.evaluate_sync(
-                &request,
-                if caller.is_human() {
-                    &[]
-                } else {
-                    &self.agent_rules
-                },
-                Some(decision_log),
-                now,
-                executor.cancellation(),
-            )?;
-            match decision {
-                OperationAuthorizationDecision::Permit(_)
-                | OperationAuthorizationDecision::Abstain => {}
-                OperationAuthorizationDecision::Deny(deny) => {
-                    bail!("{}", deny.format_diagnostic());
-                }
-                OperationAuthorizationDecision::Ask(ask) => {
-                    if ask_reason.is_none() {
-                        ask_reason = ask.reason;
+        let source = self.source.clone();
+        let variables = variables.clone();
+        let agent_rules = self.agent_rules.clone();
+        let human_profile = human_profile.clone();
+        let decision_log = decision_log.clone();
+        self.auto_run_due = None;
+        self.error = None;
+        self.last_layout = None;
+        self.checking = Some(crate::background_load::launch_context(ctx, move || {
+            let expression = source.parse::<CloudTerrastodonShellExpression>()?;
+            let stages = expression
+                .review_notebook_with_variables(&variables)?
+                .unwrap_or_default();
+            let now = Timestamp::now();
+            let mut asking_stages = Vec::new();
+            let mut ask_reason = None;
+            for stage in stages.into_iter().filter(|stage| stage.will_execute) {
+                let request = stage.decision_for_executor(&authorized_executor);
+                let decision = human_profile.evaluate_sync(
+                    &request,
+                    if caller.is_human() { &[] } else { &agent_rules },
+                    Some(&decision_log),
+                    now,
+                    authorized_executor.cancellation(),
+                )?;
+                match decision {
+                    OperationAuthorizationDecision::Permit(_)
+                    | OperationAuthorizationDecision::Abstain => {}
+                    OperationAuthorizationDecision::Deny(deny) => {
+                        bail!("{}", deny.format_diagnostic());
                     }
-                    asking_stages.push(stage);
+                    OperationAuthorizationDecision::Ask(ask) => {
+                        if ask_reason.is_none() {
+                            ask_reason = ask.reason;
+                        }
+                        asking_stages.push(stage);
+                    }
                 }
             }
-        }
-        if !asking_stages.is_empty() {
-            self.pending_approval = Some(NotebookCellApproval::new(
-                asking_stages,
-                &caller,
-                advance,
-                ask_reason,
-                scope_context,
-                human_profile.force_ask,
-            ));
-            self.error = None;
-            self.last_layout = None;
-            return Ok(false);
-        }
-
-        self.start_expression(
-            self.source.parse::<CloudTerrastodonShellExpression>()?,
-            ctx,
-            variables,
-            &authorized_executor,
-            cache,
-            tracker,
-            NotebookAdmission::Manual(human_profile.clone(), decision_log.clone()),
-        )?;
-        Ok(advance)
+            Ok((
+                NotebookCellApproval::new(
+                    asking_stages,
+                    &caller,
+                    advance,
+                    ask_reason,
+                    scope_context,
+                    human_profile.force_ask,
+                ),
+                source,
+                caller,
+            ))
+        }));
+        Ok(false)
     }
 
     #[expect(
@@ -2676,6 +2701,8 @@ mod tests {
                 )?;
                 assert!(!advanced);
                 assert!(cell.pending.is_none());
+                let (checked, _, _) = cell.checking.take().unwrap().recv()??;
+                cell.pending_approval = Some(checked);
                 let approval = cell
                     .pending_approval
                     .as_mut()
@@ -2684,10 +2711,17 @@ mod tests {
                 assert!(!approval.also_grant_agent);
 
                 // Grant at ThisNotebook [Human] without checking also_grant_agent.
-                assert_eq!(approval.stages[0].2.call_budget.max_uses(), Some(1));
+                assert_eq!(
+                    approval.stages[0].2.as_ref().unwrap().permit.max_uses,
+                    Some(1)
+                );
                 assert!(approval.scope_context.cell_run_id.is_some());
-                approval.stages[0].2.scope = crate::agent_chat::PermitScope::Thread;
-                approval.stages[0].2.call_budget = crate::agent_chat::PermitCallBudget::Tries3;
+                let permit = &mut approval.stages[0].2.as_mut().unwrap().permit;
+                permit.scope = cloud_terrastodon_execution::OperationAuthorizationScope::Notebook {
+                    notebook_id: notebook_id.into(),
+                    origin: ExecutionOrigin::User,
+                };
+                permit.max_uses = Some(3);
                 approval.record_grants(&decision_log)?;
 
                 // Human request in this notebook is now permitted. Agent request still asks.

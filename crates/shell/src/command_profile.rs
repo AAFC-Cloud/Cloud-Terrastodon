@@ -242,8 +242,9 @@ impl CommandProfile {
         }
     }
 
-    /// The sharing token ceiling requested by an `as` invocation, if any.
-    pub(crate) fn permits_chat_access(request: &OperationAuthorizationDecisionRequest) -> bool {
+    // Frozen differential oracle from before the mandatory rule migration.
+    #[cfg(test)]
+    fn permits_chat_access(request: &OperationAuthorizationDecisionRequest) -> bool {
         use crate::agent_chat::*;
         if request.origin != ExecutionOrigin::Agent {
             return true;
@@ -351,20 +352,15 @@ impl CommandProfile {
         if let Some(deny) = request.revoked_denial(now) {
             return Ok(deny);
         }
-        if !Self::permits_chat_access(request) {
-            return Ok(OperationAuthorizationDecision::Deny(
-                OperationAuthorizationDenyDetails {
-                    decided_at: now,
-                    operation: request.operation.clone(),
-                    reason: "Agents can read only their own chat and cannot inspect unsent drafts"
-                        .into(),
-                    scope: OperationAuthorizationScope::GlobalForOrigin(request.origin),
-                    rule_id: None,
-                },
-            ));
-        }
         let mut combined_rules = Vec::with_capacity(base_rules.len() + self.rules.len());
         combined_rules.extend(base_rules.iter().cloned());
+        if !request.effective_caller().is_human()
+            && !combined_rules
+                .iter()
+                .any(|rule| rule.id.as_str() == ShellRuleExpression::CHAT_SCOPE_ID)
+        {
+            combined_rules.push(ShellRuleEngine::chat_baseline()?);
+        }
         combined_rules.extend(self.rules.iter().cloned());
         let engine = ShellRuleEngine::new(combined_rules);
 
@@ -894,6 +890,144 @@ mod tests {
                         .await?,
                     OperationAuthorizationDecision::Ask(_)
                 ));
+                eyre::Ok(())
+            })
+            .await
+    }
+}
+
+#[cfg(test)]
+mod chat_scope_parity {
+    use super::*;
+    use crate::{AgentChatThreadId, CloudTerrastodonShellExpression};
+    use cloud_terrastodon_execution::{CallerPrincipal, OperationAuthorizationScopeContext};
+    use teamy_cancellation::CancellationToken;
+    #[tokio::test]
+    async fn chat_exception_requires_explicit_action() -> Result<()> {
+        let target = AgentChatThreadId::new();
+        let expr: CloudTerrastodonShellExpression = format!("agent chat show {target}").parse()?;
+        let request = expr.single_stage()?.to_decision_request(
+            ExecutionOrigin::Agent,
+            OperationAuthorizationScopeContext::default().with_thread_id("other"),
+        );
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                for (action, allow) in [("permit", false), ("permit --chat-access", true)] {
+                    let engine = ShellRuleEngine::new(vec![
+                        ShellRuleEngine::chat_baseline()?,
+                        ShellRuleEntry {
+                            id: "reviewed".parse()?,
+                            expression: action.parse()?,
+                        },
+                    ]);
+                    assert_eq!(
+                        matches!(
+                            engine
+                                .evaluate_at(&request, Timestamp::now(), &scope)
+                                .await?,
+                            OperationAuthorizationDecision::Permit(_)
+                        ),
+                        allow
+                    );
+                }
+                eyre::Ok(())
+            })
+            .await
+    }
+    #[tokio::test]
+    async fn legacy_chat_matrix() -> Result<()> {
+        let a = AgentChatThreadId::new().to_string();
+        let b = AgentChatThreadId::new().to_string();
+        let engine = ShellRuleEngine::with_shipped_built_ins()?;
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                for principal in [
+                    CallerPrincipal::Human,
+                    CallerPrincipal::AgentChat { chat_id: a.clone() },
+                    CallerPrincipal::AgentChat { chat_id: b.clone() },
+                    CallerPrincipal::AnonymousAgent,
+                    CallerPrincipal::NotebookCell {
+                        notebook_id: "nb".into(),
+                        cell_id: "1".into(),
+                        origin: ExecutionOrigin::Agent,
+                        chat_id: Some(a.clone()),
+                    },
+                    CallerPrincipal::NotebookCell {
+                        notebook_id: "nb".into(),
+                        cell_id: "1".into(),
+                        origin: ExecutionOrigin::User,
+                        chat_id: None,
+                    },
+                ] {
+                    for target in [&a, &b] {
+                        assert!(
+                            format!("agent chat delete {target}")
+                                .parse::<CloudTerrastodonShellExpression>()
+                                .is_err()
+                        );
+                        let call = crate::agent_chat::ChatCallId::default();
+                        let review: CloudTerrastodonShellExpression = format!(
+                            "review respond {target} {call} --revision 1 --decision permit"
+                        )
+                        .parse()?;
+                        let target_caller = CallerPrincipal::AgentChat {
+                            chat_id: target.clone(),
+                        };
+                        let req = review.single_stage()?.to_decision_request(
+                            principal.origin(),
+                            OperationAuthorizationScopeContext {
+                                thread_id: principal.chat_id().map(str::to_owned),
+                                ..Default::default()
+                            },
+                        );
+                        assert!(!matches!(
+                            engine
+                                .evaluate_rules(&req, Timestamp::now(), &scope)
+                                .await?,
+                            OperationAuthorizationDecision::Permit(_)
+                        ));
+                        assert_eq!(
+                            cloud_terrastodon_execution::validate_review_authority(
+                                &principal,
+                                &target_caller,
+                                &[],
+                                &[]
+                            )
+                            .is_ok(),
+                            principal.is_human()
+                                || principal.chat_id().is_some_and(|id| id != target)
+                        );
+                        for command in [
+                            format!("agent chat show {target}"),
+                            format!("agent chat context list {target}"),
+                            format!("agent chat draft list {target}"),
+                            format!("agent chat draft create {target} text"),
+                            format!("agent chat rename {target} title"),
+                            "agent chat list".into(),
+                        ] {
+                            let expr: CloudTerrastodonShellExpression = command.parse()?;
+                            let context = OperationAuthorizationScopeContext {
+                                thread_id: principal.chat_id().map(str::to_owned),
+                                ..Default::default()
+                            };
+                            let mut request = expr
+                                .single_stage()?
+                                .to_decision_request(principal.origin(), context);
+                            request.caller = Some(principal.clone());
+                            let old = CommandProfile::permits_chat_access(&request)
+                                && (principal.is_human()
+                                    || !command.starts_with("agent chat draft "));
+                            let new = engine
+                                .evaluate_rules(&request, Timestamp::now(), &scope)
+                                .await?;
+                            assert_eq!(
+                                old,
+                                !matches!(new, OperationAuthorizationDecision::Deny(_)),
+                                "{principal:?} {command}"
+                            );
+                        }
+                    }
+                }
                 eyre::Ok(())
             })
             .await

@@ -1,5 +1,6 @@
 use crate::AgentApprovalStore;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_execution::ExecutionOrigin;
 use eyre::Result;
 use facet::Facet;
 
@@ -12,10 +13,19 @@ pub struct AgentChatDraftListArgs {
 }
 
 impl AgentChatDraftListArgs {
-    pub(crate) fn invoke(self, rules: &AgentApprovalStore) -> Result<CliOutput> {
-        Ok(CliOutput::facet(
-            rules.chats().snapshot(self.chat_id)?.edits.drafts,
-        ))
+    pub(crate) fn invoke(
+        self,
+        rules: &AgentApprovalStore,
+        origin: ExecutionOrigin,
+    ) -> Result<CliOutput> {
+        let mut drafts = rules.chats().snapshot(self.chat_id)?.edits.drafts;
+        if origin == ExecutionOrigin::Agent {
+            drafts.retain(|d| {
+                d.created_by.as_ref().is_some_and(|c| !c.is_human())
+                    && d.message.author == ExecutionOrigin::Agent
+            });
+        }
+        Ok(CliOutput::facet(drafts))
     }
 }
 

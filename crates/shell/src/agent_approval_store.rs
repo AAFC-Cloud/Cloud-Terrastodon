@@ -510,7 +510,10 @@ mod tests {
         let store = AgentApprovalStore::new(directory.path().to_path_buf());
         let loaded = store.load()?;
         assert!(loaded.settings.force_approval);
-        assert_eq!(loaded.shell_rules().len(), 3);
+        assert_eq!(
+            loaded.shell_rules().len(),
+            ShellRuleExpression::shipped_built_ins()?.len()
+        );
 
         let legacy_records: Vec<_> = loaded
             .rule_records()
@@ -629,7 +632,10 @@ mod tests {
         )?;
         let latest = first.load()?;
         assert_eq!(latest.settings.max_result_tokens, 8000);
-        assert_eq!(latest.shell_rules().len(), 2);
+        assert_eq!(
+            latest.shell_rules().len(),
+            ShellRuleExpression::shipped_built_ins()?.len() - 1
+        );
         assert_eq!(
             latest.shell_rules()[0].id.as_str(),
             ShellRuleExpression::BUILT_IN_AZURE_EXPLICIT_IDENTITY_ID
@@ -662,7 +668,10 @@ mod tests {
             proposal.current.state,
             AgentRuleState::DisabledAwaitingReview
         );
-        assert_eq!(store.load()?.shell_rules().len(), 3);
+        assert_eq!(
+            store.load()?.shell_rules().len(),
+            ShellRuleExpression::shipped_built_ins()?.len()
+        );
 
         store.review_rule(&id, proposal.current.revision, true)?;
         let loaded = store.load()?;
@@ -698,7 +707,10 @@ mod tests {
 
         store.review_rule(&id, replacement.current.revision, false)?;
         let policy = store.load()?;
-        assert_eq!(policy.shell_rules().len(), 3);
+        assert_eq!(
+            policy.shell_rules().len(),
+            ShellRuleExpression::shipped_built_ins()?.len()
+        );
         let record = policy
             .rule_records()
             .iter()

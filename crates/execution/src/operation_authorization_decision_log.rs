@@ -260,6 +260,12 @@ impl OperationAuthorizationDecisionLog {
         let persist = response.is_persistent();
         let mut state = self.lock_state()?;
         let file = self.reload(&mut state)?;
+        if let OperationAuthorizationDecisionResponse::Permit(p) = &response
+            && let Some(tx) = p.review_tx_id
+            && state.review_transactions.contains(&tx)
+        {
+            return Ok(());
+        }
         Self::append_entry_locked(
             file,
             &mut state,
@@ -446,7 +452,8 @@ impl OperationAuthorizationDecisionLog {
         let scope_context = OperationAuthorizationScopeContext::default()
             .with_notebook_id(notebook_id)
             .with_thread_id(notebook_id);
-        let state = self.lock_state()?;
+        let mut state = self.lock_state()?;
+        let _file = self.reload(&mut state)?;
         let mut active = Vec::new();
         for entry in state.entries.iter().rev() {
             let OperationAuthorizationDecisionLogEntry::DecisionRecorded(response) = entry else {
@@ -524,7 +531,8 @@ impl OperationAuthorizationDecisionLog {
         scope_context: &OperationAuthorizationScopeContext,
         now: Timestamp,
     ) -> Result<Vec<(OperationAuthorizationPermitDetails, u64)>> {
-        let state = self.lock_state()?;
+        let mut state = self.lock_state()?;
+        let _file = self.reload(&mut state)?;
         let mut active = Vec::new();
         for entry in state.entries.iter().rev() {
             let OperationAuthorizationDecisionLogEntry::DecisionRecorded(
@@ -651,7 +659,7 @@ impl OperationAuthorizationDecisionLog {
                 if self.already_charged(request, permit.permit_id) {
                     continue;
                 }
-                let persist = permit.scope.is_persistent();
+                let persist = permit.is_persistent();
                 Self::append_entry_locked(
                     file.as_ref().map(File::try_clone).transpose()?,
                     &mut state,
@@ -1209,6 +1217,26 @@ mod tests {
                 eyre::Ok(())
             })
             .await
+    }
+    #[test]
+    fn retry_after_review_publication_failure_is_idempotent() -> Result<()> {
+        let dir = tempdir()?;
+        let path = dir.path().join("decision-log.ndjson");
+        let tx = Uuid::new_v4();
+        for _ in 0..2 {
+            let mut permit = sample_permit(
+                "read",
+                base_time()?,
+                OperationAuthorizationScope::ToolCall("pending".into()),
+                read_snapshot("read"),
+            );
+            permit.review_tx_id = Some(tx);
+            let log = OperationAuthorizationDecisionLog::open(path.clone())?;
+            log.record_decision(OperationAuthorizationDecisionResponse::permit(permit))?;
+            assert_eq!(log.revision(), 1);
+        }
+        assert_eq!(std::fs::read_to_string(path)?.lines().count(), 1);
+        Ok(())
     }
     #[test]
     fn concurrent_handles_preserve_uses_and_recover_torn_tail() -> Result<()> {

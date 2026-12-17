@@ -116,6 +116,8 @@ pub enum ShellCommand {
     Hide(HideCommand),
     /// Request permission to share the input.
     Disclose(DiscloseCommand),
+    Declassify(crate::declassify_command::DeclassifyCommand),
+    Review(crate::review_command::ReviewCommand),
     /// Inspect authorization policy.
     Auth(AuthCommand),
     /// Emit a debug log and keep the previous result.
@@ -312,6 +314,11 @@ impl ShellCommandArgs {
                 let command = AgentShellCommand::for_args(args)?;
                 Ok((command, command.name.clone(), false))
             }
+            ShellCommand::Review(args) => args.prepare(),
+            ShellCommand::Declassify(args) => {
+                let cmd = AgentShellCommand::for_args(args)?;
+                Ok((cmd, cmd.name.clone(), false))
+            }
             ShellCommand::Disclose(args) => {
                 let command = AgentShellCommand::for_args(args)?;
                 Ok((command, command.name.clone(), false))
@@ -427,6 +434,10 @@ impl ShellCommandArgs {
             ShellCommand::Debug(args) => {
                 args.log
                     .invoke(input, Level::DEBUG, executor.cancellation())
+            }
+            ShellCommand::Review(args) => args.invoke(executor, rule_store),
+            ShellCommand::Declassify(_) => {
+                bail!("declassify requires rule evaluation");
             }
             ShellCommand::Deny(_) => {
                 bail!("deny requires the rule-evaluation context");
@@ -552,7 +563,18 @@ impl ShellCommandArgs {
                 .ok_or_else(|| eyre::eyre!("missing shell command"))?
             {
                 ShellCommand::Request(args) => Ok(args.clone().invoke_in_rule_context(rule_eval)),
-                ShellCommand::Permit(args) => args.clone().invoke_in_rule_context(rule_eval),
+                ShellCommand::Declassify(args) => args.invoke(rule_eval),
+                ShellCommand::Permit(args)
+                    if crate::disclose_command::DiscloseCommand::phase(
+                        &rule_eval.request.operation,
+                    ) == crate::RulePhase::Admission =>
+                {
+                    args.clone().invoke_in_rule_context(rule_eval)
+                }
+                ShellCommand::Permit(_) => Ok(CliOutput::none()),
+                ShellCommand::Review(_) => {
+                    bail!("Review cannot run in rules");
+                }
                 ShellCommand::Deny(args) => args.clone().invoke_in_rule_context(rule_eval),
                 ShellCommand::If(args) => {
                     let condition = args.parse_cached_condition()?;

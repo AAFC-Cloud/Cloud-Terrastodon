@@ -111,22 +111,6 @@ impl AgentChatPermitDraft {
         )
     }
 
-    /// Start from a single call in this play of the cell.
-    pub(crate) fn for_cell(request: &OperationAuthorizationDecisionRequest) -> Self {
-        let mut draft = Self {
-            scope: AgentChatPermitScopeChoice::CellRun,
-            call_budget: AgentChatPermitCallBudgetChoice::Tries1,
-            valid_for: AgentChatPermitDurationChoice::Unlimited,
-            ..Self::default()
-        };
-        draft.normalize_for_context(
-            &request.scope_context,
-            request.canonical_arguments.is_some(),
-        );
-        draft
-    }
-
-    /// Both review surfaces resolve against the actual principal and call.
     pub(crate) fn build_for_request(
         &self,
         request: &OperationAuthorizationDecisionRequest,

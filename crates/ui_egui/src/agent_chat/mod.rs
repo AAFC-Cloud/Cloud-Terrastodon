@@ -26,18 +26,8 @@ mod chat_update;
 mod chat_updates;
 mod durable_chat;
 pub(crate) use durable_chat::load_inventory;
-mod durable_page;
-#[cfg(test)]
-mod durable_page_tests;
-mod durable_review;
-mod permit_argument_constraint;
-mod transcript_copy;
-mod window_chat_host;
-pub(crate) use agent_chat_permit_draft::AgentChatPermitDraft as PermitDraft;
-pub(crate) use agent_chat_permit_scope_choice::AgentChatPermitScopeChoice as PermitScope;
 mod agent_chat_permit_duration_choice;
 mod agent_chat_permit_scope_choice;
-pub(crate) use agent_chat_permit_call_budget_choice::AgentChatPermitCallBudgetChoice as PermitCallBudget;
 mod agent_chat_pipeline_approval;
 mod agent_chat_pipeline_permission;
 mod agent_chat_pipeline_response_draft;
@@ -45,6 +35,13 @@ mod agent_chat_pipeline_review;
 mod agent_chat_pipeline_review_action;
 mod agent_chat_pipeline_stage;
 mod agent_chat_prompt_ui;
+mod durable_page;
+#[cfg(test)]
+mod durable_page_tests;
+mod durable_review;
+mod permit_argument_constraint;
+mod transcript_copy;
+mod window_chat_host;
 
 mod agent_chat_result_preview_format;
 mod agent_chat_review;

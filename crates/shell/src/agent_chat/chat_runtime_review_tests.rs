@@ -1192,3 +1192,116 @@ async fn refinement_requires_approval_to_save_a_scoped_rule() -> Result<()> {
         })
         .await
 }
+
+#[tokio::test]
+async fn review_respond_authenticates_and_bounds_supervisors() -> Result<()> {
+    use crate::review_respond_cli::ReviewRespondArgs;
+    use cloud_terrastodon_execution::CallerPrincipal;
+    let dir = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(dir.path().into());
+    let store = rules.chats();
+    rules.set(&"echo".parse()?, AgentApprovalRule::Ask)?;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            for (decision, supervisor) in [("deny", false), ("permit", false), ("permit", true)] {
+                let id = create_chat(&store, "Review")?;
+                let call = propose_commands(&store, id, &["echo hello"])?[0];
+                let waiting =
+                    drive_to_boundary(&store, id, &rules, &executor, &store.session(id)?).await?;
+                let ChatState::AwaitingApproval { revision, .. } = waiting.status.state else {
+                    panic!("Expected review")
+                };
+                let args = || ReviewRespondArgs {
+                    chat_id: id,
+                    call_id: call,
+                    revision,
+                    decision: decision.into(),
+                    scope: None,
+                    argument_match: None,
+                    max_uses: None,
+                    grant_timespan: None,
+                    output_disclosure: None,
+                    note: None,
+                    delegatable: false,
+                    reason: None,
+                    continuation: None,
+                };
+                let agent = |chat_id: String| {
+                    executor
+                        .clone()
+                        .with_caller(CallerPrincipal::AgentChat { chat_id })
+                };
+                assert!(args().invoke(&agent(id.to_string()), &rules).is_err());
+                let reviewer = if supervisor {
+                    agent("supervisor".into())
+                } else {
+                    executor.clone()
+                };
+                if supervisor {
+                    let mut escalation = args();
+                    escalation.scope = Some(crate::RuleDecisionScopeArg::Global);
+                    assert!(escalation.invoke(&reviewer, &rules).is_err());
+                }
+                if decision == "permit" && !supervisor {
+                    use cloud_terrastodon_execution::{PermitResponseDraft, ReviewResponseDraft};
+                    let request = waiting.call(call)?.stages[0]
+                        .restored()
+                        .stage
+                        .to_decision_request(Agent, waiting.review_scope(call));
+                    let ReviewResponseDraft::Permit(draft) =
+                        ReviewResponseDraft::allow_once(&request)?
+                    else {
+                        panic!("Expected permit")
+                    };
+                    let mut permit = draft.into_permit_details(&request, jiff::Timestamp::now())?;
+                    permit.review_tx_id = Some(PermitResponseDraft::transaction_id(
+                        &id.to_string(),
+                        &call.to_string(),
+                        revision,
+                        0,
+                    ));
+                    let choice = ChatReviewChoice::Run {
+                        granted: vec![0],
+                        sharing: AgentApprovalRule::Allow,
+                        deferred: vec![],
+                    };
+                    let before =
+                        OperationAuthorizationDecisionLog::open(rules.decision_log_path())?
+                            .revision();
+                    let interrupted = store.submit_review(id, call, revision, choice, || {
+                        OperationAuthorizationDecisionLog::open(rules.decision_log_path())?
+                            .record_decision_for_request(
+                                &request,
+                                OperationAuthorizationDecisionResponse::permit(permit),
+                            )?;
+                        Err(eyre::eyre!("Interrupted before chat append"))
+                    });
+                    assert!(interrupted.is_err());
+                    assert_eq!(
+                        OperationAuthorizationDecisionLog::open(rules.decision_log_path())?
+                            .revision(),
+                        before + 1
+                    );
+                    args().invoke(&reviewer, &rules)?;
+                    assert_eq!(
+                        OperationAuthorizationDecisionLog::open(rules.decision_log_path())?
+                            .revision(),
+                        before + 1
+                    );
+                } else {
+                    args().invoke(&reviewer, &rules)?;
+                }
+                assert!(!matches!(
+                    store.snapshot(id)?.status.state,
+                    ChatState::AwaitingApproval { .. }
+                ));
+            }
+            eyre::Ok(())
+        })
+        .await
+}

@@ -250,6 +250,7 @@ mod resource_inventory_row;
 mod resource_output;
 mod resource_output_ui;
 mod resource_snapshot;
+mod review_response_draft_editor;
 pub mod run_app;
 mod run_log_view;
 mod scope_activity;

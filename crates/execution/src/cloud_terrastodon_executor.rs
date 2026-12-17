@@ -552,6 +552,13 @@ impl CloudTerrastodonExecutor {
         &self,
         request: &OperationAuthorizationDecisionRequest,
     ) -> Result<(), InvocationDenied> {
+        self.admit_explicit(request).await
+    }
+    /// Require a positive permit even if every policy abstains.
+    pub async fn admit_explicit(
+        &self,
+        request: &OperationAuthorizationDecisionRequest,
+    ) -> Result<(), InvocationDenied> {
         self.check_authorization_request(request, true, true)
             .await?
             .map_err(InvocationDenied::new)

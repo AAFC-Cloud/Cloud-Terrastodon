@@ -22,6 +22,9 @@ pub enum ProvenanceSource {
         #[facet(default)]
         tool_call_id: Option<String>,
     },
+    Projection {
+        path: String,
+    },
     ShellVariable {
         name: String,
     },

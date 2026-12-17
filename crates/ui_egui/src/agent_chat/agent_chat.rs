@@ -42,7 +42,7 @@ pub(crate) struct AgentChat {
     pub(super) titles: HashMap<AgentChatThreadId, String>,
     pub(super) selected: HashMap<PortalTabId, AgentChatThreadId>,
     pub(super) models: AgentChatModelCatalogue,
-    pub(super) rules: Option<AgentApprovalPolicy>,
+    pub(crate) rules: Option<AgentApprovalPolicy>,
     pub(super) rules_generation: u64,
     pub(super) loaded_generation: u64,
     pub(super) rules_error: Option<DiagnosticReport>,

@@ -90,21 +90,28 @@ impl CloudTerrastodonPreparedShellExpression {
 
     /// Check chat boundaries before any pipeline stage executes.
     pub fn ensure_chat_thread_access(&self, thread_id: Option<AgentChatThreadId>) -> Result<()> {
-        if let ShellExecutionPlan::Pipeline {
-            commands,
-            following,
-            ..
-        } = &self.execution
-        {
-            for command in commands {
-                if let Some(ShellCommand::Agent(args)) = command.shell_command()
-                    && let crate::AgentCommand::Chat(chat) = &args.command
-                {
-                    chat.ensure_agent_access(thread_id)?;
-                }
-            }
+        self.check_chat_access(thread_id, None)
+    }
+    pub(crate) fn check_chat_access(
+        &self,
+        thread_id: Option<AgentChatThreadId>,
+        store: Option<&AgentApprovalStore>,
+    ) -> Result<()> {
+        use crate::ShellRuleEngine;
+        use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
+        let context = OperationAuthorizationScopeContext {
+            thread_id: thread_id.map(|id| id.to_string()),
+            ..Default::default()
+        };
+        for stage in &self.stages {
+            ShellRuleEngine::check_chat_scope(
+                &stage.to_decision_request(ExecutionOrigin::Agent, context.clone()),
+                store,
+            )?;
+        }
+        if let ShellExecutionPlan::Pipeline { following, .. } = &self.execution {
             for next in following {
-                next.ensure_chat_thread_access(thread_id)?;
+                next.check_chat_access(thread_id, store)?;
             }
         }
         Ok(())
@@ -270,7 +277,7 @@ impl CloudTerrastodonPreparedShellExpression {
                 }
             }
             if executor.origin() == ExecutionOrigin::Agent {
-                self.ensure_chat_thread_access(thread_id)?;
+                self.check_chat_access(thread_id, Some(rule_store))?;
                 ensure!(
                     reviewer.is_some()
                         || !self
@@ -558,11 +565,23 @@ impl CloudTerrastodonPreparedShellExpression {
                     )
                 );
                 let mut lineage = stage.lineage();
+                if let Some(ShellCommand::Select(select)) = command.shell_command()
+                    && let [path] = select.fields.as_slice()
+                    && select.each.is_none()
+                    && !path.is_empty()
+                    && path.chars().all(|c| c.is_alphanumeric() || c == '_')
+                {
+                    lineage =
+                        lineage.with_source(ProvenanceSource::Projection { path: path.clone() });
+                }
                 if filter && lineage.has_hidden_content() {
                     lineage = lineage.mark_hidden().mark_predicate_tainted();
                 }
-                if disclosure {
-                    dispatch.admit_disclosure(&request).await?;
+                if disclosure
+                    || (dispatch.origin() == ExecutionOrigin::Agent
+                        && matches!(command.shell_command(), Some(ShellCommand::Review(_))))
+                {
+                    dispatch.admit_explicit(&request).await?;
                 } else if !command.admits_operation_at_dispatch()
                     && (dispatch.has_authorization_policies()
                         || request.referenced_resources().next().is_some())

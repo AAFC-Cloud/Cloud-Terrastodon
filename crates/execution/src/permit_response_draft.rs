@@ -46,6 +46,14 @@ impl PartialEq for PermitResponseDraft {
 impl Eq for PermitResponseDraft {}
 
 impl PermitResponseDraft {
+    /// Stable grant identity across retries of one stage of a durable review.
+    pub fn transaction_id(chat: &str, call: &str, revision: u64, stage: usize) -> uuid::Uuid {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(format!("review/{chat}/{call}/{revision}/{stage}"));
+        let mut bytes = [0; 16];
+        bytes.copy_from_slice(&digest[..16]);
+        uuid::Uuid::from_bytes(bytes)
+    }
     pub fn validate(&self) -> Result<(), Vec<String>> {
         let mut errors = Vec::new();
         if self.max_uses == Some(0) {

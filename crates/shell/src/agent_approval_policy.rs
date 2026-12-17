@@ -198,7 +198,6 @@ impl AgentApprovalPolicy {
         if !engine
             .as_ref()
             .is_ok_and(|e| AgentRuleCatalog::baseline_valid(e.rules()))
-            || !crate::CommandProfile::permits_chat_access(&request)
             || fallback_rule == AgentApprovalRule::Deny
         {
             return Ok(AgentCommandRuleEvaluation {

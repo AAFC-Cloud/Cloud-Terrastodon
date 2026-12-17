@@ -29,6 +29,9 @@ use uuid::Uuid;
 /// Emit an authorization permit for the evaluated request inside rule evaluation.
 #[derive(Debug, Clone, Default, Facet)]
 pub struct PermitCommand {
+    /// Explicitly grant access to the matched chat or inventory. Ordinary command permits do not cross chat boundaries.
+    #[facet(figue::named, default)]
+    pub chat_access: bool,
     /// Validity timespan for the granted permit (for example, `PT8H`, `P7D`, `8h`, or `30m`).
     #[facet(figue::named)]
     pub timespan: Option<String>,
@@ -137,11 +140,8 @@ impl PermitCommand {
             .as_deref()
             .map(Self::parse_timeout)
             .transpose()?;
-        let approved_subspace_snapshot = context
-            .request
-            .subspace_snapshot
-            .clone()
-            .ok_or_else(|| {
+        let approved_subspace_snapshot =
+            context.request.subspace_snapshot.clone().ok_or_else(|| {
                 eyre!("permit requires a transitive action subspace snapshot on the request")
             })?;
         let argument_match = if self.any_args {
@@ -180,6 +180,9 @@ impl PermitCommand {
             rule_id: context.rule_id.clone(),
             note: self.message,
         };
+        if self.chat_access {
+            context.grant_chat_access();
+        }
         context.emit_decision(OperationAuthorizationDecisionResponse::permit(
             details.clone(),
         ))?;
@@ -213,10 +216,7 @@ impl Operation for PermitCommand {
         self.validate_flags()
     }
 
-    fn invoke<'a>(
-        self,
-        _executor: CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, Self::Output>
+    fn invoke<'a>(self, _executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
     where
         Self: 'a,
     {
@@ -281,8 +281,7 @@ mod tests {
             presented_arguments: None,
             subspace_snapshot: with_snapshot.then(sample_snapshot),
             origin: ExecutionOrigin::Agent,
-            scope_context: OperationAuthorizationScopeContext::default()
-                .with_thread_id("thread-1"),
+            scope_context: OperationAuthorizationScopeContext::default().with_thread_id("thread-1"),
             parent_permit: None,
         }
     }
@@ -361,6 +360,7 @@ mod tests {
         let context =
             RuleEvaluationContext::new(sample_request(true), Some("allow-demo".to_owned()), now);
         let command = PermitCommand {
+            chat_access: false,
             timespan: Some("8h".to_owned()),
             timeout: Some("30s".to_owned()),
             max_uses: Some(3),

@@ -49,6 +49,39 @@ impl ShellRuleEngine {
         Ok(Self::new(entries))
     }
 
+    /// The same mandatory expression guards direct chat leaves and prepared pipelines.
+    pub(crate) fn chat_baseline() -> Result<ShellRuleEntry> {
+        Self::with_shipped_built_ins()?
+            .rules
+            .into_iter()
+            .find(|r| r.id.as_str() == ShellRuleExpression::CHAT_SCOPE_ID)
+            .ok_or_else(|| eyre::eyre!("Missing mandatory chat baseline"))
+    }
+    pub(crate) fn check_chat_scope(
+        request: &OperationAuthorizationDecisionRequest,
+        store: Option<&crate::AgentApprovalStore>,
+    ) -> Result<()> {
+        let engine = Self::new(vec![Self::chat_baseline()?]);
+        if let OperationAuthorizationDecision::Deny(d) =
+            futures::executor::block_on(engine.inspect(request))?
+        {
+            // An explicit exception requires an enabled rule and a positive result.
+            if let Some(store) = store {
+                let policy = store.load()?;
+                let active = policy.shell_rule_engine()?.with_decision_log(
+                    OperationAuthorizationDecisionLog::open_shared(store.decision_log_path())?,
+                );
+                if matches!(
+                    futures::executor::block_on(active.inspect(request))?,
+                    OperationAuthorizationDecision::Permit(_)
+                ) {
+                    return Ok(());
+                }
+            }
+            eyre::bail!("{}", d.reason);
+        }
+        Ok(())
+    }
     /// Attach an [`OperationAuthorizationDecisionLog`] evaluated whenever all rules abstain.
     pub fn with_decision_log(mut self, log: OperationAuthorizationDecisionLog) -> Self {
         self.decision_log = Some(log);
@@ -130,13 +163,25 @@ impl ShellRuleEngine {
     ) -> Result<OperationAuthorizationDecision> {
         let mut permitted: Option<Box<OperationAuthorizationPermitDetails>> = None;
 
-        for entry in &self.rules {
+        // Check the chat baseline last so it can distinguish an explicit
+        // chat grant from a generic command permit. Denials still short-circuit.
+        let mut chat_access = false;
+        let baseline = |e: &&ShellRuleEntry| e.id.as_str() == ShellRuleExpression::CHAT_SCOPE_ID;
+        for entry in self
+            .rules
+            .iter()
+            .filter(|e| !baseline(e))
+            .chain(self.rules.iter().filter(baseline))
+        {
             cancellation.bail_if_cancelled()?;
             let rule_context = RuleEvaluationContext::new(
                 request.clone(),
                 Some(entry.id.as_str().to_owned()),
                 now,
             );
+            if chat_access && entry.id.as_str() == ShellRuleExpression::CHAT_SCOPE_ID {
+                rule_context.grant_chat_access();
+            }
             let mut variables = rule_context.seed_variables()?;
             let expression = CloudTerrastodonShellExpression::parse_cached_rule_expression(
                 entry.expression.as_str(),
@@ -147,6 +192,7 @@ impl ShellRuleEngine {
                 .await
                 .wrap_err_with(|| format!("evaluating authorization rule `{}`", entry.id))?;
 
+            chat_access |= rule_context.has_chat_access();
             match rule_context.decision()? {
                 Some(OperationAuthorizationDecisionResponse::Deny(deny)) => {
                     return Ok(OperationAuthorizationDecision::Deny(deny));

@@ -12,8 +12,14 @@ pub(crate) fn launch<T: Send + 'static>(
     ui: &Ui,
     task: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> mpsc::Receiver<Result<T>> {
+    launch_context(ui.ctx(), task)
+}
+pub(crate) fn launch_context<T: Send + 'static>(
+    ctx: &egui::Context,
+    task: impl FnOnce() -> Result<T> + Send + 'static,
+) -> mpsc::Receiver<Result<T>> {
     let (tx, rx) = mpsc::channel();
-    let ctx = ui.ctx().clone();
+    let ctx = ctx.clone();
     tokio::task::spawn_blocking(move || {
         let _ = tx.send(task());
         ctx.request_repaint();

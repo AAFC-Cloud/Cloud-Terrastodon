@@ -67,6 +67,13 @@ impl PartialEq for OperationAuthorizationPermitDetails {
 impl Eq for OperationAuthorizationPermitDetails {}
 
 impl OperationAuthorizationPermitDetails {
+    /// A durable chat may resume a reviewed call after restart. Its use and
+    /// revocation records must survive with it. Ordinary one-shot grants stay transient.
+    pub(crate) fn is_persistent(&self) -> bool {
+        self.scope.is_persistent()
+            || (self.review_tx_id.is_some()
+                && matches!(self.scope, OperationAuthorizationScope::ToolCall(_)))
+    }
     /// Allocate a fresh unique permit identifier.
     #[must_use]
     pub fn new_permit_id() -> Uuid {

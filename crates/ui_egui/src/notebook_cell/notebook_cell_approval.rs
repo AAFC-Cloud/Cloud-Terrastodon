@@ -1,13 +1,12 @@
-use crate::agent_chat::PermitCallBudget;
-use crate::agent_chat::PermitDraft;
-use crate::agent_chat::PermitScope;
-use crate::reflected_value_editor::ReflectedValueEditor;
-use cloud_terrastodon_execution::CallerPrincipal;
+use crate::review_response_draft_editor::ReviewResponseDraftEditor as Editor;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
+use cloud_terrastodon_execution::{
+    CallerPrincipal, OperationAuthorizationScope as Scope, ReviewResponseDraft,
+};
 use cloud_terrastodon_shell::AgentShellStage;
 use eframe::egui::Ui;
 use eyre::Result;
@@ -15,7 +14,11 @@ use jiff::Timestamp;
 
 /// Pending grants for one manual play. A request can also come from a suspended row.
 pub(crate) struct NotebookCellApproval {
-    pub stages: Vec<(OperationAuthorizationDecisionRequest, String, PermitDraft)>,
+    pub stages: Vec<(
+        OperationAuthorizationDecisionRequest,
+        String,
+        Result<Editor>,
+    )>,
     pub scope_context: OperationAuthorizationScopeContext,
     pub also_grant_agent: bool,
     pub advance_after_approval: bool,
@@ -37,7 +40,7 @@ impl NotebookCellApproval {
             .map(|stage| {
                 let mut request = stage.to_decision_request(caller.origin(), scope_context.clone());
                 request.caller = Some(caller.clone());
-                let draft = PermitDraft::for_cell(&request);
+                let draft = Editor::new(&request);
                 (request, stage.invocation, draft)
             })
             .collect();
@@ -57,7 +60,7 @@ impl NotebookCellApproval {
         force_ask: bool,
     ) -> Self {
         let scope_context = request.scope_context.clone();
-        let draft = PermitDraft::for_cell(&request);
+        let draft = Editor::new(&request);
         let invocation = request.operation.clone();
         Self {
             stages: vec![(request, invocation, draft)],
@@ -69,14 +72,17 @@ impl NotebookCellApproval {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui) {
+    pub fn show(&mut self, ui: &mut Ui) -> Option<bool> {
+        let mut valid = true;
         if let Some(reason) = &self.reason {
             ui.weak(reason);
         }
         for (index, (request, invocation, draft)) in self.stages.iter_mut().enumerate() {
             ui.push_id(("permit", &self.scope_context.cell_run_id, index), |ui| {
                 ui.monospace(invocation.as_str());
-                if let Some(arguments) = &request.canonical_arguments {
+                if !request.has_hidden_inputs()
+                    && let Some(arguments) = &request.canonical_arguments
+                {
                     ui.collapsing("Resolved arguments", |ui| {
                         ui.monospace(
                             facet_json::to_string_pretty(arguments.as_value()).unwrap_or_else(
@@ -85,38 +91,20 @@ impl NotebookCellApproval {
                         );
                     });
                 }
-                if self.force_ask {
-                    ui.weak("Always ask requires a separate approval for every call.");
-                    return;
+                match draft {
+                    Ok(editor) => valid &= editor.show(ui, request, self.force_ask),
+                    Err(error) => {
+                        valid = false;
+                        ui.label(error.to_string());
+                    }
                 }
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Presets");
-                    if ui.button("One call").clicked() {
-                        *draft = PermitDraft::for_cell(request);
-                    }
-                    if ui.button("This run").clicked() {
-                        *draft = PermitDraft::for_cell(request);
-                        draft.call_budget = PermitCallBudget::Unlimited;
-                    }
-                    if ui.button("This cell").clicked() {
-                        *draft = PermitDraft::for_cell(request);
-                        draft.scope = PermitScope::Cell;
-                        draft.call_budget = PermitCallBudget::Unlimited;
-                    }
-                });
-                PermitDraft::configure_editor(
-                    ReflectedValueEditor::new().with_id_salt(("permit", index)),
-                    &request.scope_context,
-                    request.canonical_arguments.as_ref(),
-                )
-                .show_grid(ui, ("permit", index), "Grant", draft);
             });
         }
-        if self
-            .stages
-            .iter()
-            .all(|(_, _, draft)| draft.scope != PermitScope::CellRun)
-        {
+        if self.stages.iter().all(|(_, _, d)| {
+            d.as_ref().is_ok_and(|e| {
+                e.is_permit && !matches!(e.permit.scope, Scope::CellRun { .. } | Scope::ToolCall(_))
+            })
+        }) {
             ui.checkbox(
                 &mut self.also_grant_agent,
                 "Also grant these permissions to agents",
@@ -124,29 +112,62 @@ impl NotebookCellApproval {
         } else {
             self.also_grant_agent = false;
         }
-    }
-
-    pub fn record_grants(&self, decision_log: &OperationAuthorizationDecisionLog) -> Result<()> {
-        let now = Timestamp::now();
-        let mut permits = Vec::new();
-        for (request, _, draft) in &self.stages {
-            permits.push((request.clone(), draft.build_for_request(request, now)?));
-            if self.also_grant_agent {
-                let mut agent_request = request.clone();
-                agent_request.origin = ExecutionOrigin::Agent;
-                agent_request.caller = Some(CallerPrincipal::from_scope(
-                    agent_request.origin,
-                    &agent_request.scope_context,
-                ));
-                let permit = draft.build_for_request(&agent_request, now)?;
-                permits.push((agent_request, permit));
+        let (once, submit) = Editor::buttons(ui, valid);
+        if once {
+            self.also_grant_agent = false;
+            for (req, _, editor) in &mut self.stages {
+                *editor = Editor::new(req);
             }
         }
-        for (request, permit) in permits {
-            decision_log.record_decision_for_request(
-                &request,
-                OperationAuthorizationDecisionResponse::permit(permit),
-            )?;
+        submit.then(|| {
+            self.stages
+                .iter()
+                .all(|(_, _, e)| e.as_ref().is_ok_and(|e| e.is_permit))
+        })
+    }
+    pub fn record_grants(&self, log: &OperationAuthorizationDecisionLog) -> Result<()> {
+        let now = Timestamp::now();
+        let denying = self
+            .stages
+            .iter()
+            .any(|(_, _, e)| e.as_ref().is_ok_and(|e| !e.is_permit));
+        for (request, _, editor) in &self.stages {
+            let editor = editor.as_ref().map_err(|e| eyre::eyre!("{e}"))?;
+            match editor.draft() {
+                ReviewResponseDraft::Deny(d) => log.record_decision_for_request(
+                    request,
+                    OperationAuthorizationDecisionResponse::Deny(d.into_deny_details(request, now)),
+                )?,
+                ReviewResponseDraft::Permit(p) if !denying => {
+                    let mut permit = p.into_permit_details(request, now)?;
+                    log.record_decision_for_request(
+                        request,
+                        OperationAuthorizationDecisionResponse::permit(permit.clone()),
+                    )?;
+                    if self.also_grant_agent {
+                        let mut agent = request.clone();
+                        agent.origin = ExecutionOrigin::Agent;
+                        agent.caller = Some(CallerPrincipal::from_scope(
+                            agent.origin,
+                            &agent.scope_context,
+                        ));
+                        match &mut permit.scope {
+                            Scope::Cell { origin, .. } | Scope::Notebook { origin, .. } => {
+                                *origin = agent.origin
+                            }
+                            _ => {
+                                eyre::bail!("Expected notebook or cell scope");
+                            }
+                        }
+                        permit.permit_id=cloud_terrastodon_execution::OperationAuthorizationPermitDetails::new_permit_id();
+                        log.record_decision_for_request(
+                            &agent,
+                            OperationAuthorizationDecisionResponse::permit(permit),
+                        )?;
+                    }
+                }
+                _ => {}
+            }
         }
         Ok(())
     }

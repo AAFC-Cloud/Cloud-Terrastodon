@@ -568,8 +568,9 @@ pub(crate) fn poll_notebook_runs(app: &mut MyApp, ctx: &Context) {
                         Vec::new()
                     } else {
                         app.agent_chat
-                            .approval_store()
-                            .load()?
+                            .rules
+                            .as_ref()
+                            .ok_or_else(|| eyre::eyre!("Waiting for chat policy"))?
                             .shell_rules()
                             .to_vec()
                     };

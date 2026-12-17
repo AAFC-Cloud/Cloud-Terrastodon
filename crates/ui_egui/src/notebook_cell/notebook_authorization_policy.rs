@@ -105,8 +105,8 @@ impl OperationAuthorizationPolicy for NotebookAuthorizationPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_chat::PermitCallBudget;
     use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
+    use cloud_terrastodon_execution::OperationAuthorizationScope;
     use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
     use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
     use cloud_terrastodon_shell::CommandProfile;
@@ -127,7 +127,10 @@ mod tests {
         let request = stage.to_decision_request(ExecutionOrigin::User, context);
         let log = OperationAuthorizationDecisionLog::in_memory();
         let mut initial = NotebookCellApproval::runtime(request.clone(), None, false);
-        initial.stages[0].2.call_budget = PermitCallBudget::Tries10;
+        let draft = &mut initial.stages[0].2.as_mut().unwrap().permit;
+        draft.scope =
+            OperationAuthorizationScope::cell(&request.scope_context, request.origin, false)?;
+        draft.max_uses = Some(10);
         initial.record_grants(&log)?;
         let (sender, mut prompts) = mpsc::unbounded_channel();
         let policy = NotebookAuthorizationPolicy::new(

@@ -605,9 +605,35 @@ impl CloudTerrastodonShellExpression {
         stage.approval()
     }
 
+    fn request_path(&self) -> Option<Vec<&str>> {
+        let ShellCommand::Variable(var) = self.commands.first()?.args.shell_command()? else {
+            return None;
+        };
+        if !matches!(&var.command,VariableSubcommand::Show(show) if show.name=="request") {
+            return None;
+        }
+        let fields: Vec<_> = self
+            .commands
+            .iter()
+            .skip(1)
+            .map_while(|stage| {
+                let ShellCommand::Select(select) = stage.args.shell_command()? else {
+                    return None;
+                };
+                match select.fields.as_slice() {
+                    [field] if select.each.is_none() => Some(field.as_str()),
+                    _ => None,
+                }
+            })
+            .collect();
+        (!fields.is_empty()).then_some(fields)
+    }
     /// Statically verify that every stage across all statements and nested `if` branches
     /// is admissible inside the isolated rule-evaluation subshell.
     pub(crate) fn validate_for_rule_evaluation(&self) -> Result<()> {
+        if let Some(path) = self.request_path() {
+            RuleEvaluationContext::validate_path(&path)?;
+        }
         for stage in &self.commands {
             crate::shell_rule_expression::validate_stage_for_rule_evaluation(stage)?;
         }
@@ -683,9 +709,41 @@ impl CloudTerrastodonShellExpression {
         rule_eval: &'a RuleEvaluationContext,
     ) -> ExecutionFuture<'a, CliOutput> {
         Box::pin(async move {
-            let rewrite =
-                self.preflight_with_input(initial_input.as_ref(), Some(variables), None)?;
-            let first_command = rewrite.as_ref().map_or(0, |rewrite| rewrite.position);
+            let path = self.request_path();
+            let mut skip = 0;
+            let mut initial_input = initial_input;
+            if let Some(path) = path
+                && (path[0] == "arguments"
+                    || path[0] == "caller"
+                    || path.len() > 1
+                    || matches!(
+                        self.commands
+                            .get(1 + path.len())
+                            .and_then(|s| s.args.shell_command()),
+                        Some(ShellCommand::Is(_))
+                    ))
+            {
+                skip = 1 + path.len();
+                let actual = rule_eval.resolve(&path)?;
+                initial_input = Some(
+                    if let Some(ShellCommand::Is(test)) =
+                        self.commands.get(skip).and_then(|s| s.args.shell_command())
+                    {
+                        skip += 1;
+                        CliOutput::facet(test.compare(actual, rule_eval)?)
+                    } else {
+                        CliOutput::facet(
+                            actual.ok_or_else(|| eyre::eyre!("Missing request field"))?,
+                        )
+                    },
+                );
+            }
+            let rewrite = if skip > 0 {
+                None
+            } else {
+                self.preflight_with_input(initial_input.as_ref(), Some(variables), None)?
+            };
+            let first_command = rewrite.as_ref().map_or(skip, |rewrite| rewrite.position);
             let mut input = match rewrite {
                 Some(rewrite) => {
                     executor.cancellation().bail_if_cancelled()?;

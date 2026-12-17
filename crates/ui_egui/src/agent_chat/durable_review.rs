@@ -1,16 +1,23 @@
 use super::agent_chat_deferred_permit_stage::AgentChatDeferredPermitStage;
-use super::agent_chat_output_sharing_choice::AgentChatOutputSharingChoice;
+
 use super::agent_chat_pipeline_permission::AgentChatPipelinePermission;
 use super::agent_chat_pipeline_review::AgentChatPipelineReview;
+
+use super::agent_chat_output_sharing_choice::AgentChatOutputSharingChoice;
 use super::agent_chat_pipeline_review_action::AgentChatPipelineReviewAction as Action;
 use super::agent_chat_review::AgentChatReview;
 use super::agent_chat_review_decision::AgentChatReviewDecision;
 use super::agent_chat_transcript_action::AgentChatTranscriptAction;
 use super::durable_page::DurablePage;
+use crate::review_response_draft_editor::ReviewResponseDraftEditor as Editor;
 use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::ExecutionOrigin::User;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
+use cloud_terrastodon_execution::{
+    DenyContinuationMode, ExecutionOrigin, OperationAuthorizationDecisionRequest,
+    OutputDisclosureChoice, PermitResponseDraft, ReviewResponseDraft,
+};
 use cloud_terrastodon_ollama_types::OllamaMessage;
 use cloud_terrastodon_ollama_types::OllamaMessageRole;
 use cloud_terrastodon_shell::AgentApprovalRule as Rule;
@@ -18,11 +25,18 @@ use cloud_terrastodon_shell::AgentApprovalTarget;
 use cloud_terrastodon_shell::agent_chat::*;
 use eframe::egui::Ui;
 use eyre::Result;
+use jiff::Timestamp;
 use tokio::sync::mpsc;
 
 pub(super) enum DurableReview {
-    Execution(AgentChatPipelineReview, mpsc::UnboundedReceiver<Action>),
-    Disclosure(AgentChatReview),
+    Execution(
+        Vec<(usize, OperationAuthorizationDecisionRequest, Editor)>,
+        bool,
+        Rule,
+        Box<AgentChatPipelineReview>,
+        mpsc::UnboundedReceiver<Action>,
+    ),
+    Disclosure(Box<AgentChatReview>),
 }
 
 fn decision<T>(
@@ -64,7 +78,7 @@ impl DurableReview {
                     ));
                 }
             }
-            return Ok(Self::Disclosure(AgentChatReview {
+            return Ok(Self::Disclosure(Box::new(AgentChatReview {
                 title: if matches!(call.outcome, ChatOutcome::Rejected(_)) {
                     "Share the rejection with the model?"
                 } else {
@@ -88,21 +102,47 @@ impl DurableReview {
                 offer_scoped_permits,
                 scope_context,
                 response: Default::default(),
-            }));
+            })));
+        }
+        let mut editors = Vec::new();
+        for (index, item) in call
+            .stages
+            .iter()
+            .enumerate()
+            .skip(call.binding.as_ref().map_or(0, |b| b.index))
+        {
+            let item = item.restored();
+            if item.stage.will_execute
+                && !item.stage.needs_pipeline_input
+                && (item.evaluation.effective_rule == Rule::Ask
+                    || policy.rule(&AgentApprovalTarget::ShellTool) == Rule::Ask)
+                && item.evaluation.effective_rule != Rule::Deny
+            {
+                let request = item
+                    .stage
+                    .to_decision_request(ExecutionOrigin::Agent, scope_context.clone());
+                let editor = Editor::new(&request)?;
+                editors.push((index, request, editor));
+            }
         }
         let (tx, rx) = mpsc::unbounded_channel();
-        let rule = policy.rule(&AgentApprovalTarget::ToolResult);
-        let mut review = AgentChatPipelineReview::new(
+        let mut pipeline = AgentChatPipelineReview::new(
             call.stages.iter().map(|stage| stage.restored()).collect(),
             Some(tx),
             scope_context,
             offer_scoped_permits,
-            rule,
+            policy.rule(&AgentApprovalTarget::ToolResult),
         );
         if let Some(bound) = &call.binding {
-            review.mark_completed_prefix(bound.index);
+            pipeline.mark_completed_prefix(bound.index);
         }
-        Ok(Self::Execution(review, rx))
+        Ok(Self::Execution(
+            editors,
+            !offer_scoped_permits,
+            policy.rule(&AgentApprovalTarget::ToolResult),
+            Box::new(pipeline),
+            rx,
+        ))
     }
 
     pub(super) fn show(
@@ -124,49 +164,125 @@ impl DurableReview {
         let rules = app.rules;
         let store = rules.chats();
         let mut permissions = vec![];
+        let mut reviewed = vec![];
         let mut refinement = None;
         let mut navigation = None;
         let scope = app.scope;
         let choice = match &mut review {
-            Self::Execution(pipeline, rx) => {
-                if let Some(AgentChatTranscriptAction::Refine(request)) = pipeline
-                    .show_with_heading_color(
-                        ui,
-                        &call.expression()?,
-                        None,
-                        ui.visuals().strong_text_color(),
-                        None,
-                        None,
-                        scope,
-                        &mut navigation,
-                    )
-                {
-                    refinement = Some(request);
-                }
-                rx.try_recv().ok().map(|action| match action {
-                    Action::Retry => ChatReviewChoice::Retry,
-                    Action::Decide(reply) => decision(reply, |approval| {
-                        let granted = approval
-                            .permissions
-                            .iter()
-                            .map(|(index, _)| *index)
-                            .collect();
-                        permissions.extend(approval.permissions.into_iter().map(|(_, p)| p));
-                        ChatReviewChoice::Run {
-                            granted,
-                            sharing: match approval.output_sharing {
-                                Some(AgentChatOutputSharingChoice::ShareAutomatically) => {
-                                    Rule::Allow
-                                }
-                                Some(AgentChatOutputSharingChoice::ReviewBeforeSharing) => {
-                                    Rule::Ask
-                                }
-                                None => Rule::Deny,
-                            },
-                            deferred: approval.deferred_stages,
+            Self::Execution(editors, force, output, pipeline, rx) => {
+                let expression = call.expression()?;
+                let advanced = ui
+                    .collapsing("Advanced pipeline permissions", |ui| {
+                        if let Some(AgentChatTranscriptAction::Refine(request)) = pipeline
+                            .show_with_heading_color(
+                                ui,
+                                &expression,
+                                None,
+                                ui.visuals().strong_text_color(),
+                                None,
+                                None,
+                                scope,
+                                &mut navigation,
+                            )
+                        {
+                            refinement = Some(request);
                         }
-                    }),
-                })
+                        rx.try_recv().ok().map(|action| match action {
+                            Action::Retry => ChatReviewChoice::Retry,
+                            Action::Decide(reply) => decision(reply, |approval| {
+                                let granted = approval
+                                    .permissions
+                                    .iter()
+                                    .map(|(index, _)| *index)
+                                    .collect();
+                                permissions
+                                    .extend(approval.permissions.into_iter().map(|(_, p)| p));
+                                ChatReviewChoice::Run {
+                                    granted,
+                                    sharing: match approval.output_sharing {
+                                        Some(AgentChatOutputSharingChoice::ShareAutomatically) => {
+                                            Rule::Allow
+                                        }
+                                        Some(AgentChatOutputSharingChoice::ReviewBeforeSharing) => {
+                                            Rule::Ask
+                                        }
+                                        None => Rule::Deny,
+                                    },
+                                    deferred: approval.deferred_stages,
+                                }
+                            }),
+                        })
+                    })
+                    .body_returned
+                    .flatten();
+                ui.monospace(expression);
+                let mut valid = !editors.is_empty();
+                for (index, request, editor) in editors.iter_mut() {
+                    ui.push_id((call.id, *index), |ui| {
+                        ui.strong(&request.operation);
+                        valid &= editor.show(ui, request, *force);
+                    });
+                }
+                let (once, submit) = Editor::buttons(ui, valid);
+                if advanced.is_some() {
+                    advanced
+                } else if ui.button("Retry").clicked() {
+                    Some(ChatReviewChoice::Retry)
+                } else if submit {
+                    let mut sharing = if *output == Rule::Deny {
+                        Rule::Deny
+                    } else {
+                        Rule::Allow
+                    };
+                    let mut granted = vec![];
+                    let mut deny = None;
+                    for (index, request, editor) in editors.iter() {
+                        match if once {
+                            ReviewResponseDraft::allow_once(request)?
+                        } else {
+                            editor.draft()
+                        } {
+                            ReviewResponseDraft::Deny(d) => {
+                                deny = Some(ChatReviewChoice::Deny {
+                                    reason: Some(d.reason),
+                                    stop: d.continuation == DenyContinuationMode::Stop,
+                                });
+                                break;
+                            }
+                            ReviewResponseDraft::Permit(p) => {
+                                sharing = match (sharing, p.output_disclosure) {
+                                    (Rule::Deny, _)
+                                    | (_, OutputDisclosureChoice::KeepHiddenFromModel) => {
+                                        Rule::Deny
+                                    }
+                                    (Rule::Ask, _)
+                                    | (_, OutputDisclosureChoice::ReviewOutputFirst) => Rule::Ask,
+                                    _ => Rule::Allow,
+                                };
+                                let mut permit =
+                                    p.into_permit_details(request, Timestamp::now())?;
+                                permit.review_tx_id = Some(PermitResponseDraft::transaction_id(
+                                    &id.to_string(),
+                                    &call.id.to_string(),
+                                    revision,
+                                    *index,
+                                ));
+                                reviewed.push((request.clone(), permit));
+                                granted.push(*index);
+                            }
+                        }
+                    }
+                    if deny.is_some() {
+                        reviewed.clear();
+                    }
+                    Some(deny.unwrap_or(ChatReviewChoice::Run {
+                        granted,
+                        sharing,
+                        deferred: vec![],
+                    }))
+                } else {
+                    None
+                }
             }
             Self::Disclosure(editor) => {
                 let output = match &call.outcome {
@@ -205,6 +321,23 @@ impl DurableReview {
         let resume = chat.driver.is_none() && !chat.status.paused;
         super::durable_chat::background(ui, id, move |ctx| {
             store.submit_review(id, call, revision, choice, || {
+                for (request, permit) in reviewed {
+                    OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?
+                        .record_decision_for_request(
+                            &request,
+                            OperationAuthorizationDecisionResponse::permit(permit),
+                        )?;
+                }
+                for (index, permission) in permissions.iter_mut().enumerate() {
+                    if let AgentChatPipelinePermission::RecordPermit(p) = permission {
+                        p.review_tx_id = Some(PermitResponseDraft::transaction_id(
+                            &id.to_string(),
+                            &call.to_string(),
+                            revision,
+                            index,
+                        ));
+                    }
+                }
                 Self::save(&rules, permissions)
             })?;
             if resume {

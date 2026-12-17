@@ -36,7 +36,10 @@ impl OperationAuthorizationDecisionResponse {
 
     /// Return whether this decision should be persisted across restarts.
     pub fn is_persistent(&self) -> bool {
-        self.scope().is_persistent()
+        match self {
+            Self::Permit(p) => p.is_persistent(),
+            Self::Deny(d) => d.scope.is_persistent(),
+        }
     }
 }
 

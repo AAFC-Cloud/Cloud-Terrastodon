@@ -113,7 +113,7 @@ impl<'a> ChatReview<'a> {
         if let Some(binding) = &self.call.binding {
             binding.resume(&mut prepared, &executor, results).await?;
         }
-        prepared.ensure_chat_thread_access(Some(self.thread))?;
+        prepared.check_chat_access(Some(self.thread), Some(self.rules))?;
         let evaluations = prepared
             .stages()
             .iter()

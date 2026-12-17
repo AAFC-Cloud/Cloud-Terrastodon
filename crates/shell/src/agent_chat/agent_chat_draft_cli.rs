@@ -79,7 +79,7 @@ impl AgentChatDraftArgs {
         executor: Option<&CloudTerrastodonExecutor>,
     ) -> Result<CliOutput> {
         match self.command {
-            AgentChatDraftCommand::List(a) => a.invoke(rules),
+            AgentChatDraftCommand::List(a) => a.invoke(rules, origin),
             AgentChatDraftCommand::Create(a) => Box::pin(a.invoke(rules, origin, executor)).await,
             AgentChatDraftCommand::Edit(a) => Box::pin(a.invoke(rules, origin, executor)).await,
             AgentChatDraftCommand::Remove(a) => a.invoke(rules, origin),

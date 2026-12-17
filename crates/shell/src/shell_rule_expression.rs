@@ -42,6 +42,82 @@ use std::sync::RwLock;
 pub struct ShellRuleExpression(String);
 
 impl ShellRuleExpression {
+    pub(crate) const CHAT_SCOPE_ID: &str = "built-in:chat-scope";
+    fn chat_scope() -> Result<Self> {
+        use crate::agent_chat::*;
+        use cloud_terrastodon_registry::canonical_operation_name;
+        let scoped = [
+            AgentChatWaitArgs::SHAPE,
+            AgentChatSupersedeArgs::SHAPE,
+            AgentChatResumeArgs::SHAPE,
+            AgentChatSendArgs::SHAPE,
+            AgentChatLimitsSetArgs::SHAPE,
+            AgentChatPermissionsArgs::SHAPE,
+            AgentChatToolCallReplaceArgs::SHAPE,
+            AgentChatToolCallApproveArgs::SHAPE,
+            AgentChatStepArgs::SHAPE,
+            AgentChatToolCallDenyArgs::SHAPE,
+            AgentChatPauseArgs::SHAPE,
+            AgentChatContextImportArgs::SHAPE,
+            AgentChatContextEditArgs::SHAPE,
+            AgentChatContextRemoveArgs::SHAPE,
+            AgentChatContextCreateArgs::SHAPE,
+            AgentChatCancelArgs::SHAPE,
+            AgentChatContextCommitArgs::SHAPE,
+            AgentChatModelArgs::SHAPE,
+            AgentChatDriverStartArgs::SHAPE,
+            AgentChatForkRestoreArgs::SHAPE,
+            AgentChatDriverResetArgs::SHAPE,
+            AgentChatDriverSetArgs::SHAPE,
+            AgentChatForkCreateArgs::SHAPE,
+            AgentChatRenameArgs::SHAPE,
+            AgentChatStatusArgs::SHAPE,
+            AgentChatShowArgs::SHAPE,
+            AgentChatExportArgs::SHAPE,
+            AgentChatTranscriptArgs::SHAPE,
+            AgentChatDriverShowArgs::SHAPE,
+            AgentChatEventListArgs::SHAPE,
+            AgentChatEventWatchArgs::SHAPE,
+            AgentChatLimitsShowArgs::SHAPE,
+            AgentChatLimitsWatchArgs::SHAPE,
+            AgentChatMessageListArgs::SHAPE,
+            AgentChatContextListArgs::SHAPE,
+            AgentChatContextShowArgs::SHAPE,
+            AgentChatContextDiffArgs::SHAPE,
+            AgentChatContextExportArgs::SHAPE,
+            AgentChatForkShowArgs::SHAPE,
+            AgentChatToolListArgs::SHAPE,
+            AgentChatToolCallListArgs::SHAPE,
+            AgentChatToolCallShowArgs::SHAPE,
+        ]
+        .map(canonical_operation_name);
+        let inventory = ShellTokenStream::quote_argument(&facet_json::to_string(
+            &[AgentChatListArgs::SHAPE, AgentChatDraftListArgs::SHAPE]
+                .map(canonical_operation_name)
+                .to_vec(),
+        )?);
+        let private = [
+            AgentChatDraftCreateArgs::SHAPE,
+            AgentChatDraftCancelArgs::SHAPE,
+            AgentChatDraftDequeueArgs::SHAPE,
+            AgentChatDraftEditArgs::SHAPE,
+            AgentChatDraftQueueArgs::SHAPE,
+            AgentChatDraftRemoveArgs::SHAPE,
+            AgentChatDraftReorderArgs::SHAPE,
+        ]
+        .map(canonical_operation_name);
+        let private = ShellTokenStream::quote_argument(&facet_json::to_string(&private.to_vec())?);
+        let scoped = ShellTokenStream::quote_argument(&facet_json::to_string(&scoped.to_vec())?);
+        format!(r#"if {{ $request.origin | is '"agent"' }} {{
+            if {{ $request.operation | is --one-of {private} }} {{ deny --reason "Unsent drafts are private" }};
+            if {{ $request.chat_access_granted | is true }} {{}} {{
+                if {{ $request.operation | is --one-of {inventory} }} {{ deny --reason "Chat inventories require an explicit grant" }};
+                if {{ $request.operation | is --one-of {scoped} }} {{
+                    if {{ $request.arguments.chat_id | is $request.caller.chat_id }} {{}} {{ deny --reason "Agents can read only their own chat" }}
+                }}
+            }}
+        }}"#).split_whitespace().collect::<Vec<_>>().join(" ").parse()
+    }
     /// Stable rule ID for the shipped Azure explicit-identity rule.
     pub const BUILT_IN_AZURE_EXPLICIT_IDENTITY_ID: &str = "built-in:azure-explicit-identity";
 
@@ -158,6 +234,12 @@ impl ShellRuleExpression {
                 Self::BUILT_IN_AS_WITHOUT_MAX_TOKENS_EXPRESSION
                     .parse()
                     .wrap_err("validating built-in:as-without-max-tokens expression")?,
+            ),
+            (
+                Self::CHAT_SCOPE_ID,
+                2,
+                "Protect chat ownership and private drafts",
+                Self::chat_scope()?,
             ),
         ];
         *guard = Some(built_ins.clone());

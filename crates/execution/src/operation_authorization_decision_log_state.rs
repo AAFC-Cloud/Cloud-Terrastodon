@@ -11,6 +11,7 @@ use uuid::Uuid;
 /// [`crate::OperationAuthorizationDecisionLog`].
 #[derive(Debug, Default)]
 pub(crate) struct OperationAuthorizationDecisionLogState {
+    pub review_transactions: HashSet<Uuid>,
     pub disk_offset: u64,
     pub entries: Vec<OperationAuthorizationDecisionLogEntry>,
     pub decisions_by_operation: HashMap<String, Vec<OperationAuthorizationDecisionResponse>>,
@@ -25,6 +26,12 @@ impl OperationAuthorizationDecisionLogState {
     pub(crate) fn apply_entry(&mut self, entry: OperationAuthorizationDecisionLogEntry) {
         match &entry {
             OperationAuthorizationDecisionLogEntry::DecisionRecorded(response) => {
+                if let OperationAuthorizationDecisionResponse::Permit(p) = response
+                    && let Some(tx) = p.review_tx_id
+                    && !self.review_transactions.insert(tx)
+                {
+                    return;
+                }
                 self.decisions_by_operation
                     .entry(response.operation().to_owned())
                     .or_default()
@@ -49,6 +56,6 @@ impl OperationAuthorizationDecisionLogState {
     pub(crate) fn is_permit_persistent(&self, permit_id: Uuid) -> bool {
         self.permits_by_id
             .get(&permit_id)
-            .is_some_and(|permit| permit.scope.is_persistent())
+            .is_some_and(OperationAuthorizationPermitDetails::is_persistent)
     }
 }
