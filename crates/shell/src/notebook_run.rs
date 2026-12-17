@@ -54,6 +54,7 @@ impl NotebookRun {
         }
     }
 
+    /// Background jobs have independent session leases and remain controllable.
     pub fn cancel(&mut self, reason: impl Into<String>) {
         if self.state.is_terminal() {
             return;
@@ -66,8 +67,7 @@ impl NotebookRun {
                 }
                 NotebookCellRunStatus::Running
                 | NotebookCellRunStatus::WaitingForApproval
-                | NotebookCellRunStatus::Paused
-                | NotebookCellRunStatus::Background => {
+                | NotebookCellRunStatus::Paused => {
                     cell.finish(NotebookCellRunStatus::Cancelled, Some(reason.clone()));
                 }
                 _ => {}
@@ -254,6 +254,11 @@ mod tests {
         assert!(run.next_launch().is_none());
         run.resume();
         assert_eq!(run.next_launch().map(|(id, _)| id), Some(second));
+        run.cancel("stop");
+        assert_eq!(
+            run.cell(first).unwrap().status,
+            NotebookCellRunStatus::Background
+        );
     }
 
     #[test]

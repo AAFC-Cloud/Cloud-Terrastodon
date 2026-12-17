@@ -2,12 +2,17 @@ use crate::ollama_demo_tools::OllamaDemoTools;
 use crate::ollama_interactive_chat::OllamaInteractiveChat;
 use crate::read_ollama_image::read_ollama_images;
 use crate::terminal_text::terminal_text;
-use cloud_terrastodon_app::{CliCommand, CliFamilyFuture, CliOutput, CliPipelineInput};
+use cloud_terrastodon_app::CliCommand;
+use cloud_terrastodon_app::CliFamilyFuture;
+use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_app::CliPipelineInput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::{ExecutionFuture, InvocationPlan};
+use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::InvocationPlan;
 use cloud_terrastodon_ollama::OllamaConversation;
 use cloud_terrastodon_ollama::OllamaModelListRequest;
 use cloud_terrastodon_ollama::OllamaToolHandler;
+use cloud_terrastodon_ollama::OllamaTurnError;
 use cloud_terrastodon_ollama_types::OllamaChatResponse;
 use cloud_terrastodon_ollama_types::OllamaMessage;
 use cloud_terrastodon_ollama_types::OllamaMessageRole;
@@ -16,8 +21,10 @@ use cloud_terrastodon_ollama_types::OllamaServerUrl;
 use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_user_input::InlineTerminal;
 use eyre::Result;
+use eyre::WrapErr;
 use facet::Facet;
-use std::io::{IsTerminal, Read};
+use std::io::IsTerminal;
+use std::io::Read;
 use std::path::PathBuf;
 
 /// Chat with an installed model.
@@ -167,7 +174,11 @@ impl CliCommand for OllamaRunArgs {
         executor: &'a CloudTerrastodonExecutor,
     ) -> ExecutionFuture<'a, CliOutput> {
         Box::pin(async move {
-            let response = self.clone().reply(executor).await?;
+            let response = self
+                .clone()
+                .reply(executor)
+                .await
+                .wrap_err(OllamaTurnError)?;
             Ok(CliOutput::facet(response.message.content))
         })
     }

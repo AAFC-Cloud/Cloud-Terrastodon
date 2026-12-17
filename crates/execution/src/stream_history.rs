@@ -1,5 +1,8 @@
+use crate::StreamBatch;
+use crate::StreamCursor;
+use crate::StreamEnd;
+use crate::StreamWriter;
 use crate::stream_log::StreamLog;
-use crate::{StreamBatch, StreamCursor, StreamEnd, StreamWriter};
 use std::sync::Arc;
 use teamy_cancellation::CancellationToken;
 use tokio::sync::watch;
@@ -14,9 +17,15 @@ pub struct StreamHistory<T> {
 
 impl<T> StreamHistory<T> {
     pub fn open(token: CancellationToken) -> (StreamWriter<T>, Arc<Self>) {
+        Self::open_bounded(token, Self::DEFAULT_MAX_RETAINED_ITEMS)
+    }
+    pub const DEFAULT_MAX_RETAINED_ITEMS: usize = 4096;
+    /// Logical length remains monotone. Lagging readers resume at the oldest retained item.
+    pub fn open_bounded(token: CancellationToken, capacity: usize) -> (StreamWriter<T>, Arc<Self>) {
         let (sender, log) = watch::channel(StreamLog {
             bytes: None,
-            batches: Vec::new(),
+            capacity: capacity.max(1),
+            batches: Default::default(),
             len: 0,
             end: None,
         });
@@ -50,12 +59,23 @@ impl<T> StreamHistory<T> {
         StreamCursor::at(self.clone(), 0)
     }
 
+    /// Atomically split replay from the live tail without missing intervening appends.
+    pub fn replay_and_tail(self: &Arc<Self>) -> (Vec<Arc<T>>, StreamCursor<T>) {
+        let log = self.log.borrow();
+        (
+            log.batches
+                .iter()
+                .flat_map(|b| b.values.iter().cloned())
+                .collect(),
+            StreamCursor::at(self.clone(), log.len),
+        )
+    }
     pub fn new_items(self: &Arc<Self>) -> StreamCursor<T> {
-        StreamCursor::at(self.clone(), self.log.borrow().batches.len())
+        StreamCursor::at(self.clone(), self.len())
     }
 
     pub fn batches(&self) -> Vec<Arc<StreamBatch<T>>> {
-        self.log.borrow().batches.clone()
+        self.log.borrow().batches.iter().cloned().collect()
     }
 
     pub fn snapshot(&self) -> Vec<Arc<T>> {
@@ -72,6 +92,20 @@ impl<T> StreamHistory<T> {
     }
 }
 
+#[tokio::test]
+async fn retention_preserves_offsets() {
+    let (w, h) = StreamHistory::open_bounded(CancellationToken::new(), 3);
+    w.append(vec![1, 2]).unwrap();
+    let mut slow = h.subscribe();
+    let mut tail = h.new_items();
+    w.append(vec![3, 4]).unwrap();
+    assert_eq!(*slow.next().await.unwrap(), 2);
+    assert_eq!(*tail.next().await.unwrap(), 3);
+    w.append(vec![5, 6, 7, 8]).unwrap();
+    assert_eq!(h.batches()[0].first, 5);
+    assert_eq!(*tail.next().await.unwrap(), 6);
+    assert_eq!(h.snapshot().len(), 3);
+}
 impl<T> Drop for StreamHistory<T> {
     fn drop(&mut self) {
         self.cancel();

@@ -1,5 +1,7 @@
 //! Typed Ollama requests and conversations with explicitly selected tools.
 
+mod ollama_turn_error;
+pub use ollama_turn_error::OllamaTurnError;
 mod ollama_chat_request;
 mod ollama_connection_refused;
 mod ollama_context;
@@ -12,8 +14,6 @@ mod ollama_running_model_list_request;
 mod ollama_server_start_request;
 mod ollama_tool_handler;
 mod ollama_tool_outcome;
-pub use ollama_tool_outcome::OllamaToolOutcome;
-
 pub use ollama_chat_request::OllamaChatRequest;
 pub use ollama_connection_refused::ollama_connection_refused;
 pub use ollama_context::OllamaContext;
@@ -24,3 +24,4 @@ pub use ollama_prompt_too_long::OllamaPromptTooLong;
 pub use ollama_running_model_list_request::OllamaRunningModelListRequest;
 pub use ollama_server_start_request::OllamaServerStartRequest;
 pub use ollama_tool_handler::OllamaToolHandler;
+pub use ollama_tool_outcome::OllamaToolOutcome;

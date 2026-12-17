@@ -1,9 +1,9 @@
 [
   {
-    "Markdown": "# Live voice reply\n\nUse headphones to avoid microphone feedback. Enable the Shell, Ollama, Teamy Transcriber and Teamy TTS mods, prepare a speech model and start your local Ollama server. Replace ornith-1.5:9b below with an installed model. Review these cells before Run all. Each recognized utterance is sent to the selected model and its reply is played aloud."
+    "Markdown": "# Live voice reply\n\nUse headphones to avoid microphone feedback. Enable the Shell, Ollama, Teamy Transcriber and Teamy TTS mods, prepare a speech model and start your local Ollama server. Replace YOUR_INSTALLED_MODEL below with an installed model. Review these cells before Run all. Each recognized utterance is sent to the selected model and its reply is played aloud."
   },
-  { "Code": "$heard = transcriber microphone transcribe words | background" },
-  { "Code": "$replies = $heard | ? | map --stable { $_ | ollama run ornith-1.5:9b } | background" },
+  { "Code": "$heard = transcriber listen | background" },
+  { "Code": "$replies = $heard | ? | map --stable { $_ | ollama run YOUR_INSTALLED_MODEL } | background" },
   { "Code": "$spoken = $replies | select value | ? | map --no-parallel { $_ | tts say } | background" },
   { "Code": "job list" },
   { "Code": "stream list" },

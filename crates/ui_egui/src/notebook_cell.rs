@@ -127,6 +127,7 @@ pub(crate) struct NotebookCell {
     pause: Option<(String, oneshot::Sender<()>)>,
     live_output: Option<CliOutput>,
     background_admitted: bool,
+    detached: bool,
     published_binding: Option<String>,
     next_preview: Option<Instant>,
     preview_error: Option<String>,
@@ -413,6 +414,11 @@ impl NotebookCell {
         Ok(())
     }
 
+    // Keep polling events, approvals and completion while the session owns the job.
+    fn detach(&mut self) {
+        self.detached = true;
+        self.evaluating_automatically = false;
+    }
     fn clear_runtime(&mut self) {
         self.pending = None;
         self.events = None;
@@ -421,6 +427,7 @@ impl NotebookCell {
         self.next_preview = None;
         self.preview_error = None;
         self.background_admitted = false;
+        self.detached = false;
         self.published_binding = None;
         self.cancellation = None;
         self.cancel_runtime_approvals();
@@ -546,6 +553,9 @@ impl NotebookCell {
     }
 
     pub(crate) fn stop_scheduled(&mut self, revision: u64, cancel_task: bool) {
+        if self.output_revision == revision && self.background_admitted {
+            return;
+        }
         if self.output_revision == revision && (cancel_task || self.needs_response()) {
             self.cancel_execution("Run all stopped");
         } else if self.output_revision + 1 == revision {
@@ -822,7 +832,7 @@ impl NotebookCell {
                 }
                 show_cell_error(ui, resize_id, &self.source, error);
             }
-            if let Some(value) = &self.live_output {
+            if !self.detached && let Some(value) = &self.live_output {
                 if let Some(progress) = cloud_terrastodon_shell::stream_progress(value) {
                     ui.monospace(progress);
                 }
@@ -1000,6 +1010,11 @@ impl NotebookCell {
                 self.editing = true;
                 ui.memory_mut(|memory| memory.request_focus(editor_id));
             }
+        } else if self.detached && self.cancellation.is_some() {
+            ui.weak("Running in background");
+            if ui.button("Reattach").clicked() {
+                self.detached = false;
+            }
         } else if self.cancellation.is_some() {
             ui.spinner();
             if let Some(start) = self.started_at {
@@ -1023,13 +1038,12 @@ impl NotebookCell {
                     }
                     ui.close();
                 }
-                if ui
+                if self.background_admitted && !self.detached && ui
                     .button("Detach from cell")
                     .on_hover_text("Stop waiting here. Background work may still be running.")
                     .clicked()
                 {
-                    self.clear_runtime();
-                    self.evaluating_automatically = false;
+                    self.detach();
                     ui.close();
                 }
             });
@@ -1694,6 +1708,12 @@ mod tests {
         cells[0].pending = Some((ExecutionOrigin::User, completion));
         cells[0].cancellation = Some(CancellationToken::new());
         cells[0].background_admitted = true;
+        assert!(!include_str!("../assets/live-voice.notebook.json").contains("ornith-1.5:9b"));
+        cells[0].live_output = Some(CliOutput::none());
+        let (tx, rx) = mpsc::unbounded_channel();
+        cells[0].runtime_approvals = Some(rx);
+        cells[0].detach();
+        assert!(cells[0].live_output.is_some() && !tx.is_closed());
         run.track(cells[0].cell_uuid, 0);
         run.start(&cells);
         assert_eq!(run.poll(&mut cells), Some(1));

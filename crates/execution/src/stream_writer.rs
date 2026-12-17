@@ -1,5 +1,6 @@
+use crate::StreamBatch;
+use crate::StreamEnd;
 use crate::stream_log::StreamLog;
-use crate::{StreamBatch, StreamEnd};
 use eyre::Result;
 use jiff::Timestamp;
 use std::sync::Arc;
@@ -24,11 +25,28 @@ impl<T> StreamWriter<T> {
         self.sender.send_modify(move |log| {
             let first = log.len;
             log.len += values.len();
-            log.batches.push(Arc::new(StreamBatch {
+            log.batches.push_back(Arc::new(StreamBatch {
                 first,
                 received_at: Timestamp::now(),
                 values,
             }));
+            let floor = log.len.saturating_sub(log.capacity);
+            while let Some(batch) = log.batches.front() {
+                if batch.first >= floor {
+                    break;
+                }
+                let skip = floor - batch.first;
+                if skip < batch.values.len() {
+                    let suffix = StreamBatch {
+                        first: floor,
+                        received_at: batch.received_at,
+                        values: batch.values[skip..].to_vec().into_boxed_slice(),
+                    };
+                    log.batches[0] = Arc::new(suffix);
+                    break;
+                }
+                log.batches.pop_front();
+            }
         });
         Ok(())
     }

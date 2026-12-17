@@ -1,15 +1,25 @@
 use crate::ShellPipelineShape;
 use crate::shell_stream_handle::ShellStreamHandle;
-use cloud_terrastodon_app::{CliOutput, CliOutputValue, OutputFormat};
-use cloud_terrastodon_execution::{CallerPrincipal, LiveHandleId, ValueProvenance};
-use cloud_terrastodon_execution::{
-    CloudTerrastodonExecutor, StreamEnd, StreamHistory, StreamWriter,
-};
-use eyre::{Result, ensure, eyre};
+use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_app::CliOutputValue;
+use cloud_terrastodon_app::OutputFormat;
+use cloud_terrastodon_execution::CallerPrincipal;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::LiveHandleId;
+use cloud_terrastodon_execution::StreamEnd;
+use cloud_terrastodon_execution::StreamHistory;
+use cloud_terrastodon_execution::StreamWriter;
+use cloud_terrastodon_execution::ValueProvenance;
+use eyre::Result;
+use eyre::ensure;
+use eyre::eyre;
 use facet_value::Value;
 use std::io::Write;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::sync::Weak;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Instant;
 use teamy_cancellation::CancellationScope;
 use tokio::sync::oneshot;
@@ -52,6 +62,13 @@ pub async fn with_stream_handler<T>(
     HANDLER.scope(Box::new(handler), future).await
 }
 
+tokio::task_local! {static ONE_SHOT: ();}
+pub async fn one_shot<T>(work: impl Future<Output = T>) -> T {
+    ONE_SHOT.scope((), work).await
+}
+pub(crate) fn persistent_handler() -> bool {
+    has_handler() && ONE_SHOT.try_with(|_| ()).is_err()
+}
 pub(crate) fn has_handler() -> bool {
     HANDLER.try_with(|_| ()).is_ok() && LIVE.try_with(|_| ()).is_err()
 }
@@ -254,8 +271,7 @@ pub fn stream_len(value: &CliOutput) -> Option<usize> {
     Some(handle(value)?.history.len())
 }
 
-/// One timestamp per logical item in the requested snapshot prefix. Batches
-/// appended after that snapshot cannot change its arrival metadata.
+/// Arrival times for the retained prefix. Evicted rows have no arrival metadata.
 pub fn stream_arrival_times(value: &CliOutput, count: usize) -> Vec<jiff::Timestamp> {
     let Some(stream) = handle(value) else {
         return Vec::new();

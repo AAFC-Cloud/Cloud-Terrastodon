@@ -120,3 +120,22 @@ A call carries a canonical path, typed JSON arguments, optional pipeline text an
 The TTS local SDK patch expects a sibling `teamy-broker` checkout whose `sdk` sources match revision `80fc469`. It uses the same Facet dependencies as Vox to avoid linking incompatible Weavy releases.
 
 The [live voice notebook](../crates/ui_egui/assets/live-voice.notebook.json) runs the microphone, drafting and playback as separate jobs. Choose an installed model and use headphones. Continue at the pause to request microphone cancellation. Already accepted utterances can still produce replies and playback. Check `job list` before assuming the whole chain has finished. Use Cancel on individual downstream cells to stop that work as well.
+
+## Teamy Transcriber and playback
+
+The Transcriber manifest must expose `recording show|start|stop|toggle`,
+`document list|show`, `utterances`, `listen`, and `window list|show|focus|hide`.
+Use `verify_transcriber_manifest` on the pinned descriptor to check these paths and their invocation contracts.
+Use `utterances --after <timestamp>` or `--since <duration>` for an inclusive
+cutoff. Add `--include-uncertain` to include possible matches. Live entries
+have exact timestamps. The Markdown reader accepts a `# Document start: <RFC3339>`
+heading and `## Chime: <RFC3339>` anchors with one utterance per line. Unknown
+bounds stay open. Displayed chime times are UTC.
+
+For supervised playback, declare the summary type `PlaybackInterruption` and
+send `PlaybackState` updates when the device starts, pauses and resumes.
+Report exact offsets only with alignment corrected for device buffering.
+Otherwise report a completed sentence boundary or unknown progress.
+Use headphones, OS acoustic echo cancellation (AEC), or hardware echo
+suppression for barge-in. A client with voice activity detection (VAD)
+can interrupt on `SpeechStarted` before receiving the full transcript.

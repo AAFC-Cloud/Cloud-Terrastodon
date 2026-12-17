@@ -1426,7 +1426,17 @@ impl CloudTerrastodonShellExpression {
             None => PipelineInput::Absent,
         };
         let mut rewrite = None;
-        for stage in &self.commands {
+        for (index, stage) in self.commands.iter().enumerate() {
+            ensure!(
+                index + 1 == self.commands.len()
+                    || (index + 2 == self.commands.len()
+                        && matches!(self.commands[index+1].args.shell_command(),Some(ShellCommand::Variable(v)) if v.assignment_name().is_some()))
+                    || !matches!(
+                        stage.args.shell_command(),
+                        Some(ShellCommand::Background(_))
+                    ),
+                "background must be the final pipeline stage"
+            );
             stage
                 .args
                 .validate_pipeline_input(&input)
@@ -1464,12 +1474,13 @@ impl CloudTerrastodonShellExpression {
             let has_input = input.is_present();
             let input_shape = input.into_known_shape();
             let output_shape = match shell_command {
-                ShellCommand::Background(_)
-                | ShellCommand::New(_)
-                | ShellCommand::Snapshot(_)
-                | ShellCommand::Cancel(_) => {
+                ShellCommand::Background(_) | ShellCommand::New(_) | ShellCommand::Snapshot(_) => {
                     ensure!(has_input, "stream command requires pipeline input");
                     input_shape
+                }
+                ShellCommand::Cancel(_) => {
+                    ensure!(has_input, "cancel requires pipeline input");
+                    Some(ShellPipelineShape::reflected(String::SHAPE))
                 }
                 ShellCommand::Scope(_) => Some(ShellPipelineShape::reflected(usize::SHAPE)),
                 ShellCommand::Pause(_) => input_shape,

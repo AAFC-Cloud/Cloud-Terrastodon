@@ -1,6 +1,8 @@
 use crate::ShellCommand;
 use crate::ShellMappedEntry;
 use crate::ShellVariables;
+use crate::bounded_stream_map::DEFAULT_STREAM_MAP_CONCURRENCY;
+use crate::bounded_stream_map::drive;
 use crate::shell_row_operation::ShellRowOperation;
 use crate::shell_row_program::ShellRowProgram;
 use crate::shell_row_scope::ShellRowScope;
@@ -11,17 +13,36 @@ use crate::shell_stream::ShellStream;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::StreamEnd;
+use cloud_terrastodon_execution::StreamHistory;
+use cloud_terrastodon_ollama::OllamaTurnError;
 use eyre::Result;
 use eyre::eyre;
 use facet_reflect::Peek;
 use facet_value::VObject;
 use facet_value::Value;
 use futures::StreamExt;
-use futures::TryStreamExt;
+use futures::future::join_all;
 use futures::stream;
 use futures::stream::BoxStream;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::OnceLock;
+
+fn turn_result(
+    output: Result<CliOutput>,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<CliOutput> {
+    match output {
+        Err(error) if error.downcast_ref::<OllamaTurnError>().is_some() => {
+            executor.cancellation().bail_if_cancelled()?;
+            tracing::warn!("Ollama turn failed; continuing with the next utterance");
+            Ok(CliOutput::facet(Result::<String, String>::Err(format!(
+                "{error:#}"
+            ))))
+        }
+        other => other,
+    }
+}
 
 /// Keep each cursor's transforms lazy until the admitted reader drives them.
 #[derive(Default)]
@@ -110,7 +131,10 @@ impl StreamPipeline {
             None,
         );
         if matches!(command, ShellCommand::Map(_)) {
-            let output = program.evaluate_output(scope, executor, variables).await?;
+            let output = turn_result(
+                program.evaluate_output(scope, executor, variables).await,
+                executor,
+            )?;
             let mapped = ShellMappedEntry::materialize_result(output, executor.cancellation())?;
             let mut entry = VObject::new();
             entry.insert("key", key.clone());
@@ -149,52 +173,63 @@ impl StreamPipeline {
                 p
             }
         };
-        let future_only = self
-            .commands
-            .iter()
-            .any(|cmd| matches!(cmd, ShellCommand::New(_)));
-        let snapshot = self
-            .commands
-            .iter()
-            .any(|cmd| matches!(cmd, ShellCommand::Snapshot(_)));
-        // Establish the boundary at subscription time. A filter may discard
-        // all rows, so limit the source cursor before applying transforms.
-        let boundary = if future_only { 0 } else { source.history.len() };
-        let cursor = if future_only {
-            source.history.new_items()
-        } else {
-            source.history.subscribe()
-        };
-        let mut items: BoxStream<'_, Result<Value>> =
-            stream::try_unfold(cursor, |mut cursor| async move {
-                match cursor.next().await {
-                    Some(value) => Ok(Some((value.as_ref().clone(), cursor))),
-                    None => match cursor.history().end() {
-                        Some(StreamEnd::Failed(reason)) => {
-                            Err(eyre!("upstream job failed: {reason}"))
-                        }
-                        _ => Ok(None),
-                    },
-                }
-            })
-            .boxed();
-        if snapshot {
-            items = items.take(boundary).boxed();
-        }
-        for command in &self.commands {
-            if matches!(command, ShellCommand::New(_) | ShellCommand::Snapshot(_)) {
-                continue;
+        let (past, cursor) = source.history.replay_and_tail();
+        let tail = stream::try_unfold(cursor, |mut cursor| async move {
+            match cursor.next().await {
+                Some(value) => Ok(Some((Some(value.as_ref().clone()), cursor))),
+                None => match cursor.history().end() {
+                    Some(StreamEnd::Failed(reason)) => Err(eyre!("upstream job failed: {reason}")),
+                    _ => Ok(None),
+                },
             }
-            if let ShellCommand::Limit(args) = command {
-                items = items.take(args.count.get()).boxed();
-                continue;
+        });
+        let mut items: BoxStream<'_, Result<Option<Value>>> = stream::iter(
+            past.into_iter()
+                .map(|v| Ok(Some(v.as_ref().clone())))
+                .chain([Ok(None)]),
+        )
+        .chain(tail)
+        .boxed();
+        let mut drivers = Vec::new();
+        for command in &self.commands {
+            match command {
+                ShellCommand::New(_) => {
+                    items = items
+                        .skip_while(|item| std::future::ready(matches!(item, Ok(Some(_)))))
+                        .boxed();
+                    continue;
+                }
+                ShellCommand::Snapshot(_) => {
+                    items = items
+                        .take_while(|item| std::future::ready(!matches!(item, Ok(None))))
+                        .boxed();
+                    continue;
+                }
+                ShellCommand::Limit(args) => {
+                    items = stream::unfold(
+                        (items, args.count.get()),
+                        |(mut input, remaining)| async move {
+                            if remaining == 0 {
+                                return None;
+                            }
+                            let row = input.next().await?;
+                            let next = remaining - usize::from(matches!(row, Ok(Some(_))));
+                            Some((row, (input, next)))
+                        },
+                    )
+                    .boxed();
+                    continue;
+                }
+                _ => {}
             }
             let (stable, limit) = if let ShellCommand::Map(args) = command {
                 let selection = &args.selection;
                 (
                     args.stable,
                     if selection.parallel {
-                        selection.throttle_limit.map_or(usize::MAX, |n| n.get())
+                        selection
+                            .throttle_limit
+                            .map_or(DEFAULT_STREAM_MAP_CONCURRENCY, |n| n.get().min(64))
                     } else {
                         1
                     },
@@ -203,62 +238,79 @@ impl StreamPipeline {
                 (true, 1)
             };
             let program = Self::program(command, executor)?;
-            let work = items.map(move |row| {
-                let program = program.clone();
-                async move {
-                    let value = row?;
-                    if let Some(projection) = command.result_projection() {
-                        return projection.apply(Peek::new(&value));
+            let (tx, rx) = tokio::sync::mpsc::channel(1);
+            drivers.push(drive(
+                items,
+                tx,
+                executor,
+                limit,
+                stable,
+                move |child, value| {
+                    let program = program.clone();
+                    async move {
+                        let executor = &child;
+                        if let Some(projection) = command.result_projection() {
+                            return projection.apply(Peek::new(&value));
+                        }
+                        if let Some(program) = program {
+                            return Self::evaluate_row(
+                                source, command, &program, value, executor, variables,
+                            )
+                            .await;
+                        }
+                        let input = Some(CliOutput::facet(vec![value]));
+                        let result = match command {
+                            ShellCommand::Map(args) => {
+                                args.clone().invoke(input, executor, variables).await?
+                            }
+                            ShellCommand::Select(args) => {
+                                args.clone()
+                                    .invoke_in(input, executor, variables, ShellRowOperation::Map)
+                                    .await?
+                            }
+                            ShellCommand::Find(args) => {
+                                args.clone().invoke(input, executor.cancellation())?
+                            }
+                            _ => return Err(eyre!("unsupported live transformation")),
+                        };
+                        let values = shell_stream::rows(&result, executor.cancellation())?;
+                        result.into_result()?;
+                        eyre::ensure!(values.len() <= 1, "expected a single row transformation");
+                        Ok(values.into_iter().next())
                     }
-                    if let Some(program) = program {
-                        return Self::evaluate_row(
-                            source, command, &program, value, executor, variables,
-                        )
-                        .await;
-                    }
-                    let input = Some(CliOutput::facet(vec![value]));
-                    let result = match command {
-                        ShellCommand::Map(args) => {
-                            args.clone().invoke(input, executor, variables).await?
-                        }
-                        ShellCommand::Select(args) => {
-                            args.clone()
-                                .invoke_in(input, executor, variables, ShellRowOperation::Map)
-                                .await?
-                        }
-                        ShellCommand::Find(args) => {
-                            args.clone().invoke(input, executor.cancellation())?
-                        }
-                        _ => return Err(eyre!("unsupported live transformation")),
-                    };
-                    let values = shell_stream::rows(&result, executor.cancellation())?;
-                    result.into_result()?;
-                    eyre::ensure!(values.len() <= 1, "expected a single row transformation");
-                    Ok(values.into_iter().next())
-                }
-            });
-            let ordered: BoxStream<'_, Result<Option<Value>>> = if stable {
-                work.buffered(limit).boxed()
-            } else {
-                work.buffer_unordered(limit).boxed()
-            };
-            items = ordered.try_filter_map(|row| async move { Ok(row) }).boxed();
+                },
+            ));
+            items = stream::unfold(
+                rx,
+                |mut rx| async move { rx.recv().await.map(|row| (row, rx)) },
+            )
+            .boxed();
         }
-        let mut values = Vec::new();
-        loop {
-            tokio::select! {
-                biased;
-                _=executor.cancellation().cancelled()=>return Err(eyre!("subscription cancelled")),
-                item=items.try_next()=> match item?{
-                    None=>break,
-                    Some(row)=> {
-                        if publish {shell_stream::observe(&provenance());shell_stream::emit(vec![row.clone()])?;}
-                        values.push(row);
+        let consume = async move {
+            let mut values = VecDeque::new();
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = executor.cancellation().cancelled() => return Err(eyre!("subscription cancelled")),
+                    item = items.next() => match item.transpose()?{
+                        None => break,
+                        Some(None) => continue,
+                        Some(Some(row)) => {
+                            if publish {
+                                shell_stream::observe(&provenance());
+                                shell_stream::emit(vec![row.clone()])?;
+                                }
+                            if values.len() == StreamHistory::<Value>::DEFAULT_MAX_RETAINED_ITEMS { values.pop_front(); }
+                            values.push_back(row);
+                        }
                     }
                 }
             }
-        }
-        drop(items);
+            eyre::Ok(Vec::from(values))
+        };
+        // Consumer completion closes the downstream channel. Keep polling every stage through cleanup.
+        let (result, _) = tokio::join!(consume, join_all(drivers));
+        let values = result?;
         let direct = self.commands.is_empty();
         self.commands.clear();
         if direct && let Some(scalar) = source.scalar.get() {
@@ -299,6 +351,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_ollama_turn_preserves_the_next_utterance() -> Result<()> {
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                let (tx, mut rx) = mpsc::channel(1);
+                let input = stream::iter(["first", "next"])
+                    .map(|text| eyre::Ok(Some(Value::from(text))))
+                    .boxed();
+                let work = drive(input, tx, &executor, 2, true, |child, value| async move {
+                    let turn = if value == Value::from("first") {
+                        Err(eyre!("model offline").wrap_err(OllamaTurnError))
+                    } else {
+                        Ok(CliOutput::facet(Result::<String, String>::Ok(
+                            "next".into(),
+                        )))
+                    };
+                    Ok(Some(ShellMappedEntry::materialize_result(
+                        turn_result(turn, &child)?,
+                        child.cancellation(),
+                    )?))
+                });
+                let read = async {
+                    let failed = rx.recv().await.unwrap()?.unwrap();
+                    let next = rx.recv().await.unwrap()?.unwrap();
+                    assert!(failed.as_object().unwrap().get("Err").is_some());
+                    assert_eq!(
+                        next.as_object().unwrap().get("Ok"),
+                        Some(&Value::from("next"))
+                    );
+                    eyre::Ok(())
+                };
+                let (_, result) = tokio::join!(work, read);
+                result
+            })
+            .await
+    }
+    #[tokio::test]
     async fn stream_cells_filter_match_and_fail_independently_before_completion() -> Result<()> {
         CancellationToken::new()
             .with_async_scope(async |scope| {
@@ -334,6 +427,11 @@ mod tests {
                     for (source, expected) in [
                         ("$heard | snapshot | count", 3),
                         ("$heard | ? | snapshot | count", 2),
+                        ("$heard | snapshot | ? | count", 2),
+                        ("$heard | first | ? | snapshot | count", 1),
+                        ("$heard | first | match Err | snapshot | count", 0),
+                        ("$heard | snapshot | match Err | first | count", 1),
+                        ("$heard | new | snapshot | count", 0),
                         ("$heard | match Err | snapshot | count", 1),
                         ("$heard | ? | first | count", 1),
                     ] {
@@ -361,6 +459,24 @@ mod tests {
                     .await?;
                     let sizes = sizes.peek_facet().unwrap().get::<Vec<Value>>()?;
                     assert_eq!(sizes, &vec![Value::from(3u32); 3]);
+                    assert!(
+                        cell("$heard | try | new | snapshot", &mut variables, &executor)
+                            .await
+                            .is_err()
+                    );
+                    assert!(
+                        cell("$heard | background | count", &mut variables, &executor)
+                            .await
+                            .is_err()
+                    );
+                    let rejected = shell_stream::one_shot(shell_stream::with_stream_handler(
+                        |_| {},
+                        cell("$heard | background", &mut variables, &executor),
+                    ))
+                    .await;
+                    assert!(
+                        format!("{:#}", rejected.err().unwrap()).contains("persistent session")
+                    );
                     let mut tail = StreamPipeline::default();
                     tail.push(ShellCommand::New(crate::new_command::NewCommand {}));
                     tail.push(ShellCommand::Try(crate::try_command::TryCommand {}));
@@ -441,7 +557,8 @@ mod tests {
                             first.peek_facet().unwrap().get::<Vec<Value>>()?,
                             &[Value::from("A")]
                         );
-                        cell("$heard | cancel", &mut variables, &executor).await?;
+                        let cancelled = cell("$heard | cancel", &mut variables, &executor).await?;
+                        assert!(cancelled.peek_facet().unwrap().get::<String>().is_ok());
                         let all = cell("$mapped | select value", &mut variables, &executor).await?;
                         assert_eq!(
                             all.peek_facet().unwrap().get::<Vec<Value>>()?,

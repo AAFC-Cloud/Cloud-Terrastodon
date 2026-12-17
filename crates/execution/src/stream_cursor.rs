@@ -7,17 +7,15 @@ use tokio::sync::watch;
 pub struct StreamCursor<T> {
     history: Arc<StreamHistory<T>>,
     updates: watch::Receiver<StreamLog<T>>,
-    batch: usize,
     offset: usize,
 }
 
 impl<T> StreamCursor<T> {
-    pub(crate) fn at(history: Arc<StreamHistory<T>>, batch: usize) -> Self {
+    pub(crate) fn at(history: Arc<StreamHistory<T>>, offset: usize) -> Self {
         Self {
             updates: history.log.clone(),
             history,
-            batch,
-            offset: 0,
+            offset,
         }
     }
 
@@ -29,13 +27,13 @@ impl<T> StreamCursor<T> {
         loop {
             {
                 let log = self.updates.borrow_and_update();
-                if let Some(batch) = log.batches.get(self.batch) {
-                    let row = batch.values[self.offset].clone();
+                let index = log
+                    .batches
+                    .partition_point(|b| b.first + b.values.len() <= self.offset);
+                if let Some(batch) = log.batches.get(index) {
+                    self.offset = self.offset.max(batch.first);
+                    let row = batch.values[self.offset - batch.first].clone();
                     self.offset += 1;
-                    if self.offset == batch.values.len() {
-                        self.batch += 1;
-                        self.offset = 0;
-                    }
                     return Some(row);
                 }
                 if log.end.is_some() {

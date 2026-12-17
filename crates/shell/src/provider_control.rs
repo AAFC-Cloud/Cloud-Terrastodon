@@ -1,10 +1,15 @@
 use cloud_terrastodon_ctmp::CtmpControlMessage;
-use cloud_terrastodon_execution::{LiveHandle, ValueProvenance};
+use cloud_terrastodon_execution::LiveHandle;
+use cloud_terrastodon_execution::ValueProvenance;
 use facet_value::Value;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, Weak};
+use std::sync::Mutex;
+use std::sync::Weak;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use teamy_cancellation::CancellationToken;
-use tokio::sync::mpsc::{Receiver, Sender, channel};
+use tokio::sync::mpsc::Receiver;
+use tokio::sync::mpsc::Sender;
+use tokio::sync::mpsc::channel;
 
 #[derive(Default)]
 pub(crate) struct ProviderControl {
@@ -65,6 +70,15 @@ impl ProviderControl {
     }
 }
 
+#[test]
+fn supported_pause_resume() {
+    let c = ProviderControl::default();
+    let mut rx = c.subscribe(true);
+    c.pause(true).unwrap();
+    c.pause(false).unwrap();
+    assert_eq!(rx.try_recv().unwrap(), CtmpControlMessage::Pause);
+    assert_eq!(rx.try_recv().unwrap(), CtmpControlMessage::Resume);
+}
 #[test]
 fn unsupported_pause() {
     let control = ProviderControl::default();

@@ -53,7 +53,7 @@ pub(crate) async fn invoke(
         }
         status.map(Some)
     };
-    let (output, streamed) = tokio::join!(producer, consumer);
+    let (output, streamed) = tokio::join!(cloud_terrastodon_shell::one_shot(producer), consumer);
     let Some(errors) = streamed? else {
         return output.map(defer_result_errors);
     };
@@ -148,6 +148,40 @@ mod tests {
     use cloud_terrastodon_execution::StreamHistory;
     use facet_value::VObject;
     use teamy_cancellation::CancellationToken;
+
+    #[tokio::test]
+    async fn one_shot_rejects_background_before_publishing() -> Result<()> {
+        use cloud_terrastodon_cache::WorkCache;
+        use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+        use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+        use cloud_terrastodon_execution::ExecutionOrigin;
+        use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
+        use cloud_terrastodon_shell::ShellVariables;
+        use std::sync::Arc;
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope.clone(),
+                )
+                .with_origin(ExecutionOrigin::User);
+                let mut variables = ShellVariables::default();
+                let prepared = "echo hello | background"
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .prepare_notebook_with_variables(&executor, Some(&variables), false)
+                    .await?;
+                let result = invoke(
+                    prepared.invoke_with_variables_mut(&executor, &mut variables),
+                    None,
+                    &scope,
+                )
+                .await;
+                assert!(format!("{:#}", result.err().unwrap()).contains("persistent session"));
+                eyre::Ok(())
+            })
+            .await
+    }
 
     #[tokio::test]
     async fn stream_terminal_json_lines_preserve_order_and_defer_error_status() -> Result<()> {

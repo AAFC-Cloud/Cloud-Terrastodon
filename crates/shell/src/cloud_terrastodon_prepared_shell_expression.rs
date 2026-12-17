@@ -293,7 +293,7 @@ impl CloudTerrastodonPreparedShellExpression {
             );
             if self.is_background() || stream_output && crate::shell_stream::has_handler() {
                 ensure!(
-                    crate::shell_stream::has_handler(),
+                    !self.is_background() || crate::shell_stream::persistent_handler(),
                     "background needs a persistent session with a job owner"
                 );
                 ensure!(
