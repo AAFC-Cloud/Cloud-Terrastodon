@@ -1,10 +1,12 @@
 use crate::app::MyApp;
 use crate::portal_browser_control::PortalBrowserControl;
+use crate::portal_omnibox::PortalOmnibox;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_tabs::PortalTabs;
 use crate::sidebar_expansion_toggle::sidebar_vertical_expand_button;
+use cloud_terrastodon_shell::OperationAddress;
 use eframe::egui::Align;
 use eframe::egui::Key;
 use eframe::egui::Layout;
@@ -68,10 +70,6 @@ impl MyApp {
 
     /// Render browser navigation and the address and resource search field.
     pub(crate) fn show_portal_browser_toolbar(&mut self, ui: &mut Ui, target: &PortalTabTarget) {
-        let focus_search = ui.input_mut(|input| {
-            // Ctrl+Shift+K duplicates the active tab.
-            !input.modifiers.shift && input.consume_key(Modifiers::CTRL, Key::K)
-        });
         let (visits, current) = self.tabs.history();
         let can_go_back = current > 0;
         let can_go_forward = current + 1 < visits.len();
@@ -79,21 +77,18 @@ impl MyApp {
         let can_go_home = *target != PortalTabTarget::Page(PortalPage::Home);
         let can_open_history = *target != PortalTabTarget::Page(PortalPage::History);
 
-        let error_id = ui.make_persistent_id(("address-error", self.tabs.active_id()));
-        let studio_key = error_id.with("studio");
-        let mut studio = ui
-            .data(|d| d.get_temp::<bool>(studio_key))
+        let id = ui.make_persistent_id((
+            "omnibox",
+            self.tabs.active_id(),
+            self.tabs
+                .tab(self.tabs.active_id())
+                .map(|tab| tab.ui.generation),
+        ));
+        let mut omnibox = ui
+            .data_mut(|d| d.remove_temp::<PortalOmnibox>(id))
             .unwrap_or_default();
-        let mut submit = false;
-        if studio {
-            ui.add(
-                eframe::egui::TextEdit::multiline(&mut self.azure.resource_search)
-                    .code_editor()
-                    .desired_rows(5)
-                    .desired_width(f32::INFINITY),
-            );
-            submit = ui.button("Open expression").clicked();
-        }
+        omnibox.shortcuts(ui);
+        let mut submit = omnibox.studio && ui.push_id(id, |ui| omnibox.show_studio(ui)).inner;
         let action = ui
             .allocate_ui_with_layout(
                 Vec2::new(ui.available_width(), PortalBrowserControl::SIZE),
@@ -129,54 +124,22 @@ impl MyApp {
                             action = Some((PortalBrowserControl::History, response));
                         }
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            if ui.toggle_value(&mut studio, "Studio").changed() {
-                                ui.data_mut(|d| d.insert_temp(studio_key, studio));
-                                if studio
-                                    && self.azure.resource_search.is_empty()
-                                    && let PortalTabTarget::Operation { address, .. } = target
-                                {
-                                    self.azure.resource_search = address.to_string();
-                                }
+                            if ui.selectable_label(omnibox.studio, "Studio").clicked() {
+                                let expression = match target {
+                                    PortalTabTarget::Operation { address, .. } => {
+                                        Some(address.to_string())
+                                    }
+                                    _ => None,
+                                };
+                                omnibox.toggle_studio(expression);
+                                ui.ctx().request_repaint();
                             }
-                            if submit
-                                || (!studio && self.show_portal_address(ui, target, focus_search))
-                            {
-                                let search = self.azure.resource_search.clone();
-                                if submit
-                                    || search.contains('|')
-                                    || search.trim_start().starts_with("ct ")
-                                {
-                                    let parsed = search
-                                        .parse::<cloud_terrastodon_shell::OperationAddress>()
-                                        .and_then(|address| Ok((address.resolve()?.1, address)));
-                                    let (stage, address) = match parsed {
-                                        Ok(resolved) => resolved,
-                                        Err(error) => {
-                                            ui.data_mut(|d| {
-                                                d.insert_temp(
-                                                    error_id,
-                                                    (search.clone(), format!("{error:#}")),
-                                                )
-                                            });
-                                            return;
-                                        }
-                                    };
-                                    self.azure.resource_search.clear();
-                                    self.navigate_tab_with(
-                                        PortalTabTarget::Operation {
-                                            owner: stage.operation_name,
-                                            address: Box::new(address),
-                                        },
-                                        |_, _| {},
-                                    );
-                                    return;
-                                }
-                                self.navigate_tab_with(
-                                    PortalTabTarget::Page(PortalPage::Resources),
-                                    move |app, _| {
-                                        app.azure.resource_search = search;
-                                    },
-                                );
+                            if !omnibox.studio {
+                                submit = ui
+                                    .push_id(id, |ui| {
+                                        self.show_portal_address(ui, target, &mut omnibox)
+                                    })
+                                    .inner;
                             }
                         });
                     });
@@ -185,16 +148,45 @@ impl MyApp {
             )
             .inner;
 
-        if let Some((query, error)) = ui.data(|d| d.get_temp::<(String, String)>(error_id))
-            && (query != self.azure.resource_search
-                || ui
-                    .horizontal_wrapped(|ui| {
-                        ui.colored_label(ui.visuals().error_fg_color, error);
-                        ui.small_button("Dismiss").clicked()
-                    })
-                    .inner)
+        if submit {
+            if let Some(command) = omnibox.command() {
+                match command
+                    .parse::<OperationAddress>()
+                    .and_then(|address| Ok((address.resolve()?.1, address)))
+                {
+                    Ok((stage, address)) => {
+                        self.navigate_tab_with(
+                            PortalTabTarget::Operation {
+                                owner: stage.operation_name,
+                                address: Box::new(address),
+                            },
+                            |app, _| app.azure.resource_search.clear(),
+                        );
+                        return;
+                    }
+                    Err(error) => omnibox.error = Some(format!("{error:#}")),
+                }
+            } else {
+                let search = omnibox.search();
+                self.navigate_tab_with(
+                    PortalTabTarget::Page(PortalPage::Resources),
+                    move |app, _| app.azure.resource_search = search,
+                );
+                return;
+            }
+        }
+        if let Some(error) = &omnibox.error
+            && ui
+                .horizontal_wrapped(|ui| {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                    ui.small_button("Dismiss").clicked()
+                })
+                .inner
         {
-            ui.data_mut(|d| d.remove::<(String, String)>(error_id));
+            omnibox.error = None;
+        }
+        if omnibox.draft.is_some() || omnibox.studio {
+            ui.data_mut(|d| d.insert_temp(id, omnibox));
         }
         let Some((control, response)) = action else {
             return;

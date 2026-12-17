@@ -1,5 +1,6 @@
 use eframe::egui::Align;
 use eframe::egui::Frame;
+use eframe::egui::Id;
 use eframe::egui::Key;
 use eframe::egui::Margin;
 use eframe::egui::Modifiers;
@@ -9,89 +10,183 @@ use eframe::egui::Ui;
 use eframe::egui::Vec2;
 use eframe::egui::text::CCursor;
 use eframe::egui::text::CCursorRange;
+use eframe::egui::text_edit::TextEditOutput;
 
 pub(crate) const OMNIBOX_CONTENT_HEIGHT: f32 = 26.0;
 
-/// Display the current address and use edits in the same field to search resources.
-pub(crate) fn portal_omnibox(
-    ui: &mut Ui,
-    address: &str,
-    address_tooltip: &str,
-    monospace: bool,
-    search: &mut String,
-    focus_search: bool,
-) -> bool {
-    // The field keeps focus when entering a query changes the active destination.
-    let id = ui.make_persistent_id("portal-omnibox");
-    let search_mode = id.with("search-mode");
-    let focused = ui.memory(|memory| memory.has_focus(id));
-    let escaped = (focused || ui.memory(|memory| memory.had_focus_last_frame(id)))
-        && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
-    if escaped {
-        search.clear();
-        ui.memory_mut(|memory| memory.surrender_focus(id));
-    } else if focus_search {
-        ui.memory_mut(|memory| memory.request_focus(id));
-        ui.data_mut(|data| data.insert_temp(search_mode, true));
+/// A tab's uncommitted address edit. Resource filters only change on submission.
+#[derive(Clone, Default)]
+pub(crate) struct PortalOmnibox {
+    pub draft: Option<String>,
+    pub studio: bool,
+    pub error: Option<String>,
+    focus: bool,
+    select_all: bool,
+}
+
+impl PortalOmnibox {
+    pub fn shortcuts(&mut self, ui: &Ui) {
+        let command = Modifiers::CTRL | Modifiers::SHIFT;
+        ui.input_mut(|input| {
+            if input.consume_key(command, Key::P) {
+                self.start_draft("> ");
+            } else if input.consume_key(command, Key::N)
+                || (!input.modifiers.shift && input.consume_key(Modifiers::CTRL, Key::K))
+            {
+                self.start_draft("");
+            } else if input.consume_key(Modifiers::CTRL, Key::L) {
+                if self.studio {
+                    self.toggle_studio(None);
+                }
+                self.focus = true;
+                self.select_all = true;
+            }
+        });
     }
 
-    let searching = !escaped
-        && (!search.is_empty()
-            || focus_search
-            || (focused && ui.data(|data| data.get_temp(search_mode).unwrap_or(false))));
-    let mut text = if searching {
-        search.clone()
-    } else {
-        address.to_owned()
-    };
-    let edit = TextEdit::singleline(&mut text)
-        .id(id)
-        .hint_text("Search resources (Ctrl+K)")
-        .font(if monospace && !searching {
-            TextStyle::Monospace
+    fn start_draft(&mut self, text: &str) {
+        *self = Self {
+            draft: Some(text.into()),
+            focus: true,
+            ..Self::default()
+        };
+    }
+
+    pub fn command(&self) -> Option<&str> {
+        let text = self.draft.as_deref()?.trim();
+        if self.studio {
+            Some(text)
         } else {
-            TextStyle::Body
-        })
-        .frame(Frame::NONE)
-        .margin(Margin::symmetric(2, 0))
-        .vertical_align(Align::Center)
-        .desired_width(ui.available_width())
-        .min_size(Vec2::new(0.0, OMNIBOX_CONTENT_HEIGHT));
-    let mut output = edit.show(ui);
-    let changed = output.response.changed();
-    let submitted = output.response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-    let pasted = changed
-        && ui.input(|i| {
-            i.events
-                .iter()
-                .any(|event| matches!(event, eframe::egui::Event::Paste(_)))
-        });
-    if changed {
-        *search = text;
-        ui.data_mut(|data| data.insert_temp(search_mode, true));
-    } else if focus_search || (output.response.gained_focus() && !searching) {
-        // Opening the field selects the address so typing starts a fresh search.
-        output.state.cursor.set_char_range(Some(CCursorRange::two(
-            CCursor::new(0),
-            CCursor::new(text.chars().count()),
-        )));
-        output.state.store(ui.ctx(), id);
-        ui.ctx().request_repaint();
+            text.strip_prefix('>').map(str::trim_start)
+        }
     }
-    if escaped || output.response.lost_focus() {
-        ui.data_mut(|data| data.remove::<bool>(search_mode));
+
+    pub fn search(&self) -> String {
+        let text = self.draft.as_deref().unwrap_or_default().trim();
+        text.strip_prefix('?')
+            .unwrap_or(text)
+            .trim_start()
+            .to_owned()
     }
-    if !output.response.has_focus() {
-        output.response.response.on_hover_text(if searching {
-            "Search resources (Ctrl+K)"
+
+    pub fn toggle_studio(&mut self, expression: Option<String>) {
+        self.draft = if self.studio {
+            self.draft.as_ref().map(|text| format!("> {text}"))
         } else {
-            address_tooltip
-        });
+            self.command()
+                .map(str::to_owned)
+                .or_else(|| self.draft.take())
+                .or(expression)
+        };
+        self.studio = !self.studio;
+        self.error = None;
+        self.focus = true;
+        self.select_all = false;
     }
-    if search.contains('|') {
-        submitted || pasted
-    } else {
-        changed
+
+    pub fn show_studio(&mut self, ui: &mut Ui) -> bool {
+        let id = ui.make_persistent_id("studio-expression");
+        if self.escape(ui, id) {
+            return false;
+        }
+        let submit = ui.memory(|m| m.has_focus(id))
+            && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Enter));
+        let text = self.draft.get_or_insert_default();
+        let mut output = TextEdit::multiline(text)
+            .id(id)
+            .code_editor()
+            .desired_rows(5)
+            .desired_width(f32::INFINITY)
+            .show(ui);
+        let len = text.chars().count();
+        self.apply_focus(ui, &mut output, len);
+        if output.response.changed() {
+            self.error = None;
+        }
+        ui.button("Open expression (Ctrl+Enter)").clicked() || submit
+    }
+
+    fn escape(&mut self, ui: &Ui, id: Id) -> bool {
+        if ui.memory(|m| m.has_focus(id) || m.had_focus_last_frame(id))
+            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            ui.memory_mut(|m| m.surrender_focus(id));
+            *self = Self::default();
+            return true;
+        }
+        false
+    }
+
+    fn apply_focus(&mut self, ui: &Ui, output: &mut TextEditOutput, len: usize) {
+        if self.focus {
+            output.response.request_focus();
+            let start = if self.select_all { 0 } else { len };
+            output.state.cursor.set_char_range(Some(CCursorRange::two(
+                CCursor::new(start),
+                CCursor::new(len),
+            )));
+            std::mem::take(&mut output.state).store(ui.ctx(), output.response.id);
+            self.focus = false;
+            self.select_all = false;
+            ui.ctx().request_repaint();
+        }
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        address: &str,
+        tooltip: &str,
+        monospace: bool,
+        search: &str,
+    ) -> bool {
+        let id = ui.make_persistent_id("portal-omnibox");
+        let escaped = self.escape(ui, id);
+        // Keep a literal search round-trippable when the user edits it again.
+        let mut text = self.draft.clone().unwrap_or_else(|| {
+            if search.is_empty() {
+                address.to_owned()
+            } else if search.starts_with(['>', '?']) {
+                format!("? {search}")
+            } else {
+                search.to_owned()
+            }
+        });
+        let mut output = TextEdit::singleline(&mut text)
+            .id(id)
+            .hint_text("Search resources or type > for commands")
+            .font(if monospace && self.draft.is_none() && search.is_empty() {
+                TextStyle::Monospace
+            } else {
+                TextStyle::Body
+            })
+            .frame(Frame::NONE)
+            .margin(Margin::symmetric(2, 0))
+            .vertical_align(Align::Center)
+            .desired_width(ui.available_width())
+            .min_size(Vec2::new(0.0, OMNIBOX_CONTENT_HEIGHT))
+            .show(ui);
+        if output.response.changed() {
+            self.error = None;
+            self.draft = Some(text.clone());
+        } else if !self.focus && output.response.gained_focus() && self.draft.is_none() {
+            self.focus = true;
+            self.select_all = true;
+        }
+        self.apply_focus(ui, &mut output, text.chars().count());
+        let submitted = !escaped
+            && self.draft.is_some()
+            && output.response.lost_focus()
+            && ui.input(|i| i.key_pressed(Key::Enter));
+        if submitted {
+            // The tab changes on success. Keep an invalid command editable
+            // so Escape can still dismiss it after a failed submission.
+            output.response.request_focus();
+        }
+        if !output.response.has_focus() {
+            output.response.response.on_hover_text(format!("{tooltip}\nCtrl+L  Select address\nCtrl+Shift+P  Command (>)\nCtrl+Shift+N  Search (?)"));
+        }
+        submitted
     }
 }
 
@@ -103,68 +198,156 @@ mod tests {
     use eframe::egui::PointerButton;
     use eframe::egui::Pos2;
     use eframe::egui::RawInput;
-    use eframe::egui::Rect;
+
+    fn key(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            modifiers,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+        }
+    }
+
+    fn frame(ctx: &Context, bar: &mut PortalOmnibox, events: Vec<Event>) -> bool {
+        let mut submit = false;
+        let mut output = ctx.run_ui(
+            RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                bar.shortcuts(ui);
+                submit = if bar.studio {
+                    bar.show_studio(ui)
+                } else {
+                    bar.show(
+                        ui,
+                        "ct az resource list",
+                        "Resources",
+                        true,
+                        "existing filter",
+                    )
+                };
+            },
+        );
+        output.textures_delta.clear();
+        submit
+    }
 
     #[test]
-    fn search_replaces_the_address_and_escape_clears_the_query() {
-        let context = Context::default();
-        let address = "ct az resource list";
-        let frame = |search: &mut String, events, focus_search| {
-            let mut changed = false;
-            let mut output = context.run_ui(
-                RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 80.0))),
-                    events,
-                    ..Default::default()
-                },
-                |ui| changed = portal_omnibox(ui, address, address, true, search, focus_search),
-            );
-            output.textures_delta.clear();
-            changed
-        };
-        let mut search = String::new();
-        assert!(!frame(&mut search, vec![], true));
-        assert!(frame(
-            &mut search,
-            vec![Event::Text("storage".into())],
-            false
-        ));
-        assert_eq!(search, "storage");
-
-        frame(
-            &mut search,
-            vec![Event::Key {
-                key: Key::Escape,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: Modifiers::NONE,
-            }],
-            false,
-        );
-        assert!(search.is_empty());
-
+    fn clicking_the_address_selects_it_for_replacement() {
+        let ctx = Context::default();
+        let mut bar = PortalOmnibox::default();
+        frame(&ctx, &mut bar, vec![]);
         let pos = Pos2::new(65.0, 15.0);
         for pressed in [true, false] {
-            frame(
-                &mut search,
+            assert!(!frame(
+                &ctx,
+                &mut bar,
                 vec![
                     Event::PointerMoved(pos),
                     Event::PointerButton {
                         pos,
                         button: PointerButton::Primary,
                         pressed,
-                        modifiers: Modifiers::NONE,
+                        modifiers: Modifiers::NONE
                     },
-                ],
-                false,
-            );
+                ]
+            ));
         }
-        assert!(frame(
-            &mut search,
-            vec![Event::Text("network".into())],
-            false
+        assert!(!frame(&ctx, &mut bar, vec![Event::Text("network".into())]));
+        assert_eq!(bar.search(), "network");
+    }
+
+    #[test]
+    fn only_an_explicit_command_prefix_opens_an_expression() {
+        let mut bar = PortalOmnibox::default();
+        for (text, query) in [
+            ("ct help list", "ct help list"),
+            ("help list | count", "help list | count"),
+            ("? > literal", "> literal"),
+            ("?storage", "storage"),
+        ] {
+            bar.start_draft(text);
+            assert_eq!(bar.command(), None);
+            assert_eq!(bar.search(), query);
+        }
+        bar.start_draft("  >help list | count");
+        assert_eq!(bar.command(), Some("help list | count"));
+    }
+
+    #[test]
+    fn command_shortcut_preserves_prefix_and_escape_discards_the_draft() {
+        let ctx = Context::default();
+        let mut bar = PortalOmnibox::default();
+        assert!(!frame(
+            &ctx,
+            &mut bar,
+            vec![key(Key::P, Modifiers::CTRL | Modifiers::SHIFT)]
         ));
-        assert_eq!(search, "network");
+        assert_eq!(bar.draft.as_deref(), Some("> "));
+        assert!(!frame(
+            &ctx,
+            &mut bar,
+            vec![Event::Text("help list".into())]
+        ));
+        assert_eq!(bar.command(), Some("help list"));
+        assert!(!frame(
+            &ctx,
+            &mut bar,
+            vec![key(Key::Escape, Modifiers::NONE)]
+        ));
+        assert!(bar.draft.is_none());
+    }
+
+    #[test]
+    fn select_all_and_blank_search_wait_for_enter_even_on_paste() {
+        let ctx = Context::default();
+        let mut bar = PortalOmnibox::default();
+        assert!(!frame(&ctx, &mut bar, vec![key(Key::L, Modifiers::CTRL)]));
+        assert!(!frame(
+            &ctx,
+            &mut bar,
+            vec![Event::Paste("> help list | count".into())]
+        ));
+        assert_eq!(bar.command(), Some("help list | count"));
+        assert!(frame(
+            &ctx,
+            &mut bar,
+            vec![key(Key::Enter, Modifiers::NONE)]
+        ));
+        assert!(!frame(
+            &ctx,
+            &mut bar,
+            vec![key(Key::N, Modifiers::CTRL | Modifiers::SHIFT)]
+        ));
+        assert_eq!(bar.draft.as_deref(), Some(""));
+        assert!(!frame(
+            &ctx,
+            &mut bar,
+            vec![Event::Text("? storage".into())]
+        ));
+        assert!(frame(
+            &ctx,
+            &mut bar,
+            vec![key(Key::Enter, Modifiers::NONE)]
+        ));
+        assert_eq!(bar.search(), "storage");
+    }
+
+    #[test]
+    fn studio_submits_with_ctrl_enter_without_inserting_a_newline() {
+        let ctx = Context::default();
+        let mut bar = PortalOmnibox::default();
+        bar.start_draft("> help list");
+        bar.toggle_studio(None);
+        assert!(!frame(&ctx, &mut bar, vec![]));
+        assert!(frame(
+            &ctx,
+            &mut bar,
+            vec![key(Key::Enter, Modifiers::CTRL)]
+        ));
+        assert_eq!(bar.draft.as_deref(), Some("help list"));
     }
 }

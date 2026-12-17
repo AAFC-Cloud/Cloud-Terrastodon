@@ -11,7 +11,7 @@ use crate::portal_azure_devops_pipeline_view::PortalAzureDevOpsPipelineView;
 use crate::portal_azure_devops_project_view::PortalAzureDevOpsProjectView;
 use crate::portal_helix_server_view::PortalHelixServerView;
 use crate::portal_omnibox::OMNIBOX_CONTENT_HEIGHT;
-use crate::portal_omnibox::portal_omnibox;
+use crate::portal_omnibox::PortalOmnibox;
 use crate::portal_page::PortalPage;
 use crate::portal_pim::PIM_PORTAL_URL;
 use crate::portal_resource_output_target::PortalResourceOutputTarget;
@@ -760,7 +760,7 @@ impl PortalAddress {
             .find(|&format| self.value(format).is_some())
     }
 
-    fn show(&self, ui: &mut Ui, search: &mut String, focus_search: bool) -> bool {
+    fn show(&self, ui: &mut Ui, search: &str, omnibox: &mut PortalOmnibox) -> bool {
         let format_id = Id::new("portal-address-format");
         let selected = ui.data(|data| data.get_temp::<PortalAddressFormat>(format_id));
         let mut format = selected
@@ -811,7 +811,7 @@ impl PortalAddress {
                     .as_ref()
                     .err()
                     .map(|error| format!("{address}\nCould not format CLI command · {error}"));
-                portal_omnibox(
+                omnibox.show(
                     ui,
                     address,
                     error_tooltip.as_deref().unwrap_or(address),
@@ -820,7 +820,6 @@ impl PortalAddress {
                         Some(PortalAddressFormat::Cli | PortalAddressFormat::Id)
                     ),
                     search,
-                    focus_search,
                 )
             })
             .inner;
@@ -1165,7 +1164,7 @@ impl MyApp {
         &mut self,
         ui: &mut Ui,
         target: &PortalTabTarget,
-        focus_search: bool,
+        omnibox: &mut PortalOmnibox,
     ) -> bool {
         let resolved_target = match target {
             PortalTabTarget::EntraUserSection {
@@ -1190,7 +1189,7 @@ impl MyApp {
                 identifier: PortalAddress::identifier(target),
                 azure_portal_url: None,
             }
-            .show(ui, &mut self.azure.resource_search, focus_search);
+            .show(ui, &self.azure.resource_search, omnibox);
         }
         if *target == PortalTabTarget::Page(PortalPage::Accounts) {
             return PortalAddress {
@@ -1204,7 +1203,7 @@ impl MyApp {
                 identifier: None,
                 azure_portal_url: None,
             }
-            .show(ui, &mut self.azure.resource_search, focus_search);
+            .show(ui, &self.azure.resource_search, omnibox);
         }
         let authentication = self.ready_azure_authentication();
         if *target == PortalTabTarget::Page(PortalPage::AzureDevOpsAudit) {
@@ -1237,7 +1236,7 @@ impl MyApp {
                 identifier: None,
                 azure_portal_url: None,
             }
-            .show(ui, &mut self.azure.resource_search, focus_search);
+            .show(ui, &self.azure.resource_search, omnibox);
         }
         let (devops_authentication, devops_project_name) = match target {
             PortalTabTarget::AzureDevOpsOrganization { organization, view }
@@ -1324,7 +1323,7 @@ impl MyApp {
         }
         self.portal_address
             .as_ref()
-            .is_some_and(|address| address.show(ui, &mut self.azure.resource_search, focus_search))
+            .is_some_and(|address| address.show(ui, &self.azure.resource_search, omnibox))
     }
 }
 
@@ -1373,7 +1372,7 @@ mod tests {
                             centers[1] =
                                 PortalBrowserControl::History.show(ui, true).rect.center().y;
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                address.show(ui, &mut String::new(), false);
+                                address.show(ui, "", &mut PortalOmnibox::default());
                             });
                         });
                     },

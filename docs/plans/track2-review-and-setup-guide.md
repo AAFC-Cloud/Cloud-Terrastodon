@@ -65,7 +65,7 @@ Track 2 was landed in nine coherent, spec-grounded commits on `feature/ctmp` (pl
    - Open **Agent Chat → System Prompt** -> verify side-by-side **Built-in (`2026-12-16`)** vs. **User prompt** split view and lossless `system-prompt.txt` migration.
    - Open **Chats** -> verify search, sort, and reversible archive.
 2. **Omnibar & reflected tab state:**
-   - Run a read-only pipeline (`help list --short | find chat | limit 10`); confirm mutating/streaming commands (`repo set ...`, `ollama run`, `tts speak`, `transcriber listen`) are rejected in the Omnibar.
+   - Press `Ctrl+Shift+P` and type `help list --short | find chat | limit 10` after the `> ` prefix. Press Enter to open the result. Verify that `> repo set ...`, `> ollama run`, `> tts speak`, and `> transcriber listen` are rejected.
    - Open two tabs at the same address and verify independent scroll/filter state; test `agent window tab list`, `agent window tab show <TAB_ID>`, and `agent window tab scroll <TAB_ID> --fraction 0.5`.
 3. **Composable file I/O & `tutor`:**
    - Run `tutor --help`, `tutor files`, `open Cargo.toml` (hint check), `cat` (hint check).
@@ -92,6 +92,8 @@ Track 2 was landed in nine coherent, spec-grounded commits on `feature/ctmp` (pl
 1. **Agent Chat light-gray loading state without bottom-right toast / work logs:**
    - **Root cause:** `crates/ui_egui/src/background_load.rs::load` (used by `durable_chat::load_inventory` and snapshot reads) runs `tokio::task::spawn_blocking` directly without registering the task in `AppWorkTracker`. While loading on first open, the page renders a dim/light-gray empty state with no bottom-right activity toast or entry in the Background Work / logs panel.
    - **Next fix:** Surface an explicit loading indicator and wire long-running background loads (or `background_load` slots exceeding a short threshold) into `AppWorkTracker` + structured tracing spans so the activity dock and logs always identify what is running.
-2. **Omnibar single-stage expression routing & Studio `Ctrl+Enter`:**
-   - **Root cause:** `crates/ui_egui/src/portal_browser_toolbar.rs:145-148` only parses Omnibar input as a shell `OperationAddress` when `submit` (Studio button), `search.contains('|')`, or `search.trim_start().starts_with("ct ")` — otherwise it falls through to searching all Azure resources. Studio's multiline `TextEdit` also only submits via the `Open expression` button rather than `Ctrl+Enter`.
-   - **Next fix:** Detect valid read-only shell commands/expressions directly in the Omnibar (so `help list --short` runs as an expression without requiring `ct `, `|`, or opening Studio) while keeping plain free-text resource search clean, and add `Ctrl+Enter` shortcut submission inside the Studio multiline editor.
+2. **Omnibar commands and resource searches**
+   - `Ctrl+Shift+P` starts a command with `> `. Try `> help list --short` for a single read-only command.
+   - `Ctrl+Shift+N` or `Ctrl+K` starts a blank resource search. Only a leading `>` selects command mode. Text beginning with `ct ` or containing a pipe still searches. Use `? > example` to search for the literal text `> example`.
+   - `Ctrl+L` selects the current text. Typing and pasting edit a draft. Enter submits it and Escape discards it without changing the current page or filter.
+   - Studio accepts a multiline expression without the prefix. Press `Ctrl+Enter` to open it.
