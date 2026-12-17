@@ -481,6 +481,16 @@ Standalone examples may remain self-contained, as described in
   shared helpers remain appropriate for substantive behavior such as sanitizing
   service-provided text before terminal presentation.
 
+## Disk cleanup and file removal
+
+- Use only `cargo clean` to free disk space from Rust build artifacts.
+- For other file removals, use `Remove-Item -LiteralPath` with a single
+  absolute path written out in full and single-quoted in each command.
+- You may use loops and pipelines to list candidates. Read the results,
+  verify each target, then write each removal command yourself. Never
+  generate removal commands or delete through a loop or pipeline. Do not
+  use variables, interpolation, wildcards, or computed paths for deletion.
+
 ## Tests and verification
 
 - Do not use `unwrap()` or `expect()` outside tests, including production
