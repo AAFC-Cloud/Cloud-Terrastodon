@@ -1,5 +1,5 @@
 use super::AzureEntraServicePrincipalApiPermissionCatalogueArgs;
-use super::AzureEntraServicePrincipalAppRoleAssignmentsArgs;
+use super::AzureEntraServicePrincipalAppRoleAssignmentArgs;
 use super::AzureEntraServicePrincipalAppRoleCatalogueArgs;
 use super::AzureEntraServicePrincipalDelegatedGrantsArgs;
 use super::AzureEntraSpBrowseArgs;
@@ -20,8 +20,9 @@ pub enum AzureEntraSpCommand {
     Show(AzureEntraSpShowArgs),
     /// Browse service principals interactively.
     Browse(AzureEntraSpBrowseArgs),
-    /// List app-only permissions granted to a service principal.
-    AppRoleAssignments(AzureEntraServicePrincipalAppRoleAssignmentsArgs),
+    /// List, grant, or revoke app-only permissions for a service principal.
+    #[facet(figue::alias = "app-role-assignments")]
+    AppRoleAssignment(AzureEntraServicePrincipalAppRoleAssignmentArgs),
     /// Show the application roles exposed by a service principal.
     AppRoleCatalogue(AzureEntraServicePrincipalAppRoleCatalogueArgs),
     /// List OAuth2 delegated permissions granted to a service principal.
@@ -36,7 +37,7 @@ impl AzureEntraSpCommand {
             AzureEntraSpCommand::List(args) => Box::pin(args.invoke(executor)).await,
             AzureEntraSpCommand::Show(args) => Box::pin(args.invoke(executor)).await,
             AzureEntraSpCommand::Browse(args) => Box::pin(args.invoke(executor)).await,
-            AzureEntraSpCommand::AppRoleAssignments(args) => Box::pin(args.invoke(executor)).await,
+            AzureEntraSpCommand::AppRoleAssignment(args) => Box::pin(args.invoke(executor)).await,
             AzureEntraSpCommand::AppRoleCatalogue(args) => Box::pin(args.invoke(executor)).await,
             AzureEntraSpCommand::DelegatedGrants(args) => Box::pin(args.invoke(executor)).await,
             AzureEntraSpCommand::ApiPermissionCatalogue(args) => {

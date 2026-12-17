@@ -1,7 +1,7 @@
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_cli::AzureAuthenticationArgs;
-use cloud_terrastodon_azure::EntraAppRoleAssignment;
-use cloud_terrastodon_azure::EntraServicePrincipalAppRoleAssignmentListRequest;
+use cloud_terrastodon_azure::EntraAppRoleAssignmentId;
+use cloud_terrastodon_azure::EntraServicePrincipalAppRoleAssignmentRemoveRequest;
 use cloud_terrastodon_azure::EntraServicePrincipalObjectId;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutableRequest;
@@ -16,11 +16,10 @@ use eyre::Result;
 use eyre::WrapErr;
 use facet::Facet;
 use facet::Shape;
-use std::sync::Arc;
 
-/// List app-only permissions granted to an Entra service principal.
+/// Revoke an application permission using the assignment ID returned by list.
 #[derive(Facet, Debug, Clone)]
-pub struct AzureEntraServicePrincipalAppRoleAssignmentsArgs {
+pub struct AzureEntraServicePrincipalAppRoleAssignmentRemoveArgs {
     #[facet(flatten)]
     pub authentication: AzureAuthenticationArgs,
 
@@ -28,14 +27,14 @@ pub struct AzureEntraServicePrincipalAppRoleAssignmentsArgs {
     #[facet(figue::named, proxy = String)]
     pub service_principal_id: EntraServicePrincipalObjectId,
 
-    /// Fetch fresh data from Microsoft Graph.
-    #[facet(figue::named, default)]
-    pub no_cache: bool,
+    /// Opaque assignment ID, distinct from the role ID and resource ID.
+    #[facet(figue::named, proxy = String)]
+    pub assignment_id: EntraAppRoleAssignmentId,
 }
 
-impl Operation for AzureEntraServicePrincipalAppRoleAssignmentsArgs {
+impl Operation for AzureEntraServicePrincipalAppRoleAssignmentRemoveArgs {
     type Subspace = SingleActionSubspace;
-    type Output = Vec<Arc<EntraAppRoleAssignment>>;
+    type Output = EntraAppRoleAssignmentId;
     type Error = eyre::Report;
 
     const OPERATION_SHAPE: &'static Shape = Self::SHAPE;
@@ -54,7 +53,9 @@ impl Operation for AzureEntraServicePrincipalAppRoleAssignmentsArgs {
     fn subspace_spec(_subspace: Self::Subspace) -> ActionSubspaceSpec {
         ActionSubspaceSpec::new(
             &[],
-            [action_subspace_ref::<EntraServicePrincipalAppRoleAssignmentListRequest,>(SingleActionSubspace::Default)],
+            [action_subspace_ref::<
+                EntraServicePrincipalAppRoleAssignmentRemoveRequest,
+            >(SingleActionSubspace::Default)],
         )
     }
 
@@ -64,25 +65,25 @@ impl Operation for AzureEntraServicePrincipalAppRoleAssignmentsArgs {
     {
         Box::pin(async move {
             let authentication = self.authentication.resolve(&executor).await?;
-            EntraServicePrincipalAppRoleAssignmentListRequest {
+            EntraServicePrincipalAppRoleAssignmentRemoveRequest {
                 authentication,
                 service_principal_id: self.service_principal_id,
+                assignment_id: self.assignment_id,
             }
             .execute(&executor)
-            .with_invalidation(self.no_cache)
             .await
         })
     }
 }
 
-impl AzureEntraServicePrincipalAppRoleAssignmentsArgs {
+impl AzureEntraServicePrincipalAppRoleAssignmentRemoveArgs {
     pub async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
         Ok(CliOutput::facet(self.execute(executor).await?))
     }
 }
 
-async fn prepare_entra_service_principal_app_role_assignments(
-    args: &mut AzureEntraServicePrincipalAppRoleAssignmentsArgs,
+async fn prepare_entra_service_principal_app_role_assignment_remove(
+    args: &mut AzureEntraServicePrincipalAppRoleAssignmentRemoveArgs,
     executor: &CloudTerrastodonExecutor,
 ) -> Result<Option<ResolvedAuthenticationScope>> {
     args.authentication
@@ -92,14 +93,14 @@ async fn prepare_entra_service_principal_app_role_assignments(
         .map(Some)
 }
 
-cloud_terrastodon_registry::register_thing!(AzureEntraServicePrincipalAppRoleAssignmentsArgs);
+cloud_terrastodon_registry::register_thing!(AzureEntraServicePrincipalAppRoleAssignmentRemoveArgs);
 cloud_terrastodon_registry::register_operation!(
-    AzureEntraServicePrincipalAppRoleAssignmentsArgs,
+    AzureEntraServicePrincipalAppRoleAssignmentRemoveArgs,
     cli {
         ask_by_default: true,
     },
 );
 cloud_terrastodon_app::register_cli_prepare!(
-    AzureEntraServicePrincipalAppRoleAssignmentsArgs,
-    prepare_entra_service_principal_app_role_assignments
+    AzureEntraServicePrincipalAppRoleAssignmentRemoveArgs,
+    prepare_entra_service_principal_app_role_assignment_remove
 );

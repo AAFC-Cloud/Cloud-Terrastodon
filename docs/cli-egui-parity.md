@@ -143,7 +143,7 @@ specific account, tenant, organization, project, or Helix server.
 | Entra user profile photo | `ct az entra user photo --file <path> [--user-id <user-id>]`. Omit the ID for the signed-in user. |
 | User group memberships and ownerships | `ct az entra group list --for-member <user-id>` and `ct az entra user owned-groups --user-id <user-id>` |
 | User application ownership and assignments | `ct az entra user owned-applications --user-id <user-id>` and `application-assignments --user-id <user-id>` |
-| Application assignment role and permission details | `ct az entra service-principal app-role-catalogue`, `app-role-assignments`, and `delegated-grants` |
+| Application assignment role and permission details | `ct az entra service-principal app-role-catalogue`, `app-role-assignment list`, and `delegated-grants`. [Grant and revoke application permissions](#service-principal-application-permissions) from the CLI. |
 | User Azure role assignments | `ct az entra user azure-role-assignments --user-id <user-id>` |
 | Entra groups, properties, search, members, owners, and directory audit | `ct az entra group list`, `show`, `search`, `member list`, `owners`, and `audit-log` |
 | Entra group directory and Azure role assignments | `ct az entra group role-assignments --group-id <group-id>` for directory roles and `ct az entra group azure-role-assignments --group-id <group-id>` for Azure RBAC |
@@ -187,6 +187,38 @@ Use `--has-license` to require a fresh entitlement check before a license change
 
 Photo export writes to a new file at the requested path. Structured output
 contains the saved path or `null` when the user has no photo.
+
+## Service principal application permissions
+
+Use `app-role-assignment list` in place of the former `app-role-assignments` command.
+The plural `app-role-assignments` is an alias for the group and accepts all three subcommands.
+The client receives the permission. The resource exposes it. Use the **service
+principal object ID** for each in the selected tenant.
+
+```powershell
+ct az entra service-principal app-role-assignment list --service-principal-id <client-object-id> --no-cache
+ct az entra service-principal app-role-catalogue --service-principal-id <resource-object-id> --no-cache
+```
+
+For example, to grant `Application.ReadWrite.OwnedBy`, look up the Microsoft Graph
+service principal in the tenant. In its catalogue, find the enabled role with
+that value and `Application` in `allowedMemberTypes`. Use the role's `id` for
+`--app-role-id`. The following command grants the permission immediately.
+
+```powershell
+ct az entra service-principal app-role-assignment add --service-principal-id <client-object-id> --resource-id <resource-object-id> --app-role-id <role-id>
+```
+
+To revoke a grant, match the client, resource, and role in the assignment list.
+Use the assignment's own `id` from `list` or `add` for `--assignment-id`.
+
+```powershell
+ct az entra service-principal app-role-assignment remove --service-principal-id <client-object-id> --assignment-id <assignment-id>
+```
+
+Both writes invalidate the client's cached list. [Microsoft Graph may take time
+to replicate changes](https://learn.microsoft.com/graph/api/serviceprincipal-list-approleassignments?view=graph-rest-1.0)
+even when you repeat `list --no-cache`.
 
 ## Compare work item expectations with Entra groups
 

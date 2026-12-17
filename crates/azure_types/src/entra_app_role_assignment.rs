@@ -13,6 +13,9 @@ use url::Url;
 #[facet(rename_all = "camelCase")]
 #[cfg_attr(debug_assertions, facet(deny_unknown_fields))]
 pub struct EntraAppRoleAssignment {
+    #[facet(rename = "@odata.context")]
+    #[arbitrary(default)]
+    pub context: Option<Url>,
     pub id: EntraAppRoleAssignmentId,
     pub app_role_id: EntraServicePrincipalApplicationRoleId,
     pub created_date_time: Timestamp,
