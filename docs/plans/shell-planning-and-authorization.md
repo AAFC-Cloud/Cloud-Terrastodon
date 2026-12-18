@@ -1,8 +1,9 @@
 # One shell plan for execution and authorization
 
-**Plan for `feature/ctmp`, 2026-12-18.** The starting point is the working
-tree on `01d948dc`, including the uncommitted `run-as` and review changes.
-The numbered batches through 6B are in the working tree. See
+**Plan for `feature/ctmp`, 2026-12-18.** The implementation checkpoint
+`36383502` includes the pending `run-as` and review work on `01d948dc`
+and the numbered batches through 6B. Start with the [review handoff](ctmp-review-handoff.md)
+for unresolved findings, review ranges and human sign-off. See
 [verification](#verification) for the test results and workspace exception.
 The structured rule index is an offline prototype. The subscription filter
 is opt-in for hosts that own a private reader and a recipient policy. The
@@ -30,8 +31,10 @@ without settling the rule format, calendar schedules or row filtering.
 
 The [work items](#refactor-sequence-and-evidence) give the checks and stopping
 points. The [review notes](teamystyle-review-proposal.md) connect them to
-TeamyStyle. The checklist records what the working tree implements.
-Design examples are proposals wherever the evidence describes a narrower implementation.
+TeamyStyle. The checklist records what the checkpoint implements.
+The [open findings](ctmp-review-handoff.md#findings-to-resolve-before-merge)
+qualify the evidence for steps 2C, 3 and 5. Design examples are proposals
+wherever the evidence describes a narrower implementation.
 
 ## The case to protect
 

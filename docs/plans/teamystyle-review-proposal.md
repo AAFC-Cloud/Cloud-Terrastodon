@@ -1,9 +1,10 @@
 # Applying the TeamyStyle review questions to the shell
 
-The general questions now live in **Questions for a design review** in
-`teamy-docs/src/teamystyle.md`. Keep the wording there. These notes map the
-questions to the [shell plan](shell-planning-and-authorization.md#pick-a-review-batch)
-so a reviewer can try each one against a concrete change.
+The general questions are maintained separately in the TeamyStyle draft
+under **Questions for a design review** in `teamy-docs/src/teamystyle.md`.
+The table below stands on its own if that draft is absent from a checkout.
+Use it with the [shell plan](shell-planning-and-authorization.md#pick-a-review-batch)
+and [open review findings](ctmp-review-handoff.md#findings-to-resolve-before-merge).
 
 | Review question | What to try in Cloud Terrastodon |
 | --- | --- |

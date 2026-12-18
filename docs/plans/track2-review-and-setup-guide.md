@@ -1,6 +1,10 @@
 # Track 2 Setup, Smoke-Test, and Review Guide (`feature/ctmp`)
 
-This guide captures everything needed to check out, build, smoke-test, and review the Track 2 work on a fresh machine, plus the two UX follow-ups identified during initial testing.
+Start with the [branch handoff](ctmp-review-handoff.md) for the current
+checkpoint, unresolved authorization findings and human review checklist.
+This guide covers setup, earlier Track 2 commits and optional live checks.
+For isolated review, use the [focused tests](#isolated-shell-authorization-checks)
+and skip the general test suite and live walkthrough.
 
 ---
 
