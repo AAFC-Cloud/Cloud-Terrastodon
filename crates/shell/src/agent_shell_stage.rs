@@ -26,12 +26,19 @@ use eyre::Result;
 use eyre::ensure;
 use facet::Facet;
 use jiff::Timestamp;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 /// The command and explicit arguments considered at a pipeline's approval boundary.
 #[derive(Debug, Clone, Eq, PartialEq, Facet)]
 #[cfg_attr(debug_assertions, facet(deny_unknown_fields))]
 pub struct AgentShellStage {
+    /// Stable only for this prepared occurrence and a verified resume of it.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub(crate) attempt_id: Option<uuid::Uuid>,
+    /// Effective caller requested by an earlier run-as stage in this statement.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub run_as: Option<crate::ShellRunAs>,
     #[facet(default,skip_serializing_if=Vec::is_empty)]
     pub resources: Vec<cloud_terrastodon_execution::ResourceDescriptor>,
     #[facet(default)]
@@ -75,6 +82,36 @@ pub struct AgentShellStage {
 }
 
 impl AgentShellStage {
+    /// Allocate once per prepared occurrence. Only a verified chat resume
+    /// supplies an existing ID. Never assign an ID to a reusable row template.
+    pub(crate) fn begin_attempt(&mut self) {
+        self.attempt_id.get_or_insert_with(uuid::Uuid::new_v4);
+    }
+
+    pub fn is_caller_transition(&self) -> bool {
+        self.operation_name
+            == cloud_terrastodon_registry::canonical_operation_name(crate::RunAsCommand::SHAPE)
+    }
+
+    /// The owner of resources published before the producer starts executing.
+    pub(crate) fn effective_caller(&self, parent: &CloudTerrastodonExecutor) -> CallerPrincipal {
+        self.run_as.map_or_else(
+            || parent.caller().clone(),
+            |target| target.caller(parent.caller()),
+        )
+    }
+
+    /// Resolve the same caller for authorization previews, preparation and dispatch.
+    pub(crate) fn scoped_executor<'a>(
+        &self,
+        parent: &'a CloudTerrastodonExecutor,
+    ) -> Result<Cow<'a, CloudTerrastodonExecutor>> {
+        match self.run_as {
+            Some(target) if parent.caller().is_human() => Ok(Cow::Owned(target.scoped(parent)?)),
+            _ => Ok(Cow::Borrowed(parent)),
+        }
+    }
+
     /// These operations go through executor admission at dispatch. Preview
     /// and review must not consume a use from the decision log.
     pub fn requires_mod_admission(&self) -> bool {
@@ -236,6 +273,8 @@ impl AgentShellStage {
         origin: ExecutionOrigin,
         scope_context: OperationAuthorizationScopeContext,
     ) -> OperationAuthorizationDecisionRequest {
+        let mut scope_context = scope_context;
+        scope_context.attempt_id = self.attempt_id;
         OperationAuthorizationDecisionRequest {
             caller: Some(CallerPrincipal::from_scope(origin, &scope_context)),
             argument_provenance: self.argument_provenance.clone(),

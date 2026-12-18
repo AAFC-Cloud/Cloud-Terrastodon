@@ -184,14 +184,17 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
     });
     show_inventory_table(ui, |table| {
         table
-            .id_salt(("notebook-permissions-table", notebook_id))
+            .id_salt(("notebook-permissions-actions-first", notebook_id))
+            .column(Column::exact(132.0))
             .column(Column::initial(78.0).at_least(64.0))
             .column(Column::initial(84.0).at_least(68.0))
             .column(Column::initial(78.0).at_least(64.0))
             .column(Column::initial(220.0).at_least(120.0))
             .column(Column::remainder().at_least(180.0))
-            .column(Column::initial(132.0).at_least(110.0))
             .header(28.0, |mut header| {
+                header.col(|ui| {
+                    ui.strong("Action");
+                });
                 header.col(|ui| {
                     sort_header(
                         ui,
@@ -232,9 +235,6 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
                         "Command",
                     );
                 });
-                header.col(|ui| {
-                    ui.strong("Action");
-                });
             })
             .body(|body| {
                 body.rows(28.0, visible_count, |mut row_ui| {
@@ -249,6 +249,37 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
                     let Some(row) = workspace.permissions_cache.row(row_index) else {
                         return;
                     };
+                    row_ui.col(|ui| {
+                        if let Some(permit_id) = row.permit_id {
+                            ui.menu_button("Revoke", |ui| {
+                                if ui.button("Revoke for future calls").clicked() {
+                                    revoke_id = Some((permit_id, false));
+                                    ui.close();
+                                }
+                                if ui.button("Revoke and cancel running jobs").clicked() {
+                                    revoke_id = Some((permit_id, true));
+                                    ui.close();
+                                }
+                            });
+                        } else if !row.granted {
+                            if ui
+                                .add(
+                                    Button::new(format!("Grant ({})", row.principal.label()))
+                                        .frame_when_inactive(false),
+                                )
+                                .on_hover_text(format!(
+                                    "Grant `{}` for {} in this Notebook only.",
+                                    row.command_name,
+                                    row.principal.label()
+                                ))
+                                .clicked()
+                            {
+                                grant_row_index = Some(row_index);
+                            }
+                        } else {
+                            ui.weak("—");
+                        }
+                    });
                     row_ui.col(|ui| {
                         let color = if row.is_write {
                             Color32::from_rgb(164, 38, 44)
@@ -288,37 +319,6 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
                     row_ui.col(|ui| {
                         ui.add(Label::new(RichText::new(&row.display_name).monospace()).truncate())
                             .on_hover_text(&row.description);
-                    });
-                    row_ui.col(|ui| {
-                        if let Some(permit_id) = row.permit_id {
-                            ui.menu_button("Revoke", |ui| {
-                                if ui.button("Revoke for future calls").clicked() {
-                                    revoke_id = Some((permit_id, false));
-                                    ui.close();
-                                }
-                                if ui.button("Revoke and cancel running jobs").clicked() {
-                                    revoke_id = Some((permit_id, true));
-                                    ui.close();
-                                }
-                            });
-                        } else if !row.granted {
-                            if ui
-                                .add(
-                                    Button::new(format!("Grant ({})", row.principal.label()))
-                                        .frame_when_inactive(false),
-                                )
-                                .on_hover_text(format!(
-                                    "Grant `{}` for {} in this Notebook only.",
-                                    row.command_name,
-                                    row.principal.label()
-                                ))
-                                .clicked()
-                            {
-                                grant_row_index = Some(row_index);
-                            }
-                        } else {
-                            ui.weak("—");
-                        }
                     });
                 });
             });

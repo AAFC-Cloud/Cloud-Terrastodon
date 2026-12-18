@@ -317,7 +317,9 @@ impl AgentChatArgs {
             AgentChatCommand::Limits(a) => a.invoke(rules, executor, origin).await,
             AgentChatCommand::Tool(a) => a.invoke(rules, origin),
             AgentChatCommand::Context(a) => Box::pin(a.invoke(rules, origin, executor)).await,
-            AgentChatCommand::Fork(a) => a.invoke(rules, origin, variables),
+            AgentChatCommand::Fork(a) => {
+                Box::pin(a.invoke(rules, origin, executor, variables)).await
+            }
             AgentChatCommand::Draft(a) => Box::pin(a.invoke(rules, origin, executor)).await,
             AgentChatCommand::Message(a) => a.invoke(rules, origin),
         }

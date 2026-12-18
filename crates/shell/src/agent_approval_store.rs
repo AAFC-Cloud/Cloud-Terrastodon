@@ -33,6 +33,17 @@ pub struct AgentApprovalStore {
 static RULES_GENERATION: std::sync::Mutex<std::collections::BTreeMap<PathBuf, u64>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 impl AgentApprovalStore {
+    /// The in-process generation covers rapid consecutive replacements. File
+    /// metadata also detects policy updates from another CLI or GUI process.
+    pub(crate) async fn revision(&self) -> Result<(u64, Option<(std::time::SystemTime, u64)>)> {
+        let file = match tokio::fs::metadata(self.directory.join("approvals.json")).await {
+            Ok(metadata) => Some((metadata.modified()?, metadata.len())),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => return Err(error).wrap_err("Checking saved authorization rules"),
+        };
+        Ok((self.generation(), file))
+    }
+
     /// In-process changes to this workspace's policy, independent of other demo accounts.
     pub fn generation(&self) -> u64 {
         RULES_GENERATION
@@ -334,8 +345,17 @@ impl AgentApprovalStore {
             return self.load();
         }
         self.update(|policy| {
+            let mut active = policy
+                .shell_rules()
+                .iter()
+                .map(|r| r.expression.clone())
+                .collect::<Vec<_>>();
             let catalog = Self::catalog_mut(policy)?;
             for expression in rules {
+                if active.contains(&expression) {
+                    continue;
+                }
+                active.push(expression.clone());
                 catalog.save_shell_rule(None, expression, None, true)?;
             }
             Ok(())

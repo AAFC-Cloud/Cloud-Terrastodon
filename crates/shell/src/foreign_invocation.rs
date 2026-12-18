@@ -8,11 +8,13 @@ use crate::shell_pipeline_stage::ShellPipelineStage;
 use crate::shell_stage_command::ShellStageCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_ctmp::Argument;
+use cloud_terrastodon_ctmp::CtmpCallRequest;
 use cloud_terrastodon_ctmp::Output;
-use cloud_terrastodon_ctmp::{CtmpCallRequest, Thing};
+use cloud_terrastodon_ctmp::Thing;
 use cloud_terrastodon_execution::CanonicalOperationArguments;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::InvocationPlan;
-use cloud_terrastodon_execution::{CloudTerrastodonExecutor, ValueProvenance};
+use cloud_terrastodon_execution::ValueProvenance;
 use cloud_terrastodon_mods::Snapshot;
 use cloud_terrastodon_mods::Store;
 use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
@@ -292,6 +294,8 @@ impl ForeignInvocation {
             notes.extend(defaults);
             notes.extend(global_args.notes());
             let approval = AgentShellStage {
+                attempt_id: None,
+                run_as: None,
                 resources: Vec::new(),
                 argument_provenance: Default::default(),
                 pipeline_input: None,

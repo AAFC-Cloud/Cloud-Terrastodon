@@ -395,6 +395,17 @@ async fn chat_parity_concrete_input_review_survives_reopen_without_replaying_the
             changed[4].stage.invocation.push_str(" other");
             assert!(review.check(&changed).is_err());
             changed = stages.clone();
+            changed[4].stage.run_as = Some(crate::ShellRunAs::Agent);
+            assert!(review.check(&changed).is_err());
+            changed = stages.clone();
+            changed[4]
+                .stage
+                .pipeline_input
+                .as_mut()
+                .unwrap()
+                .bound_field = Some("different".into());
+            assert!(review.check(&changed).is_err());
+            changed = stages.clone();
             changed[4].stage.canonical_arguments = None;
             assert!(review.check(&changed).is_err());
             store.submit_review(id, call, bound, ChatReviewChoice::Retry, || Ok(()))?;

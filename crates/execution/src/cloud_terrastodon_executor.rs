@@ -381,7 +381,7 @@ impl CloudTerrastodonExecutor {
 
     /// Bind the command's origin at its dispatch boundary.
     pub fn with_origin(&self, origin: ExecutionOrigin) -> Self {
-        if self.explicit_caller && origin == self.origin {
+        if !self.caller.is_human() || self.explicit_caller && origin == self.origin {
             return self.clone();
         }
         Self {
@@ -395,15 +395,23 @@ impl CloudTerrastodonExecutor {
     pub fn live_handles(&self) -> &Arc<LiveHandleRegistry> {
         &self.live_handles
     }
-    #[must_use]
-    pub fn with_live_handles(mut self, registry: Arc<LiveHandleRegistry>) -> Self {
-        self.live_handles = registry;
-        self
+    /// Host teardown requires the exact authenticated owner. A reader with
+    /// the identifier alone cannot cancel another principal's producer.
+    pub fn revoke_owned_handle(&self, id: crate::LiveHandleId) -> bool {
+        self.caller != CallerPrincipal::AnonymousAgent
+            && self
+                .live_handles
+                .lookup(id)
+                .is_some_and(|d| d.owner == self.caller)
+            && self.live_handles.revoke(id)
     }
     pub fn caller(&self) -> &CallerPrincipal {
         &self.caller
     }
     pub fn with_caller(mut self, caller: CallerPrincipal) -> Self {
+        if !self.caller.is_human() && caller != self.caller {
+            return self;
+        }
         self.origin = caller.origin();
         self.caller = caller;
         self.explicit_caller = true;
@@ -415,9 +423,17 @@ impl CloudTerrastodonExecutor {
     }
 
     /// Bind the hierarchical authorization scope context (`thread_id`, `turn_id`, `tool_call_id`).
-    pub fn with_scope_context(&self, scope_context: OperationAuthorizationScopeContext) -> Self {
+    pub fn with_scope_context(
+        &self,
+        mut scope_context: OperationAuthorizationScopeContext,
+    ) -> Self {
+        if !self.caller.is_human() && scope_context.thread_id.as_deref() != self.caller.chat_id() {
+            scope_context.thread_id = self.caller.chat_id().map(str::to_owned);
+            scope_context.turn_id = None;
+            scope_context.tool_call_id = None;
+        }
         Self {
-            caller: if self.explicit_caller {
+            caller: if self.explicit_caller || !self.caller.is_human() {
                 self.caller.clone()
             } else {
                 CallerPrincipal::from_scope(self.origin, &scope_context)
@@ -538,14 +554,20 @@ impl CloudTerrastodonExecutor {
             ..self.clone()
         }
     }
+    /// The shell stage about to dispatch. This is input to authorization, never a permit.
+    pub fn stage_request(&self) -> Option<&OperationAuthorizationDecisionRequest> {
+        self.stage_request.as_deref()
+    }
     /// Inspect policy without consuming grants. An inner error describes a pending ask.
     pub async fn preview_authorization(
         &self,
         request: &OperationAuthorizationDecisionRequest,
         require_permit: bool,
     ) -> Result<Result<(), String>, InvocationDenied> {
-        self.check_authorization_request(request, false, require_permit)
-            .await
+        self.check_authorization_request(request, require_permit, |policy, request| {
+            policy.preview(request)
+        })
+        .await
     }
     /// A disclosure needs a positive permit, even if all installed policies abstain.
     pub async fn admit_disclosure(
@@ -559,7 +581,7 @@ impl CloudTerrastodonExecutor {
         &self,
         request: &OperationAuthorizationDecisionRequest,
     ) -> Result<(), InvocationDenied> {
-        self.check_authorization_request(request, true, true)
+        self.check_authorization_request(request, true, |policy, request| policy.evaluate(request))
             .await?
             .map_err(InvocationDenied::new)
     }
@@ -568,7 +590,7 @@ impl CloudTerrastodonExecutor {
         &self,
         request: &OperationAuthorizationDecisionRequest,
     ) -> Result<(), InvocationDenied> {
-        self.preview_authorization(request, false)
+        self.check_authorization_request(request, false, |policy, request| policy.inspect(request))
             .await?
             .map_err(InvocationDenied::new)
     }
@@ -578,54 +600,24 @@ impl CloudTerrastodonExecutor {
         &self,
         decision_request: &OperationAuthorizationDecisionRequest,
     ) -> Result<(), InvocationDenied> {
-        self.check_authorization_request(decision_request, true, false)
-            .await?
-            .map_err(InvocationDenied::new)
+        self.check_authorization_request(decision_request, false, |policy, request| {
+            policy.evaluate(request)
+        })
+        .await?
+        .map_err(InvocationDenied::new)
     }
 
     async fn check_authorization_request(
         &self,
         decision_request: &OperationAuthorizationDecisionRequest,
-        consume: bool,
         require_permit: bool,
+        decide: for<'a> fn(
+            &'a dyn OperationAuthorizationPolicy,
+            &'a OperationAuthorizationDecisionRequest,
+        ) -> ExecutionFuture<'a, OperationAuthorizationDecision>,
     ) -> Result<Result<(), String>, InvocationDenied> {
-        for resource in decision_request.referenced_resources() {
-            let Some(id) = resource.live_handle_id else {
-                continue;
-            };
-            let current = self
-                .live_handles
-                .lookup(id)
-                .ok_or_else(|| InvocationDenied::new(format!("Live handle NotFound: {id}")))?;
-            if current.revoked
-                || current.generation != resource.generation
-                || current.owner != resource.owner
-                || current.kind != resource.kind
-                || current.id != resource.id
-                || !resource
-                    .required_rights
-                    .iter()
-                    .all(|r| current.rights.contains(r))
-            {
-                return Err(InvocationDenied::new(format!(
-                    "Invalid live handle lease or insufficient rights: {id}"
-                )));
-            }
-        }
-        if let Some(OperationAuthorizationDecision::Deny(d)) =
-            decision_request.revoked_denial(Timestamp::now())
-        {
-            return Err(InvocationDenied::new(d.format_diagnostic()));
-        }
+        self.check_leases(decision_request)?;
         let needs_command = decision_request.referenced_resources().next().is_some();
-        if needs_command
-            && (decision_request.origin != self.origin
-                || decision_request.effective_caller() != self.caller)
-        {
-            return Err(InvocationDenied::new(
-                "Resource request caller does not match executor".to_owned(),
-            ));
-        }
         let mut permitted = false;
         let mut grants = Vec::new();
         if self.authorization_policies.is_empty()
@@ -645,18 +637,15 @@ impl CloudTerrastodonExecutor {
         let result =
             crate::operation_authorization_decision_log::admit_stack(decision_request, async {
                 for policy in &self.authorization_policies {
-                    let decision = if consume {
-                        policy.evaluate(decision_request)
-                    } else {
-                        policy.inspect(decision_request)
-                    }
-                    .await
-                    .map_err(|error| {
-                        InvocationDenied::new(format!(
-                            "Authorization policy evaluation failed for `{}`: {error:#}",
-                            decision_request.operation
-                        ))
-                    })?;
+                    let decision =
+                        decide(policy.as_ref(), decision_request)
+                            .await
+                            .map_err(|error| {
+                                InvocationDenied::new(format!(
+                                    "Authorization policy evaluation failed for `{}`: {error:#}",
+                                    decision_request.operation
+                                ))
+                            })?;
                     match decision {
                         OperationAuthorizationDecision::Abstain => {}
                         OperationAuthorizationDecision::Deny(deny) => {
@@ -703,6 +692,7 @@ impl CloudTerrastodonExecutor {
                         decision_request.operation
                     )));
                 }
+                self.check_leases(decision_request)?;
                 ask_reason = pending_asks
                     .into_iter()
                     .next()
@@ -728,6 +718,12 @@ impl CloudTerrastodonExecutor {
         !self.authorization_policies.is_empty()
     }
 
+    pub fn has_agent_profile(&self) -> bool {
+        self.authorization_policies
+            .iter()
+            .any(|policy| policy.enforces_agent_profile())
+    }
+
     /// Bind an approved command plan at the dispatch boundary. Descendants
     /// receive the plan for their own call after executor admission.
     pub fn with_approved_invocation(&self, plan: InvocationPlan) -> Result<Self, InvocationDenied> {
@@ -744,6 +740,7 @@ impl CloudTerrastodonExecutor {
 
     pub(crate) fn requires_invocation_admission(&self) -> bool {
         self.approved_invocation.is_some()
+            || self.stage_request.is_some()
             || !self.active_permits.is_empty()
             || !self.authorization_policies.is_empty()
     }
@@ -765,6 +762,7 @@ impl CloudTerrastodonExecutor {
                 Some(plan),
                 Some(CanonicalizedOperationArguments {
                     canonical: arguments,
+                    resources: Vec::new(),
                     presented: Default::default(),
                 }),
                 Some(&operation),
@@ -776,6 +774,50 @@ impl CloudTerrastodonExecutor {
             )));
         }
         Ok((admitted, timeout))
+    }
+
+    fn check_leases(
+        &self,
+        decision_request: &OperationAuthorizationDecisionRequest,
+    ) -> Result<(), InvocationDenied> {
+        for resource in decision_request.referenced_resources() {
+            let Some(id) = resource.live_handle_id else {
+                continue;
+            };
+            let current = self
+                .live_handles
+                .lookup(id)
+                .ok_or_else(|| InvocationDenied::new(format!("Live handle NotFound: {id}")))?;
+            if current.revoked
+                || current.generation != resource.generation
+                || current.owner != resource.owner
+                || current.kind != resource.kind
+                || current.id != resource.id
+                || !resource
+                    .required_rights
+                    .iter()
+                    .all(|r| current.rights.contains(r))
+            {
+                return Err(InvocationDenied::new(format!(
+                    "Invalid live handle lease or insufficient rights: {id}"
+                )));
+            }
+        }
+        if let Some(OperationAuthorizationDecision::Deny(d)) =
+            decision_request.revoked_denial(Timestamp::now())
+        {
+            return Err(InvocationDenied::new(d.format_diagnostic()));
+        }
+        let needs_command = decision_request.referenced_resources().next().is_some();
+        if needs_command
+            && (decision_request.origin != self.origin
+                || decision_request.effective_caller() != self.caller)
+        {
+            return Err(InvocationDenied::new(
+                "Resource request caller does not match executor".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) async fn admit_invocation_with_metadata(
@@ -829,29 +871,50 @@ impl CloudTerrastodonExecutor {
         let mut execution_timeout: Option<Duration> = None;
         let mut newly_granted_permits: Vec<Arc<OperationAuthorizationPermitDetails>> = Vec::new();
 
-        if !self.authorization_policies.is_empty() {
+        if !self.authorization_policies.is_empty()
+            || self.stage_request.is_some()
+            || canonicalized
+                .as_ref()
+                .is_some_and(|a| !a.resources.is_empty())
+        {
             let stage = self.stage_request.take();
+            let mut scope_context = self.scope_context.clone();
+            scope_context.attempt_id = stage.as_ref().and_then(|s| s.scope_context.attempt_id);
             let decision_request = OperationAuthorizationDecisionRequest {
                 caller: Some(self.caller.clone()),
                 argument_provenance: stage
                     .as_ref()
                     .map(|s| s.argument_provenance.clone())
                     .unwrap_or_default(),
+                resources: stage
+                    .iter()
+                    .flat_map(|s| s.resources.iter())
+                    .chain(canonicalized.iter().flat_map(|args| args.resources.iter()))
+                    .cloned()
+                    .collect(),
                 pipeline_input: stage.and_then(|s| s.pipeline_input.clone()),
-                resources: Vec::new(),
                 operation: operation.clone(),
                 argument_shapes,
                 canonical_arguments: canonicalized.as_ref().map(|args| args.canonical.clone()),
                 presented_arguments: canonicalized.as_ref().map(|args| args.presented.clone()),
                 subspace_snapshot: snapshot.clone(),
                 origin: self.origin,
-                scope_context: self.scope_context.clone(),
+                scope_context,
                 parent_permit: self
                     .active_permits
                     .first()
                     .map(|permit| Box::new((**permit).clone())),
             };
 
+            self.check_leases(&decision_request)?;
+            if self.authorization_policies.is_empty()
+                && !self.caller.is_human()
+                && decision_request.referenced_resources().next().is_some()
+            {
+                return Err(InvocationDenied::new(
+                    "Resource use requires authorization".to_owned(),
+                ));
+            }
             let now = Timestamp::now();
             let mut pending_asks: Vec<OperationAuthorizationAskDetails> = Vec::new();
 
@@ -912,6 +975,11 @@ impl CloudTerrastodonExecutor {
                     }
                 }
 
+                let grants: Vec<_> = newly_granted_permits.iter().flat_map(|p| p.resource_grants.iter().cloned()).collect();
+                if let Some(OperationAuthorizationDecision::Ask(ask)) = decision_request.resource_ask(&grants) {
+                    pending_asks.push(ask);
+                }
+                self.check_leases(&decision_request)?;
                 if let Some(ask) = pending_asks.into_iter().next() {
                     return Err(InvocationDenied::new(ask.format_diagnostic(&operation)));
                 }

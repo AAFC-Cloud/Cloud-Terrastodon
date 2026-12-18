@@ -26,6 +26,10 @@ pub(crate) struct ShellRowReference {
 }
 
 impl ShellRowReference {
+    pub(crate) fn current_item_path(&self) -> Option<&str> {
+        matches!(self.binding, ShellRowBinding::CurrentItem).then_some(self.path.as_str())
+    }
+
     pub(crate) fn parse(token: &str) -> Result<Option<Self>> {
         // The tokenizer has already distinguished splats from quoted text.
         if token.starts_with("@$") {
@@ -122,9 +126,7 @@ impl ShellRowReference {
         if self.path.is_empty()
             && let crate::shell_row_value::ShellRowValue::Stream { source, .. } = source
         {
-            return Ok(Some(
-                crate::shell_stream_handle::ShellStreamHandle(source.clone()).into_output(),
-            ));
+            return Ok(Some(source.as_input()));
         }
         if source
             .peek()

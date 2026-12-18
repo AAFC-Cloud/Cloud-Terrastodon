@@ -81,6 +81,9 @@ impl<'a> ShellTokenStream<'a> {
                 }
                 _ => {}
             }
+            if closers.len() > 32 {
+                bail!("shell nesting limit exceeded");
+            }
         }
         if let Some(expected) = closers.last() {
             bail!("unclosed delimiter in shell expression, expected {expected:?}");

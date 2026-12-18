@@ -1,6 +1,11 @@
-use crate::{LiveHandle, LiveHandleId, ResourceDescriptor};
+use crate::LiveHandle;
+use crate::LiveHandleId;
+use crate::LiveHandleRef;
+use crate::ResourceDescriptor;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::Weak;
 type Entry = (Weak<dyn LiveHandle>, ResourceDescriptor);
 /// Weak leases. Retain tombstones so re-registration cannot revive old grants.
 #[derive(Default)]
@@ -19,8 +24,14 @@ impl LiveHandleRegistry {
         let (weak, stored) = entries
             .entry(id)
             .or_insert_with(|| (Arc::downgrade(handle), descriptor.clone()));
-        if weak.ptr_eq(&Arc::downgrade(handle)) {
-            stored.clone()
+        if weak.ptr_eq(&Arc::downgrade(handle))
+            && !stored.revoked
+            && stored.generation == descriptor.generation
+            && stored.owner == descriptor.owner
+            && stored.id == descriptor.id
+            && stored.kind == descriptor.kind
+        {
+            descriptor
         } else {
             descriptor.revoked = true;
             descriptor
@@ -37,14 +48,21 @@ impl LiveHandleRegistry {
         current.generation = current.generation.max(d.generation);
         Some(current)
     }
-    pub fn resolve_live(&self, id: LiveHandleId) -> Option<Arc<dyn LiveHandle>> {
+    pub fn resolve_live(&self, id: LiveHandleId) -> Option<LiveHandleRef> {
         let (weak, d) = self.entry(id)?;
         if d.revoked {
             return None;
         }
-        weak.upgrade().filter(|h| !h.descriptor().revoked)
+        weak.upgrade()
+            .filter(|h| !h.descriptor().revoked && h.descriptor().generation == d.generation)
+            .map(LiveHandleRef::new)
     }
-    pub fn revoke(&self, id: LiveHandleId) -> bool {
+    /// The producer can tear down its own lease. A descriptor alone conveys no control.
+    pub fn revoke_producer(&self, producer: &Arc<dyn LiveHandle>) -> bool {
+        let id = producer.handle_id();
+        self.resolve_live(id).is_some_and(|h| h.matches(producer)) && self.revoke(id)
+    }
+    pub(crate) fn revoke(&self, id: LiveHandleId) -> bool {
         let handle = {
             let Ok(mut entries) = self.entries.lock() else {
                 return false;

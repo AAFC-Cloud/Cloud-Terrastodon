@@ -1,8 +1,10 @@
+use crate::CallerPrincipal;
 use crate::OperationAuthorizationArgumentMatch;
 use crate::OperationAuthorizationDecisionRequest;
 use crate::OperationAuthorizationScope;
 use crate::OptionalJiffSpanProxy;
-use crate::{CallerPrincipal, PipelineInputMatch, ResourceCapabilityGrant};
+use crate::PipelineInputMatch;
+use crate::ResourceCapabilityGrant;
 use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
 use eyre::Context;
 use eyre::Result;
@@ -72,7 +74,11 @@ impl OperationAuthorizationPermitDetails {
     pub(crate) fn is_persistent(&self) -> bool {
         self.scope.is_persistent()
             || (self.review_tx_id.is_some()
-                && matches!(self.scope, OperationAuthorizationScope::ToolCall(_)))
+                && matches!(
+                    self.scope,
+                    OperationAuthorizationScope::ToolCall(_)
+                        | OperationAuthorizationScope::Attempt { .. }
+                ))
     }
     /// Allocate a fresh unique permit identifier.
     #[must_use]
@@ -111,6 +117,8 @@ impl OperationAuthorizationPermitDetails {
     /// ambient scope context, and canonicalized arguments.
     pub fn matches_identity(&self, request: &OperationAuthorizationDecisionRequest) -> bool {
         self.operation == request.operation
+            && !matches!(&self.scope, OperationAuthorizationScope::Attempt { caller, .. }
+                if caller != &request.effective_caller() || self.max_uses != Some(1))
             && self
                 .scope
                 .matches_for_origin(request.origin, &request.scope_context)

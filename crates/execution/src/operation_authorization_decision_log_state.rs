@@ -25,6 +25,45 @@ impl OperationAuthorizationDecisionLogState {
     /// Fold one append-only log entry into the indexed state.
     pub(crate) fn apply_entry(&mut self, entry: OperationAuthorizationDecisionLogEntry) {
         match &entry {
+            OperationAuthorizationDecisionLogEntry::ReviewSubmitted {
+                transaction_id,
+                responses,
+            } => {
+                if !self.review_transactions.insert(*transaction_id) {
+                    return;
+                }
+                let denied = responses
+                    .iter()
+                    .any(|r| matches!(r, OperationAuthorizationDecisionResponse::Deny(_)));
+                for response in responses {
+                    match response {
+                        OperationAuthorizationDecisionResponse::Deny(deny) => self.apply_entry(
+                            OperationAuthorizationDecisionLogEntry::CallDenied(deny.clone()),
+                        ),
+                        OperationAuthorizationDecisionResponse::Permit(_) if !denied => self
+                            .apply_entry(OperationAuthorizationDecisionLogEntry::DecisionRecorded(
+                                response.clone(),
+                            )),
+                        _ => {}
+                    }
+                }
+                return;
+            }
+            OperationAuthorizationDecisionLogEntry::PermitsUsed {
+                permit_ids,
+                operation,
+                used_at,
+            } => {
+                for &permit_id in permit_ids {
+                    self.apply_entry(OperationAuthorizationDecisionLogEntry::PermitUsed {
+                        permit_id,
+                        operation: operation.clone(),
+                        used_at: *used_at,
+                    });
+                }
+                return;
+            }
+            OperationAuthorizationDecisionLogEntry::CallDenied(_) => {}
             OperationAuthorizationDecisionLogEntry::DecisionRecorded(response) => {
                 if let OperationAuthorizationDecisionResponse::Permit(p) = response
                     && let Some(tx) = p.review_tx_id

@@ -1,12 +1,53 @@
-use crate::{AgentShellStage, ShellVariables, result_projection::ResultProjection, shell_stream};
+use crate::AgentShellStage;
+use crate::ShellVariables;
+use crate::disclose_command::DiscloseCommand;
+use crate::result_projection::ResultProjection;
+use crate::review_respond_cli::ReviewRespondArgs;
+use crate::shell_stream;
+use crate::stream_consumption::StreamConsumption;
 use cloud_terrastodon_app::CliOutput;
-use cloud_terrastodon_execution::{
-    CloudTerrastodonExecutor, FieldProvenancePath, PipelineInputAuthorization, ProvenanceSource,
-    ValueProvenance,
-};
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_execution::FieldProvenancePath;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
+use cloud_terrastodon_execution::PipelineInputAuthorization;
+use cloud_terrastodon_execution::ProvenanceSource;
+use cloud_terrastodon_execution::ResourceCapabilityRight;
+use cloud_terrastodon_execution::ResourceDescriptor;
+use cloud_terrastodon_execution::ValueProvenance;
+use cloud_terrastodon_registry::canonical_operation_name;
 use eyre::Result;
+use facet::Facet;
 
-pub(crate) fn pipeline_input(input: &CliOutput) -> PipelineInputAuthorization {
+/// A direct shell operation has the same admission requirements whether it
+/// operates on a plain value or starts consuming a stream.
+pub(crate) async fn admit_direct(
+    executor: &CloudTerrastodonExecutor,
+    request: &OperationAuthorizationDecisionRequest,
+) -> Result<()> {
+    if request.operation == canonical_operation_name(DiscloseCommand::SHAPE)
+        || (executor.origin() == ExecutionOrigin::Agent
+            && request.operation == canonical_operation_name(ReviewRespondArgs::SHAPE))
+    {
+        executor.admit_explicit(request).await?;
+    } else if executor.has_authorization_policies()
+        || request.referenced_resources().next().is_some()
+    {
+        executor.evaluate_authorization_request(request).await?;
+    }
+    Ok(())
+}
+
+/// A branch can materialize rows while retaining the producer's access
+/// requirements. A named read must see the same resource as a pipeline read.
+fn input_resource(input: &CliOutput) -> Option<ResourceDescriptor> {
+    input
+        .live_handle()
+        .map(|handle| handle.descriptor())
+        .or_else(|| input.historical_receipt().cloned())
+}
+
+pub(crate) fn pipeline_input(input: &CliOutput) -> Result<PipelineInputAuthorization> {
     let value = input.peek_facet();
     let shape = value
         .map(|v| v.shape().type_name().to_string())
@@ -16,15 +57,19 @@ pub(crate) fn pipeline_input(input: &CliOutput) -> PipelineInputAuthorization {
         .as_ref()
         .map(PipelineInputAuthorization::compute_value_digest)
         .filter(|s| !s.is_empty());
-    let provenance = shell_stream::handle(input).map_or_else(
+    let mut provenance = shell_stream::handle(input).map_or_else(
         || input.provenance().clone(),
         |s| input.provenance().join(&s.provenance()),
     );
-    let resource = input
-        .live_handle()
-        .map(|h| h.descriptor())
-        .or_else(|| input.historical_receipt().cloned());
-    PipelineInputAuthorization {
+    let resource = input_resource(input);
+    if let Some(operand) = value {
+        for reference in ResourceDescriptor::collect_from(operand)? {
+            if Some(&reference) != resource.as_ref() && !provenance.resources.contains(&reference) {
+                provenance.resources.push(reference);
+            }
+        }
+    }
+    Ok(PipelineInputAuthorization {
         shape,
         value_digest,
         canonical_value: canonical.filter(|v| {
@@ -34,42 +79,47 @@ pub(crate) fn pipeline_input(input: &CliOutput) -> PipelineInputAuthorization {
         resource,
         provenance,
         bound_field: None,
-    }
+    })
 }
 
 impl AgentShellStage {
+    pub(crate) fn set_pipeline_input(
+        &mut self,
+        mut input: PipelineInputAuthorization,
+        consumption: StreamConsumption,
+    ) {
+        if let Some(resource) = &mut input.resource {
+            consumption.require(resource);
+        }
+        self.pipeline_input = Some(input);
+    }
+
     pub(crate) fn bind_metadata(
         &mut self,
         executor: &CloudTerrastodonExecutor,
         input: &CliOutput,
+        consumption: StreamConsumption,
     ) -> Result<()> {
         if let Some(handle) = input.live_handle() {
             eyre::ensure!(
-                !executor.live_handles().register(handle).revoked,
+                !handle.register(executor.live_handles()).revoked,
                 "invalid or revoked live handle"
             );
         }
-        self.pipeline_input = Some(pipeline_input(input));
+        self.set_pipeline_input(pipeline_input(input)?, consumption);
         Ok(())
     }
-    pub(crate) fn mark_bound_arguments(&mut self) -> Result<()> {
-        if let Some(input) = &mut self.pipeline_input
-            && let Some(fields) = self
-                .canonical_arguments
-                .as_ref()
-                .and_then(|args| args.value.as_object())
-        {
-            for (key, _) in fields.iter() {
-                let name = key.as_str();
-                if fields.len() == 1 {
-                    input.bound_field = Some(name.to_string());
-                }
-                self.argument_provenance
-                    .insert(FieldProvenancePath::parse(name)?, input.provenance.clone());
-            }
-        }
+    pub(crate) fn mark_bound_argument(&mut self, field: &str) -> Result<()> {
+        let input = self
+            .pipeline_input
+            .as_mut()
+            .ok_or_else(|| eyre::eyre!("Missing pipeline metadata for {field}"))?;
+        input.bound_field = Some(field.to_owned());
+        self.argument_provenance
+            .insert(FieldProvenancePath::parse(field)?, input.provenance.clone());
         Ok(())
     }
+
     pub(crate) fn lineage(&self) -> ValueProvenance {
         let base = self
             .pipeline_input
@@ -80,54 +130,44 @@ impl AgentShellStage {
             .values()
             .fold(base, |p, v| p.join(v))
     }
-    pub(crate) fn variable_name(&self) -> Option<&str> {
-        self.canonical_arguments
-            .as_ref()?
-            .value
-            .as_object()?
-            .get("name")?
-            .as_string()
-            .map(|v| v.as_str())
-    }
-    pub(crate) fn bind_variables(&mut self, variables: Option<&ShellVariables>) -> Result<()> {
-        if self.command == "auth preflight" {
+    pub(crate) fn bind_variables(
+        &mut self,
+        executor: &CloudTerrastodonExecutor,
+        variables: Option<&ShellVariables>,
+        command: &crate::shell_stage_command::ShellStageCommand,
+    ) -> Result<()> {
+        let Some((field, name)) = command.variable_read() else {
             return Ok(());
-        }
-        if let Some(vars) = variables {
-            for (name, value) in vars.iter() {
-                if (self.command == "variable show"
-                    && self.variable_name().map(str::trim) == Some(name))
-                    || self.invocation.split('$').skip(1).any(|s| {
-                        s.split(|c: char| !c.is_alphanumeric() && c != '_').next() == Some(name)
-                    })
-                {
-                    let source = value
-                        .provenance()
-                        .clone()
-                        .with_source(ProvenanceSource::ShellVariable { name: name.into() });
-                    if let Some(fields) = self
-                        .canonical_arguments
-                        .as_ref()
-                        .and_then(|v| v.value.as_object())
-                    {
-                        for (key, _) in fields.iter() {
-                            let entry = self
-                                .argument_provenance
-                                .entry(FieldProvenancePath::parse(key.as_str())?)
-                                .or_default();
-                            *entry = entry.join(&source);
-                        }
-                    }
-                }
+        };
+        self.resources.clear();
+        let name = name.trim();
+        let Some(value) = variables.and_then(|vars| vars.get(name)) else {
+            return Ok(());
+        };
+        if let Some(mut resource) = input_resource(value) {
+            if let Some(handle) = value.live_handle() {
+                resource = handle.register(executor.live_handles());
             }
+            resource.required_rights = vec![ResourceCapabilityRight::Read];
+            self.resources.push(resource);
         }
+        let source = pipeline_input(value)?
+            .provenance
+            .with_source(ProvenanceSource::ShellVariable { name: name.into() });
+        let entry = self
+            .argument_provenance
+            .entry(FieldProvenancePath::parse(field)?)
+            .or_default();
+        *entry = entry.join(&source);
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::{AuthPreflightReport, CloudTerrastodonShellExpression, ShellVariables};
+    use crate::AuthPreflightReport;
+    use crate::CloudTerrastodonShellExpression;
+    use crate::ShellVariables;
     use cloud_terrastodon_app::CliOutput;
     use cloud_terrastodon_cache::WorkCache;
     use cloud_terrastodon_execution::*;

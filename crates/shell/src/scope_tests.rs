@@ -1,21 +1,30 @@
-use crate::{
-    CloudTerrastodonShellExpression as Expression, ShellPipelineShape, ShellToolResults,
-    ShellVariables, shell_execution_plan::ShellExecutionPlan, shell_stream,
-};
-use cloud_terrastodon_app::{CliOutput, CliOutputValue, OutputFormat};
+use crate::CloudTerrastodonShellExpression as Expression;
+use crate::ShellPipelineShape;
+use crate::ShellToolResults;
+use crate::ShellVariables;
+use crate::shell_execution_plan::ShellExecutionPlan;
+use crate::shell_stream;
+use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_app::CliOutputValue;
+use cloud_terrastodon_app::OutputFormat;
 use cloud_terrastodon_cache::WorkCache;
-use cloud_terrastodon_execution::{
-    AnonymousAuthenticationProvider, AttenuatedLiveHandle, CallerPrincipal,
-    CloudTerrastodonExecutor, ExecutionOrigin, LiveHandle, LiveHandleId,
-    ResourceCapabilityRight::{Read, Write},
-    ResourceDescriptor, ResourceKind,
-};
+use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+use cloud_terrastodon_execution::AttenuatedLiveHandle;
+use cloud_terrastodon_execution::CallerPrincipal;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_execution::LiveHandle;
+use cloud_terrastodon_execution::LiveHandleId;
+use cloud_terrastodon_execution::ResourceCapabilityRight::Read;
+use cloud_terrastodon_execution::ResourceCapabilityRight::Write;
+use cloud_terrastodon_execution::ResourceDescriptor;
+use cloud_terrastodon_execution::ResourceKind;
 use eyre::Result;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
-use teamy_cancellation::{CancellationScope, CancellationToken};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use teamy_cancellation::CancellationScope;
+use teamy_cancellation::CancellationToken;
 
 #[derive(Default)]
 struct TestLiveHandle {
@@ -198,7 +207,7 @@ async fn executor_checks_live_rights_and_parent_revocation() -> Result<()> {
             req.resources[0].generation += 1;
             assert!(exec.evaluate_authorization_request(&req).await.is_err());
             req.resources[0] = child.descriptor();
-            assert!(registry.revoke(id));
+            assert!(registry.revoke_producer(&root));
             assert!(root.descriptor().revoked);
             assert_eq!(registry.lookup(id).unwrap().generation, 1);
             assert!(registry.resolve_live(id).is_none());
@@ -220,12 +229,12 @@ async fn registry_revocation_cancels_producer() -> Result<()> {
     CancellationToken::new()
         .with_async_scope(async |scope| {
             let exec = executor(scope)?;
-            let registry = exec.live_handles().clone();
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<CliOutput>();
             shell_stream::with_stream_handler(
-                move |output| tx.send(output).unwrap(),
+                move |output| tx.send(output.handle()).unwrap(),
                 shell_stream::run(
                     &exec,
+                    exec.caller().clone(),
                     Default::default(),
                     "fixture".into(),
                     None,
@@ -233,7 +242,7 @@ async fn registry_revocation_cancels_producer() -> Result<()> {
                         Box::pin(async move {
                             let value = rx.recv().await.unwrap();
                             let id = value.live_handle().unwrap().handle_id();
-                            assert!(registry.revoke(id));
+                            assert!(child.revoke_owned_handle(id));
                             assert!(child.cancellation().is_cancelled());
                             Ok(CliOutput::none())
                         })
@@ -271,4 +280,110 @@ async fn dropping_pending_scope_releases_only_local_owners() -> Result<()> {
     assert!(vars.get("outer").is_some());
     assert!(dropped.load(Ordering::Acquire));
     Ok(())
+}
+
+#[tokio::test]
+async fn missing_dependency_precedes_an_independent_workspace_write() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let exec = executor(scope)?;
+            let mut vars = ShellVariables::default();
+            let source = "var set changed 1; var show required";
+            let prepare = || source.parse::<Expression>();
+            let prepared = prepare()?.prepare(&exec).await?;
+            let error = prepared
+                .invoke_with_variables_mut(&exec, &mut vars)
+                .await
+                .unwrap_err();
+            assert!(format!("{error:#}").contains("required"));
+            assert!(vars.get("changed").is_none());
+            vars.set("required", CliOutput::facet(true))?;
+            let result = prepare()?
+                .prepare(&exec)
+                .await?
+                .invoke_with_variables_mut(&exec, &mut vars)
+                .await?;
+            assert!(*result.peek_facet().unwrap().get::<bool>()?);
+            assert_eq!(vars.iter().filter(|(n, _)| *n == "changed").count(), 1);
+            for source in [
+                "if { echo yes } { missing-command }",
+                "if { echo yes } { var show absent }",
+            ] {
+                let expression = source.parse::<Expression>()?;
+                assert!(
+                    expression
+                        .prepare_notebook_with_variables(&exec, Some(&vars), false)
+                        .await
+                        .is_err()
+                );
+            }
+            let deep = format!(
+                "{}echo x{}",
+                "if { value true } { ".repeat(128),
+                " }".repeat(128)
+            );
+            assert!(
+                deep.parse::<Expression>()
+                    .err()
+                    .is_some_and(|e| format!("{e:#}").contains("nesting limit"))
+            );
+            eyre::Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn nested_leases_cannot_be_used_as_owner_or_revoked_by_the_reader() -> Result<()> {
+    #[derive(facet::Facet)]
+    #[repr(u8)]
+    enum Payload {
+        Rows(Vec<Option<ResourceDescriptor>>),
+    }
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let owner = executor(scope)?;
+            let handle: Arc<dyn LiveHandle> = Arc::new(TestLiveHandle::default());
+            let descriptor = owner.live_handles().register(&handle);
+            let mut stale = descriptor.clone();
+            stale.generation += 1;
+            let agent = owner.clone().with_caller(CallerPrincipal::AgentChat {
+                chat_id: "fixture".into(),
+            });
+            let attempted = agent
+                .clone()
+                .with_caller(CallerPrincipal::Human)
+                .with_origin(ExecutionOrigin::User);
+            assert_eq!(attempted.caller(), agent.caller());
+            assert!(!attempted.revoke_owned_handle(handle.handle_id()));
+            for resource in [descriptor, stale] {
+                let payload = Payload::Rows(vec![None, Some(resource.clone())]);
+                let Payload::Rows(rows) = &payload;
+                assert_eq!(rows[1].as_ref(), Some(&resource));
+                let value = CliOutput::facet(payload);
+                let mut stage = "echo".parse::<Expression>()?.review_stages(None)?.remove(0);
+                stage.bind_metadata(
+                    &agent,
+                    &value,
+                    crate::stream_consumption::StreamConsumption::Forward,
+                )?;
+                let request = stage.decision_for_executor(&agent);
+                assert_eq!(
+                    request.referenced_resources().collect::<Vec<_>>(),
+                    [&resource]
+                );
+                assert!(
+                    agent
+                        .evaluate_authorization_request(&request)
+                        .await
+                        .is_err()
+                );
+                let request = stage.decision_for_executor(&owner);
+                assert_eq!(
+                    owner.evaluate_authorization_request(&request).await.is_ok(),
+                    resource.generation == 0
+                );
+            }
+            eyre::Ok(())
+        })
+        .await
 }

@@ -180,6 +180,13 @@ async fn invocation_policy_rejects_unapproved_reflected_target_before_authentica
             &'a self,
             request: &'a OperationAuthorizationDecisionRequest,
         ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
+            self.preview(request)
+        }
+
+        fn preview<'a>(
+            &'a self,
+            request: &'a OperationAuthorizationDecisionRequest,
+        ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
             Box::pin(async move {
                 let target = request
                     .canonical_arguments
@@ -187,9 +194,7 @@ async fn invocation_policy_rejects_unapproved_reflected_target_before_authentica
                     .and_then(|args| args.as_value().as_string())
                     .map(|value| value.as_str());
                 if target.is_some_and(|project| {
-                    self.0
-                        .iter()
-                        .any(|allowed| allowed.to_string() == project)
+                    self.0.iter().any(|allowed| allowed.to_string() == project)
                 }) {
                     return Ok(OperationAuthorizationDecision::Abstain);
                 }

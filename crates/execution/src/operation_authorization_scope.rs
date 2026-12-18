@@ -45,9 +45,29 @@ pub enum OperationAuthorizationScope {
     },
     Turn(String),
     ToolCall(String),
+    /// A concrete host-issued occurrence. The caller and enclosing scope must
+    /// also match so restoring a pending review cannot transfer it.
+    Attempt {
+        id: uuid::Uuid,
+        caller: crate::CallerPrincipal,
+    },
 }
 
 impl OperationAuthorizationScope {
+    pub fn one_call(request: &crate::OperationAuthorizationDecisionRequest) -> eyre::Result<Self> {
+        let context = &request.scope_context;
+        if let Some(id) = context.attempt_id {
+            Ok(Self::Attempt {
+                id,
+                caller: request.effective_caller(),
+            })
+        } else if let Some(call) = &context.tool_call_id {
+            Ok(Self::ToolCall(call.clone()))
+        } else {
+            Self::cell_run(context, request.origin)
+        }
+    }
+
     /// Bind to both IDs since a fork can reuse the source notebook's cell IDs.
     pub fn cell(
         context: &OperationAuthorizationScopeContext,
@@ -136,6 +156,7 @@ impl OperationAuthorizationScope {
             | Self::AllNotebooks(origin)
             | Self::Notebook { origin, .. }
             | Self::Cell { origin, .. } => Some(*origin),
+            Self::Attempt { caller, .. } => Some(caller.origin()),
             Self::Thread(_) => Some(ExecutionOrigin::Agent),
             Self::Global | Self::Turn(_) | Self::ToolCall(_) => None,
         }
@@ -164,6 +185,7 @@ impl OperationAuthorizationScope {
             Self::Cell { .. } => "This cell",
             Self::Turn(_) => "This turn",
             Self::ToolCall(_) => "Single tool call",
+            Self::Attempt { .. } => "One call",
         }
     }
 
@@ -198,6 +220,7 @@ impl OperationAuthorizationScope {
                     && context.cell_id.as_ref() == Some(cell_id)
                     && context.cell_run_id.as_ref() == Some(run_id)
             }
+            Self::Attempt { id, .. } => context.attempt_id == Some(*id),
             Self::Turn(id) => context.turn_id.as_deref() == Some(id.as_str()),
             Self::ToolCall(id) => context.tool_call_id.as_deref() == Some(id.as_str()),
         }
@@ -222,6 +245,7 @@ impl OperationAuthorizationScope {
 impl fmt::Display for OperationAuthorizationScope {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Attempt { id, .. } => write!(f, "attempt:{id}"),
             Self::Global => f.write_str("global"),
             Self::GlobalForOrigin(origin) => write!(f, "global:{origin}"),
             Self::AllNotebooks(origin) => write!(f, "all-notebooks:{origin}"),

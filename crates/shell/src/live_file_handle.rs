@@ -1,3 +1,4 @@
+use crate::file_lease_view::FileLeaseView;
 use crate::live_file_handle_inner::LiveFileHandleInner;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
@@ -8,7 +9,6 @@ use cloud_terrastodon_execution::ResourceDescriptor;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
-use std::any::Any;
 use std::fs::File;
 use std::sync::Arc;
 /// An owning file capability. Neither a serialized descriptor nor an ID is a lease.
@@ -47,7 +47,7 @@ impl LiveFileHandle {
         descriptor.owner = executor.caller().clone();
         descriptor.live_handle_id = Some(id);
         descriptor.rights = std::mem::take(&mut descriptor.required_rights);
-        let handle: Arc<dyn LiveHandle> = Arc::new(Self {
+        let handle = Arc::new(Self {
             id,
             descriptor,
             inner: Arc::new(LiveFileHandleInner {
@@ -55,9 +55,7 @@ impl LiveFileHandle {
                 ..Default::default()
             }),
         });
-        let d = executor.live_handles().register(&handle);
-        ensure!(!d.revoked, "Lease registration failed");
-        Ok(CliOutput::facet_live_handle(d, handle))
+        FileLeaseView::publish(handle, executor)
     }
     pub(crate) fn access(
         input: Option<CliOutput>,
@@ -66,18 +64,22 @@ impl LiveFileHandle {
         operation: impl FnOnce(&mut File, &LiveFileHandleInner, bool) -> Result<CliOutput>,
     ) -> Result<CliOutput> {
         let input = input.ok_or_else(|| eyre!("Pipe an open file handle"))?;
-        let handle = input
-            .live_handle()
-            .ok_or_else(|| eyre!("Expected a live file handle"))?;
-        let registered = executor
-            .live_handles()
-            .resolve_live(handle.handle_id())
-            .ok_or_else(|| eyre!("Revoked or expired lease"))?;
-        ensure!(Arc::ptr_eq(handle, &registered), "Mismatched lease");
-        let file = (handle.as_ref() as &dyn Any)
-            .downcast_ref::<Self>()
-            .ok_or_else(|| eyre!("Expected a live file"))?;
+        let file = FileLeaseView::resolve(&input, executor)?;
         let rights = &file.descriptor.rights;
+        if executor.caller() != &file.descriptor.owner || !executor.caller().is_human() {
+            let request = executor
+                .stage_request()
+                .ok_or_else(|| eyre!("Missing file authorization"))?;
+            ensure!(
+                request.effective_caller() == *executor.caller()
+                    && request
+                        .referenced_resources()
+                        .any(|r| r.live_handle_id == Some(file.id)
+                            && r.generation == file.descriptor.generation
+                            && r.required_rights.contains(&right)),
+                "File operation not admitted"
+            );
+        }
         ensure!(rights.contains(&right), "File lease requires {right:?}");
         let mut guard = file
             .inner

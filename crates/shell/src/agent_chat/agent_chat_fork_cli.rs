@@ -29,6 +29,11 @@ pub enum AgentChatForkCommand {
 }
 
 impl AgentChatForkArgs {
+    pub(crate) fn reads_variable(&self, name: &str) -> bool {
+        matches!(&self.command, AgentChatForkCommand::Create(args)
+            if args.copy_variable.iter().any(|source| source.trim_start_matches('$').trim() == name))
+    }
+
     pub(crate) fn prepare(&self) -> Result<&'static AgentShellCommand> {
         match &self.command {
             AgentChatForkCommand::Create(a) => AgentShellCommand::for_args(a),
@@ -45,14 +50,15 @@ impl AgentChatForkArgs {
         }
     }
 
-    pub(crate) fn invoke(
+    pub(crate) async fn invoke(
         self,
         rules: &AgentApprovalStore,
         origin: ExecutionOrigin,
+        executor: Option<&cloud_terrastodon_execution::CloudTerrastodonExecutor>,
         variables: Option<&crate::ShellVariables>,
     ) -> Result<CliOutput> {
         match self.command {
-            AgentChatForkCommand::Create(a) => a.invoke(rules, origin, variables),
+            AgentChatForkCommand::Create(a) => a.invoke(rules, origin, executor, variables).await,
             AgentChatForkCommand::Restore(a) => a.invoke(rules, origin),
             AgentChatForkCommand::Show(a) => a.invoke(rules),
         }

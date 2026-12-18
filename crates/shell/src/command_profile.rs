@@ -385,98 +385,37 @@ impl CommandProfile {
             ));
         }
 
-        // A manual Always Ask confirmation is valid only for this play. Never
-        // let existing persistent grants or profile allow rules satisfy it.
-        if self.force_ask
-            && request.origin == ExecutionOrigin::User
-            && request.scope_context.cell_run_id.is_some()
-            && let Some(log) = decision_log
-        {
-            return log.cell_confirmation_at(request, now, consume_log_use);
-        }
-
-        // Check decision log denials first so explicit denials always override profile permits.
-        let log_decision = match decision_log {
-            Some(log) => Some(
-                if consume_log_use
-                    && !self.force_ask
-                    && (request.unowned_resources().next().is_some()
-                        || !matches!(&rule_decision, OperationAuthorizationDecision::Permit(_)))
+        let decision =
+            if self.force_ask && !matches!(rule_decision, OperationAuthorizationDecision::Ask(_)) {
+                // Detached notebook reviews retain the legacy run-scoped answer.
+                if request.scope_context.attempt_id.is_none()
+                    && request.scope_context.cell_run_id.is_some()
+                    && (request.origin == ExecutionOrigin::User
+                        || request.effective_caller().notebook_id().is_some())
+                    && let Some(log) = decision_log
                 {
-                    log.evaluate_at(request, now)?
-                } else {
-                    log.inspect_at(request, now)?
-                },
-            ),
-            None => None,
+                    return log.cell_confirmation_at(request, now, consume_log_use);
+                }
+                OperationAuthorizationDecision::Ask(OperationAuthorizationAskDetails {
+                    reason: Some(format!(
+                        "Profile `{}` requires explicit approval before running",
+                        self.id
+                    )),
+                    ..Default::default()
+                })
+            } else {
+                rule_decision
+            };
+        let mut ask_details = match ShellRuleEngine::resolve(
+            request,
+            now,
+            decision_log,
+            consume_log_use,
+            decision,
+        )? {
+            std::ops::ControlFlow::Break(result) => return Ok(result),
+            std::ops::ControlFlow::Continue(details) => details.unwrap_or_default(),
         };
-        if let Some(OperationAuthorizationDecision::Deny(deny)) = &log_decision {
-            return Ok(OperationAuthorizationDecision::Deny(deny.clone()));
-        }
-
-        if let Some(ask) = request.resource_ask(&[]) {
-            if !matches!(
-                log_decision,
-                Some(OperationAuthorizationDecision::Permit(_))
-            ) {
-                return Ok(ask);
-            }
-            if !self.force_ask
-                && let Some(permit) = log_decision
-            {
-                return Ok(permit);
-            }
-        }
-        if let OperationAuthorizationDecision::Permit(permit) = rule_decision {
-            if self.force_ask {
-                return Ok(OperationAuthorizationDecision::Ask(
-                    OperationAuthorizationAskDetails {
-                        reason: Some(format!(
-                            "Profile `{}` requires explicit approval before running",
-                            self.id
-                        )),
-                        stale_permit: None,
-                        last_granted_at: None,
-                    },
-                ));
-            }
-            return Ok(OperationAuthorizationDecision::Permit(permit));
-        }
-
-        let mut ask_details = OperationAuthorizationAskDetails::default();
-        if let Some(decision) = log_decision {
-            match decision {
-                OperationAuthorizationDecision::Permit(permit) => {
-                    if self.force_ask {
-                        return Ok(OperationAuthorizationDecision::Ask(
-                            OperationAuthorizationAskDetails {
-                                reason: Some(format!(
-                                    "Profile `{}` requires explicit approval before running",
-                                    self.id
-                                )),
-                                stale_permit: None,
-                                last_granted_at: Some(permit.granted_at),
-                            },
-                        ));
-                    }
-                    return Ok(OperationAuthorizationDecision::Permit(permit));
-                }
-                OperationAuthorizationDecision::Ask(ask) => {
-                    if ask.stale_permit.is_some() {
-                        return Ok(OperationAuthorizationDecision::Ask(ask));
-                    }
-                    ask_details = ask;
-                }
-                OperationAuthorizationDecision::Abstain => {
-                    if request.parent_permit.is_some() {
-                        return Ok(OperationAuthorizationDecision::Abstain);
-                    }
-                }
-                OperationAuthorizationDecision::Deny(deny) => {
-                    return Ok(OperationAuthorizationDecision::Deny(deny));
-                }
-            }
-        }
 
         if request.origin == ExecutionOrigin::Agent
             && request.operation == canonical_operation_name(AsCommand::SHAPE)
@@ -899,8 +838,10 @@ mod tests {
 #[cfg(test)]
 mod chat_scope_parity {
     use super::*;
-    use crate::{AgentChatThreadId, CloudTerrastodonShellExpression};
-    use cloud_terrastodon_execution::{CallerPrincipal, OperationAuthorizationScopeContext};
+    use crate::AgentChatThreadId;
+    use crate::CloudTerrastodonShellExpression;
+    use cloud_terrastodon_execution::CallerPrincipal;
+    use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
     use teamy_cancellation::CancellationToken;
     #[tokio::test]
     async fn chat_exception_requires_explicit_action() -> Result<()> {

@@ -1,5 +1,7 @@
+use crate::CallerPrincipal;
 use crate::CanonicalOperationArguments;
-use crate::{CallerPrincipal, OperationAuthorizationDecisionRequest, PipelineInputAuthorization};
+use crate::OperationAuthorizationDecisionRequest;
+use crate::PipelineInputAuthorization;
 use facet::Facet;
 use facet_value::Value;
 
@@ -11,6 +13,9 @@ use facet_value::Value;
 pub enum OperationAuthorizationArgumentMatch {
     /// Permit applies regardless of the invocation's concrete arguments.
     AnyArguments,
+    /// Each named path must be present and equal, including an explicit null.
+    /// Nested keys are segments, never a prefix or substring comparison.
+    Fields(std::collections::BTreeMap<crate::FieldProvenancePath, Value>),
     CallerRelative {
         reviewed: CanonicalOperationArguments,
         caller_bound_fields: Vec<String>,
@@ -38,6 +43,39 @@ pub enum OperationAuthorizationArgumentMatch {
 }
 
 impl OperationAuthorizationArgumentMatch {
+    /// Pin the selected, present fields to their typed values. A path through a
+    /// missing key cannot turn an empty selection into an unrestricted permit.
+    pub fn selected_fields(
+        request: &OperationAuthorizationDecisionRequest,
+        fields: &[String],
+    ) -> eyre::Result<Self> {
+        eyre::ensure!(
+            !fields.is_empty() && !request.has_hidden_inputs(),
+            "Choose at least one visible field"
+        );
+        let args = request
+            .canonical_arguments
+            .as_ref()
+            .ok_or_else(|| eyre::eyre!("Arguments are pending"))?;
+        let mut selected = std::collections::BTreeMap::new();
+        for name in fields {
+            let path = crate::FieldProvenancePath::parse(name)?;
+            let value =
+                Self::at_path(args, &path).ok_or_else(|| eyre::eyre!("Unknown field {name}"))?;
+            selected.insert(path, value.clone());
+        }
+        Ok(Self::Fields(selected))
+    }
+
+    fn at_path<'a>(
+        args: &'a CanonicalOperationArguments,
+        path: &crate::FieldProvenancePath,
+    ) -> Option<&'a Value> {
+        path.segments().try_fold(&args.value, |value, segment| {
+            value.as_object()?.get(segment)
+        })
+    }
+
     fn hashed(
         args: &CanonicalOperationArguments,
         fields: &[String],
@@ -90,6 +128,17 @@ impl OperationAuthorizationArgumentMatch {
                 return Self::StructurallyEquivalent(reviewed.clone())
                     .redacted_for_request(request);
             }
+            Self::Fields(_) => {
+                // Hidden fields may occur inside a selected subtree. Pin the reviewed value
+                // before hashing. The redacted matcher cannot widen a partial approval.
+                return Self::StructurallyEquivalent(
+                    request
+                        .canonical_arguments
+                        .clone()
+                        .ok_or_else(|| eyre::eyre!("Missing canonical arguments"))?,
+                )
+                .redacted_for_request(request);
+            }
             _ => {
                 eyre::bail!("Cannot redact an already encoded argument match");
             }
@@ -127,6 +176,14 @@ impl OperationAuthorizationArgumentMatch {
     ) -> bool {
         match self {
             Self::AnyArguments => true,
+            Self::Fields(fields) => {
+                !fields.is_empty()
+                    && actual.is_some_and(|args| {
+                        fields
+                            .iter()
+                            .all(|(path, expected)| Self::at_path(args, path) == Some(expected))
+                    })
+            }
             Self::Redacted { matcher, fields } => actual.is_some_and(|args| {
                 Self::hashed(args, fields).is_ok_and(|hashed| matcher.check(Some(&hashed), caller))
             }),

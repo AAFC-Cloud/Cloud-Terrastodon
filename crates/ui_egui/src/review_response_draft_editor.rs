@@ -1,10 +1,17 @@
-use cloud_terrastodon_execution::{
-    DenyContinuationMode, DenyResponseDraft, OperationAuthorizationDecisionRequest as Request,
-    OperationAuthorizationScope as Scope, OutputDisclosureChoice as Output, PermitResponseDraft,
-    ReviewResponseDraft as Draft,
-};
-use eframe::egui::{Button, DragValue, Ui};
-use eyre::{Result, bail};
+use cloud_terrastodon_execution::DenyContinuationMode;
+use cloud_terrastodon_execution::DenyResponseDraft;
+use cloud_terrastodon_execution::OperationAuthorizationArgumentMatch as Arguments;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest as Request;
+use cloud_terrastodon_execution::OperationAuthorizationScope as Scope;
+use cloud_terrastodon_execution::OutputDisclosureChoice as Output;
+use cloud_terrastodon_execution::PermitResponseDraft;
+use cloud_terrastodon_execution::ReviewResponseDraft as Draft;
+use cloud_terrastodon_shell::ShellRuleExpression;
+use eframe::egui::Button;
+use eframe::egui::DragValue;
+use eframe::egui::Ui;
+use eyre::Result;
+use eyre::bail;
 
 /// Both forms survive changes of the active review decision.
 pub(crate) struct ReviewResponseDraftEditor {
@@ -12,6 +19,10 @@ pub(crate) struct ReviewResponseDraftEditor {
     pub deny: DenyResponseDraft,
     pub is_permit: bool,
     timespan: String,
+    save_denial: bool,
+    match_fields: Vec<String>,
+    permit_fields: Vec<String>,
+    all_commands: bool,
 }
 impl ReviewResponseDraftEditor {
     pub fn new(request: &Request) -> Result<Self> {
@@ -27,6 +38,10 @@ impl ReviewResponseDraftEditor {
             permit,
             is_permit: true,
             timespan: String::new(),
+            save_denial: false,
+            match_fields: vec![],
+            permit_fields: vec![],
+            all_commands: false,
         })
     }
     pub fn draft(&self) -> Draft {
@@ -36,12 +51,77 @@ impl ReviewResponseDraftEditor {
             Draft::Deny(self.deny.clone())
         }
     }
+    pub fn saved_denial(&self, request: &Request) -> Result<Option<ShellRuleExpression>> {
+        if self.is_permit || !self.save_denial {
+            return Ok(None);
+        }
+        ShellRuleExpression::for_agent_denial(request, &self.match_fields, self.all_commands)
+            .map(Some)
+    }
+
+    pub(crate) fn select_fields(
+        ui: &mut Ui,
+        fields: std::collections::BTreeMap<String, String>,
+        selected: &mut Vec<String>,
+    ) {
+        for (name, value) in fields {
+            let mut checked = selected.contains(&name);
+            if ui
+                .checkbox(&mut checked, format!("{name} = {value}"))
+                .changed()
+            {
+                if checked {
+                    selected.push(name);
+                } else {
+                    selected.retain(|field| field != &name);
+                }
+            }
+        }
+    }
+
+    fn show_denial_scope(&mut self, ui: &mut Ui, request: &Request) -> Result<()> {
+        let fields = ShellRuleExpression::denial_arguments(request)?;
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.save_denial, false, "One call");
+            ui.add_enabled_ui(!fields.is_empty(), |ui| {
+                ui.selectable_value(&mut self.save_denial, true, "Always deny");
+            });
+        });
+        if self.save_denial {
+            ui.label(
+                "Deny future agent calls in chats and notebooks when all selected arguments match.",
+            );
+            Self::select_fields(ui, fields, &mut self.match_fields);
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut self.all_commands, false, "This command");
+                ui.selectable_value(&mut self.all_commands, true, "All commands");
+            });
+            if self.match_fields.is_empty() {
+                bail!("Select at least one argument to match");
+            }
+        } else if fields.is_empty() {
+            ui.weak("No visible arguments are available for a saved rule.");
+        }
+        Ok(())
+    }
+
     pub fn show(&mut self, ui: &mut Ui, request: &Request, force: bool) -> bool {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.is_permit, true, "Permit");
             ui.selectable_value(&mut self.is_permit, false, "Deny");
         });
         if !self.is_permit {
+            let mut valid = true;
+            if !request.effective_caller().is_human()
+                && matches!(
+                    self.deny.scope,
+                    Scope::Attempt { .. } | Scope::ToolCall(_) | Scope::CellRun { .. }
+                )
+                && let Err(error) = self.show_denial_scope(ui, request)
+            {
+                ui.colored_label(ui.visuals().error_fg_color, error.to_string());
+                valid = false;
+            }
             ui.label("Reason");
             ui.text_edit_multiline(&mut self.deny.reason);
             ui.horizontal(|ui| {
@@ -56,10 +136,12 @@ impl ReviewResponseDraftEditor {
                     "Stop",
                 );
             });
-            return true;
+            return valid;
         }
         let p = &mut self.permit;
-        if !force {
+        if force {
+            ui.label("One call");
+        } else {
             ui.horizontal_wrapped(|ui| {
                 if let Ok(Draft::Permit(once)) = Draft::allow_once(request) {
                     ui.selectable_value(&mut p.scope, once.scope, "One call");
@@ -82,7 +164,32 @@ impl ReviewResponseDraftEditor {
                 }
             });
         }
-        let single = matches!(p.scope, Scope::CellRun { .. } | Scope::ToolCall(_));
+        let single = matches!(
+            p.scope,
+            Scope::Attempt { .. } | Scope::CellRun { .. } | Scope::ToolCall(_)
+        );
+        if !single
+            && let Ok(fields) = ShellRuleExpression::denial_arguments(request)
+            && !fields.is_empty()
+        {
+            ui.collapsing("Match selected arguments", |ui| {
+                ui.label("Select fields to match. Leave all clear for an exact match.");
+                Self::select_fields(ui, fields, &mut self.permit_fields);
+            });
+        }
+        if single || self.permit_fields.is_empty() {
+            if let Some(args) = request.canonical_arguments.clone() {
+                p.argument_match = Arguments::StructurallyEquivalent(args);
+            }
+        } else {
+            match Arguments::selected_fields(request, &self.permit_fields) {
+                Ok(selected) => p.argument_match = selected,
+                Err(error) => {
+                    ui.colored_label(ui.visuals().error_fg_color, error.to_string());
+                    return false;
+                }
+            }
+        }
         let mut errors = p.validate().err().unwrap_or_default();
         if single {
             p.grant_timespan = None;
@@ -136,24 +243,52 @@ impl ReviewResponseDraftEditor {
         }
         errors.is_empty() && p.validate().is_ok()
     }
-    pub fn buttons(ui: &mut Ui, valid: bool) -> (bool, bool) {
-        let once = ui.add_enabled(valid, Button::new("Allow once")).clicked();
-        (
-            once,
-            once || ui.add_enabled(valid, Button::new("Submit")).clicked(),
-        )
+    pub fn submit(ui: &mut Ui, valid: bool) -> bool {
+        ui.add_enabled(valid, Button::new("Submit")).clicked()
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cloud_terrastodon_execution::{ExecutionOrigin, OperationAuthorizationScopeContext};
-    use cloud_terrastodon_execution::{FieldProvenancePath, ValueProvenance};
+    use cloud_terrastodon_execution::ExecutionOrigin;
+    use cloud_terrastodon_execution::FieldProvenancePath;
+    use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
+    use cloud_terrastodon_execution::ValueProvenance;
     use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
-    use eframe::egui::{
-        Context, Event, RawInput,
-        accesskit::{Action, ActionRequest, TreeId},
-    };
+    use eframe::egui::Context;
+    use eframe::egui::Event;
+    use eframe::egui::RawInput;
+    use eframe::egui::accesskit::Action;
+    use eframe::egui::accesskit::ActionRequest;
+    use eframe::egui::accesskit::TreeId;
+    #[test]
+    fn persistent_denial_requires_an_explicit_visible_match() -> Result<()> {
+        let expr: CloudTerrastodonShellExpression = "echo hello".parse()?;
+        let mut req = expr
+            .review_notebook_with_variables(&Default::default())?
+            .unwrap()[0]
+            .to_decision_request(
+                ExecutionOrigin::Agent,
+                OperationAuthorizationScopeContext::default().with_tool_call_id("call"),
+            );
+        let mut editor = ReviewResponseDraftEditor::new(&req)?;
+        editor.is_permit = false;
+        assert!(editor.saved_denial(&req)?.is_none());
+        editor.save_denial = true;
+        assert!(editor.saved_denial(&req).is_err());
+        editor.match_fields.push("text".into());
+        assert!(editor.saved_denial(&req)?.is_some());
+        editor.is_permit = true;
+        assert!(editor.saved_denial(&req)?.is_none());
+        editor.is_permit = false;
+        req.argument_provenance.insert(
+            FieldProvenancePath::parse("text")?,
+            ValueProvenance::new().mark_hidden(),
+        );
+        assert!(editor.saved_denial(&req).is_err());
+        Ok(())
+    }
+
     #[test]
     fn chat_and_cell_keep_both_forms_across_frames() -> Result<()> {
         for context in [
@@ -179,7 +314,7 @@ mod tests {
                 let mut frame_output = ctx.run_ui(Default::default(), |ui| {
                     let valid = editor.show(ui, &req, false);
                     assert_eq!(valid, frame != 0);
-                    ReviewResponseDraftEditor::buttons(ui, valid);
+                    ReviewResponseDraftEditor::submit(ui, valid);
                 });
                 frame_output.textures_delta.clear();
             }
@@ -187,14 +322,20 @@ mod tests {
             assert_eq!(editor.deny.reason, "reason");
             assert_eq!(editor.permit.output_disclosure, Output::ShareAutomatically);
             let mut frame = ctx.run_ui(Default::default(), |ui| {
-                ReviewResponseDraftEditor::buttons(ui, true);
+                ReviewResponseDraftEditor::submit(ui, true);
             });
             frame.textures_delta.clear();
             let tree = frame.platform_output.accesskit_update.unwrap();
+            assert!(
+                !tree
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some("Allow once"))
+            );
             let target = tree
                 .nodes
                 .iter()
-                .find(|(_, n)| n.label() == Some("Allow once"))
+                .find(|(_, n)| n.label() == Some("Submit"))
                 .unwrap()
                 .0;
             let click = Event::AccessKitActionRequest(ActionRequest {
@@ -210,7 +351,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    clicked = ReviewResponseDraftEditor::buttons(ui, true) == (true, true);
+                    clicked = ReviewResponseDraftEditor::submit(ui, true);
                 },
             );
             frame_output.textures_delta.clear();

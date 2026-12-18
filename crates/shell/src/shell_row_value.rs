@@ -1,10 +1,9 @@
 use crate::shell_list_view::ShellListView;
-use crate::shell_stream::ShellStream;
+use crate::shell_stream::StreamSubscription;
 use cloud_terrastodon_app::CliOutput;
 use eyre::Result;
 use facet_reflect::Peek;
 use facet_value::Value;
-use std::sync::Arc;
 use std::sync::OnceLock;
 
 /// A row's expression value and its original Facet data, when it still has a typed source.
@@ -13,7 +12,7 @@ pub(crate) enum ShellRowValue<'a> {
     Dynamic(&'a Value),
     /// A live handle for a pipeline source, with a lazy snapshot for field indexing.
     Stream {
-        source: &'a Arc<ShellStream>,
+        source: &'a StreamSubscription,
         snapshot: &'a OnceLock<Value>,
     },
     Reflected {
@@ -29,7 +28,6 @@ impl<'a> ShellRowValue<'a> {
             Self::Dynamic(value) | Self::Reflected { value, .. } => value,
             Self::Stream { source, snapshot } => snapshot.get_or_init(|| {
                 let rows = source
-                    .history
                     .snapshot()
                     .into_iter()
                     .map(|row| row.as_ref().clone())

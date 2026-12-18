@@ -1,12 +1,13 @@
-use crate::ShellVariables;
-use cloud_terrastodon_app::CliOutput;
-use eyre::{Result, eyre};
+use crate::job_watch_command::JobWatchCommand;
 use facet::Facet;
 
 pub(crate) enum JobQuery<'a> {
     List,
-    Show { id: &'a str },
-    Watch,
+    Job { id: &'a str },
+    Stream { id: &'a str },
+    Watch(&'a JobWatchCommand),
+    Pause { id: &'a str },
+    Resume { id: &'a str },
 }
 
 impl JobQuery<'_> {
@@ -14,58 +15,16 @@ impl JobQuery<'_> {
         use crate::job_summary::JobSummary;
         match self {
             Self::List => crate::ShellPipelineShape::List(JobSummary::SHAPE),
-            Self::Show { .. } => crate::ShellPipelineShape::reflected(JobSummary::SHAPE),
-            Self::Watch => crate::ShellPipelineShape::List(crate::JobEvent::SHAPE),
+            Self::Watch(_) => crate::ShellPipelineShape::List(crate::JobEvent::SHAPE),
+            _ => crate::ShellPipelineShape::reflected(JobSummary::SHAPE),
         }
-    }
-
-    pub(crate) fn inspect(
-        self,
-        variables: Option<&ShellVariables>,
-        jobs: bool,
-    ) -> Result<CliOutput> {
-        if matches!(&self, Self::Watch) {
-            eyre::bail!("job watch requires asynchronous stream access");
-        }
-        let workspace = variables.ok_or_else(|| eyre!("inspection requires a shell workspace"))?;
-        let streams = workspace
-            .streams
-            .lock()
-            .map_err(|_| eyre!("stream index unavailable"))?;
-        let mut provenance = cloud_terrastodon_execution::ValueProvenance::new();
-        let mut rows = Vec::new();
-        for stream in streams.iter().filter_map(|entry| entry.upgrade()) {
-            let job = stream.job.to_string();
-            let id = stream.history.id().to_string();
-            if let Self::Show { id: query } = self
-                && query != if jobs { job.as_str() } else { id.as_str() }
-            {
-                continue;
-            }
-            rows.push(crate::job_summary::JobSummary {
-                cell_run: stream.run_id.clone(),
-                batches: stream.history.batches().len(),
-                job,
-                stream: id,
-                command: stream.command.clone(),
-                state: stream.status().to_owned(),
-                items: stream.history.len(),
-            });
-            provenance = provenance.join(&stream.provenance());
-        }
-        if matches!(self, Self::Show { .. }) {
-            return rows
-                .pop()
-                .map(|row| CliOutput::facet(row).with_provenance(provenance))
-                .ok_or_else(|| eyre!("no matching entry in this session"));
-        }
-        Ok(CliOutput::facet(rows).with_provenance(provenance))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::{CloudTerrastodonShellExpression, ShellVariables};
+    use crate::CloudTerrastodonShellExpression;
+    use crate::ShellVariables;
 
     #[test]
     fn stream_inspection_registers_each_leaf_for_review() -> eyre::Result<()> {

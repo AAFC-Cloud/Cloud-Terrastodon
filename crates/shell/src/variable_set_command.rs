@@ -23,14 +23,6 @@ pub struct VariableSetCommand {
 }
 
 impl VariableSetCommand {
-    pub(crate) fn validate_input(&self, has_input: bool) -> Result<()> {
-        ensure!(
-            self.json.is_some() || has_input,
-            "var set requires a value or pipeline input"
-        );
-        Ok(())
-    }
-
     fn explicit_value(&self) -> Result<Option<Value>> {
         self.json
             .as_deref()

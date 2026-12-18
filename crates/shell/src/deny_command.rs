@@ -34,7 +34,10 @@ pub struct DenyCommand {
 impl DenyCommand {
     /// Validate static flag invariants without requiring a live rule-evaluation context.
     pub fn validate_flags(&self) -> Result<()> {
-        ensure!(!self.reason.trim().is_empty(), "deny --reason cannot be blank");
+        ensure!(
+            !self.reason.trim().is_empty(),
+            "deny --reason cannot be blank"
+        );
         Ok(())
     }
 
@@ -95,10 +98,7 @@ impl Operation for DenyCommand {
         self.validate_flags()
     }
 
-    fn invoke<'a>(
-        self,
-        _executor: CloudTerrastodonExecutor,
-    ) -> ExecutionFuture<'a, Self::Output>
+    fn invoke<'a>(self, _executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
     where
         Self: 'a,
     {
@@ -128,7 +128,6 @@ mod tests {
     use crate::RuleEvaluationContext;
     use cloud_terrastodon_execution::ExecutionOrigin;
     use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
-    use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
     use cloud_terrastodon_execution::OperationAuthorizationScope;
     use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
     use eyre::Result;
@@ -168,7 +167,8 @@ mod tests {
         .invoke_in_rule_context(&context)?;
         assert!(output.peek_facet().is_some());
 
-        let Some(OperationAuthorizationDecisionResponse::Deny(details)) = context.decision()?
+        let Some(cloud_terrastodon_execution::OperationAuthorizationDecision::Deny(details)) =
+            context.decision()?
         else {
             eyre::bail!("expected emitted deny decision");
         };

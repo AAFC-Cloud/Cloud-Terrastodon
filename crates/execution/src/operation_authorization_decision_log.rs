@@ -74,7 +74,16 @@ pub(crate) async fn admit_stack(
                 },
             )
             .await?;
-        for (log, id, confirmation) in pending {
+        let mut pending = pending.into_iter();
+        if let Some((log, id, mut confirmation)) = pending.next() {
+            for (other, selection, confirmed) in pending {
+                if !Arc::ptr_eq(&log.state, &other.state) || selection != id {
+                    return Err(crate::InvocationDenied::new(
+                        "Cannot atomically spend independent grant selections".to_owned(),
+                    ));
+                }
+                confirmation |= confirmed;
+            }
             log.resolve_at(request, Timestamp::now(), true, confirmation, Some(id))
                 .map_err(|e| {
                     crate::InvocationDenied::new(format!("Permit charge failed: {e:#}"))
@@ -208,10 +217,94 @@ impl OperationAuthorizationDecisionLog {
     pub fn record_reviewed_decision(
         &self,
         request: &OperationAuthorizationDecisionRequest,
-        mut response: OperationAuthorizationDecisionResponse,
+        response: OperationAuthorizationDecisionResponse,
         reviewer: &CallerPrincipal,
         authority: &[ResourceCapabilityGrant],
     ) -> Result<()> {
+        self.record_decision(Self::prepare_response(
+            request, response, reviewer, authority,
+        )?)
+    }
+
+    /// Validate the entire review before acquiring the writer lock. A torn
+    /// final line cannot publish only some of its grants. Transient notebook
+    /// answers remain in memory even in a mixed review.
+    pub fn record_review_batch(
+        &self,
+        transaction_id: Uuid,
+        reviewer: &CallerPrincipal,
+        records: impl IntoIterator<
+            Item = (
+                OperationAuthorizationDecisionRequest,
+                OperationAuthorizationDecisionResponse,
+                Vec<ResourceCapabilityGrant>,
+            ),
+        >,
+    ) -> Result<()> {
+        let responses = records
+            .into_iter()
+            .map(|(request, response, authority)| {
+                Self::prepare_response(&request, response, reviewer, &authority)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if responses.is_empty() {
+            return Ok(());
+        }
+        let denied = responses
+            .iter()
+            .any(|r| matches!(r, OperationAuthorizationDecisionResponse::Deny(_)));
+        let (durable, transient): (Vec<_>, Vec<_>) = responses
+            .into_iter()
+            .filter(|r| !denied || matches!(r, OperationAuthorizationDecisionResponse::Deny(_)))
+            .partition(|r| {
+                r.is_persistent() || matches!(r, OperationAuthorizationDecisionResponse::Deny(_))
+            });
+        let mut state = self.lock_state()?;
+        let file = self.reload(&mut state)?;
+        if state.review_transactions.contains(&transaction_id) {
+            return Ok(());
+        }
+        // A pre-batch host may already have published an individual stage
+        // before the chat journal append was interrupted.
+        let durable = durable
+            .into_iter()
+            .filter(|response| {
+                !matches!(response,
+            OperationAuthorizationDecisionResponse::Permit(p)
+                if p.review_tx_id.is_some_and(|id| state.review_transactions.contains(&id)))
+            })
+            .collect::<Vec<_>>();
+        if durable.is_empty() && transient.is_empty() {
+            return Ok(());
+        }
+        let persist = !durable.is_empty();
+        Self::append_entry_locked(
+            file,
+            &mut state,
+            OperationAuthorizationDecisionLogEntry::ReviewSubmitted {
+                transaction_id,
+                responses: durable,
+            },
+            persist,
+        )?;
+        for grant in transient {
+            state.apply_entry(OperationAuthorizationDecisionLogEntry::DecisionRecorded(
+                grant,
+            ));
+        }
+        Ok(())
+    }
+
+    fn prepare_response(
+        request: &OperationAuthorizationDecisionRequest,
+        mut response: OperationAuthorizationDecisionResponse,
+        reviewer: &CallerPrincipal,
+        authority: &[ResourceCapabilityGrant],
+    ) -> Result<OperationAuthorizationDecisionResponse> {
+        eyre::ensure!(
+            response.operation() == request.operation,
+            "Review targets another operation"
+        );
         if let OperationAuthorizationDecisionResponse::Permit(permit) = &mut response {
             validate_review_authority(
                 reviewer,
@@ -253,8 +346,24 @@ impl OperationAuthorizationDecisionLog {
                 }
             }
         }
-        self.record_decision(response)
+        Ok(response)
     }
+    /// Remember the rejected invocation for this session without turning a
+    /// single response into a denial for its entire operation and scope.
+    pub fn record_denied_call(
+        &self,
+        details: crate::OperationAuthorizationDenyDetails,
+    ) -> Result<()> {
+        let mut state = self.lock_state()?;
+        let file = self.reload(&mut state)?;
+        Self::append_entry_locked(
+            file,
+            &mut state,
+            OperationAuthorizationDecisionLogEntry::CallDenied(details),
+            false,
+        )
+    }
+
     /// For legacy decisions without protected inputs. Use [`Self::record_decision_for_request`] for reviewed requests.
     pub fn record_decision(&self, response: OperationAuthorizationDecisionResponse) -> Result<()> {
         let persist = response.is_persistent();
@@ -655,21 +764,39 @@ impl OperationAuthorizationDecisionLog {
             {
                 return Ok(decision);
             }
-            for permit in selected {
-                if self.already_charged(request, permit.permit_id) {
-                    continue;
-                }
-                let persist = permit.is_persistent();
-                Self::append_entry_locked(
-                    file.as_ref().map(File::try_clone).transpose()?,
-                    &mut state,
+            let mut unique = std::collections::HashSet::new();
+            selected.retain(|permit| {
+                unique.insert(permit.permit_id) && !self.already_charged(request, permit.permit_id)
+            });
+            let persistent: Vec<_> = selected
+                .iter()
+                .filter(|p| p.is_persistent())
+                .map(|p| p.permit_id)
+                .collect();
+            if !persistent.is_empty() {
+                let entry = if let [permit_id] = persistent.as_slice() {
                     OperationAuthorizationDecisionLogEntry::PermitUsed {
-                        permit_id: permit.permit_id,
-                        used_at: now,
+                        permit_id: *permit_id,
                         operation: request.operation.clone(),
-                    },
-                    persist,
-                )?;
+                        used_at: now,
+                    }
+                } else {
+                    OperationAuthorizationDecisionLogEntry::PermitsUsed {
+                        permit_ids: persistent,
+                        operation: request.operation.clone(),
+                        used_at: now,
+                    }
+                };
+                Self::append_entry_locked(file, &mut state, entry, true)?;
+            }
+            for permit in selected {
+                if !permit.is_persistent() {
+                    state.apply_entry(OperationAuthorizationDecisionLogEntry::PermitUsed {
+                        permit_id: permit.permit_id,
+                        operation: request.operation.clone(),
+                        used_at: now,
+                    });
+                }
                 let _ = CHARGED.try_with(|(key, charges)| {
                     if std::ptr::from_ref(request).addr() != *key {
                         return;
@@ -739,11 +866,20 @@ impl OperationAuthorizationDecisionLog {
                 let OperationAuthorizationDecisionResponse::Permit(permit) = decision else {
                     continue;
                 };
+                if now < permit.granted_at {
+                    continue;
+                }
                 if confirmation_only
-                    && !(matches!(
-                        permit.scope,
-                        crate::OperationAuthorizationScope::CellRun { .. }
-                    ) && permit.max_uses == Some(1))
+                    && !(permit.max_uses == Some(1)
+                        && match permit.scope {
+                            crate::OperationAuthorizationScope::Attempt { .. } => {
+                                permit.granted_by.is_some()
+                            }
+                            crate::OperationAuthorizationScope::CellRun { .. } => {
+                                request.scope_context.attempt_id.is_none()
+                            }
+                            _ => false,
+                        })
                 {
                     continue;
                 }
@@ -902,7 +1038,7 @@ impl OperationAuthorizationDecisionLog {
 }
 
 impl OperationAuthorizationPolicy for OperationAuthorizationDecisionLog {
-    fn inspect<'a>(
+    fn preview<'a>(
         &'a self,
         request: &'a OperationAuthorizationDecisionRequest,
     ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
@@ -1278,6 +1414,66 @@ mod tests {
         );
         Ok(())
     }
+    #[test]
+    fn two_operations_race_for_one_use_in_eight_hours() -> Result<()> {
+        let dir = tempdir()?;
+        let path = dir.path().join("shared.ndjson");
+        let log = OperationAuthorizationDecisionLog::open(path.clone())?;
+        let start = base_time()?;
+        let id = Uuid::new_v4();
+        let request = |op: &str| sample_request(op, Some(read_snapshot(op)), Default::default());
+        for op in ["list", "show"] {
+            let mut permit = sample_permit(
+                op,
+                start,
+                OperationAuthorizationScope::Global,
+                read_snapshot(op),
+            );
+            permit.permit_id = id;
+            permit.grant_timespan = Some(8.hours());
+            permit.max_uses = Some(1);
+            log.record_decision(OperationAuthorizationDecisionResponse::permit(permit))?;
+            for (at, allowed) in [
+                (start - 1.nanosecond(), false),
+                (start, true),
+                (start + 8.hours() - 1.nanosecond(), true),
+                (start + 8.hours(), false),
+            ] {
+                assert_eq!(
+                    matches!(
+                        log.inspect_at(&request(op), at)?,
+                        OperationAuthorizationDecision::Permit(_)
+                    ),
+                    allowed
+                );
+            }
+        }
+        let barrier = std::sync::Barrier::new(2);
+        let admitted = std::thread::scope(|scope| {
+            let dispatch = |op| {
+                let fresh = OperationAuthorizationDecisionLog::open(path.clone()).unwrap();
+                barrier.wait();
+                matches!(
+                    fresh.evaluate_at(&request(op), start).unwrap(),
+                    OperationAuthorizationDecision::Permit(_)
+                )
+            };
+            let a = scope.spawn(move || dispatch("list"));
+            let b = scope.spawn(move || dispatch("show"));
+            usize::from(a.join().unwrap()) + usize::from(b.join().unwrap())
+        });
+        assert_eq!(admitted, 1);
+        let reopened = OperationAuthorizationDecisionLog::open(path)?;
+        for op in ["show", "list"] {
+            assert!(matches!(
+                reopened.evaluate_at(&request(op), start)?,
+                OperationAuthorizationDecision::Ask(_)
+            ));
+        }
+        assert_eq!(reopened.usage_count(id)?, 1);
+        Ok(())
+    }
+
     #[test]
     fn concurrent_dispatch_consumes_only_the_last_available_use() -> Result<()> {
         let log = OperationAuthorizationDecisionLog::in_memory();

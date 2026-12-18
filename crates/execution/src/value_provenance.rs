@@ -1,4 +1,6 @@
-use crate::{DisclosurePolicy, FieldProvenancePath, ProvenanceSource};
+use crate::DisclosurePolicy;
+use crate::FieldProvenancePath;
+use crate::ProvenanceSource;
 use facet::Facet;
 use std::collections::BTreeMap;
 
@@ -14,6 +16,9 @@ pub struct ValueProvenance {
     pub predicate_tainted: bool,
     #[facet(default)]
     pub fields: BTreeMap<FieldProvenancePath, Self>,
+    /// Non-owning dependencies of a projection, including nested operands.
+    #[facet(default, skip_serializing_if = Vec::is_empty)]
+    pub resources: Vec<crate::ResourceDescriptor>,
 }
 
 impl ValueProvenance {
@@ -23,6 +28,7 @@ impl ValueProvenance {
             disclosure: DisclosurePolicy::ModelVisible,
             predicate_tainted: false,
             fields: BTreeMap::new(),
+            resources: Vec::new(),
         }
     }
 
@@ -41,9 +47,20 @@ impl ValueProvenance {
             .map_or(result, |f| result.max(f.disclosure))
     }
 
+    /// Include the enclosing value and every nested field, even when a
+    /// projection has moved the restriction below a public parent.
+    pub fn lineage(&self) -> impl Iterator<Item = &Self> {
+        let mut pending = vec![self];
+        std::iter::from_fn(move || {
+            let value = pending.pop()?;
+            pending.extend(value.fields.values());
+            Some(value)
+        })
+    }
+
     pub fn has_hidden_content(&self) -> bool {
-        self.disclosure == DisclosurePolicy::Hidden
-            || self.fields.values().any(Self::has_hidden_content)
+        self.lineage()
+            .any(|value| value.disclosure == DisclosurePolicy::Hidden)
     }
 
     pub fn join(&self, other: &Self) -> Self {
@@ -52,6 +69,11 @@ impl ValueProvenance {
             result = result.with_source(source.clone());
         }
         result.predicate_tainted = self.predicate_tainted || other.predicate_tainted;
+        for resource in self.resources.iter().chain(&other.resources) {
+            if !result.resources.contains(resource) {
+                result.resources.push(resource.clone());
+            }
+        }
         result.fields = self.fields.clone();
         for (path, value) in &other.fields {
             result

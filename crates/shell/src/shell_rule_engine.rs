@@ -8,14 +8,21 @@ use cloud_terrastodon_execution::OperationAuthorizationAskDetails;
 use cloud_terrastodon_execution::OperationAuthorizationDecision;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
-use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
 use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
 use cloud_terrastodon_execution::OperationAuthorizationPolicy;
 use eyre::Result;
 use eyre::WrapErr;
 use jiff::Timestamp;
+use std::ops::ControlFlow;
+use std::ops::ControlFlow::Break;
+use std::ops::ControlFlow::Continue;
 use teamy_cancellation::CancellationScope;
 use teamy_cancellation::CancellationToken;
+
+tokio::task_local! {
+    // Observation is local to this preview future. Never include argument values.
+    static EXPLANATION: std::cell::RefCell<Vec<String>>;
+}
 
 /// Evaluates ordered `ct` shell authorization rules in isolated subshells,
 /// enforcing deny-overrides-permit semantics and optional decision-log fallback.
@@ -28,6 +35,15 @@ pub struct ShellRuleEngine {
 }
 
 impl ShellRuleEngine {
+    pub(crate) async fn explain<T>(evaluation: impl Future<Output = T>) -> (T, Vec<String>) {
+        EXPLANATION
+            .scope(Default::default(), async {
+                let result = evaluation.await;
+                (result, EXPLANATION.with(std::cell::RefCell::take))
+            })
+            .await
+    }
+
     /// Construct a rule engine from an explicit ordered list of validated rules.
     pub fn new(rules: Vec<ShellRuleEntry>) -> Self {
         Self {
@@ -125,46 +141,89 @@ impl ShellRuleEngine {
             return Ok(deny);
         }
         let decision = self.evaluate_rules(request, now, cancellation).await?;
-        if matches!(decision, OperationAuthorizationDecision::Deny(_)) {
-            return Ok(decision);
-        }
-        let grants = match &decision {
-            OperationAuthorizationDecision::Permit(p) => p.resource_grants.as_slice(),
-            _ => &[],
-        };
-        if let Some(log) = &self.decision_log {
-            if matches!(decision, OperationAuthorizationDecision::Permit(_))
-                && request.resource_ask(grants).is_none()
-            {
-                if let deny @ OperationAuthorizationDecision::Deny(_) =
-                    log.inspect_at(request, now)?
-                {
-                    return Ok(deny);
-                }
-                return Ok(decision);
+        match Self::resolve(request, now, self.decision_log.as_ref(), consume, decision)? {
+            Break(final_decision) => Ok(final_decision),
+            Continue(Some(ask)) => Ok(OperationAuthorizationDecision::Ask(ask)),
+            Continue(None) if self.ask_on_abstain => {
+                Ok(OperationAuthorizationDecision::Ask(Default::default()))
             }
-            return if consume {
-                log.evaluate_at(request, now)
-            } else {
-                log.inspect_at(request, now)
-            };
+            Continue(None) => Ok(OperationAuthorizationDecision::Abstain),
         }
-        if let Some(ask) = request.resource_ask(grants) {
-            return Ok(ask);
-        }
-        if self.ask_on_abstain && matches!(decision, OperationAuthorizationDecision::Abstain) {
-            return Ok(OperationAuthorizationDecision::Ask(
-                OperationAuthorizationAskDetails::default(),
-            ));
-        }
-        Ok(decision)
     }
+
+    /// Only a genuine lack of matching authority continues to a surface's
+    /// default. A stale grant, an explicit review or a missing right stops here.
+    pub(crate) fn resolve(
+        request: &OperationAuthorizationDecisionRequest,
+        now: Timestamp,
+        log: Option<&OperationAuthorizationDecisionLog>,
+        consume: bool,
+        decision: OperationAuthorizationDecision,
+    ) -> Result<ControlFlow<OperationAuthorizationDecision, Option<OperationAuthorizationAskDetails>>>
+    {
+        use OperationAuthorizationDecision as D;
+        if let Some(deny) = request.revoked_denial(now) {
+            return Ok(Break(deny));
+        }
+        match &decision {
+            D::Deny(_) => return Ok(Break(decision)),
+            D::Ask(_) => {
+                return Self::confirmation(request, now, log, consume, decision).map(Break);
+            }
+            D::Permit(grant) if request.resource_ask(&grant.resource_grants).is_none() => {
+                if let Some(log) = log
+                    && let denial @ D::Deny(_) = log.inspect_at(request, now)?
+                {
+                    return Ok(Break(denial));
+                }
+                return Ok(Break(decision));
+            }
+            D::Permit(_) | D::Abstain => {}
+        }
+        let missing = request.resource_ask(&[]);
+        let Some(log) = log else {
+            return Ok(missing.map_or(Continue(None), Break));
+        };
+        let logged = if consume {
+            log.evaluate_at(request, now)?
+        } else {
+            log.inspect_at(request, now)?
+        };
+        Ok(match logged {
+            D::Ask(ask) if missing.is_none() && ask.stale_permit.is_none() => Continue(Some(ask)),
+            other => Break(other),
+        })
+    }
+
+    fn confirmation(
+        request: &OperationAuthorizationDecisionRequest,
+        now: Timestamp,
+        log: Option<&OperationAuthorizationDecisionLog>,
+        consume: bool,
+        required: OperationAuthorizationDecision,
+    ) -> Result<OperationAuthorizationDecision> {
+        if let Some(log) = log {
+            if let deny @ OperationAuthorizationDecision::Deny(_) = log.inspect_at(request, now)? {
+                return Ok(deny);
+            }
+            if request.scope_context.attempt_id.is_some()
+                && let answer @ (OperationAuthorizationDecision::Permit(_)
+                | OperationAuthorizationDecision::Deny(_)) =
+                    log.cell_confirmation_at(request, now, consume)?
+            {
+                return Ok(answer);
+            }
+        }
+        Ok(required)
+    }
+
     pub(crate) async fn evaluate_rules(
         &self,
         request: &OperationAuthorizationDecisionRequest,
         now: Timestamp,
         cancellation: &CancellationScope,
     ) -> Result<OperationAuthorizationDecision> {
+        let mut required = None;
         let mut permitted: Option<Box<OperationAuthorizationPermitDetails>> = None;
 
         // Check the chat baseline last so it can distinguish an explicit
@@ -197,11 +256,21 @@ impl ShellRuleEngine {
                 .wrap_err_with(|| format!("evaluating authorization rule `{}`", entry.id))?;
 
             chat_access |= rule_context.has_chat_access();
-            match rule_context.decision()? {
-                Some(OperationAuthorizationDecisionResponse::Deny(deny)) => {
+            let contribution = rule_context.decision()?;
+            let _ = EXPLANATION.try_with(|trace| {
+                let action = match &contribution {
+                    Some(OperationAuthorizationDecision::Permit(_)) => "permit",
+                    Some(OperationAuthorizationDecision::Deny(_)) => "deny",
+                    Some(OperationAuthorizationDecision::Ask(_)) => "require review",
+                    _ => return,
+                };
+                trace.borrow_mut().push(format!("{} ({action})", entry.id));
+            });
+            match contribution {
+                Some(OperationAuthorizationDecision::Deny(deny)) => {
                     return Ok(OperationAuthorizationDecision::Deny(deny));
                 }
-                Some(OperationAuthorizationDecisionResponse::Permit(permit))
+                Some(OperationAuthorizationDecision::Permit(permit))
                     if permitted.as_ref().is_none_or(|prior| {
                         request.resource_ask(&prior.resource_grants).is_some()
                             && request.resource_ask(&permit.resource_grants).is_none()
@@ -209,10 +278,18 @@ impl ShellRuleEngine {
                 {
                     permitted = Some(permit);
                 }
-                Some(OperationAuthorizationDecisionResponse::Permit(_)) | None => {}
+                Some(ask @ OperationAuthorizationDecision::Ask(_)) => required = Some(ask),
+                Some(
+                    OperationAuthorizationDecision::Permit(_)
+                    | OperationAuthorizationDecision::Abstain,
+                )
+                | None => {}
             }
         }
 
+        if let Some(ask) = required {
+            return Ok(ask);
+        }
         if let Some(permit) = permitted {
             return Ok(OperationAuthorizationDecision::Permit(permit));
         }
@@ -222,7 +299,7 @@ impl ShellRuleEngine {
 }
 
 impl OperationAuthorizationPolicy for ShellRuleEngine {
-    fn inspect<'a>(
+    fn preview<'a>(
         &'a self,
         request: &'a OperationAuthorizationDecisionRequest,
     ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
@@ -248,5 +325,112 @@ impl OperationAuthorizationPolicy for ShellRuleEngine {
                 })
                 .await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cloud_terrastodon_execution::CallerPrincipal;
+    use cloud_terrastodon_execution::ExecutionOrigin;
+    use cloud_terrastodon_execution::OperationAuthorizationDecision as Decision;
+    use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse as Response;
+    use cloud_terrastodon_execution::ReviewResponseDraft;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn require_review_is_explicit_and_a_fresh_answer_covers_only_its_attempt() -> Result<()> {
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let now = Timestamp::UNIX_EPOCH;
+                let stage = "echo hello"
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .review_stages(None)?
+                    .remove(0);
+                let mut first =
+                    stage.to_decision_request(ExecutionOrigin::Agent, Default::default());
+                first.scope_context.attempt_id = Some(Uuid::new_v4());
+                let mut second = first.clone();
+                second.scope_context.attempt_id = Some(Uuid::new_v4());
+                let log = OperationAuthorizationDecisionLog::in_memory();
+                let build = |body: &[&str]| -> Result<_> {
+                    let entries = body
+                        .iter()
+                        .enumerate()
+                        .map(|(i, text)| {
+                            Ok(ShellRuleEntry {
+                                id: format!("test-{i}").parse()?,
+                                expression: text.parse()?,
+                            })
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    Ok(ShellRuleEngine::new(entries))
+                };
+                let permit = "permit --any-args";
+                let ask = "require-review";
+                let deny = "deny --reason blocked";
+                assert!(matches!(
+                    build(&["if { echo true } {}"])?
+                        .evaluate_at(&first, now, &scope)
+                        .await?,
+                    Decision::Abstain
+                ));
+                for rules in [[permit, ask], [ask, permit]] {
+                    assert!(matches!(
+                        build(&rules)?.evaluate_at(&first, now, &scope).await?,
+                        Decision::Ask(_)
+                    ));
+                }
+                let ReviewResponseDraft::Permit(answer) = ReviewResponseDraft::allow_once(&second)?
+                else {
+                    unreachable!()
+                };
+                let grant = answer.into_permit_details(&second, now)?;
+                let id = grant.permit_id;
+                assert!(answer.into_permit_details(&first, now).is_err());
+                assert!(
+                    log.record_reviewed_decision(
+                        &second,
+                        Response::permit(grant.clone()),
+                        &CallerPrincipal::AnonymousAgent,
+                        &[]
+                    )
+                    .is_err()
+                );
+                log.record_decision_for_request(&second, Response::permit(grant))?;
+                for rules in [
+                    [deny, permit, ask],
+                    [permit, ask, deny],
+                    [ask, deny, permit],
+                    [deny, ask, permit],
+                    [permit, deny, ask],
+                    [ask, permit, deny],
+                ] {
+                    assert!(matches!(
+                        build(&rules)?
+                            .with_decision_log(log.clone())
+                            .evaluate_at(&second, now, &scope)
+                            .await?,
+                        Decision::Deny(_)
+                    ));
+                }
+                assert_eq!(log.usage_count(id)?, 0);
+                let policy = build(&[permit, ask])?.with_decision_log(log.clone());
+                assert!(matches!(
+                    policy.evaluate_at(&first, now, &scope).await?,
+                    Decision::Ask(_)
+                ));
+                assert!(matches!(
+                    policy.evaluate_at(&second, now, &scope).await?,
+                    Decision::Permit(_)
+                ));
+                assert!(matches!(
+                    policy.evaluate_at(&second, now, &scope).await?,
+                    Decision::Ask(_)
+                ));
+                assert_eq!(log.usage_count(id)?, 1);
+                Ok(())
+            })
+            .await
     }
 }

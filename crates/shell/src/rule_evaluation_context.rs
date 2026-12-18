@@ -1,6 +1,8 @@
 use crate::ShellVariables;
 use crate::shell_variable_reference::ShellVariableReference;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_execution::OperationAuthorizationAskDetails;
+use cloud_terrastodon_execution::OperationAuthorizationDecision;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
 use eyre::Result;
@@ -10,7 +12,8 @@ use facet_value::Value;
 use jiff::Timestamp;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 /// Execution state for evaluating a single authorization rule inside the
 /// isolated rule-evaluation subshell.
@@ -25,7 +28,7 @@ pub struct RuleEvaluationContext {
     // Kept private so each rule evaluation can record at most one terminal decision.
     // Only the explicit permit action and host may set this per-request bit.
     chat_access: Arc<AtomicBool>,
-    decision: Arc<Mutex<Option<OperationAuthorizationDecisionResponse>>>,
+    decision: Arc<Mutex<Option<OperationAuthorizationDecision>>>,
 }
 
 impl RuleEvaluationContext {
@@ -143,6 +146,29 @@ impl RuleEvaluationContext {
     ///
     /// Returns an error if the rule already emitted a decision in this run.
     pub fn emit_decision(&self, response: OperationAuthorizationDecisionResponse) -> Result<()> {
+        self.emit(match response {
+            OperationAuthorizationDecisionResponse::Permit(p) => {
+                OperationAuthorizationDecision::Permit(p)
+            }
+            OperationAuthorizationDecisionResponse::Deny(d) => {
+                OperationAuthorizationDecision::Deny(d)
+            }
+        })
+    }
+
+    pub(crate) fn require_review(&self) -> Result<()> {
+        self.emit(OperationAuthorizationDecision::Ask(
+            OperationAuthorizationAskDetails {
+                reason: Some(format!(
+                    "Rule {} requires review for this attempt",
+                    self.rule_id.as_deref().unwrap_or("unnamed")
+                )),
+                ..Default::default()
+            },
+        ))
+    }
+
+    fn emit(&self, response: OperationAuthorizationDecision) -> Result<()> {
         let mut guard = self
             .decision
             .lock()
@@ -156,7 +182,7 @@ impl RuleEvaluationContext {
     }
 
     /// Return the decision emitted during this rule evaluation, if any.
-    pub fn decision(&self) -> Result<Option<OperationAuthorizationDecisionResponse>> {
+    pub fn decision(&self) -> Result<Option<OperationAuthorizationDecision>> {
         let guard = self
             .decision
             .lock()
@@ -259,7 +285,10 @@ mod tests {
             });
         context.emit_decision(deny.clone())?;
         assert!(context.has_decision());
-        assert_eq!(context.decision()?, Some(deny.clone()));
+        assert!(matches!(
+            context.decision()?,
+            Some(cloud_terrastodon_execution::OperationAuthorizationDecision::Deny(_))
+        ));
         assert!(context.emit_decision(deny).is_err());
         Ok(())
     }

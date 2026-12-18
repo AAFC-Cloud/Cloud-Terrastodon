@@ -7,6 +7,7 @@ use super::facet_with_text_cli_output::FacetWithTextCliOutput;
 use super::output_writer::OutputWriter;
 use cloud_terrastodon_execution::DisclosurePolicy;
 use cloud_terrastodon_execution::LiveHandle;
+use cloud_terrastodon_execution::LiveHandleRef;
 use cloud_terrastodon_execution::ProvenanceSource;
 use cloud_terrastodon_execution::ResourceDescriptor;
 use cloud_terrastodon_execution::ValueProvenance;
@@ -23,7 +24,7 @@ use teamy_cancellation::CancellationScope;
 /// A command's output and optional result to return after emission.
 pub struct CliOutput {
     provenance: ValueProvenance,
-    live_handle: Option<Arc<dyn LiveHandle>>,
+    live_handle: Option<LiveHandleRef>,
     historical_receipt: Option<ResourceDescriptor>,
     value: Option<Arc<dyn CliOutputValue>>,
     result: eyre::Result<()>,
@@ -86,14 +87,31 @@ impl CliOutput {
             handle_id: handle.handle_id(),
             kind: handle.descriptor().kind,
         });
-        output.live_handle = Some(handle);
+        output.live_handle = Some(LiveHandleRef::new(handle));
         output
     }
-    pub fn live_handle(&self) -> Option<&Arc<dyn LiveHandle>> {
+    pub fn live_handle(&self) -> Option<&LiveHandleRef> {
         self.live_handle.as_ref()
     }
     pub fn historical_receipt(&self) -> Option<&ResourceDescriptor> {
         self.historical_receipt.as_ref()
+    }
+    /// Preserve a producer's resource identity across implicit materialization.
+    /// This does not confer ownership or keep the producer alive.
+    pub fn with_source_receipt(mut self, source: &Self) -> eyre::Result<Self> {
+        eyre::ensure!(
+            self.live_handle.is_none() && self.historical_receipt.is_none(),
+            "Cannot replace an existing resource identity"
+        );
+        self.historical_receipt = Some(
+            source
+                .live_handle
+                .as_ref()
+                .ok_or_else(|| eyre::eyre!("Expected a live producer"))?
+                .descriptor(),
+        );
+        self.provenance = self.provenance.join(&source.provenance);
+        Ok(self)
     }
     /// Historical values never retain a live renderer or its lease.
     #[must_use]
@@ -590,7 +608,7 @@ mod lease_tests {
             .with_disclosure(DisclosurePolicy::ModelVisible);
         assert!(projection.provenance().has_hidden_content());
         assert!(registry.is_valid_lease(id, 0));
-        assert!(registry.revoke(id));
+        assert!(registry.revoke_producer(&weak.upgrade().unwrap()));
         assert!(!registry.is_valid_lease(id, 0));
         assert!(registry.resolve_live(id).is_none());
         assert_eq!(registry.lookup(id).unwrap().generation, 1);

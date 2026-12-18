@@ -1,6 +1,5 @@
 use crate::AgentApprovalStore;
 use crate::AgentShellStage;
-use crate::CloudTerrastodonShellExpression;
 use crate::PipelineInput;
 use crate::ShellCommand;
 use crate::ShellCommandArgs;
@@ -8,6 +7,7 @@ use crate::ShellCommandArgsSnapshot;
 use crate::ShellRuleEngine;
 use crate::ShellRuleExpression;
 use crate::ShellToolResults;
+use crate::shell_children::ShellChildren;
 use crate::shell_pipeline_shape::ShellPipelineShape;
 use crate::shell_variable_access::ShellVariableAccess;
 use cloud_terrastodon_app::CliCommand;
@@ -25,8 +25,10 @@ use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
 use facet_reflect::Peek;
+#[cfg(test)]
 use figue::ToArgs;
 use jiff::Timestamp;
+#[cfg(test)]
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -34,13 +36,62 @@ use std::path::PathBuf;
 pub(crate) enum ShellStageCommand {
     Foreign(Box<crate::foreign_invocation::ForeignInvocation>),
     Shell(
-        ShellCommandArgs,
+        Box<ShellCommandArgs>,
         Option<Box<crate::file_open_target::FileOpenTarget>>,
+        std::sync::OnceLock<Box<ShellChildren>>,
     ),
     Registered(Box<dyn CliCommand>),
 }
 
 impl ShellStageCommand {
+    /// The named operand and the reflected field that acquires its lineage.
+    pub(crate) fn variable_read(&self) -> Option<(&'static str, &str)> {
+        match self.shell_command()? {
+            ShellCommand::Variable(var) => match &var.command {
+                crate::variable_command::VariableSubcommand::Show(show) => {
+                    Some(("name", &show.name))
+                }
+                _ => None,
+            },
+            ShellCommand::SetDiff(args) => Some(("against", &args.against)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn reads_workspace(&self, name: &str) -> bool {
+        if self.variable_read().is_some_and(|(_, n)| n.trim() == name) {
+            return true;
+        }
+        match self.shell_command() {
+            Some(ShellCommand::Variable(args)) => matches!(&args.command,
+                crate::variable_command::VariableSubcommand::Unset(unset) if unset.name.trim() == name),
+            Some(ShellCommand::Agent(args)) => matches!(&args.command,
+                crate::AgentCommand::Chat(chat) if matches!(&chat.command,
+                    crate::agent_chat::AgentChatCommand::Fork(fork) if fork.reads_variable(name))),
+            // These commands receive a snapshot for an independent program.
+            Some(ShellCommand::Notebook(_) | ShellCommand::Auth(_)) => true,
+            _ => self
+                .children()
+                .map_or(true, |children| children.reads(name)),
+        }
+    }
+
+    pub(crate) fn children(&self) -> Result<&ShellChildren> {
+        let Self::Shell(args, _, cell) = self else {
+            return Ok(&ShellChildren::Leaf);
+        };
+        if cell.get().is_none() {
+            let command = args
+                .command
+                .as_ref()
+                .ok_or_else(|| eyre!("Missing shell command"))?;
+            let _ = cell.set(Box::new(ShellChildren::lower(command)?));
+        }
+        cell.get()
+            .map(Box::as_ref)
+            .ok_or_else(|| eyre!("Child plan unavailable"))
+    }
+
     pub(crate) fn streams_rows(&self) -> bool {
         match self {
             Self::Foreign(call) => call.streaming,
@@ -68,17 +119,32 @@ impl ShellStageCommand {
         }
     }
 
+    pub(crate) fn stream_query(&self) -> Option<crate::job_query::JobQuery<'_>> {
+        match self.shell_command()? {
+            ShellCommand::Job(args) => Some(args.query()),
+            ShellCommand::Stream(args) => Some(args.query()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn admits_operation_at_dispatch(&self) -> bool {
         match self {
             Self::Foreign(_) => true,
             Self::Registered(leaf) => leaf.admits_operation_at_dispatch(),
-            Self::Shell(..) => false,
+            // These resolve a specific set of live targets immediately before admission.
+            Self::Shell(..) => {
+                self.stream_query().is_some()
+                    || matches!(
+                        self.shell_command(),
+                        Some(ShellCommand::Cancel(_) | ShellCommand::Snapshot(_))
+                    )
+            }
         }
     }
 
     pub(crate) fn needs_pipeline_input(&self) -> bool {
         matches!(self.shell_command(),Some(ShellCommand::Open(a)) if a.path.as_os_str()=="$_")
-            || matches!(self, Self::Registered(leaf) if matches!(leaf.pipeline_input(), CliPipelineInput::Required(_)))
+            || matches!(self, Self::Registered(leaf) if matches!(leaf.pipeline_input(), CliPipelineInput::Required { .. }))
             || matches!(self, Self::Foreign(call) if call.pipeline_text.is_some())
     }
 
@@ -87,7 +153,7 @@ impl ShellStageCommand {
         let requirement = match self {
             Self::Registered(leaf) => leaf.pipeline_input(),
             Self::Foreign(call) if call.pipeline_text.is_some() => {
-                CliPipelineInput::Required(String::SHAPE)
+                return Self::validate_shape(input, String::SHAPE);
             }
             Self::Foreign(_) => CliPipelineInput::Forbidden,
             Self::Shell(..) => return Ok(()),
@@ -98,66 +164,92 @@ impl ShellStageCommand {
                 !input.is_present(),
                 "supply either a command argument or a pipeline value"
             ),
-            CliPipelineInput::Required(expected) => match input {
-                PipelineInput::Absent => {
-                    return Err(eyre!(
-                        "supply a command argument or pipeline input of type {}",
-                        expected.type_name()
-                    ));
-                }
-                PipelineInput::KnownShape(actual) => ensure!(
-                    actual.source_shape().is_some_and(|actual| {
-                        actual.is_shape(expected)
-                            || ShellPipelineShape::innermost(actual)
-                                .is_some_and(|inner| inner.is_shape(expected))
-                    }),
-                    "pipeline input must have type {}",
-                    expected.type_name()
-                ),
-                PipelineInput::UnknownShape => (),
-            },
+            CliPipelineInput::Required { shape, .. } => return Self::validate_shape(input, shape),
         }
         Ok(())
+    }
+    fn validate_shape(input: &PipelineInput, expected: &'static facet::Shape) -> Result<()> {
+        match input {
+            PipelineInput::Absent => {
+                return Err(eyre!(
+                    "supply a command argument or pipeline input of type {}",
+                    expected.type_name()
+                ));
+            }
+            PipelineInput::KnownShape(actual) => ensure!(
+                actual.source_shape().is_some_and(|actual| {
+                    actual.is_shape(expected)
+                        || ShellPipelineShape::innermost(actual)
+                            .is_some_and(|inner| inner.is_shape(expected))
+                }),
+                "pipeline input must have type {}",
+                expected.type_name()
+            ),
+            PipelineInput::UnknownShape => (),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn restore_operand(&self, encoded: &str) -> Result<CliOutput> {
+        let requirement = match self {
+            Self::Registered(leaf) => leaf.pipeline_input(),
+            Self::Foreign(_) => CliPipelineInput::required::<String>("text"),
+            Self::Shell(..) if self.needs_pipeline_input() => {
+                CliPipelineInput::required::<PathBuf>("path")
+            }
+            _ => CliPipelineInput::Forbidden,
+        };
+        let CliPipelineInput::Required { restore, .. } = requirement else {
+            return Err(eyre!("Stage no longer accepts pipeline input"));
+        };
+        restore(encoded)
     }
 
     pub(crate) fn bind_pipeline_input(
         &mut self,
         input: &CliOutput,
-        stage: &AgentShellStage,
-        position: usize,
+        mut stage: AgentShellStage,
     ) -> Result<AgentShellStage> {
-        if let Self::Shell(args, _) = self
-            && let Some(ShellCommand::Open(a)) = &mut args.command
-        {
-            let value = input.peek_facet().ok_or_else(|| eyre!("Expected path"))?;
-            a.path = value.get::<PathBuf>()?.clone();
-            a.validate()?;
-            return self.bound_stage(stage, position);
-        }
-        if let Self::Foreign(call) = self {
-            return call.bind_text(input, stage);
-        }
-        let Self::Registered(leaf) = self else {
-            return Err(eyre!("the command has no pipeline binding"));
+        let field = match self {
+            Self::Shell(args, ..) => {
+                let Some(ShellCommand::Open(open)) = &mut args.command else {
+                    return Err(eyre!("missing path binding"));
+                };
+                open.path = input
+                    .peek_facet()
+                    .ok_or_else(|| eyre!("Expected path"))?
+                    .get::<PathBuf>()?
+                    .clone();
+                open.validate()?;
+                "path".to_owned()
+            }
+            Self::Foreign(call) => {
+                let field = call
+                    .pipeline_text
+                    .clone()
+                    .ok_or_else(|| eyre!("missing provider binding"))?;
+                stage = call.bind_text(input, &stage)?;
+                field
+            }
+            Self::Registered(leaf) => {
+                let CliPipelineInput::Required { field, .. } = leaf.pipeline_input() else {
+                    return Err(eyre!("missing pipeline binding"));
+                };
+                leaf.bind_pipeline_input(input)?;
+                field.to_owned()
+            }
         };
-        leaf.bind_pipeline_input(input)?;
-        self.bound_stage(stage, position)
-    }
-
-    fn bound_stage(&self, stage: &AgentShellStage, position: usize) -> Result<AgentShellStage> {
-        let parsed = CloudTerrastodonShellExpression::parse_command(
-            self.bound_arguments(&stage.command)?
-                .into_iter()
-                .map(|arg| arg.to_string_lossy().into_owned())
-                .collect(),
-            position,
-        )?;
-        let bound = parsed.approval()?;
-        ensure!(
-            bound.command == stage.command,
-            "bound arguments changed the shell command"
-        );
-        Ok(bound.clone())
+        stage.needs_pipeline_input = false;
+        stage.mark_bound_argument(&field)?;
+        if !matches!(self, Self::Foreign(_)) {
+            // Presentation only. Authorization and invocation both use the bound leaf.
+            let value = input.peek_facet().ok_or_else(|| eyre!("Missing operand"))?;
+            stage.invocation.push_str(&format!(
+                " [{field} = {}]",
+                facet_json::peek_to_string(value.innermost_peek())?
+            ));
+        }
+        Ok(stage)
     }
 
     pub(crate) fn args_snapshot(&self) -> Option<ShellCommandArgsSnapshot> {
@@ -183,6 +275,30 @@ impl ShellStageCommand {
             }
         };
         if let Some(canonicalized) = canonicalized {
+            for resource in canonicalized.resources {
+                if !stage.resources.contains(&resource) {
+                    stage.resources.push(resource);
+                }
+            }
+            if let Some(field) = stage
+                .pipeline_input
+                .as_ref()
+                .and_then(|input| input.bound_field.as_ref())
+            {
+                let value = canonicalized
+                    .canonical
+                    .value
+                    .as_object()
+                    .and_then(|args| args.get(field.as_str()))
+                    .ok_or_else(|| eyre!("Missing declared pipeline field {field}"))?;
+                stage.arguments.insert(
+                    field.clone(),
+                    value
+                        .as_string()
+                        .map(|s| s.as_str().to_owned())
+                        .unwrap_or(facet_json::to_string(value)?),
+                );
+            }
             stage.canonical_arguments = Some(canonicalized.canonical);
             stage.presented_arguments = Some(canonicalized.presented);
         }
@@ -195,11 +311,10 @@ impl ShellStageCommand {
     pub(crate) async fn prepare_stage(
         &mut self,
         stage: &mut AgentShellStage,
-        position: usize,
         executor: &CloudTerrastodonExecutor,
         tool_results: Option<&ShellToolResults>,
     ) -> Result<bool> {
-        if let Self::Shell(args, pin) = self
+        if let Self::Shell(args, pin, _) = self
             && let Some(ShellCommand::Open(open)) = &mut args.command
         {
             let target = crate::file_open_target::FileOpenTarget::pin(&open.path, open.mode)?;
@@ -243,7 +358,7 @@ impl ShellStageCommand {
         stage.rule_change = rule_change;
         stage.notes.extend(notes.into_iter().map(str::to_owned));
         if scope.is_some() && executor.origin() == ExecutionOrigin::Agent {
-            let mut bound = self.bound_stage(stage, position)?;
+            let mut bound = stage.clone();
             self.canonicalize_arguments(&mut bound, executor).await?;
             stage.pin_exact_arguments_from(&bound)?;
         }
@@ -254,7 +369,7 @@ impl ShellStageCommand {
     pub(crate) fn planning_arguments(&self) -> Result<Option<Peek<'_, 'static>>> {
         match self {
             Self::Foreign(_) => Ok(None),
-            Self::Shell(args, _) => RegisteredCliLeaf::selected_value(Peek::new(args)),
+            Self::Shell(args, ..) => RegisteredCliLeaf::selected_value(Peek::new(args.as_ref())),
             Self::Registered(leaf) => Ok(Some(leaf.as_ref().peek())),
         }
     }
@@ -262,7 +377,7 @@ impl ShellStageCommand {
     pub(crate) fn shell_command(&self) -> Option<&ShellCommand> {
         match self {
             Self::Foreign(_) => None,
-            Self::Shell(args, _) => args.command.as_ref(),
+            Self::Shell(args, ..) => args.command.as_ref(),
             Self::Registered(_) => None,
         }
     }
@@ -270,7 +385,7 @@ impl ShellStageCommand {
     pub(crate) fn into_shell_command(self) -> Option<ShellCommand> {
         match self {
             Self::Foreign(_) => None,
-            Self::Shell(args, _) => args.command,
+            Self::Shell(args, ..) => args.command,
             Self::Registered(_) => None,
         }
     }
@@ -283,10 +398,11 @@ impl ShellStageCommand {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn bound_arguments(&self, command: &str) -> Result<Vec<OsString>> {
         match self {
             Self::Foreign(_) => Err(eyre!("provider arguments are already bound")),
-            Self::Shell(args, _) => Ok(args.to_args()?),
+            Self::Shell(args, ..) => Ok(args.to_args()?),
             Self::Registered(leaf) => Ok(command
                 .split_whitespace()
                 .map(OsString::from)
@@ -298,7 +414,7 @@ impl ShellStageCommand {
     pub(crate) fn static_source_shape(&self) -> Option<ShellPipelineShape> {
         match self {
             Self::Foreign(call) => call.shape(),
-            Self::Shell(args, _) => args.static_source_shape(),
+            Self::Shell(args, ..) => args.static_source_shape(),
             Self::Registered(leaf) => Some(ShellPipelineShape::reflected(leaf.output_shape())),
         }
     }
@@ -311,9 +427,12 @@ impl ShellStageCommand {
         rule_change: &mut Option<ShellRuleExpression>,
         identity: &mut Option<ResolvedAuthenticationScope>,
     ) -> Result<bool> {
+        if let ShellChildren::Rows { program, .. } = self.children()? {
+            return program.admit(executor);
+        }
         match self {
             Self::Foreign(_) => Ok(false),
-            Self::Shell(args, _) => {
+            Self::Shell(args, ..) => {
                 let (_, _, uses_cache) = args
                     .prepare(executor, tool_results, approval_notes, rule_change)
                     .await?;
@@ -336,15 +455,29 @@ impl ShellStageCommand {
     ) -> Result<CliOutput> {
         match self {
             Self::Foreign(call) => call.invoke(executor).await,
-            Self::Shell(
-                ShellCommandArgs {
-                    command: Some(ShellCommand::Open(open)),
-                },
-                Some(target),
-            ) => open.invoke(executor, rule_store, *target),
-            Self::Shell(args, _) => {
-                Box::pin(args.invoke(executor, input, tool_results, rule_store, variables)).await
-            }
+            Self::Shell(args, target, children) => match (*args, target) {
+                (
+                    ShellCommandArgs {
+                        command: Some(ShellCommand::Open(open)),
+                    },
+                    Some(target),
+                ) => open.invoke(executor, rule_store, *target),
+                (args, None) => {
+                    let children = children
+                        .into_inner()
+                        .ok_or_else(|| eyre!("Missing executable child plan"))?;
+                    Box::pin(args.invoke(
+                        executor,
+                        input,
+                        tool_results,
+                        rule_store,
+                        variables,
+                        *children,
+                    ))
+                    .await
+                }
+                _ => Err(eyre!("A pinned file target requires an open command")),
+            },
             Self::Registered(leaf) => leaf.invoke_with_input(input, executor).await,
         }
     }

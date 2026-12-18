@@ -71,6 +71,19 @@ selection for Azure DevOps. Users can inspect, author, validate, and toggle
 built-in and user `ct` shell rules in Agent Chat's Tools settings or via
 `ct agent rule list`, `add`, `review`, and `test`.
 
+In Agent Chat, **Permit** and **Deny** default to **One call**. **Submit**
+applies the displayed choice. To block an agent from using a specific tenant,
+choose **Deny**, **Always deny**, select only `tenant`, choose **All commands**,
+and submit. Leave **This command** selected to limit the rule to that operation.
+The rule applies across chats before approval prompts. Every selected argument
+must match its reviewed canonical value. Missing fields do not match.
+Hidden inputs disable rule creation. The reason and continuation apply to the
+current call. Manage saved rules in **Rules & Profiles**.
+
+Human reviewers can save the same rule for the first pipeline stage with
+`ct review respond <CHAT_ID> <CALL_ID> --revision <REV> --decision deny --save-deny-stage 1 --match-argument tenant --all-commands`.
+Repeat `--match-argument` to require additional matches.
+
 Execution runs through an async, monotonically stackable
 `OperationAuthorizationPolicy` chain combining `ShellRuleEngine`, the
 append-only `OperationAuthorizationDecisionLog` (NDJSON-backed for `Global` and
@@ -238,6 +251,81 @@ group table. Use `$first = $checked-groups.groups[0]` to save the first group
 and display its overview. `map groups[0]` also selects that group from the
 preceding record. An assignment stores the result of the entire
 expression on its right. `$a = 4` and `var set a 4` both store the number 4.
+
+Use `run-as agent` in a notebook or `ct shell` to execute a pipeline with
+agent permissions. For example, `run-as agent | az rg list --tenant badone --account supersecret`
+checks the selected tenant and account against saved agent rules. **This is a real
+run.** If permitted, the command executes. To preview the pipeline without
+running it or opening an approval dialog, use
+`auth preflight 'run-as agent | az rg list --tenant badone --account supersecret'`.
+
+`run-as` forwards the previous value unchanged. At the beginning of a pipeline
+it leaves the input absent. Only `agent` is accepted. An agent keeps its existing
+identity and permissions. A semicolon ends the switch. In
+`run-as agent | echo hi; echo human`, the second `echo` runs as the original caller.
+Preparation checks concrete stages
+before dispatch. Arguments supplied by upstream output are checked when bound.
+
+Notebook runs use the notebook's agent profile and keep the cell's disclosure
+setting. A manual run does not create a chat or send the command to a model.
+Cells with a caller switch require explicit play, including switches inside
+`if`, row blocks, and `for-each` templates. Automatic `auth preflight` previews
+use the selected notebook profile. Preflight walks both branches of an `if`,
+row blocks and `for-each` templates without running them. **Deferred** means
+that a decision needs a concrete value from the pipeline. A rule that denies
+the entire command can still produce **Deny** before those values are known.
+
+In the review dialog, choose **One call** and **Submit** to approve once.
+A one-call denial applies only to the waiting call. **Stop** cancels the job.
+**Continue** leaves error handling to the command, so a loop that keeps
+errors can proceed to its next row. Saving an agent denial with selected
+arguments makes it apply to future matching calls, including later calls
+in the current job.
+
+Use **Inspect current policy and preview a rule** on a pending or completed
+chat call to compare the stored decision with today's policy. The CLI can
+test a proposed expression against a command without saving or running it.
+
+```text
+agent rule test --preview-rule 'require-review' -- 'echo example'
+```
+
+The evaluator distinguishes an explicit `require-review` from an unmatched
+rule. A matching denial wins. For explicit review, use **One call** and
+**Submit**. A reusable grant alone cannot answer that prompt.
+**Save for future agent calls** changes policy and leaves the historical
+call closed. The CLI equivalent for proposing a
+change is `agent rule add --expression '<rule>'` followed by rule review.
+The running policy controls who can make that change.
+
+For a reusable permit, select the fields that must match. All selected paths
+must match, including nested fields. Leaving the selection empty keeps the
+exact match. For example, to permit one matching invocation in this chat
+within eight hours, use the current pending revision and a stage with a
+visible `tenant` field.
+
+```text
+review respond <CHAT> <CALL> --revision <REVISION> --decision permit --scope thread --argument-match fields --match-argument tenant --max-uses 1 --grant-timespan PT8H
+```
+
+To refuse this call and save a matching denial for the first stage, use
+`--decision deny --save-deny-stage 1 --match-argument tenant` instead of
+the permit flags. A caller with no eligible reviewer cannot continue past
+a required review. The [restricted inventory example](plans/shell-planning-and-authorization.md#step-6b-enforce-release-to-each-recipient)
+uses an opt-in host API. An ordinary `where` in the shell or notebook
+does not enforce a subscription policy.
+
+A live stream belongs to the caller that produced it. Reading a stream owned
+by another caller requires a grant, even for a command such as `count`.
+Passing the stream through `echo` or an `if` branch preserves its owner.
+Formatting a workspace handle shows its stream ID. Use `$heard | snapshot`
+to read the rows retained so far. The live notebook viewer still shows
+rows as the producer publishes them.
+Preflight includes every possible branch producer. A job or stream listing
+requires read access to every entry it would return. Watching a job also
+requires permission to subscribe.
+The standalone shell uses
+the **Read-only + Workspace Core** agent profile and stops if approval is needed.
 
 **Run all** starts nonempty code cells in notebook order. It waits for each
 cell to finish, including any review or approval. Append `| background` to

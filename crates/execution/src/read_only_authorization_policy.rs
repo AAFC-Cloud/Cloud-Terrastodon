@@ -20,9 +20,18 @@ impl OperationAuthorizationPolicy for ReadOnlyAuthorizationPolicy {
         &'a self,
         request: &'a OperationAuthorizationDecisionRequest,
     ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
+        self.preview(request)
+    }
+
+    fn preview<'a>(
+        &'a self,
+        request: &'a OperationAuthorizationDecisionRequest,
+    ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
         Box::pin(async move {
             let decision = match &request.subspace_snapshot {
-                Some(snapshot) if snapshot.is_read_only() => OperationAuthorizationDecision::Abstain,
+                Some(snapshot) if snapshot.is_read_only() => {
+                    OperationAuthorizationDecision::Abstain
+                }
                 Some(snapshot) => {
                     let non_read_effects = snapshot
                         .transitive_effects()
@@ -137,7 +146,10 @@ mod tests {
         }
 
         let missing_request = sample_request(None);
-        match ReadOnlyAuthorizationPolicy.evaluate(&missing_request).await? {
+        match ReadOnlyAuthorizationPolicy
+            .evaluate(&missing_request)
+            .await?
+        {
             OperationAuthorizationDecision::Deny(deny) => {
                 assert_eq!(deny.operation, "example::ModifyWidget");
                 assert_eq!(deny.rule_id.as_deref(), Some("built-in:read-only-subshell"));

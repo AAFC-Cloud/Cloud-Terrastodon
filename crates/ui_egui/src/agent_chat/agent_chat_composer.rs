@@ -505,7 +505,15 @@ pub(super) fn show_permissions(
         ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
             for (index, (permit, uses)) in permits.iter().enumerate() {
                 ui.push_id(index, |ui| {
-                    ui.horizontal_wrapped(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.menu_button("Actions", |ui| {
+                            if ui.button("Revoke").clicked() {
+                                revoke = Some((permit.permit_id, false));
+                            }
+                            if ui.button("Revoke and cancel").clicked() {
+                                revoke = Some((permit.permit_id, true));
+                            }
+                        });
                         let short_op = permit
                             .operation
                             .rsplit("::")
@@ -519,14 +527,8 @@ pub(super) fn show_permissions(
                         if let Ok(Some(expiry)) = permit.expires_at() {
                             summary.push_str(&format!(" · until {}", expiry.strftime("%H:%M UTC")));
                         }
-                        ui.label(escape_display(&summary))
+                        ui.add(eframe::egui::Label::new(escape_display(&summary)).truncate())
                             .on_hover_text(escape_display(&permit.operation));
-                        if ui.button("Revoke").clicked() {
-                            revoke = Some((permit.permit_id, false));
-                        }
-                        if ui.button("Revoke and cancel").clicked() {
-                            revoke = Some((permit.permit_id, true));
-                        }
                     });
                 });
             }

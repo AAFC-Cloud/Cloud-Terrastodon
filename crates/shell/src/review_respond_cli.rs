@@ -1,17 +1,29 @@
-use crate::agent_chat::{ChatCallId, ChatReviewChoice, ChatState};
-use crate::{
-    AgentApprovalRule as Rule, AgentApprovalStore, AgentApprovalTarget, AgentChatThreadId,
-    PermitCommand, RuleDecisionScopeArg,
-};
+use crate::AgentApprovalRule as Rule;
+use crate::AgentApprovalStore;
+use crate::AgentApprovalTarget;
+use crate::AgentChatThreadId;
+use crate::PermitCommand;
+use crate::RuleDecisionScopeArg;
+use crate::ShellRuleExpression;
+use crate::agent_chat::ChatCallId;
+use crate::agent_chat::ChatReviewChoice;
+use crate::agent_chat::ChatState;
 use cloud_terrastodon_app::CliOutput;
-use cloud_terrastodon_execution::{
-    CallerPrincipal, CloudTerrastodonExecutor, DenyContinuationMode, DenyResponseDraft,
-    ExecutionOrigin, OperationAuthorizationArgumentMatch as Arguments,
-    OperationAuthorizationDecisionLog, OperationAuthorizationDecisionResponse as Response,
-    OperationAuthorizationScope as Scope, OutputDisclosureChoice as Output, PermitResponseDraft,
-    ReviewResponseDraft, validate_review_authority,
-};
-use eyre::{Result, bail, ensure, eyre};
+use cloud_terrastodon_execution::CallerPrincipal;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::DenyContinuationMode;
+use cloud_terrastodon_execution::DenyResponseDraft;
+use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_execution::OperationAuthorizationArgumentMatch as Arguments;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
+use cloud_terrastodon_execution::OperationAuthorizationScope as Scope;
+use cloud_terrastodon_execution::OutputDisclosureChoice as Output;
+use cloud_terrastodon_execution::ReviewResponseDraft;
+use cloud_terrastodon_execution::validate_review_authority;
+use eyre::Result;
+use eyre::bail;
+use eyre::ensure;
+use eyre::eyre;
 use facet::Facet;
 use jiff::Timestamp;
 /// Publish a decision for one pending call at its exact review revision.
@@ -43,6 +55,15 @@ pub struct ReviewRespondArgs {
     pub reason: Option<String>,
     #[facet(figue::named)]
     pub continuation: Option<DenyContinuationMode>,
+    /// Save a denial for this one-based pipeline stage. Human reviewers only.
+    #[facet(figue::named)]
+    pub save_deny_stage: Option<usize>,
+    /// Match this canonical argument in future agent calls. Repeat to require multiple matches.
+    #[facet(figue::named, default)]
+    pub match_argument: Vec<String>,
+    /// Apply the saved denial across commands with the same selected argument values.
+    #[facet(figue::named, default)]
+    pub all_commands: bool,
 }
 impl ReviewRespondArgs {
     pub(crate) fn invoke(
@@ -65,7 +86,52 @@ impl ReviewRespondArgs {
         let context = chat.review_scope(call.id);
         let log = OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?;
         let now = Timestamp::now();
-        let mut records = vec![];
+        let mut submission =
+            crate::ReviewSubmission::chat(self.chat_id, call.id, self.revision, reviewer.clone());
+        let saved_denial = if let Some(stage) = self.save_deny_stage {
+            ensure!(
+                reviewer == &CallerPrincipal::Human,
+                "Only humans can save denial rules"
+            );
+            ensure!(
+                self.decision == "deny"
+                    && matches!(chat.status.state, ChatState::AwaitingApproval { .. }),
+                "Saving a denial requires an execution denial"
+            );
+            let index = stage
+                .checked_sub(1)
+                .ok_or_else(|| eyre!("Stage numbers start at 1"))?;
+            let item = call
+                .stages
+                .get(index)
+                .ok_or_else(|| eyre!("Unknown stage"))?
+                .restored();
+            ensure!(
+                index >= call.binding.as_ref().map_or(0, |b| b.index)
+                    && item.stage.will_execute
+                    && !item.stage.needs_pipeline_input
+                    && item.evaluation.effective_rule != Rule::Deny
+                    && (item.evaluation.effective_rule == Rule::Ask
+                        || chat.policy(rules)?.rule(&AgentApprovalTarget::ShellTool) == Rule::Ask),
+                "Choose a stage awaiting approval"
+            );
+            Some(ShellRuleExpression::for_agent_denial(
+                &item
+                    .stage
+                    .to_decision_request(ExecutionOrigin::Agent, context.clone()),
+                &self.match_argument,
+                self.all_commands,
+            )?)
+        } else {
+            ensure!(
+                (self.match_argument.is_empty()
+                    || (self.decision == "permit"
+                        && self.argument_match.as_deref() == Some("fields")))
+                    && !self.all_commands,
+                "Argument denial requires --save-deny-stage"
+            );
+            None
+        };
         let choice = match self.decision.as_str() {
             "deny" => {
                 ensure!(
@@ -83,20 +149,30 @@ impl ReviewRespondArgs {
                     scope: Scope::ToolCall(call.id.to_string()),
                     continuation: self.continuation.unwrap_or_default(),
                 };
-                for stage in &call.stages {
-                    let req = stage
-                        .restored()
-                        .stage
-                        .to_decision_request(ExecutionOrigin::Agent, context.clone());
-                    records.push((
-                        req.clone(),
-                        Response::Deny(denial.into_deny_details(&req, now)),
-                        vec![],
-                    ));
-                }
-                ChatReviewChoice::Deny {
-                    reason: Some(denial.reason),
-                    stop: denial.continuation == DenyContinuationMode::Stop,
+                if matches!(chat.status.state, ChatState::AwaitingDisclosure { .. })
+                    || call.stages.is_empty()
+                {
+                    ChatReviewChoice::Deny {
+                        reason: Some(denial.reason),
+                        stop: denial.continuation == DenyContinuationMode::Stop,
+                    }
+                } else {
+                    for (index, stage) in call.stages.iter().enumerate() {
+                        let req = stage
+                            .restored()
+                            .stage
+                            .to_decision_request(ExecutionOrigin::Agent, context.clone());
+                        submission.answer(
+                            index,
+                            &req,
+                            ReviewResponseDraft::Deny(denial.clone()),
+                            vec![],
+                            saved_denial
+                                .clone()
+                                .filter(|_| self.save_deny_stage == Some(index + 1)),
+                        )?;
+                    }
+                    submission.choice(Rule::Deny)?
                 }
             }
             "permit" => {
@@ -110,8 +186,6 @@ impl ReviewRespondArgs {
                     ensure!(output != Rule::Deny, "Output sharing denied");
                     ChatReviewChoice::Share
                 } else {
-                    let mut sharing = Rule::Allow;
-                    let mut granted = vec![];
                     let parents = log.active_permits_for_origin_and_scope(
                         reviewer.origin(),
                         executor.scope_context(),
@@ -147,7 +221,11 @@ impl ReviewRespondArgs {
                         if let Some(scope) = self.scope {
                             draft.scope = scope.resolve(&context)?;
                         }
-                        let once = matches!(draft.scope, Scope::ToolCall(_));
+                        if matches!(draft.scope, Scope::ToolCall(_)) {
+                            draft.scope = Scope::one_call(&req)?;
+                        }
+                        let once =
+                            matches!(draft.scope, Scope::ToolCall(_) | Scope::Attempt { .. });
                         ensure!(
                             once || (!policy.settings.force_approval && reviewer.is_human()),
                             "Only single-call review is authorized"
@@ -161,6 +239,10 @@ impl ReviewRespondArgs {
                         draft.note = self.note.clone();
                         match self.argument_match.as_deref() {
                             None | Some("structurally-equivalent" | "exact") => {}
+                            Some("fields") if reviewer.is_human() && !once => {
+                                draft.argument_match =
+                                    Arguments::selected_fields(&req, &self.match_argument)?;
+                            }
                             Some("any" | "any-arguments") if reviewer.is_human() => {
                                 draft.argument_match = Arguments::AnyArguments
                             }
@@ -170,11 +252,6 @@ impl ReviewRespondArgs {
                         }
                         draft.output_disclosure =
                             self.output_disclosure.unwrap_or(draft.output_disclosure);
-                        sharing = match (sharing, draft.output_disclosure) {
-                            (Rule::Deny, _) | (_, Output::KeepHiddenFromModel) => Rule::Deny,
-                            (Rule::Ask, _) | (_, Output::ReviewOutputFirst) => Rule::Ask,
-                            _ => Rule::Allow,
-                        };
                         for grant in &mut draft.resource_grants {
                             grant.delegatable = self.delegatable;
                         }
@@ -189,32 +266,15 @@ impl ReviewRespondArgs {
                             })
                             .flat_map(|(p, _)| p.resource_grants.iter().cloned())
                             .collect();
-                        validate_review_authority(
-                            reviewer,
-                            &target,
-                            &draft.resource_grants,
-                            &authority,
-                        )
-                        .map_err(eyre::Report::msg)?;
-                        let mut permit = draft.into_permit_details(&req, now)?;
-                        permit.review_tx_id = Some(PermitResponseDraft::transaction_id(
-                            &self.chat_id.to_string(),
-                            &call.id.to_string(),
-                            self.revision,
+                        submission.answer(
                             index,
-                        ));
-                        records.push((req, Response::permit(permit), authority));
-                        granted.push(index);
+                            &req,
+                            ReviewResponseDraft::Permit(draft),
+                            authority,
+                            None,
+                        )?;
                     }
-                    ensure!(!granted.is_empty(), "No reviewable stage");
-                    if output == Rule::Deny {
-                        sharing = Rule::Deny;
-                    }
-                    ChatReviewChoice::Run {
-                        granted,
-                        sharing,
-                        deferred: vec![],
-                    }
+                    submission.choice(output)?
                 }
             }
             _ => {
@@ -223,10 +283,7 @@ impl ReviewRespondArgs {
         };
         let updated =
             store.submit_review(self.chat_id, self.call_id, self.revision, choice, || {
-                for (req, response, authority) in records {
-                    log.record_reviewed_decision(&req, response, reviewer, &authority)?;
-                }
-                Ok(())
+                submission.submit(&log, Some(rules))
             })?;
         Ok(CliOutput::facet(updated.status))
     }

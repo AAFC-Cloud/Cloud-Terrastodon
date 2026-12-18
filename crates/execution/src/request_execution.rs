@@ -118,7 +118,9 @@ where
                 let result = executor
                     .cancellable_scope(move |child| async move {
                         request.validate_arguments()?;
-                        let (child, execution_timeout) = if child.requires_invocation_admission() {
+                        let inspect = child.has_authorization_policies()
+                            || request.with_reflected_arguments(|args| args.is_some_and(|v| crate::ResourceDescriptor::may_contain(v.shape())));
+                        let (child, execution_timeout) = if inspect || child.requires_invocation_admission() {
                             let operation = request.operation_name();
                             let plan = request.invocation_plan();
                             let argument_shapes = if child.has_authorization_policies() {
@@ -130,7 +132,7 @@ where
                             } else {
                                 Vec::new()
                             };
-                            let canonicalized = if child.has_authorization_policies() {
+                            let canonicalized = if inspect {
                                 let canonicalization =
                                     request.with_reflected_arguments(|arguments| {
                                         arguments

@@ -3,16 +3,20 @@ use crate::ShellMappedEntry;
 use crate::ShellVariables;
 use crate::bounded_stream_map::DEFAULT_STREAM_MAP_CONCURRENCY;
 use crate::bounded_stream_map::drive;
+use crate::pipeline_behavior::PipelineBehavior;
+use crate::shell_children::ShellChildren;
 use crate::shell_row_operation::ShellRowOperation;
 use crate::shell_row_program::ShellRowProgram;
 use crate::shell_row_scope::ShellRowScope;
 use crate::shell_row_value::ShellRowValue;
 use crate::shell_row_value_expression::ShellRowValueExpression;
+use crate::shell_stage_command::ShellStageCommand;
 use crate::shell_stream;
-use crate::shell_stream::ShellStream;
+use crate::shell_stream::StreamSubscription;
+use crate::shell_variable_access::ShellVariableAccess;
+use crate::stream_input_state::StreamInputState;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::StreamEnd;
 use cloud_terrastodon_execution::StreamHistory;
 use cloud_terrastodon_ollama::OllamaTurnError;
 use eyre::Result;
@@ -23,8 +27,8 @@ use facet_value::Value;
 use futures::StreamExt;
 use futures::future::join_all;
 use futures::stream;
-use futures::stream::BoxStream;
 use std::collections::VecDeque;
+#[cfg(test)]
 use std::sync::Arc;
 use std::sync::OnceLock;
 
@@ -45,63 +49,83 @@ fn turn_result(
 }
 
 /// Keep each cursor's transforms lazy until the admitted reader drives them.
-#[derive(Default)]
 pub(crate) struct StreamPipeline {
-    commands: Vec<ShellCommand>,
+    subscription: StreamSubscription,
+    assignments: Vec<String>,
+    // A downstream caller switch must not change the identity of an earlier row program.
+    commands: Vec<(ShellStageCommand, CloudTerrastodonExecutor)>,
 }
 
 impl StreamPipeline {
-    pub fn is_empty(&self) -> bool {
-        self.commands.is_empty()
-    }
-    pub fn can_queue(&self, command: Option<&ShellCommand>) -> bool {
-        match command {
-            Some(ShellCommand::Snapshot(_)) => return !self.is_empty(),
-            Some(ShellCommand::Select(args)) if args.is_list_selector() => return false,
-            Some(ShellCommand::Map(args)) if args.selection.is_list_selector() => return false,
-            _ => {}
+    pub fn for_consumer(pending: Option<Self>, subscription: StreamSubscription) -> Self {
+        if let Some(mut pipeline) = pending {
+            pipeline.subscription = subscription;
+            pipeline
+        } else {
+            Self {
+                subscription,
+                commands: Vec::new(),
+                assignments: Vec::new(),
+            }
         }
-        matches!(
-            command,
-            Some(
-                ShellCommand::New(_)
-                    | ShellCommand::Map(_)
-                    | ShellCommand::Select(_)
-                    | ShellCommand::Where(_)
-                    | ShellCommand::WhereVariant(_)
-                    | ShellCommand::Try(_)
-                    | ShellCommand::Find(_)
-                    | ShellCommand::Limit(_)
-            )
-        )
-    }
-    pub fn push(&mut self, cmd: ShellCommand) {
-        self.commands.push(cmd);
     }
 
-    // Resolve command paths once, before polling the first row. Every actual
-    // invocation still binds and authorizes its concrete input at dispatch.
-    fn program(
-        command: &ShellCommand,
-        executor: &CloudTerrastodonExecutor,
-    ) -> Result<Option<Arc<ShellRowProgram>>> {
-        let (program, operation) = match command {
-            ShellCommand::Map(args) => (args.selection.row_program()?, args.row_operation()?),
-            ShellCommand::Select(args) => (args.row_program()?, ShellRowOperation::Map),
-            ShellCommand::Where(args) if !args.expression.is_empty() => {
-                (Some(args.program()?), ShellRowOperation::Filter)
-            }
-            _ => return Ok(None),
-        };
-        if let Some(program) = &program {
-            operation.validate(program)?;
-            program.admit(executor)?;
+    pub(crate) fn restrict(&mut self, lineage: &cloud_terrastodon_execution::ValueProvenance) {
+        self.subscription.restrict(lineage);
+    }
+
+    pub(crate) fn state(&self) -> StreamInputState {
+        if self.assignments.is_empty() {
+            StreamInputState::Queued
+        } else {
+            StreamInputState::Saving
         }
-        Ok(program.map(Arc::new))
+    }
+
+    pub(crate) fn store_result(&mut self, name: &str) {
+        self.assignments.push(name.to_owned());
+    }
+
+    /// Commit delayed bindings only after admission and a successful drain.
+    /// Each copy carries the source receipt without retaining its control handle.
+    pub(crate) async fn materialize(
+        mut self,
+        executor: &CloudTerrastodonExecutor,
+        variables: &mut ShellVariableAccess<'_>,
+        publish: bool,
+    ) -> Result<CliOutput> {
+        let names = std::mem::take(&mut self.assignments);
+        if names.is_empty() {
+            return self.drain(executor, variables.read(), publish).await;
+        }
+        let source = self.subscription.as_input();
+        let output = self
+            .drain(executor, variables.read(), publish)
+            .await?
+            .with_source_receipt(&source)?;
+        let workspace = variables
+            .write()
+            .ok_or_else(|| eyre!("Missing workspace for queued assignment"))?;
+        for name in names {
+            workspace.set(&name, output.clone_value())?;
+        }
+        Ok(output)
+    }
+
+    pub(crate) fn push(
+        &mut self,
+        command: ShellStageCommand,
+        executor: CloudTerrastodonExecutor,
+    ) -> Result<()> {
+        if let ShellChildren::Rows { program, .. } = command.children()? {
+            program.admit(&executor)?;
+        }
+        self.commands.push((command, executor));
+        Ok(())
     }
 
     async fn evaluate_row(
-        source: &Arc<ShellStream>,
+        source: &StreamSubscription,
         command: &ShellCommand,
         program: &ShellRowProgram,
         value: Value,
@@ -150,21 +174,16 @@ impl StreamPipeline {
     }
 
     pub async fn drain(
-        &mut self,
-        source: &Arc<ShellStream>,
+        self,
         executor: &CloudTerrastodonExecutor,
         variables: Option<&ShellVariables>,
         publish: bool,
     ) -> Result<CliOutput> {
-        let filter = self.commands.iter().any(|cmd| {
-            matches!(
-                cmd,
-                ShellCommand::Where(_)
-                    | ShellCommand::WhereVariant(_)
-                    | ShellCommand::Find(_)
-                    | ShellCommand::Unique(_)
-            )
-        });
+        let source = &self.subscription;
+        let filter = self
+            .commands
+            .iter()
+            .any(|(cmd, _)| PipelineBehavior::of(cmd, true).filter());
         let provenance = || {
             let p = source.provenance();
             if filter && p.has_hidden_content() {
@@ -173,25 +192,13 @@ impl StreamPipeline {
                 p
             }
         };
-        let (past, cursor) = source.history.replay_and_tail();
-        let tail = stream::try_unfold(cursor, |mut cursor| async move {
-            match cursor.next().await {
-                Some(value) => Ok(Some((Some(value.as_ref().clone()), cursor))),
-                None => match cursor.history().end() {
-                    Some(StreamEnd::Failed(reason)) => Err(eyre!("upstream job failed: {reason}")),
-                    _ => Ok(None),
-                },
-            }
-        });
-        let mut items: BoxStream<'_, Result<Option<Value>>> = stream::iter(
-            past.into_iter()
-                .map(|v| Ok(Some(v.as_ref().clone())))
-                .chain([Ok(None)]),
-        )
-        .chain(tail)
-        .boxed();
+        executor.cancellation().bail_if_cancelled()?;
+        let mut items = source.replay_and_tail()?;
         let mut drivers = Vec::new();
-        for command in &self.commands {
+        for (stage, executor) in &self.commands {
+            let command = stage
+                .shell_command()
+                .ok_or_else(|| eyre!("Expected a shell stream transform"))?;
             match command {
                 ShellCommand::New(_) => {
                     items = items
@@ -237,7 +244,10 @@ impl StreamPipeline {
             } else {
                 (true, 1)
             };
-            let program = Self::program(command, executor)?;
+            let program = match stage.children()? {
+                ShellChildren::Rows { program, .. } => Some(program.clone()),
+                _ => None,
+            };
             let (tx, rx) = tokio::sync::mpsc::channel(1);
             drivers.push(drive(
                 items,
@@ -296,6 +306,7 @@ impl StreamPipeline {
                         None => break,
                         Some(None) => continue,
                         Some(Some(row)) => {
+                            source.check_lease()?;
                             if publish {
                                 shell_stream::observe(&provenance());
                                 shell_stream::emit(vec![row.clone()])?;
@@ -311,9 +322,9 @@ impl StreamPipeline {
         // Consumer completion closes the downstream channel. Keep polling every stage through cleanup.
         let (result, _) = tokio::join!(consume, join_all(drivers));
         let values = result?;
+        source.check_lease()?;
         let direct = self.commands.is_empty();
-        self.commands.clear();
-        if direct && let Some(scalar) = source.scalar.get() {
+        if direct && let Some(scalar) = source.scalar() {
             return Ok(scalar.clone_value().with_provenance(provenance()));
         }
         Ok(CliOutput::facet(values).with_provenance(provenance()))
@@ -325,17 +336,17 @@ mod tests {
     use super::*;
     use crate::CloudTerrastodonShellExpression;
     use crate::ShellPipelineShape;
+    use crate::shell_stream::ShellStream;
     use crate::shell_stream_handle::ShellStreamHandle;
     use cloud_terrastodon_cache::WorkCache;
     use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
     use cloud_terrastodon_execution::ExecutionOrigin;
+    use cloud_terrastodon_execution::StreamEnd;
     use cloud_terrastodon_execution::StreamHistory;
     use facet::Facet;
     use std::time::Duration;
-    use std::time::Instant;
     use teamy_cancellation::CancellationToken;
     use tokio::sync::mpsc;
-    use uuid::Uuid;
 
     async fn cell(
         source: &str,
@@ -405,24 +416,15 @@ mod tests {
                 writer.append(facet_json::from_str(
                     r#"[{"Ok":"A"},{"Err":"E"},{"Ok":"B"}]"#,
                 )?)?;
-                let input = Arc::new(ShellStream {
-                    handle_id: Default::default(),
-                    owner: cloud_terrastodon_execution::CallerPrincipal::Human,
-                    revoked: Default::default(),
-                    provider: Default::default(),
-                    run_id: None,
-                    job: Uuid::new_v4(),
-                    history,
-                    command: "fixture".to_owned(),
-                    shape: Some(ShellPipelineShape::List(
+                let input = ShellStream::fixture(
+                    executor.caller().clone(),
+                    history.clone(),
+                    Some(ShellPipelineShape::List(
                         std::result::Result::<String, String>::SHAPE,
                     )),
-                    started: Instant::now(),
-                    lineage: Default::default(),
-                    scalar: OnceLock::new(),
-                });
+                );
                 let mut variables = ShellVariables::default();
-                variables.set("heard", CliOutput::new(ShellStreamHandle(input.clone())))?;
+                variables.set("heard", ShellStreamHandle(input.clone()).into_output())?;
                 tokio::time::timeout(Duration::from_secs(10), async {
                     for (source, expected) in [
                         ("$heard | snapshot | count", 3),
@@ -450,7 +452,7 @@ mod tests {
                         format!("{error:#}").contains("try encountered Err"),
                         "{error:#}"
                     );
-                    assert!(input.history.end().is_none());
+                    assert!(history.end().is_none());
                     let sizes = cell(
                         "$heard | map --stable { $0 | snapshot | count } | select value | snapshot",
                         &mut variables,
@@ -459,6 +461,33 @@ mod tests {
                     .await?;
                     let sizes = sizes.peek_facet().unwrap().get::<Vec<Value>>()?;
                     assert_eq!(sizes, &vec![Value::from(3u32); 3]);
+                    // A later run-as agent must not re-admit a human row program as an agent.
+                    let admit = async || {
+                        let mut stage = "count"
+                            .parse::<CloudTerrastodonShellExpression>()?
+                            .review_with_inherited_input(Some(&variables))?
+                            .remove(0);
+                        stage.bind_metadata(
+                            &executor,
+                            variables.get("heard").unwrap(),
+                            crate::stream_consumption::StreamConsumption::Drain,
+                        )?;
+                        StreamSubscription::admit(
+                            &input,
+                            &executor,
+                            &stage.decision_for_executor(&executor),
+                        )
+                        .await
+                    };
+                    let mut queued = StreamPipeline::for_consumer(None, admit().await?);
+                    let map = "map --stable { $0 | snapshot | count } | select value | snapshot"
+                        .parse::<CloudTerrastodonShellExpression>()?;
+                    for stage in map.commands {
+                        queued.push(stage.args, executor.clone())?;
+                    }
+                    let agent = executor.clone().with_origin(ExecutionOrigin::Agent);
+                    let drained = queued.drain(&agent, Some(&variables), false).await?;
+                    assert_eq!(drained.peek_facet().unwrap().get::<Vec<Value>>()?, sizes);
                     assert!(
                         cell("$heard | try | new | snapshot", &mut variables, &executor)
                             .await
@@ -477,10 +506,31 @@ mod tests {
                     assert!(
                         format!("{:#}", rejected.err().unwrap()).contains("persistent session")
                     );
-                    let mut tail = StreamPipeline::default();
-                    tail.push(ShellCommand::New(crate::new_command::NewCommand {}));
-                    tail.push(ShellCommand::Try(crate::try_command::TryCommand {}));
-                    let waiting = tail.drain(&input, &executor, Some(&variables), false);
+                    let mut stage = "new"
+                        .parse::<CloudTerrastodonShellExpression>()?
+                        .review_with_inherited_input(Some(&variables))?
+                        .remove(0);
+                    stage.bind_metadata(
+                        &executor,
+                        variables.get("heard").unwrap(),
+                        crate::stream_consumption::StreamConsumption::Drain,
+                    )?;
+                    let mut tail = StreamPipeline::for_consumer(
+                        None,
+                        StreamSubscription::admit(
+                            &input,
+                            &executor,
+                            &stage.decision_for_executor(&executor),
+                        )
+                        .await?,
+                    );
+                    for stage in "new | try"
+                        .parse::<CloudTerrastodonShellExpression>()?
+                        .commands
+                    {
+                        tail.push(stage.args, executor.clone())?;
+                    }
+                    let waiting = tail.drain(&executor, Some(&variables), false);
                     tokio::pin!(waiting);
                     assert!(futures::poll!(&mut waiting).is_pending());
                     writer.append(facet_json::from_str(r#"[{"Ok":"C"}]"#)?)?;
@@ -511,11 +561,12 @@ mod tests {
                 let mut variables = ShellVariables::default();
                 let (tx, mut rx) = mpsc::unbounded_channel();
                 let producer = shell_stream::with_stream_handler(
-                    move |handle| {
-                        let _ = tx.send(handle);
+                    move |stream| {
+                        let _ = tx.send(stream.handle());
                     },
                     shell_stream::run(
                         &executor,
+                        executor.caller().clone(),
                         variables.streams.clone(),
                         "fixture".to_owned(),
                         Some(ShellPipelineShape::List(
@@ -538,8 +589,8 @@ mod tests {
                     let mut next = variables.clone();
                     let (tx, mut rx) = mpsc::unbounded_channel();
                     let mapper = shell_stream::with_stream_handler(
-                        move |handle| {
-                            let _ = tx.send(handle);
+                        move |stream| {
+                            let _ = tx.send(stream.handle());
                         },
                         cell(
                             "$mapped = $heard | ? | map --stable { $_ } | background",

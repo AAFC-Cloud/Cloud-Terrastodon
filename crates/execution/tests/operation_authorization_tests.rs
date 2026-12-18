@@ -58,7 +58,9 @@ macro_rules! register_test_operation {
                 SPACE.as_ref().map_err(|error| eyre::eyre!("{error:#}"))
             }
 
-            #[cloud_terrastodon_execution::__linkme::distributed_slice(CONTRACT_REGISTRATION_POINTS)]
+            #[cloud_terrastodon_execution::__linkme::distributed_slice(
+                CONTRACT_REGISTRATION_POINTS
+            )]
             #[linkme(crate = cloud_terrastodon_execution::__linkme)]
             static OPERATION: ContractRegistration = ContractRegistration::of::<$op, _>(
                 &RegisteredOperation::new(
@@ -318,10 +320,22 @@ async fn read_only_subshell_attenuates_parent_write_permit_and_cannot_be_widened
                 sleep_ms: 0,
             };
             log.record_decision(OperationAuthorizationDecisionResponse::permit(
-                permit_for_op(&write_op, OperationAuthorizationScope::Global, None, None, None)?,
+                permit_for_op(
+                    &write_op,
+                    OperationAuthorizationScope::Global,
+                    None,
+                    None,
+                    None,
+                )?,
             ))?;
             log.record_decision(OperationAuthorizationDecisionResponse::permit(
-                permit_for_op(&read_op, OperationAuthorizationScope::Global, None, None, None)?,
+                permit_for_op(
+                    &read_op,
+                    OperationAuthorizationScope::Global,
+                    None,
+                    None,
+                    None,
+                )?,
             ))?;
 
             let parent = CloudTerrastodonExecutor::new(
@@ -337,14 +351,27 @@ async fn read_only_subshell_attenuates_parent_write_permit_and_cannot_be_widened
 
             // Read-only subshell narrows the parent: read succeeds, write is denied.
             let read_only = parent.with_read_only_policy();
-            assert_eq!(read_op.clone().execute(&read_only).await?, "grandchild:alpha");
+            assert_eq!(
+                read_op.clone().execute(&read_only).await?,
+                "grandchild:alpha"
+            );
             let denied = write_op.clone().execute(&read_only).await.unwrap_err();
-            assert!(denied.downcast_ref::<InvocationDenied>().is_some(), "{denied:#}");
+            assert!(
+                denied.downcast_ref::<InvocationDenied>().is_some(),
+                "{denied:#}"
+            );
 
             // Even if a deeper child attaches a permissive policy, parent's ReadOnly denial still wins.
             struct AlwaysPermit;
             impl OperationAuthorizationPolicy for AlwaysPermit {
                 fn evaluate<'a>(
+                    &'a self,
+                    request: &'a OperationAuthorizationDecisionRequest,
+                ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
+                    self.preview(request)
+                }
+
+                fn preview<'a>(
                     &'a self,
                     _request: &'a OperationAuthorizationDecisionRequest,
                 ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
@@ -450,7 +477,8 @@ async fn max_uses_and_nested_child_snapshot_reuse_enforce_budgets_and_block_unde
             let rejected = op.clone().execute(&executor).await.unwrap_err();
             assert!(rejected.downcast_ref::<InvocationDenied>().is_some());
             assert_eq!(log.usage_count(permit_id)?, 0);
-            let executor = executor.with_origin(cloud_terrastodon_execution::ExecutionOrigin::Agent);
+            let executor =
+                executor.with_origin(cloud_terrastodon_execution::ExecutionOrigin::Agent);
 
             // Single top-level execution reuses the parent permit across ChildReadOp -> GrandchildReadOp.
             let output = op.clone().execute(&executor).await?;
@@ -626,6 +654,13 @@ async fn persisted_decision_log_reloads_global_permits_and_denies_hard_blocks_on
             let observed_calls = Arc::new(AtomicUsize::new(0));
             struct CountingAbstain(Arc<AtomicUsize>);
             impl OperationAuthorizationPolicy for CountingAbstain {
+                fn preview<'a>(
+                    &'a self,
+                    _request: &'a OperationAuthorizationDecisionRequest,
+                ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
+                    Box::pin(async { Ok(OperationAuthorizationDecision::Abstain) })
+                }
+
                 fn evaluate<'a>(
                     &'a self,
                     _request: &'a OperationAuthorizationDecisionRequest,
@@ -665,7 +700,9 @@ async fn persisted_decision_log_reloads_global_permits_and_denies_hard_blocks_on
                 .downcast_ref::<InvocationDenied>()
                 .expect("hard child deny must override parent permit");
             assert!(
-                denied.to_string().contains("grandchild explicitly forbidden"),
+                denied
+                    .to_string()
+                    .contains("grandchild explicitly forbidden"),
                 "{denied}"
             );
             Ok(())

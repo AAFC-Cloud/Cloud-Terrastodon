@@ -1211,7 +1211,12 @@ async fn review_respond_authenticates_and_bounds_supervisors() -> Result<()> {
                 Arc::new(AnonymousAuthenticationProvider),
                 scope,
             );
-            for (decision, supervisor) in [("deny", false), ("permit", false), ("permit", true)] {
+            for (decision, supervisor, save) in [
+                ("deny", false, false),
+                ("permit", false, false),
+                ("permit", true, false),
+                ("deny", false, true),
+            ] {
                 let id = create_chat(&store, "Review")?;
                 let call = propose_commands(&store, id, &["echo hello"])?[0];
                 let waiting =
@@ -1233,6 +1238,9 @@ async fn review_respond_authenticates_and_bounds_supervisors() -> Result<()> {
                     delegatable: false,
                     reason: None,
                     continuation: None,
+                    save_deny_stage: save.then_some(1),
+                    match_argument: if save { vec!["text".into()] } else { vec![] },
+                    all_commands: false,
                 };
                 let agent = |chat_id: String| {
                     executor
@@ -1249,6 +1257,14 @@ async fn review_respond_authenticates_and_bounds_supervisors() -> Result<()> {
                     let mut escalation = args();
                     escalation.scope = Some(crate::RuleDecisionScopeArg::Global);
                     assert!(escalation.invoke(&reviewer, &rules).is_err());
+                }
+                if save {
+                    assert!(args().invoke(&agent("supervisor".into()), &rules).is_err());
+                    let mut stale = args();
+                    stale.revision += 1;
+                    let before = rules.load()?.rule_records().len();
+                    assert!(stale.invoke(&reviewer, &rules).is_err());
+                    assert_eq!(rules.load()?.rule_records().len(), before);
                 }
                 if decision == "permit" && !supervisor {
                     use cloud_terrastodon_execution::PermitResponseDraft;
@@ -1299,6 +1315,19 @@ async fn review_respond_authenticates_and_bounds_supervisors() -> Result<()> {
                     );
                 } else {
                     args().invoke(&reviewer, &rules)?;
+                }
+                if save {
+                    let next = create_chat(&store, "Matching call")?;
+                    let blocked = propose_commands(&store, next, &["echo hello"])?[0];
+                    let snapshot =
+                        drive_to_boundary(&store, next, &rules, &executor, &store.session(next)?)
+                            .await?;
+                    let reason = snapshot.call(blocked)?.local_text().unwrap_or_default();
+                    assert!(reason.contains("Denied"), "{reason}");
+                    assert!(!matches!(
+                        snapshot.status.state,
+                        ChatState::AwaitingApproval { .. }
+                    ));
                 }
                 assert!(!matches!(
                     store.snapshot(id)?.status.state,

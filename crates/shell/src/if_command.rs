@@ -139,7 +139,6 @@ impl IfCommand {
     }
 
     pub(crate) fn prepare(&self) -> Result<(&'static AgentShellCommand, String, bool)> {
-        self.parse_branches()?;
         let command = AgentShellCommand::for_args(self)?;
         Ok((command, command.name.clone(), false))
     }

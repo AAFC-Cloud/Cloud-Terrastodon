@@ -87,10 +87,27 @@ impl<'a> ChatReview<'a> {
             self.policy.rule(&AgentApprovalTarget::ShellTool) != Rule::Deny,
             "Shell tool is denied"
         );
-        let expression = self
+        let mut expression = self
             .call
             .expression()?
             .parse::<CloudTerrastodonShellExpression>()?;
+        // Reuse only host-issued identities. check() verifies the complete bound
+        // request before dispatch, including the occurrence in proposal order.
+        if !self.call.stages.is_empty() {
+            let stages = expression.commands.iter_mut().chain(
+                expression
+                    .following_statements
+                    .iter_mut()
+                    .flat_map(|s| s.commands.iter_mut()),
+            );
+            for (index, stage) in stages.enumerate() {
+                if let (Some(review), Some(saved)) =
+                    (&mut stage.approval, self.call.stages.get(index))
+                {
+                    review.attempt_id = saved.review.stage.attempt_id;
+                }
+            }
+        }
         let executor = self
             .executor
             .with_authorization_policy(Arc::new(self.policy.shell_rule_engine()?));
@@ -113,7 +130,7 @@ impl<'a> ChatReview<'a> {
         if let Some(binding) = &self.call.binding {
             binding.resume(&mut prepared, &executor, results).await?;
         }
-        prepared.check_chat_access(Some(self.thread), Some(self.rules))?;
+        prepared.check_chat_access(&executor, self.rules)?;
         let evaluations = prepared
             .stages()
             .iter()
@@ -137,8 +154,12 @@ impl<'a> ChatReview<'a> {
                             && p.identity == b.resolved_scope
                             && p.effects == b.subspace_snapshot()
                             && a.command == b.command
+                            && a.run_as == b.run_as
+                            && a.attempt_id == b.attempt_id
                             && a.operation_name == b.operation_name
                             && a.resources == b.resources
+                            && a.pipeline_input == b.pipeline_input
+                            && a.argument_provenance == b.argument_provenance
                             && a.global_args == b.global_args
                             && a.invocation == b.invocation
                             && a.will_execute == b.will_execute
@@ -184,7 +205,9 @@ impl<'a> ChatReview<'a> {
             grant_timespan: None,
             execution_timeout: None,
             max_uses: Some(1),
-            scope: OperationAuthorizationScope::ToolCall(self.call.id.to_string()),
+            scope: OperationAuthorizationScope::one_call(
+                &stage.decision_for_executor(&self.executor),
+            )?,
             argument_match: OperationAuthorizationArgumentMatch::StructurallyEquivalent(
                 stage
                     .canonical_arguments
@@ -272,7 +295,7 @@ impl ShellInvocationApproval for ChatReview<'_> {
     fn approve<'b>(
         &'b self,
         stage: &'b AgentShellStage,
-        arguments: Vec<String>,
+        operand_json: String,
         _: &'b CloudTerrastodonExecutor,
     ) -> ExecutionFuture<'b, ()> {
         Box::pin(async move {
@@ -320,7 +343,8 @@ impl ShellInvocationApproval for ChatReview<'_> {
                         host_instance_id: Some(super::chat_binding::HOST.clone()),
                         index,
                         stage: evaluation.into(),
-                        arguments,
+                        arguments: Vec::new(),
+                        operand_json: Some(operand_json),
                     }
                     .into());
                 }

@@ -1,10 +1,14 @@
-use crate::{
-    OperationAuthorizationArgumentMatch, OperationAuthorizationDecisionRequest,
-    OperationAuthorizationPermitDetails, OperationAuthorizationScope, OptionalJiffSpanProxy,
-    OutputDisclosureChoice, PipelineInputMatch, ResourceCapabilityGrant,
-};
+use crate::OperationAuthorizationArgumentMatch;
+use crate::OperationAuthorizationDecisionRequest;
+use crate::OperationAuthorizationPermitDetails;
+use crate::OperationAuthorizationScope;
+use crate::OptionalJiffSpanProxy;
+use crate::OutputDisclosureChoice;
+use crate::PipelineInputMatch;
+use crate::ResourceCapabilityGrant;
 use facet::Facet;
-use jiff::{Span, Timestamp};
+use jiff::Span;
+use jiff::Timestamp;
 use std::time::Duration;
 
 /// Editable grant terms before the reviewed operation and snapshot are attached.
@@ -48,7 +52,8 @@ impl Eq for PermitResponseDraft {}
 impl PermitResponseDraft {
     /// Stable grant identity across retries of one stage of a durable review.
     pub fn transaction_id(chat: &str, call: &str, revision: u64, stage: usize) -> uuid::Uuid {
-        use sha2::{Digest, Sha256};
+        use sha2::Digest;
+        use sha2::Sha256;
         let digest = Sha256::digest(format!("review/{chat}/{call}/{revision}/{stage}"));
         let mut bytes = [0; 16];
         bytes.copy_from_slice(&digest[..16]);
@@ -59,9 +64,16 @@ impl PermitResponseDraft {
         if self.max_uses == Some(0) {
             errors.push("Usage limit must be positive".into());
         }
+        if matches!(self.scope, OperationAuthorizationScope::Attempt { .. })
+            && self.max_uses != Some(1)
+        {
+            errors.push("An attempt needs exactly one use".into());
+        }
         if matches!(
             self.scope,
-            OperationAuthorizationScope::ToolCall(_) | OperationAuthorizationScope::CellRun { .. }
+            OperationAuthorizationScope::Attempt { .. }
+                | OperationAuthorizationScope::ToolCall(_)
+                | OperationAuthorizationScope::CellRun { .. }
         ) {
             if self.grant_timespan.is_some() {
                 errors.push("Single invocation cannot have a grant timespan".into());
@@ -87,6 +99,12 @@ impl PermitResponseDraft {
     ) -> eyre::Result<OperationAuthorizationPermitDetails> {
         self.validate()
             .map_err(|errors| eyre::eyre!("{}", errors.join(", ")))?;
+        if let OperationAuthorizationScope::Attempt { .. } = &self.scope {
+            eyre::ensure!(
+                self.scope == OperationAuthorizationScope::one_call(request)?,
+                "Different review attempt"
+            );
+        }
         Ok(OperationAuthorizationPermitDetails {
             permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
             operation: request.operation.clone(),

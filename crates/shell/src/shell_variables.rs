@@ -49,14 +49,21 @@ impl ShellVariables {
         child
     }
 
+    /// A concurrent producer can resolve job IDs without sharing the consumer's
+    /// mutable variable frames or keeping unrelated background jobs alive.
+    pub(crate) fn stream_view(&self) -> Self {
+        Self {
+            streams: self.streams.clone(),
+            ..Self::default()
+        }
+    }
+
     /// Release unrelated stream owners from the per-invocation workspace copy.
     /// The plan is already prepared, so assignment targets can be distinguished
     /// from sources, including reads of the previous value on the right hand side.
     pub fn retain_stream_inputs(&mut self, plan: &crate::CloudTerrastodonPreparedShellExpression) {
         fn reads(plan: &crate::CloudTerrastodonPreparedShellExpression, name: &str) -> bool {
-            use crate::ShellCommand;
             use crate::shell_execution_plan::ShellExecutionPlan;
-            use crate::variable_command::VariableSubcommand;
             let ShellExecutionPlan::Pipeline {
                 commands,
                 following,
@@ -65,34 +72,9 @@ impl ShellVariables {
             else {
                 return false;
             };
-            // A nested 'var show' or 'set-diff' can receive a variable name from
-            // row data, so keep its snapshot even when the name is dynamic.
-            let nested = |text: &str| {
-                text.contains("var")
-                    || text.contains("set-diff")
-                    || text.contains(&format!("${name}"))
-            };
             commands
                 .iter()
-                .any(|command| match command.shell_command() {
-                    Some(ShellCommand::Variable(args)) => match &args.command {
-                        VariableSubcommand::Show(show) => show.name.trim() == name,
-                        VariableSubcommand::Unset(unset) => unset.name.trim() == name,
-                        VariableSubcommand::Set(_) => false,
-                    },
-                    Some(ShellCommand::SetDiff(args)) => args.against == name,
-                    Some(ShellCommand::Map(args)) => {
-                        args.selection.each.as_deref().is_some_and(nested)
-                    }
-                    Some(ShellCommand::Select(args)) => args.each.as_deref().is_some_and(nested),
-                    Some(ShellCommand::Where(args)) => {
-                        args.expression.iter().any(|expr| nested(expr))
-                    }
-                    Some(ShellCommand::Extend(args)) => args.fields.iter().any(|expr| nested(expr)),
-                    Some(ShellCommand::ForEach(args)) => nested(&args.expression),
-                    Some(ShellCommand::If(_) | ShellCommand::Notebook(_)) => true,
-                    _ => false,
-                })
+                .any(|call| call.command().reads_workspace(name))
                 || following.iter().any(|stmt| reads(stmt, name))
         }
         for frame in &mut self.frames {
@@ -201,23 +183,14 @@ mod tests {
                 )
                 .with_origin(ExecutionOrigin::User);
                 let (_writer, history) = StreamHistory::open(CancellationToken::new());
-                let old = Arc::new(ShellStream {
-                    handle_id: Default::default(),
-                    owner: cloud_terrastodon_execution::CallerPrincipal::Human,
-                    revoked: Default::default(),
-                    provider: Default::default(),
-                    run_id: None,
-                    job: uuid::Uuid::new_v4(),
+                let old = ShellStream::fixture(
+                    executor.caller().clone(),
                     history,
-                    command: "fixture".to_owned(),
-                    shape: Some(crate::ShellPipelineShape::List(String::SHAPE)),
-                    started: std::time::Instant::now(),
-                    lineage: Default::default(),
-                    scalar: Default::default(),
-                });
+                    Some(crate::ShellPipelineShape::List(String::SHAPE)),
+                );
                 let mut workspace = ShellVariables::default();
                 for name in ["heard", "other"] {
-                    workspace.set(name, CliOutput::new(ShellStreamHandle(old.clone())))?;
+                    workspace.set(name, ShellStreamHandle(old.clone()).into_output())?;
                 }
                 let plan = "$heard = $other | snapshot | background"
                     .parse::<CloudTerrastodonShellExpression>()?

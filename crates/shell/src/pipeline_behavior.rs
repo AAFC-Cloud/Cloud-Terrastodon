@@ -1,0 +1,134 @@
+use crate::ShellCommand;
+use crate::pipeline_forward::PipelineForward;
+use crate::shell_stage_command::ShellStageCommand;
+use crate::variable_command::VariableSubcommand;
+use cloud_terrastodon_execution::ValueProvenance;
+
+/// What an invocation does to its operand, independent of whether that
+/// operand is already materialized. The match is exhaustive so adding a
+/// shell command requires choosing its behavior.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PipelineBehavior<'a> {
+    Forward(PipelineForward<'a>),
+    Load(&'a str),
+    Replace,
+    Bind,
+    Branch,
+    Snapshot,
+    Cancel,
+    FileRead,
+    FileWrite { truncate: bool },
+    MapRows,
+    FilterRows,
+    Filter,
+    Count,
+    Disclose,
+    Inspect,
+    Invoke,
+}
+
+impl<'a> PipelineBehavior<'a> {
+    pub(crate) fn of(command: &'a ShellStageCommand, present: bool) -> Self {
+        if command.needs_pipeline_input() || matches!(command, ShellStageCommand::Foreign(_)) {
+            return Self::Bind;
+        }
+        let Some(shell) = command.shell_command() else {
+            return if command.admits_operation_at_dispatch() {
+                Self::Bind
+            } else {
+                Self::Invoke
+            };
+        };
+        Self::shell(shell, present)
+    }
+
+    pub(crate) fn shell(command: &'a ShellCommand, present: bool) -> Self {
+        use ShellCommand as Cmd;
+        match command {
+            Cmd::RunAs(args) => Self::Forward(PipelineForward::Restrict(args.identity)),
+            Cmd::Hide(_) => Self::Forward(PipelineForward::Hide),
+            Cmd::Echo(args) if args.text.is_empty() && present => {
+                Self::Forward(PipelineForward::Identity)
+            }
+            Cmd::Echo(_) => Self::Replace,
+            Cmd::Variable(var) => match &var.command {
+                VariableSubcommand::Set(args) if args.json.is_none() => {
+                    Self::Forward(PipelineForward::Store(&args.name))
+                }
+                VariableSubcommand::Set(_) | VariableSubcommand::Unset(_) => Self::Replace,
+                VariableSubcommand::Show(args) => Self::Load(&args.name),
+            },
+            Cmd::If(_) => Self::Branch,
+            Cmd::Snapshot(_) => Self::Snapshot,
+            Cmd::Cancel(_) => Self::Cancel,
+            Cmd::Write(args) => Self::FileWrite {
+                truncate: args.truncate,
+            },
+            Cmd::Read(_) | Cmd::Substring(_) => Self::FileRead,
+            Cmd::Select(args) if args.is_list_selector() => Self::Invoke,
+            Cmd::Map(args) if args.selection.is_list_selector() => Self::Invoke,
+            Cmd::New(_) | Cmd::Map(_) | Cmd::Select(_) | Cmd::Try(_) | Cmd::Limit(_) => {
+                Self::MapRows
+            }
+            Cmd::Where(_) | Cmd::WhereVariant(_) | Cmd::Find(_) => Self::FilterRows,
+            Cmd::Unique(_) | Cmd::SetDiff(_) => Self::Filter,
+            Cmd::Count(_) => Self::Count,
+            Cmd::Disclose(_) => Self::Disclose,
+            Cmd::Shape(_) => Self::Inspect,
+            Cmd::Job(_) | Cmd::Stream(_) => Self::Bind,
+            Cmd::Account(_)
+            | Cmd::Agent(_)
+            | Cmd::As(_)
+            | Cmd::Auth(_)
+            | Cmd::Background(_)
+            | Cmd::Chars(_)
+            | Cmd::Debug(_)
+            | Cmd::Declassify(_)
+            | Cmd::Deny(_)
+            | Cmd::RequireReview(_)
+            | Cmd::Error(_)
+            | Cmd::Extend(_)
+            | Cmd::Field(_)
+            | Cmd::Flatten(_)
+            | Cmd::ForEach(_)
+            | Cmd::From(_)
+            | Cmd::Help(_)
+            | Cmd::Info(_)
+            | Cmd::Is(_)
+            | Cmd::Last(_)
+            | Cmd::Lines(_)
+            | Cmd::Mod(_)
+            | Cmd::Notebook(_)
+            | Cmd::Open(_)
+            | Cmd::Path(_)
+            | Cmd::Pause(_)
+            | Cmd::Permit(_)
+            | Cmd::Repo(_)
+            | Cmd::Request(_)
+            | Cmd::Reverse(_)
+            | Cmd::Review(_)
+            | Cmd::Scope(_)
+            | Cmd::Sort(_)
+            | Cmd::Time(_)
+            | Cmd::ToolResult(_)
+            | Cmd::Trace(_)
+            | Cmd::Tutor(_)
+            | Cmd::Value(_)
+            | Cmd::Warn(_) => Self::Invoke,
+        }
+    }
+
+    pub(crate) fn filter(self) -> bool {
+        matches!(self, Self::Filter | Self::FilterRows)
+    }
+
+    pub(crate) fn provenance(self, input: ValueProvenance) -> ValueProvenance {
+        if self.filter() && input.has_hidden_content() {
+            input.mark_hidden().mark_predicate_tainted()
+        } else if let Self::Forward(action) = self {
+            action.provenance(input)
+        } else {
+            input
+        }
+    }
+}

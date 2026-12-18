@@ -4,7 +4,6 @@ use cloud_terrastodon_app::write_facet;
 use cloud_terrastodon_execution::StreamCursor;
 use cloud_terrastodon_execution::StreamEnd;
 use cloud_terrastodon_shell::stream_is_result;
-use cloud_terrastodon_shell::subscribe;
 use cloud_terrastodon_shell::with_stream_handler;
 use eyre::Result;
 use eyre::ensure;
@@ -31,17 +30,17 @@ pub(crate) async fn invoke(
         invocation,
     );
     let consumer = async {
-        let Some(handle) = handles.recv().await else {
+        let Some(stream) = handles.recv().await else {
             return Ok(None);
         };
-        let mut cursor = subscribe(&handle).ok_or_else(|| eyre!("missing stream cursor"))?;
+        let mut cursor = stream.subscribe()?;
         let mut out = std::io::stdout();
         let format = format
             .filter(|f| *f != OutputFormat::Auto)
-            .or(handle.default_format());
+            .or(stream.handle().default_format());
         let status = write_stream(
             &mut cursor,
-            stream_is_result(&handle),
+            stream_is_result(&stream),
             format,
             out.is_terminal(),
             &mut out,

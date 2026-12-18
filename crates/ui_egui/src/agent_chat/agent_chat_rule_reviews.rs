@@ -25,15 +25,20 @@ pub(super) fn show_rule_reviews<'a>(
     });
     ui.heading("Rules");
     let mut decision = None;
+    let narrow = ui.available_width() < 600.0;
     show_inventory_table(ui, |table| {
         table
-            .id_salt("agent-rule-reviews")
-            .column(Column::initial(235.0).clip(true))
+            .id_salt(("agent-rule-reviews", narrow))
+            .column(Column::exact(if narrow { 80.0 } else { 188.0 }))
+            .column(
+                Column::initial(if narrow { 90.0 } else { 210.0 })
+                    .at_most(if narrow { 110.0 } else { 320.0 })
+                    .clip(true),
+            )
             .column(Column::remainder().clip(true))
-            .column(Column::initial(180.0).clip(true))
             .max_scroll_height(260.0)
             .header(28.0, |mut header| {
-                for label in ["Rule ID", "Expression and status", "Review"] {
+                for label in ["Actions", "Rule ID", "Expression and status"] {
                     header.col(|ui| {
                         ui.label(label);
                     });
@@ -42,6 +47,46 @@ pub(super) fn show_rule_reviews<'a>(
             .body(|body| {
                 body.rows(72.0, ordered.len(), |mut row| {
                     let record = ordered[row.index()];
+                    row.col(|ui| {
+                        ui.vertical(|ui| {
+                            let state = record.current.state.label();
+                            if record.current.diagnostic.is_some() {
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(state).color(ui.visuals().error_fg_color),
+                                    )
+                                    .truncate(),
+                                );
+                            } else {
+                                ui.add(Label::new(RichText::new(state).weak()).truncate());
+                            }
+                            ui.push_id(record.id.as_str(), |ui| {
+                                let mut actions = |ui: &mut Ui| {
+                                    if record.current.diagnostic.is_none()
+                                        && record.current.state != AgentRuleState::Enabled
+                                        && ui.button("Enable").clicked()
+                                    {
+                                        decision = Some((record, true));
+                                    }
+                                    if record.current.state != AgentRuleState::Disabled {
+                                        let label = if record.active().is_some() {
+                                            "Disable rule"
+                                        } else {
+                                            "Keep disabled"
+                                        };
+                                        if ui.button(label).clicked() {
+                                            decision = Some((record, false));
+                                        }
+                                    }
+                                };
+                                if narrow {
+                                    ui.menu_button("Actions", &mut actions);
+                                } else {
+                                    ui.horizontal(actions);
+                                }
+                            });
+                        });
+                    });
                     row.col(|ui| {
                         ui.add(
                             Label::new(RichText::new(record.id.as_str()).monospace()).truncate(),
@@ -86,37 +131,6 @@ pub(super) fn show_rule_reviews<'a>(
                             ui.weak(format!("Revision {} {state}", previous.revision))
                                 .on_hover_text(detail);
                         }
-                    });
-                    row.col(|ui| {
-                        let state = record.current.state.label();
-                        if record.current.diagnostic.is_some() {
-                            ui.colored_label(
-                                ui.visuals().error_fg_color,
-                                format!("{state} · diagnostic"),
-                            );
-                        } else {
-                            ui.weak(state);
-                        }
-                        ui.push_id(record.id.as_str(), |ui| {
-                            ui.horizontal(|ui| {
-                                if record.current.diagnostic.is_none()
-                                    && record.current.state != AgentRuleState::Enabled
-                                    && ui.button("Enable").clicked()
-                                {
-                                    decision = Some((record, true));
-                                }
-                                if record.current.state != AgentRuleState::Disabled {
-                                    let label = if record.active().is_some() {
-                                        "Disable rule"
-                                    } else {
-                                        "Keep disabled"
-                                    };
-                                    if ui.button(label).clicked() {
-                                        decision = Some((record, false));
-                                    }
-                                }
-                            });
-                        });
                     });
                 });
             });
@@ -195,4 +209,62 @@ pub(super) fn show_shell_rule_authoring(
 
 fn describe_definition(definition: &AgentRuleDefinition) -> String {
     escape_display(&definition.summary())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cloud_terrastodon_shell::AgentRuleRevision;
+    use eframe::egui::Context;
+    use eframe::egui::Pos2;
+    use eframe::egui::RawInput;
+    use eframe::egui::Rect;
+    use eframe::egui::Shape;
+    use eframe::egui::Vec2;
+
+    #[test]
+    fn long_legacy_rule_actions_stay_visible_after_resize() {
+        let record = AgentRuleRecord {
+            id: "long-rule".parse().unwrap(),
+            current: AgentRuleRevision {
+                revision: 1,
+                state: AgentRuleState::DisabledAwaitingReview,
+                diagnostic: Some("diagnostic".repeat(1000)),
+                definition: AgentRuleDefinition::Legacy {
+                    description: "x".repeat(8000),
+                },
+            },
+            previous: None,
+        };
+        let context = Context::default();
+        for (width, expected) in [
+            (900., "Keep disabled"),
+            (310., "Actions"),
+            (800., "Keep disabled"),
+        ] {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 260.))),
+                ..Default::default()
+            };
+            let mut output = context.run_ui(input, |ui| {
+                show_rule_reviews(ui, std::slice::from_ref(&record));
+            });
+            output.textures_delta.clear();
+            let visible = output
+                .shapes
+                .iter()
+                .filter(|shape| match &shape.shape {
+                    Shape::Text(text) if text.galley.text().starts_with(expected) => {
+                        let right = text.pos.x + text.galley.size().x;
+                        right <= width && right <= shape.clip_rect.right() + 1.
+                    }
+                    _ => false,
+                })
+                .count();
+            assert!(
+                visible >= if expected == "Actions" { 2 } else { 1 },
+                "{width}: {expected}"
+            );
+        }
+    }
 }

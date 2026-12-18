@@ -1,21 +1,19 @@
 use super::ChatReviewStage;
-use cloud_terrastodon_execution::{ResourceDescriptor, ValueProvenance};
+use cloud_terrastodon_execution::ResourceDescriptor;
+use cloud_terrastodon_execution::ValueProvenance;
 use std::sync::LazyLock;
 use uuid::Uuid;
 pub(super) static HOST: LazyLock<String> = LazyLock::new(|| Uuid::new_v4().to_string());
 use crate::CloudTerrastodonPreparedShellExpression;
-use crate::CloudTerrastodonShellExpression;
 use crate::ShellToolResults;
 use crate::shell_execution_plan::ShellExecutionPlan;
 use crate::shell_pipeline_source::ShellPipelineSource;
-use crate::shell_stage_command::ShellStageCommand;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
 use eyre::ensure;
 use facet::Facet;
 
-/// A concrete stage stopped before admission. Registered commands retain
-/// individual arguments. Provider text remains data, never shell source.
+/// An operand stopped before admission. Stored text is only decoded as typed data.
 #[derive(Clone, Debug, Facet)]
 #[cfg_attr(debug_assertions, facet(deny_unknown_fields))]
 pub struct ChatBinding {
@@ -27,7 +25,11 @@ pub struct ChatBinding {
     pub host_instance_id: Option<String>,
     pub index: usize,
     pub stage: ChatReviewStage,
+    /// Retain pre-migration records for history. Resuming them requires a fresh review.
+    #[facet(default, skip_serializing_if = Vec::is_empty)]
     pub(super) arguments: Vec<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub(super) operand_json: Option<String>,
 }
 
 impl std::fmt::Display for ChatBinding {
@@ -68,20 +70,22 @@ impl ChatBinding {
             );
         }
         let mut position = self.index;
+        let mut remaining = prepared.stages.len();
         loop {
             let ShellExecutionPlan::Pipeline {
                 commands,
                 source,
-                stage_count,
                 following,
                 ..
             } = &mut prepared.execution
             else {
                 eyre::bail!("Expected a pipeline");
             };
-            if position >= *stage_count {
+            let width = remaining - following.iter().map(|p| p.stages().len()).sum::<usize>();
+            if position >= width {
                 ensure!(!following.is_empty(), "Missing suspended statement");
-                position -= *stage_count;
+                position -= width;
+                remaining -= width;
                 let mut next = following.remove(0);
                 let ShellExecutionPlan::Pipeline {
                     following: tail, ..
@@ -93,74 +97,30 @@ impl ChatBinding {
                 prepared.execution = next.execution;
                 continue;
             }
-            let first = *stage_count - commands.len();
-            ensure!(position >= first, "Suspended stage is no longer executable");
-            commands.drain(..position - first);
-            *source = ShellPipelineSource::Input(None);
-            let original = prepared
-                .stages
-                .get(self.index)
-                .ok_or_else(|| eyre::eyre!("Suspended stage {} is missing", self.index))?;
+            let start = commands
+                .iter()
+                .position(|call| call.position() == position + 1)
+                .ok_or_else(|| eyre::eyre!("Suspended stage is no longer executable"))?;
+            let saved = self.stage.restored().stage;
             ensure!(
-                original.needs_pipeline_input,
-                "Stage no longer accepts pipeline input"
+                saved
+                    .pipeline_input
+                    .as_ref()
+                    .and_then(|p| p.resource.as_ref())
+                    == self.pipeline_resource.as_ref()
+                    && saved.pipeline_input.as_ref().map(|p| &p.provenance)
+                        == self.pipeline_provenance.as_ref(),
+                "Saved operand changed during review"
             );
-            let Some(command) = commands.first_mut() else {
-                eyre::bail!("Missing suspended command");
-            };
-            let mut bound = match command {
-                ShellStageCommand::Foreign(call) => {
-                    let [text] = self.arguments.as_slice() else {
-                        eyre::bail!("Expected provider text");
-                    };
-                    call.bind_text(
-                        &cloud_terrastodon_app::CliOutput::facet(text.clone()),
-                        original,
-                    )?
-                }
-                cmd => {
-                    let parsed = CloudTerrastodonShellExpression::parse_command(
-                        self.arguments.clone(),
-                        position + 1,
-                    )?;
-                    let stage = parsed.approval()?.clone();
-                    ensure!(
-                        stage.command == original.command
-                            && stage.operation_name == original.operation_name,
-                        "Bound command changed"
-                    );
-                    *cmd = parsed.args;
-                    stage
-                }
-            };
-            bound.global_args = original.global_args.clone();
-            let saved = &self.stage.review.stage;
-            bound
-                .argument_provenance
-                .extend(saved.argument_provenance.clone());
-            bound.pipeline_input = saved.pipeline_input.clone();
-            if let Some(provenance) = &self.pipeline_provenance {
-                let pipeline = bound.pipeline_input.get_or_insert_with(|| {
-                    crate::pipeline_authorization::pipeline_input(
-                        &cloud_terrastodon_app::CliOutput::none(),
-                    )
-                });
-                pipeline.provenance = pipeline.provenance.join(provenance);
-                pipeline.resource = self.pipeline_resource.clone();
-            }
-            let Some(command) = commands.first_mut() else {
-                eyre::bail!("Missing suspended command");
-            };
-            command
-                .prepare_stage(&mut bound, position + 1, executor, Some(results))
-                .await?;
-            let Some(original) = prepared.stages.get_mut(self.index) else {
-                eyre::bail!("Suspended stage {} is missing", self.index);
-            };
-            *original = bound;
-            // Keep absolute indices for review. The executor uses the local
-            // statement's stage range after all checks have passed.
-            *stage_count = self.index + (*stage_count - position);
+            let encoded = self
+                .operand_json
+                .as_deref()
+                .ok_or_else(|| eyre::eyre!("A legacy pending binding requires fresh review"))?;
+            let call = &mut commands[start];
+            call.resume(encoded, &saved, executor, results).await?;
+            prepared.stages[self.index] = call.review().clone();
+            commands.drain(..start);
+            *source = ShellPipelineSource::Input(None);
             return Ok(());
         }
     }

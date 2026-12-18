@@ -11,6 +11,8 @@ use facet::Facet;
 pub struct CanonicalizedOperationArguments {
     pub canonical: CanonicalOperationArguments,
     pub presented: PresentedOperationArguments,
+    #[facet(default, skip_serializing_if = Vec::is_empty)]
+    pub resources: Vec<crate::ResourceDescriptor>,
 }
 
 cloud_terrastodon_registry::register_thing!(CanonicalizedOperationArguments);

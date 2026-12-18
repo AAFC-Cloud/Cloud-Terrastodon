@@ -12,6 +12,9 @@ use facet::Shape;
 /// Review how current rules apply to a command or pipeline without running it.
 #[derive(Debug, Facet)]
 pub struct AgentRuleTestArgs {
+    /// Include this validated proposal without writing it to the rule catalog.
+    #[facet(figue::named)]
+    pub preview_rule: Option<crate::ShellRuleExpression>,
     /// Pass command arguments after `--`, or pass a whole pipeline as one quoted argument.
     #[facet(figue::positional, figue::label = "COMMAND")]
     pub arguments: Vec<String>,
@@ -35,7 +38,10 @@ impl AgentRuleTestArgs {
             [expression] => expression.parse()?,
             _ => CloudTerrastodonShellExpression::from_args(self.arguments)?,
         };
-        let policy = store.load()?;
+        let mut policy = store.load()?;
+        if let Some(proposal) = self.preview_rule {
+            policy = policy.with_proposed_rule(proposal)?;
+        }
         Ok(CliOutput::facet(expression.approval_evaluations(&policy)?))
     }
 

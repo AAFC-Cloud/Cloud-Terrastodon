@@ -76,11 +76,28 @@ impl OperationAuthorizationDecisionRequest {
         CallerPrincipal::from_scope(self.origin, &self.scope_context)
     }
     pub fn referenced_resources(&self) -> impl Iterator<Item = &ResourceDescriptor> {
-        self.resources.iter().chain(
-            self.pipeline_input
-                .iter()
-                .filter_map(|input| input.resource.as_ref()),
-        )
+        let mut references: Vec<_> = self
+            .resources
+            .iter()
+            .chain(
+                self.pipeline_input
+                    .iter()
+                    .filter_map(|input| input.resource.as_ref()),
+            )
+            .collect();
+        let values = self
+            .argument_provenance
+            .values()
+            .chain(self.pipeline_input.iter().map(|input| &input.provenance))
+            .flat_map(ValueProvenance::lineage);
+        for lineage in values {
+            for resource in &lineage.resources {
+                if !references.contains(&resource) {
+                    references.push(resource);
+                }
+            }
+        }
+        references.into_iter()
     }
     pub fn deny(&self, now: Timestamp, reason: String) -> OperationAuthorizationDecision {
         OperationAuthorizationDecision::Deny(OperationAuthorizationDenyDetails {

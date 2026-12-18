@@ -94,10 +94,11 @@ pub fn collect_argument_shapes(root: &'static Shape) -> Vec<String> {
 
 /// Implementations inspect `Peek<'_, '_>` synchronously and return a future that
 /// resolves only local metadata (never acquiring credentials or making network calls).
-pub type ArgumentCanonicalizeFn = for<'mem, 'facet, 'a> fn(
-    Peek<'mem, 'facet>,
-    &'a CloudTerrastodonExecutor,
-) -> ExecutionFuture<'a, CanonicalizedArgument>;
+pub type ArgumentCanonicalizeFn =
+    for<'mem, 'facet, 'a> fn(
+        Peek<'mem, 'facet>,
+        &'a CloudTerrastodonExecutor,
+    ) -> ExecutionFuture<'a, CanonicalizedArgument>;
 
 /// Contract attaching a local-only canonicalizer and presenter to a selector `Thing`.
 pub struct ArgumentCanonicalizer {
@@ -216,11 +217,13 @@ pub fn start_canonicalizing_arguments<'a>(
     arguments: Peek<'_, '_>,
     executor: &'a CloudTerrastodonExecutor,
 ) -> ExecutionFuture<'a, CanonicalizedOperationArguments> {
+    let resources = crate::ResourceDescriptor::collect_from(arguments);
     let planned = plan_canonical_node(arguments, &[], executor);
     Box::pin(async move {
         let node = planned?;
         let (value, slots) = resolve_pending_node(node).await?;
         Ok(CanonicalizedOperationArguments {
+            resources: resources?,
             canonical: CanonicalOperationArguments::new(value),
             presented: PresentedOperationArguments { slots },
         })
@@ -694,7 +697,8 @@ fn canonicalize_azure_devops_organization_url<'a>(
     _executor: &'a CloudTerrastodonExecutor,
 ) -> ExecutionFuture<'a, CanonicalizedArgument> {
     Box::pin(async move {
-        let (canonical_url, display, choices) = if let Ok(organization_name) = url.organization_name()
+        let (canonical_url, display, choices) = if let Ok(organization_name) =
+            url.organization_name()
         {
             let short_name = organization_name.as_ref().to_owned();
             let canonical = format!("https://dev.azure.com/{}", short_name.to_ascii_lowercase());
@@ -772,9 +776,11 @@ mod tests {
             selector: &CloudTerrastodonAccountArgument,
         ) -> Result<Option<CloudTerrastodonAccountProfile>> {
             match selector {
-                CloudTerrastodonAccountArgument::Id(id) => {
-                    Ok(self.profiles.iter().find(|profile| profile.id == *id).cloned())
-                }
+                CloudTerrastodonAccountArgument::Id(id) => Ok(self
+                    .profiles
+                    .iter()
+                    .find(|profile| profile.id == *id)
+                    .cloned()),
                 CloudTerrastodonAccountArgument::Alias(alias) => {
                     let matches: Vec<_> = self
                         .profiles
@@ -830,11 +836,8 @@ mod tests {
 
         CancellationToken::new()
             .with_async_scope(async |scope| {
-                let executor = CloudTerrastodonExecutor::new(
-                    WorkCache::temporary()?,
-                    provider,
-                    scope,
-                );
+                let executor =
+                    CloudTerrastodonExecutor::new(WorkCache::temporary()?, provider, scope);
 
                 let by_alias: CloudTerrastodonAccountArgument = "personal".parse()?;
                 let by_guid = CloudTerrastodonAccountArgument::Id(account_id);
@@ -909,11 +912,8 @@ mod tests {
         let provider = Arc::new(LocalMetadataOnlyProvider::default());
         CancellationToken::new()
             .with_async_scope(async |scope| {
-                let executor = CloudTerrastodonExecutor::new(
-                    WorkCache::temporary()?,
-                    provider,
-                    scope,
-                );
+                let executor =
+                    CloudTerrastodonExecutor::new(WorkCache::temporary()?, provider, scope);
 
                 let short: AzureDevOpsOrganizationUrl = "Contoso".parse()?;
                 let dev_url: AzureDevOpsOrganizationUrl =
@@ -986,11 +986,8 @@ mod tests {
 
         CancellationToken::new()
             .with_async_scope(async |scope| {
-                let executor = CloudTerrastodonExecutor::new(
-                    WorkCache::temporary()?,
-                    provider,
-                    scope,
-                );
+                let executor =
+                    CloudTerrastodonExecutor::new(WorkCache::temporary()?, provider, scope);
 
                 let first = NestedCommandFixture {
                     account: Some("personal".parse()?),

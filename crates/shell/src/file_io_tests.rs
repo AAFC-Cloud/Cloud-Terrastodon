@@ -253,11 +253,7 @@ async fn scoped_file_lease_and_unicode() -> Result<()> {
                 read(Default::default())?.peek_facet().unwrap().as_str(),
                 Some("external")
             );
-            assert!(
-                executor
-                    .live_handles()
-                    .revoke(lease.live_handle().unwrap().handle_id())
-            );
+            assert!(executor.revoke_owned_handle(lease.live_handle().unwrap().handle_id()));
             assert!(read(Default::default()).is_err());
             assert!(
                 SubstringCommand {

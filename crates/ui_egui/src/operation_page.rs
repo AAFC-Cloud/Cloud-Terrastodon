@@ -1,12 +1,9 @@
 use crate::app::MyApp;
-use crate::background_load::{launch, receive};
-use crate::notebook_cell::notebook_authorization_policy::{
-    ApprovalPrompt, NotebookAuthorizationPolicy,
-};
+use crate::background_load::launch;
+use crate::background_load::receive;
+use crate::notebook_cell::notebook_authorization_policy::ApprovalPrompt;
+use crate::notebook_cell::notebook_authorization_policy::NotebookAuthorizationPolicy;
 use crate::notebook_registry::NotebookRegistry;
-use eframe::egui::Context;
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
@@ -19,16 +16,26 @@ use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::CommandProfile;
 use cloud_terrastodon_shell::CommandProfilePolicy;
 use cloud_terrastodon_shell::OperationAddress;
+use cloud_terrastodon_shell::PaneSemanticsSnapshot;
+use cloud_terrastodon_shell::PortalTabUiState;
+use cloud_terrastodon_shell::ScrollState;
+use cloud_terrastodon_shell::SemanticActionKind;
+use cloud_terrastodon_shell::SemanticNode;
+use cloud_terrastodon_shell::SemanticRole;
+use cloud_terrastodon_shell::ShellNotebookCell;
+use cloud_terrastodon_shell::SplitDirection;
 use cloud_terrastodon_shell::TablePresentation;
-use cloud_terrastodon_shell::{
-    PaneSemanticsSnapshot, PortalTabUiState, ScrollState, SemanticActionKind, SemanticNode,
-    SemanticRole, ShellNotebookCell, SplitDirection, UiNode, resolve_area_constraints,
-};
+use cloud_terrastodon_shell::UiNode;
+use cloud_terrastodon_shell::resolve_area_constraints;
 use eframe::egui::Align;
+use eframe::egui::Context;
 use eframe::egui::Grid;
+use eframe::egui::Rect;
 use eframe::egui::ScrollArea;
+use eframe::egui::TextEdit;
 use eframe::egui::Ui;
-use eframe::egui::{Rect, TextEdit, UiBuilder, vec2};
+use eframe::egui::UiBuilder;
+use eframe::egui::vec2;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
@@ -39,6 +46,9 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use teamy_cancellation::CancellationToken;
 use tokio::runtime::Handle;
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::unbounded_channel;
 
 type Row = BTreeMap<String, String>;
 type PageContent = (Vec<Row>, Option<UiNode>);
@@ -112,7 +122,10 @@ impl OperationPage {
         );
         Ok(
             executor.with_authorization_policy(Arc::new(NotebookAuthorizationPolicy::new(
-                policy, context, prompts,
+                policy,
+                context,
+                prompts,
+                executor.cancellation().clone(),
             ))),
         )
     }
@@ -602,7 +615,7 @@ impl MyApp {
         }
         if let Some((approval, _)) = &mut page.prompt {
             ui.strong("Waiting for permission");
-            if let Some(resume) = approval.show(ui)
+            if approval.show(ui)
                 && let Some((approval, sender)) = page.prompt.take()
             {
                 let store = self.agent_chat.approval_store();
@@ -611,8 +624,7 @@ impl MyApp {
                         let log = OperationAuthorizationDecisionLog::open_shared(
                             store.decision_log_path(),
                         )?;
-                        approval.record_grants(&log)?;
-                        let _ = sender.send(resume);
+                        let _ = sender.send(approval.submit(&log)?);
                     }
                     Ok(())
                 }));

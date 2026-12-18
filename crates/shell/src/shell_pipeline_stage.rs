@@ -14,6 +14,28 @@ pub(crate) struct ShellPipelineStage {
 }
 
 impl ShellPipelineStage {
+    pub(crate) fn review(
+        &self,
+        caller: &mut Option<crate::ShellRunAs>,
+        rewrite: Option<&crate::pipeline_rewrite::PipelineRewrite>,
+    ) -> Result<AgentShellStage> {
+        let mut approval = self.approval()?.clone();
+        approval.run_as = *caller;
+        if let Some(crate::ShellCommand::RunAs(args)) = self.args.shell_command() {
+            *caller = Some(args.identity);
+        }
+        approval.needs_pipeline_input = self.args.needs_pipeline_input();
+        if let Some(rewrite) = rewrite {
+            if self.position < rewrite.position {
+                approval.will_execute = false;
+            } else if self.position == rewrite.position {
+                approval.require_effect_free_inspection()?;
+                approval.notes.push(rewrite.kind.approval_note().to_owned());
+            }
+        }
+        Ok(approval)
+    }
+
     pub fn approval(&self) -> Result<&AgentShellStage> {
         self.approval.as_ref().ok_or_else(|| {
             eyre!(

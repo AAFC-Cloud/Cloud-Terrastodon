@@ -300,9 +300,18 @@ mod tests {
                 &'a self,
                 request: &'a OperationAuthorizationDecisionRequest,
             ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
+                self.preview(request)
+            }
+
+            fn preview<'a>(
+                &'a self,
+                request: &'a OperationAuthorizationDecisionRequest,
+            ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
                 Box::pin(async move {
                     if request.operation
-                        == canonical_operation_name(AzureDevOpsProjectsListRequest::<'static>::SHAPE)
+                        == canonical_operation_name(
+                            AzureDevOpsProjectsListRequest::<'static>::SHAPE,
+                        )
                     {
                         let org_url = request
                             .canonical_arguments
@@ -846,7 +855,9 @@ mod tests {
         let leaf = mounted
             .registered_leaf()?
             .expect("expected license-entitlement user show leaf");
-        let show = leaf.peek().get::<AzureDevOpsLicenseEntitlementUserShowArgs>()?;
+        let show = leaf
+            .peek()
+            .get::<AzureDevOpsLicenseEntitlementUserShowArgs>()?;
         assert_eq!(show.organization.name(), "synthetic");
 
         let help_expr: CloudTerrastodonShellExpression =
@@ -854,7 +865,11 @@ mod tests {
         let help_stages = help_expr.review_read_only()?;
         assert_eq!(help_stages.len(), 1);
         assert_eq!(help_stages[0].command, "help");
-        assert!(help_stages[0].invocation.contains("license-entitlement user"));
+        assert!(
+            help_stages[0]
+                .invocation
+                .contains("license-entitlement user")
+        );
 
         let show_expr: CloudTerrastodonShellExpression =
             "az do license-entitlement user show someone@example.invalid --organization synthetic"

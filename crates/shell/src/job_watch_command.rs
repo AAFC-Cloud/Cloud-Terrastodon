@@ -1,12 +1,11 @@
 use crate::JobEvent;
 use crate::JobEventKind;
-use crate::ShellVariables;
 use crate::event_watch::EVENT_POLL_INTERVAL;
+use crate::shell_stream::StreamSubscription;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
 use eyre::ensure;
-use eyre::eyre;
 use facet::Facet;
 use jiff::Timestamp;
 
@@ -26,36 +25,23 @@ pub struct JobWatchCommand {
 
 impl JobWatchCommand {
     pub(crate) async fn invoke(
-        self,
-        variables: &ShellVariables,
+        &self,
+        subscription: StreamSubscription,
         executor: &CloudTerrastodonExecutor,
     ) -> Result<CliOutput> {
-        let history = {
-            let streams = variables
-                .streams
-                .lock()
-                .map_err(|_| eyre!("stream index unavailable"))?;
-            streams
-                .iter()
-                .filter_map(|entry| entry.upgrade())
-                .find(|stream| {
-                    stream.job.to_string() == self.id || stream.history.id().to_string() == self.id
-                })
-                .map(|stream| stream.history.clone())
-                .ok_or_else(|| eyre!("no matching entry in this session"))?
-        };
         let after = usize::try_from(self.after)?;
+        let count = subscription.item_count();
         ensure!(
-            after <= history.len(),
-            "unknown job offset {after}; the job has {} items",
-            history.len()
+            after <= count,
+            "unknown job offset {after}; the job has {count} items"
         );
         let mut emitted = after;
         let mut progress = None;
         let mut events = Vec::new();
         loop {
             executor.cancellation().bail_if_cancelled()?;
-            for batch in history.batches() {
+            subscription.check_lease()?;
+            for batch in subscription.batches() {
                 let start = emitted.max(batch.first);
                 let end = batch.first + batch.values.len();
                 for index in start..end {
@@ -69,7 +55,7 @@ impl JobWatchCommand {
                 }
                 emitted = emitted.max(end);
             }
-            let current_progress = history.progress();
+            let current_progress = subscription.progress();
             if current_progress != progress {
                 progress = current_progress;
                 if let Some((items, bytes)) = current_progress {
@@ -80,7 +66,7 @@ impl JobWatchCommand {
                     });
                 }
             }
-            if let Some(end) = history.end() {
+            if let Some(end) = subscription.end() {
                 let kind = match end {
                     cloud_terrastodon_execution::StreamEnd::Completed => JobEventKind::Completed,
                     cloud_terrastodon_execution::StreamEnd::Cancelled => JobEventKind::Cancelled,
@@ -93,13 +79,13 @@ impl JobWatchCommand {
                     timestamp: Timestamp::now(),
                     kind,
                 });
-                let output = CliOutput::facet(events);
+                let output = CliOutput::facet(events).with_provenance(subscription.provenance());
                 crate::shell_stream::emit_events(&output, executor.cancellation())?;
                 return Ok(output);
             }
             if !events.is_empty()
                 && crate::shell_stream::emit_events(
-                    &CliOutput::facet(events.clone()),
+                    &CliOutput::facet(events.clone()).with_provenance(subscription.provenance()),
                     executor.cancellation(),
                 )?
             {
@@ -120,12 +106,12 @@ cloud_terrastodon_registry::register_agent_command!(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ShellVariables;
     use cloud_terrastodon_cache::WorkCache;
     use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+    use eyre::eyre;
     use facet_value::Value;
     use std::sync::Arc;
-    use std::sync::OnceLock;
-    use std::time::Instant;
     use teamy_cancellation::CancellationToken;
 
     #[tokio::test]
@@ -135,21 +121,11 @@ mod tests {
         writer.append(vec![Value::from(1_u32), Value::from(2_u32)])?;
         writer.progress(2, 8);
         writer.finish(cloud_terrastodon_execution::StreamEnd::Completed);
-        let job = uuid::Uuid::new_v4();
-        let stream = Arc::new(crate::shell_stream::ShellStream {
-            handle_id: Default::default(),
-            owner: cloud_terrastodon_execution::CallerPrincipal::Human,
-            revoked: Default::default(),
-            provider: Default::default(),
-            run_id: None,
-            job,
+        let stream = crate::shell_stream::ShellStream::fixture(
+            cloud_terrastodon_execution::CallerPrincipal::Human,
             history,
-            shape: None,
-            command: "fixture".to_owned(),
-            started: Instant::now(),
-            lineage: Default::default(),
-            scalar: OnceLock::new(),
-        });
+            None,
+        );
 
         let token = CancellationToken::new();
         let events = token
@@ -165,12 +141,12 @@ mod tests {
                     .lock()
                     .map_err(|_| eyre!("lock"))?
                     .push(Arc::downgrade(&stream));
-                JobWatchCommand {
-                    id: job.to_string(),
-                    after: 1,
-                }
-                .invoke(&variables, &executor)
-                .await
+                format!("job watch {} --after=1", stream.job)
+                    .parse::<crate::CloudTerrastodonShellExpression>()?
+                    .prepare_notebook_with_variables(&executor, Some(&variables), false)
+                    .await?
+                    .invoke_with_variables(&executor, &variables)
+                    .await
             })
             .await?;
         let events = events

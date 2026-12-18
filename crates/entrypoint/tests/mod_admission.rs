@@ -435,6 +435,13 @@ impl OperationAuthorizationPolicy for Policy {
         &'a self,
         request: &'a OperationAuthorizationDecisionRequest,
     ) -> ExecutionFuture<'a, Decision> {
+        self.preview(request)
+    }
+
+    fn preview<'a>(
+        &'a self,
+        request: &'a OperationAuthorizationDecisionRequest,
+    ) -> ExecutionFuture<'a, Decision> {
         Box::pin(async {
             Ok(if request.operation.starts_with("ctmp/") {
                 self.0.clone()
@@ -1019,7 +1026,7 @@ async fn authorized_vox() -> Result<()> {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             let active = cloud_terrastodon_shell::with_stream_handler(
                 move |output| {
-                    tx.send(output).unwrap();
+                    tx.send(output.handle()).unwrap();
                 },
                 active.invoke(&slow),
             );

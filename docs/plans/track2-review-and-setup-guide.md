@@ -58,6 +58,27 @@ Track 2 was landed in nine coherent, spec-grounded commits on `feature/ctmp` (pl
 
 ---
 
+## Isolated shell authorization checks
+
+Use the [numbered plan and evidence](shell-planning-and-authorization.md#refactor-sequence-and-evidence)
+for the shell refactor. Its focused tests use temporary stores, synthetic
+rows and local review channels. Skip the live smoke tests below for this
+review. Cargo offline mode alone does not isolate an application from its
+configured credentials or services.
+
+```powershell
+cargo test --offline --locked -p cloud_terrastodon_execution --test operation_authorization_tests
+cargo test --offline --locked -p cloud_terrastodon_shell --lib -- shell_run_as::tests review_submission::tests structured_rule_index subscription_query::tests require_review_is_explicit
+cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- notebook_authorization_policy review_response_draft_editor long_legacy_rule_actions
+```
+
+Check that denied reads open no cursor, previews spend no uses, a saved
+denial applies to a later row and an unavailable reviewer leaves the
+operation unexecuted. The inventory test has an allowed control and a
+blocked case. Both keep model delivery separate from human inspection.
+Consult the [upgrade and rollback notes](authorization-engine-v2-spec.md#4-schema-evolution-and-backward-compatibility)
+before using a new writer on an existing profile.
+
 ## 3. End-to-End Vertical Slice Smoke Test
 
 1. **Fresh profile & UI basics:**
@@ -77,7 +98,7 @@ Track 2 was landed in nine coherent, spec-grounded commits on `feature/ctmp` (pl
    - Verify writes targeting CT's config directory are denied.
 4. **Authorization Engine v2, review UI & hidden provenance:**
    - Check `agent chat context usage <CHAT_ID>` and `agent chat context auto-meter <CHAT_ID> --enabled true --threshold-percent 75`.
-   - Ask an agent to read a repo file -> verify `open` pauses in `AwaitingApproval` -> test Permit ↔ Deny field preservation, `Allow once`, and `review respond <CHAT_ID> <CALL_ID> --revision <REV> --decision permit`.
+   - Ask an agent to read a repo file -> verify `open` pauses in `AwaitingApproval` -> test Permit ↔ Deny field preservation, `One call` followed by `Submit`, and `review respond <CHAT_ID> <CALL_ID> --revision <REV> --decision permit`.
    - Verify `auth preflight`, `hide`, predicate-oracle guard (`$secret | where ... | count`), and bound `[[tool-result:#N]]` embeds.
 5. **Streaming & notebook fixes:**
    - Detach a background notebook cell -> verify `Running in background` + `Reattach` preserves `live_output` and `runtime_approvals`.

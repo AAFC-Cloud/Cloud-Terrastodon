@@ -5,14 +5,19 @@ use crate::AgentShellStage;
 use crate::AgentShellStageEvaluation;
 use crate::ShellCommand;
 use crate::ShellInvocationApproval;
+use crate::ShellRuleEngine;
 use crate::ShellStageGlobalArgs;
 use crate::ShellToolResults;
 use crate::ShellVariables;
+use crate::pipeline_behavior::PipelineBehavior;
 use crate::shell_execution_plan::ShellExecutionPlan;
 use crate::shell_pipeline_source::ShellPipelineSource;
 use crate::shell_scope_guard::ShellScopeGuard;
 use crate::shell_stage_command::ShellStageCommand;
+use crate::shell_stream::StreamSubscription;
 use crate::shell_variable_access::ShellVariableAccess;
+use crate::stream_consumption::StreamConsumption;
+use crate::stream_pipeline::StreamPipeline;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::ScopedStopAfterGuard;
 use cloud_terrastodon_auth_cli::AgentAccountSignIn;
@@ -90,14 +95,6 @@ impl CloudTerrastodonPreparedShellExpression {
 
     /// Check chat boundaries before any pipeline stage executes.
     pub fn ensure_chat_thread_access(&self, thread_id: Option<AgentChatThreadId>) -> Result<()> {
-        self.check_chat_access(thread_id, None)
-    }
-    pub(crate) fn check_chat_access(
-        &self,
-        thread_id: Option<AgentChatThreadId>,
-        store: Option<&AgentApprovalStore>,
-    ) -> Result<()> {
-        use crate::ShellRuleEngine;
         use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
         let context = OperationAuthorizationScopeContext {
             thread_id: thread_id.map(|id| id.to_string()),
@@ -106,13 +103,33 @@ impl CloudTerrastodonPreparedShellExpression {
         for stage in &self.stages {
             ShellRuleEngine::check_chat_scope(
                 &stage.to_decision_request(ExecutionOrigin::Agent, context.clone()),
-                store,
+                None,
             )?;
         }
-        if let ShellExecutionPlan::Pipeline { following, .. } = &self.execution {
-            for next in following {
-                next.check_chat_access(thread_id, store)?;
-            }
+        Ok(())
+    }
+
+    pub(crate) fn check_chat_access(
+        &self,
+        executor: &CloudTerrastodonExecutor,
+        store: &AgentApprovalStore,
+    ) -> Result<()> {
+        // Preparation flattens following statements into stages. Nested branches
+        // enter this same check with the caller inherited from their parent.
+        let mut switched = None;
+        for stage in &self.stages {
+            let caller = if !executor.caller().is_human() {
+                executor
+            } else if stage.run_as.is_some() {
+                switched.get_or_insert_with(|| {
+                    executor
+                        .clone()
+                        .with_caller(stage.effective_caller(executor))
+                })
+            } else {
+                continue;
+            };
+            ShellRuleEngine::check_chat_scope(&stage.decision_for_executor(caller), Some(store))?;
         }
         Ok(())
     }
@@ -250,15 +267,17 @@ impl CloudTerrastodonPreparedShellExpression {
         reviewer: Option<&'a dyn ShellInvocationApproval>,
     ) -> ExecutionFuture<'a, CliOutput> {
         Box::pin(async move {
+            if let Some(thread) = thread_id {
+                ensure!(
+                    executor.caller().chat_id() == Some(thread.to_string().as_str()),
+                    "Chat thread does not match the authenticated caller"
+                );
+            }
+            crate::shell_scope_analyzer::ShellScopeAnalyzer::new(variables.read())
+                .check_prepared(&self)?;
             let mut guard = ShellScopeGuard::new(variables);
-            self.invoke_statement(
-                executor,
-                rule_store,
-                guard.access.reborrow(),
-                thread_id,
-                reviewer,
-            )
-            .await
+            self.invoke_statement(executor, rule_store, guard.access.reborrow(), reviewer)
+                .await
         })
     }
     fn invoke_statement<'a>(
@@ -266,7 +285,6 @@ impl CloudTerrastodonPreparedShellExpression {
         executor: &'a CloudTerrastodonExecutor,
         rule_store: &'a AgentApprovalStore,
         variables: ShellVariableAccess<'a>,
-        thread_id: Option<AgentChatThreadId>,
         reviewer: Option<&'a dyn ShellInvocationApproval>,
     ) -> ExecutionFuture<'a, CliOutput> {
         Box::pin(async move {
@@ -276,10 +294,11 @@ impl CloudTerrastodonPreparedShellExpression {
                     stage.require_active(&snapshot)?;
                 }
             }
+            self.check_chat_access(executor, rule_store)?;
             if executor.origin() == ExecutionOrigin::Agent {
-                self.check_chat_access(thread_id, Some(rule_store))?;
                 ensure!(
                     reviewer.is_some()
+                        || crate::ShellRunAs::uses_notebook_policy(executor)
                         || !self
                             .stages
                             .iter()
@@ -289,7 +308,7 @@ impl CloudTerrastodonPreparedShellExpression {
             }
             let stream_output = matches!(&self.execution,
                 ShellExecutionPlan::Pipeline { commands, following, .. }
-                if following.is_empty() && commands.iter().any(ShellStageCommand::streams_rows)
+                if following.is_empty() && commands.iter().any(|c| c.command().streams_rows())
             );
             if self.is_background() || stream_output && crate::shell_stream::has_handler() {
                 ensure!(
@@ -314,15 +333,29 @@ impl CloudTerrastodonPreparedShellExpression {
                     .first()
                     .map(|s| s.command.clone())
                     .unwrap_or_default();
-                return crate::shell_stream::run(executor, index, name, shape, move |child| {
-                    Box::pin(async move {
-                        self.execute_stages(&child, rule_store, variables, thread_id, reviewer)
-                            .await
-                    })
-                })
+                // The published result belongs to the final stage. Keep the parent
+                // executor for earlier stages that precede a caller transition.
+                let owner = self
+                    .stages
+                    .last()
+                    .ok_or_else(|| eyre!("missing stream producer"))?
+                    .effective_caller(executor);
+                return crate::shell_stream::run(
+                    executor,
+                    owner,
+                    index,
+                    name,
+                    shape,
+                    move |child| {
+                        Box::pin(async move {
+                            self.execute_stages(&child, rule_store, variables, reviewer)
+                                .await
+                        })
+                    },
+                )
                 .await;
             }
-            self.execute_stages(executor, rule_store, variables, thread_id, reviewer)
+            self.execute_stages(executor, rule_store, variables, reviewer)
                 .await
         })
     }
@@ -332,81 +365,77 @@ impl CloudTerrastodonPreparedShellExpression {
         executor: &'a CloudTerrastodonExecutor,
         rule_store: &'a AgentApprovalStore,
         mut variables: ShellVariableAccess<'a>,
-        thread_id: Option<AgentChatThreadId>,
         reviewer: Option<&'a dyn ShellInvocationApproval>,
     ) -> ExecutionFuture<'a, CliOutput> {
         Box::pin(async move {
-            let (mut commands, stage_count, tool_results, source, admit, following) =
-                match self.execution {
-                    ShellExecutionPlan::AgentAccountSignIn(_) => {
-                        eyre::bail!("Agent account sign-in requires the Agent Chat window");
-                    }
-                    ShellExecutionPlan::NotebookAccountSignIn(sign_in) => {
-                        return Ok(Self::notebook_account_sign_in_output(sign_in));
-                    }
-                    ShellExecutionPlan::Pipeline {
-                        commands,
-                        output_shape: _,
-                        stage_count,
-                        tool_results,
-                        source,
-                        admit,
-                        following,
-                    } => (
-                        commands,
-                        stage_count,
-                        tool_results,
-                        source,
-                        admit,
-                        following,
-                    ),
-                };
+            let (mut commands, tool_results, source, admit, following) = match self.execution {
+                ShellExecutionPlan::AgentAccountSignIn(_) => {
+                    eyre::bail!("Agent account sign-in requires the Agent Chat window");
+                }
+                ShellExecutionPlan::NotebookAccountSignIn(sign_in) => {
+                    return Ok(Self::notebook_account_sign_in_output(sign_in));
+                }
+                ShellExecutionPlan::Pipeline {
+                    commands,
+                    output_shape: _,
+                    tool_results,
+                    source,
+                    admit,
+                    following,
+                } => (commands, tool_results, source, admit, following),
+            };
             // A producer with downstream operators gets its own history. This
             // keeps raw provider rows out of the final display and lets first
             // release a continuous capture before it completes.
-            let first = stage_count - commands.len();
-            if commands.len() > 1
-                && commands[0].streams_rows()
-                && commands[1..].iter().any(|c| {
+            // A leading run-as is transparent to the producer's input and output.
+            if let Some(head) = commands
+                .iter()
+                .position(|c| !matches!(c.shell_command(), Some(ShellCommand::RunAs(_))))
+                && commands[head].command().streams_rows()
+                && commands[head + 1..].iter().any(|c| {
                     !matches!(
                         c.shell_command(),
                         Some(ShellCommand::Variable(_) | ShellCommand::Background(_))
                     )
                 })
             {
-                let head = commands.remove(0);
-                let shape = head.static_source_shape();
-                let name = self.stages[first].command.clone();
+                let shape = commands[head].command().static_source_shape();
+                let owner = commands[head].review().effective_caller(executor);
+                let name = commands[head].review().command.clone();
+                let tail_commands = commands.split_off(head + 1);
+                let producer_stages = commands.iter().map(|c| c.review().clone()).collect();
                 let producer = Self {
                     execution: ShellExecutionPlan::Pipeline {
-                        commands: vec![head],
+                        commands,
                         output_shape: shape.clone(),
-                        stage_count: first + 1,
                         tool_results: tool_results.clone(),
                         source,
                         admit,
                         following: vec![],
                     },
-                    stages: self.stages[..=first].to_vec(),
+                    stages: producer_stages,
                     needs_work_cache: self.needs_work_cache,
                 };
                 let index = variables
                     .read()
                     .map(|v| v.streams.clone())
                     .unwrap_or_default();
+                let producer_workspace = variables.read().map(ShellVariables::stream_view);
                 let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
                 let start = crate::with_stream_handler(
                     move |value| {
-                        let _ = send.send(value);
+                        let _ = send.send(value.handle());
                     },
-                    crate::shell_stream::run(executor, index, name, shape, move |child| {
+                    crate::shell_stream::run(executor, owner, index, name, shape, move |child| {
                         Box::pin(async move {
                             producer
                                 .execute_stages(
                                     &child,
                                     rule_store,
-                                    ShellVariableAccess::Unavailable,
-                                    thread_id,
+                                    producer_workspace.as_ref().map_or(
+                                        ShellVariableAccess::Unavailable,
+                                        ShellVariableAccess::ReadOnly,
+                                    ),
                                     reviewer,
                                 )
                                 .await
@@ -420,9 +449,8 @@ impl CloudTerrastodonPreparedShellExpression {
                         .ok_or_else(|| eyre!("stream did not start"))?;
                     let tail = Self {
                         execution: ShellExecutionPlan::Pipeline {
-                            commands,
+                            commands: tail_commands,
                             output_shape: None,
-                            stage_count,
                             tool_results,
                             source: ShellPipelineSource::Input(Some(Box::new(handle))),
                             admit,
@@ -431,7 +459,7 @@ impl CloudTerrastodonPreparedShellExpression {
                         stages: self.stages,
                         needs_work_cache: self.needs_work_cache,
                     };
-                    tail.execute_stages(executor, rule_store, variables, thread_id, reviewer)
+                    tail.execute_stages(executor, rule_store, variables, reviewer)
                         .await
                 };
                 let (producer, consumer) = tokio::join!(start, consume);
@@ -445,40 +473,47 @@ impl CloudTerrastodonPreparedShellExpression {
                     Some(evaluate(executor.cancellation())?)
                 }
             };
-            let first_command = stage_count - commands.len();
-            let stages = self.stages[..stage_count]
-                .iter()
-                .enumerate()
-                .skip(first_command);
-            let mut pending = crate::stream_pipeline::StreamPipeline::default();
-            for (mut command, (index, stage)) in commands.into_iter().zip(stages) {
-                if let Some(live) = input.as_ref().and_then(crate::shell_stream::handle)
-                    && !pending.can_queue(command.shell_command())
-                    && (!pending.is_empty()
-                        || !matches!(
-                            command.shell_command(),
-                            Some(
-                                ShellCommand::Variable(_)
-                                    | ShellCommand::Snapshot(_)
-                                    | ShellCommand::Cancel(_)
-                            )
-                        ))
-                {
-                    let publish = matches!(
-                        command.shell_command(),
-                        Some(ShellCommand::Background(_) | ShellCommand::Variable(_))
-                    );
-                    input = Some(
-                        pending
-                            .drain(live, executor, variables.read(), publish)
-                            .await?,
-                    );
-                }
+            let mut pending = None;
+            let count = commands.len();
+            for (ordinal, call) in commands.into_iter().enumerate() {
+                let index = call.position() - 1;
+                let (mut command, mut stage) = call.into_parts();
+                let scoped = stage.scoped_executor(executor)?;
+                let executor = scoped.as_ref();
                 executor.cancellation().bail_if_cancelled()?;
-                let mut stage = stage.clone();
-                stage.bind_variables(variables.read())?;
+                stage.bind_variables(executor, variables.read(), &command)?;
+                let behavior = PipelineBehavior::of(&command, input.is_some());
+                let plan = StreamConsumption::plan(
+                    behavior,
+                    pending
+                        .as_ref()
+                        .map(StreamPipeline::state)
+                        .unwrap_or_default(),
+                    ordinal + 1 == count,
+                );
                 if let Some(value) = &input {
-                    stage.bind_metadata(executor, value)?;
+                    stage.bind_metadata(executor, value, plan)?;
+                }
+                let consumption = input
+                    .as_ref()
+                    .and_then(crate::shell_stream::handle)
+                    .map(|_| plan);
+                if consumption == Some(StreamConsumption::Bind) {
+                    // The consumer cannot be authorized until it has concrete arguments.
+                    // Admit the read independently before binding or invoking provider code.
+                    let live = input
+                        .as_ref()
+                        .and_then(crate::shell_stream::handle)
+                        .ok_or_else(|| eyre!("Missing producer for bound input"))?;
+                    let request = crate::stream_read::StreamRead::request(&stage, executor)?;
+                    let subscription = StreamSubscription::admit(live, executor, &request).await?;
+                    let rows = StreamPipeline::for_consumer(pending.take(), subscription)
+                        .materialize(executor, &mut variables, false)
+                        .await?
+                        .with_provenance(stage.lineage());
+                    executor.cancellation().bail_if_cancelled()?;
+                    stage.bind_metadata(executor, &rows, plan)?;
+                    input = Some(rows);
                 }
                 let stage = if stage.needs_pipeline_input {
                     let value = input.take().ok_or_else(|| {
@@ -489,39 +524,28 @@ impl CloudTerrastodonPreparedShellExpression {
                         )
                     })?;
                     let mut bound = command
-                        .bind_pipeline_input(&value, &stage, index + 1)
+                        .bind_pipeline_input(&value, stage.clone())
                         .wrap_err_with(|| {
                             format!("Binding shell stage {} (`{}`)", index + 1, stage.command)
                         })?;
-                    bound.global_args = stage.global_args.clone();
-                    bound.argument_provenance.extend(stage.argument_provenance);
-                    bound.pipeline_input = stage.pipeline_input;
-                    bound.mark_bound_arguments()?;
                     command
-                        .prepare_stage(&mut bound, index + 1, executor, tool_results.as_ref())
+                        .prepare_stage(&mut bound, executor, tool_results.as_ref())
                         .await?;
                     if let Some(admit) = admit {
                         admit(&bound)?;
                     }
-                    if executor.origin() == ExecutionOrigin::Agent {
-                        let reviewer = reviewer
-                            .ok_or_else(|| eyre!("agent pipeline input requires review"))?;
-                        let arguments = match &command {
-                            ShellStageCommand::Foreign(_) => vec![
-                                value
-                                    .peek_facet()
-                                    .and_then(|v| v.innermost_peek().as_str())
-                                    .ok_or_else(|| eyre!("Missing bound text"))?
-                                    .to_owned(),
-                            ],
-                            _ => command
-                                .bound_arguments(&bound.command)?
-                                .into_iter()
-                                .map(|v| v.into_string().map_err(|_| eyre!("Invalid command text")))
-                                .collect::<Result<Vec<_>>>()?,
-                        };
-                        reviewer.approve(&bound, arguments, executor).await?;
+                    if let Some(reviewer) = reviewer {
+                        let operand = value
+                            .peek_facet()
+                            .ok_or_else(|| eyre!("Missing bound operand"))?;
+                        let encoded = facet_json::peek_to_string(operand.innermost_peek())?;
+                        reviewer.approve(&bound, encoded, executor).await?;
                         executor.cancellation().bail_if_cancelled()?;
+                    } else if executor.origin() == ExecutionOrigin::Agent {
+                        ensure!(
+                            executor.has_agent_profile(),
+                            "agent pipeline input requires review"
+                        );
                     }
                     bound
                 } else {
@@ -552,18 +576,9 @@ impl CloudTerrastodonPreparedShellExpression {
                 // permit at executor admission. Direct leaves need one check here.
                 let dispatch = stage_executor.as_ref().unwrap_or(executor);
                 let request = stage.decision_for_executor(dispatch);
-                let disclosure = matches!(command.shell_command(), Some(ShellCommand::Disclose(_)));
-                let count = matches!(command.shell_command(), Some(ShellCommand::Count(_)));
-                let filter = matches!(
-                    command.shell_command(),
-                    Some(
-                        ShellCommand::Where(_)
-                            | ShellCommand::WhereVariant(_)
-                            | ShellCommand::Find(_)
-                            | ShellCommand::Unique(_)
-                            | ShellCommand::SetDiff(_)
-                    )
-                );
+                let behavior = PipelineBehavior::of(&command, input.is_some());
+                let disclosure = behavior == PipelineBehavior::Disclose;
+                let count = behavior == PipelineBehavior::Count;
                 let mut lineage = stage.lineage();
                 if let Some(ShellCommand::Select(select)) = command.shell_command()
                     && let [path] = select.fields.as_slice()
@@ -574,42 +589,66 @@ impl CloudTerrastodonPreparedShellExpression {
                     lineage =
                         lineage.with_source(ProvenanceSource::Projection { path: path.clone() });
                 }
-                if filter && lineage.has_hidden_content() {
-                    lineage = lineage.mark_hidden().mark_predicate_tainted();
+                lineage = behavior.provenance(lineage);
+                if matches!(
+                    consumption,
+                    Some(StreamConsumption::Queue | StreamConsumption::Drain)
+                ) {
+                    let value = input.take().ok_or_else(|| eyre!("Missing stream input"))?;
+                    let live = crate::shell_stream::handle(&value)
+                        .ok_or_else(|| eyre!("Expected live stream input"))?;
+                    let subscription = StreamSubscription::admit(live, dispatch, &request).await?;
+                    let mut pipeline = StreamPipeline::for_consumer(pending.take(), subscription);
+                    if consumption == Some(StreamConsumption::Queue) {
+                        pipeline.push(command, dispatch.clone())?;
+                        pending = Some(pipeline);
+                        crate::shell_stream::observe(&lineage);
+                        input = Some(value.with_provenance(lineage));
+                        continue;
+                    }
+                    let publish = matches!(
+                        command.shell_command(),
+                        Some(ShellCommand::Background(_) | ShellCommand::Variable(_))
+                    );
+                    let rows = pipeline
+                        .materialize(dispatch, &mut variables, publish)
+                        .await?;
+                    dispatch.cancellation().bail_if_cancelled()?;
+                    lineage = lineage.join(rows.provenance());
+                    // Branches inherit the same source even after a lazy transformation.
+                    input = Some(
+                        if behavior == PipelineBehavior::Branch
+                            && rows.historical_receipt().is_none()
+                        {
+                            rows.with_source_receipt(&value)?
+                        } else {
+                            rows
+                        },
+                    );
+                } else if consumption == Some(StreamConsumption::Finish) {
+                    let source = input
+                        .as_ref()
+                        .and_then(crate::shell_stream::handle)
+                        .ok_or_else(|| eyre!("Missing pending stream"))?;
+                    let subscription =
+                        StreamSubscription::admit(source, dispatch, &request).await?;
+                    pending = Some(StreamPipeline::for_consumer(pending.take(), subscription));
+                } else if !command.admits_operation_at_dispatch() {
+                    crate::pipeline_authorization::admit_direct(dispatch, &request).await?;
                 }
-                if disclosure
-                    || (dispatch.origin() == ExecutionOrigin::Agent
-                        && matches!(command.shell_command(), Some(ShellCommand::Review(_))))
-                {
-                    dispatch.admit_explicit(&request).await?;
-                } else if !command.admits_operation_at_dispatch()
-                    && (dispatch.has_authorization_policies()
-                        || request.referenced_resources().next().is_some())
-                {
-                    dispatch.evaluate_authorization_request(&request).await?;
+                if let PipelineBehavior::Forward(action) = behavior {
+                    input = action.apply(input, lineage, &mut variables, pending.as_mut())?;
+                    if let Some(value) = &input {
+                        crate::shell_stream::observe(value.provenance());
+                    }
+                    continue;
                 }
                 let dispatch = dispatch.with_stage_request(request);
-                if matches!(command.shell_command(), Some(ShellCommand::Hide(_))) {
-                    lineage = lineage.mark_hidden();
-                }
                 if !disclosure && !count {
                     crate::shell_stream::observe(&lineage);
                 }
                 if let Some(value) = input.take() {
                     input = Some(value.with_provenance(lineage.clone()));
-                }
-                if input
-                    .as_ref()
-                    .and_then(crate::shell_stream::handle)
-                    .is_some()
-                    && pending.can_queue(command.shell_command())
-                {
-                    pending.push(
-                        command
-                            .into_shell_command()
-                            .ok_or_else(|| eyre!("expected shell command"))?,
-                    );
-                    continue;
                 }
                 let output = Self::invoke_stage_with_global_args(
                     &dispatch,
@@ -656,14 +695,8 @@ impl CloudTerrastodonPreparedShellExpression {
                 }
                 input = Some(output);
             }
-            if let Some(live) = input.as_ref().and_then(crate::shell_stream::handle)
-                && !pending.is_empty()
-            {
-                input = Some(
-                    pending
-                        .drain(live, executor, variables.read(), true)
-                        .await?,
-                );
+            if let Some(pipeline) = pending {
+                input = Some(pipeline.materialize(executor, &mut variables, true).await?);
             }
             let mut last =
                 input.ok_or_else(|| eyre!("the shell pipeline contained no commands"))?;
@@ -671,13 +704,7 @@ impl CloudTerrastodonPreparedShellExpression {
                 executor.cancellation().bail_if_cancelled()?;
                 drop(last);
                 last = next
-                    .invoke_statement(
-                        executor,
-                        rule_store,
-                        variables.reborrow(),
-                        thread_id,
-                        reviewer,
-                    )
+                    .invoke_statement(executor, rule_store, variables.reborrow(), reviewer)
                     .await?;
                 if last.is_failure() {
                     return Ok(last);

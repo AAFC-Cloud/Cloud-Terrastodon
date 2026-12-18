@@ -5,7 +5,7 @@ use super::agent_chat_review_decision::AgentChatReviewDecision;
 pub(super) struct AgentChatReviewReply {
     pub decision: AgentChatReviewDecision,
     /// Optional post-run permit or rule promotions keyed by stage invocation text.
-    pub promoted_permissions: Vec<(String, AgentChatPipelinePermission)>,
+    pub promoted_permissions: Vec<(usize, AgentChatPipelinePermission)>,
 }
 
 impl AgentChatReviewReply {

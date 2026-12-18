@@ -80,7 +80,7 @@ impl NotebookCellOutput {
         })
     }
 
-    pub(super) fn set_arrivals(&mut self, handle: &CliOutput) {
+    pub(super) fn set_arrivals(&mut self, handle: &cloud_terrastodon_shell::PublishedStream) {
         if let Some(value) = self.value.peek_facet()
             && let Ok(rows) = value.innermost_peek().into_list_like()
         {

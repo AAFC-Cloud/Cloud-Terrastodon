@@ -1,15 +1,24 @@
-use crate::{
-    CloudTerrastodonShellExpression, ShellCommand, ShellVariables, scope_command::ScopeSubcommand,
-    variable_command::VariableSubcommand,
-};
-use eyre::{Result, ensure};
+use crate::CloudTerrastodonPreparedShellExpression;
+use crate::CloudTerrastodonShellExpression;
+use crate::ShellCommand;
+use crate::ShellVariables;
+use crate::scope_command::ScopeSubcommand;
+use crate::shell_children::ShellChildren;
+use crate::shell_execution_plan::ShellExecutionPlan;
+use crate::shell_review_step::ShellReviewStep;
+use crate::shell_stage_command::ShellStageCommand;
+use crate::variable_command::VariableSubcommand;
+use eyre::Result;
+use eyre::ensure;
 use std::collections::BTreeSet;
 
-/// Unknown workspace names are resolved at invocation. Reject only known losses.
+/// Preparation can precede a workspace snapshot. When the snapshot is
+/// available, every definite read must be satisfied before starting work.
 #[derive(Clone)]
 pub(crate) struct ShellScopeAnalyzer {
     frames: Vec<BTreeSet<String>>,
     absent: BTreeSet<String>,
+    known: bool,
 }
 impl ShellScopeAnalyzer {
     pub fn new(vars: Option<&ShellVariables>) -> Self {
@@ -20,59 +29,107 @@ impl ShellScopeAnalyzer {
                     .collect(),
             ],
             absent: BTreeSet::new(),
+            known: vars.is_some(),
         }
     }
-    fn visible(&self, name: &str) -> bool {
-        self.frames.iter().any(|frame| frame.contains(name))
-    }
+
     pub fn analyze(&mut self, expression: &CloudTerrastodonShellExpression) -> Result<()> {
         let base = self.frames.len();
         for statement in std::iter::once(expression).chain(&expression.following_statements) {
             for stage in &statement.commands {
-                let top = self.frames.len() - 1;
-                match stage.args.shell_command() {
-                    Some(ShellCommand::Scope(scope)) => match scope.command {
-                        ScopeSubcommand::Push(_) => self.frames.push(BTreeSet::new()),
-                        ScopeSubcommand::Pop(_) => {
-                            ensure!(self.frames.len() > base, "cannot pop root variable scope");
-                            self.absent.extend(self.frames.remove(top));
-                        }
-                    },
-                    Some(ShellCommand::Variable(var)) => match &var.command {
-                        VariableSubcommand::Set(a) => {
-                            self.frames[top].insert(a.name.trim().to_owned());
-                        }
-                        VariableSubcommand::Unset(a) => {
-                            self.frames[top].remove(a.name.trim());
-                            self.absent.insert(a.name.trim().to_owned());
-                        }
-                        VariableSubcommand::Show(a) => {
-                            let name = a.name.trim();
-                            ensure!(
-                                self.visible(name) || !self.absent.contains(name),
-                                "Variable {name:?} does not exist in this scope"
-                            );
-                        }
-                    },
-                    Some(ShellCommand::If(args)) => {
-                        let (condition, yes, no) = args.parse_branches()?;
-                        self.analyze(&condition)?;
-                        let mut other = self.clone();
-                        if let Some(branch) = yes {
-                            self.analyze(&branch)?;
-                        }
-                        if let Some(branch) = no {
-                            other.analyze(&branch)?;
-                        }
-                        // A name may remain visible on either path.
-                        self.frames[top].extend(other.frames.remove(top));
-                        self.absent.retain(|n| other.absent.contains(n));
-                    }
-                    _ => {}
-                }
+                self.command(&stage.args, base)?;
             }
         }
         ensure!(base == self.frames.len(), "unclosed scope push");
         Ok(())
+    }
+
+    pub fn check_prepared(&mut self, plan: &CloudTerrastodonPreparedShellExpression) -> Result<()> {
+        self.known = true;
+        self.statement(plan)?;
+        ensure!(self.frames.len() == 1, "unclosed scope push");
+        Ok(())
+    }
+
+    fn statement(&mut self, plan: &CloudTerrastodonPreparedShellExpression) -> Result<()> {
+        if let ShellExecutionPlan::Pipeline {
+            commands,
+            following,
+            ..
+        } = &plan.execution
+        {
+            for call in commands {
+                self.command(call.command(), 1)?;
+            }
+            for next in following {
+                self.statement(next)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn rows(&self, pipelines: &[Vec<ShellReviewStep>]) -> Result<()> {
+        for steps in pipelines {
+            let mut row = self.clone();
+            let base = row.frames.len();
+            for step in steps {
+                match step {
+                    ShellReviewStep::Concrete(command) => row.command(&command.args, base)?,
+                    ShellReviewStep::Row(_, nested) => row.rows(nested)?,
+                    ShellReviewStep::Switch(..)
+                    | ShellReviewStep::Deferred(_)
+                    | ShellReviewStep::Provider(_) => {}
+                }
+            }
+            ensure!(base == row.frames.len(), "unclosed row scope");
+        }
+        Ok(())
+    }
+
+    fn command(&mut self, command: &ShellStageCommand, base: usize) -> Result<()> {
+        let top = self.frames.len() - 1;
+        if let Some((_, name)) = command.variable_read() {
+            let name = name.trim();
+            ensure!(
+                self.frames.iter().any(|frame| frame.contains(name))
+                    || (!self.known && !self.absent.contains(name)),
+                "Variable {name:?} does not exist in this scope"
+            );
+        }
+        match command.shell_command() {
+            Some(ShellCommand::Scope(scope)) => match scope.command {
+                ScopeSubcommand::Push(_) => self.frames.push(BTreeSet::new()),
+                ScopeSubcommand::Pop(_) => {
+                    ensure!(self.frames.len() > base, "cannot pop root variable scope");
+                    self.absent.extend(self.frames.remove(top));
+                }
+            },
+            Some(ShellCommand::Variable(var)) => match &var.command {
+                VariableSubcommand::Set(a) => {
+                    self.frames[top].insert(a.name.trim().to_owned());
+                }
+                VariableSubcommand::Unset(a) => {
+                    self.frames[top].remove(a.name.trim());
+                    self.absent.insert(a.name.trim().to_owned());
+                }
+                VariableSubcommand::Show(_) => {}
+            },
+            _ => {}
+        }
+        let children = command.children()?;
+        if let ShellChildren::Branch { condition, yes, no } = children {
+            self.analyze(condition)?;
+            let mut other = self.clone();
+            if let Some(branch) = yes {
+                self.analyze(branch)?;
+            }
+            if let Some(branch) = no {
+                other.analyze(branch)?;
+            }
+            // A possible definition is rechecked in the selected branch.
+            self.frames[top].extend(other.frames.remove(top));
+            self.absent.retain(|n| other.absent.contains(n));
+        }
+        self.rows(children.pipelines())
     }
 }

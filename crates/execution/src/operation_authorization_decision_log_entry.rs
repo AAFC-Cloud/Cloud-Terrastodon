@@ -8,8 +8,21 @@ use uuid::Uuid;
 #[facet(rename_all = "kebab-case")]
 #[repr(u8)]
 pub enum OperationAuthorizationDecisionLogEntry {
+    /// One atomic, replayable review. Denials are evidence, never standing rules.
+    ReviewSubmitted {
+        transaction_id: Uuid,
+        responses: Vec<OperationAuthorizationDecisionResponse>,
+    },
+    /// All resource grants needed for one admitted occurrence.
+    PermitsUsed {
+        permit_ids: Vec<Uuid>,
+        operation: String,
+        used_at: Timestamp,
+    },
     /// A permit or denial was recorded for an operation.
     DecisionRecorded(OperationAuthorizationDecisionResponse),
+    /// Audit evidence for a rejected invocation. Never a rule for a future request.
+    CallDenied(crate::OperationAuthorizationDenyDetails),
     /// A previously granted permit was consumed by one invocation.
     PermitUsed {
         permit_id: Uuid,

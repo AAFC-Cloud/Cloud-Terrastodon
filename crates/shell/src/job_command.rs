@@ -3,8 +3,6 @@ use crate::job_list_command::JobListCommand;
 use crate::job_query::JobQuery;
 use crate::job_show_command::JobShowCommand;
 use crate::job_watch_command::JobWatchCommand;
-use cloud_terrastodon_app::CliOutput;
-use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
 use facet::Facet;
 
@@ -39,24 +37,8 @@ impl JobCommand {
     pub(crate) fn query(&self) -> JobQuery<'_> {
         match &self.command {
             JobSubcommand::List(_) => JobQuery::List,
-            JobSubcommand::Show(args) => JobQuery::Show { id: &args.id },
-            JobSubcommand::Watch(_) => JobQuery::Watch,
-        }
-    }
-
-    pub(crate) async fn invoke(
-        self,
-        executor: &CloudTerrastodonExecutor,
-        variables: Option<&crate::ShellVariables>,
-    ) -> Result<CliOutput> {
-        match self.command {
-            JobSubcommand::Watch(args) => {
-                let variables =
-                    variables.ok_or_else(|| eyre::eyre!("job watch requires a shell workspace"))?;
-                args.invoke(variables, executor).await
-            }
-            JobSubcommand::List(_) => JobQuery::List.inspect(variables, true),
-            JobSubcommand::Show(args) => JobQuery::Show { id: &args.id }.inspect(variables, true),
+            JobSubcommand::Show(args) => JobQuery::Job { id: &args.id },
+            JobSubcommand::Watch(args) => JobQuery::Watch(args),
         }
     }
 }

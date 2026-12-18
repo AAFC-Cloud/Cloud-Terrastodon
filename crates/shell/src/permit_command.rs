@@ -281,7 +281,6 @@ mod tests {
     use cloud_terrastodon_execution::ExecutionOrigin;
     use cloud_terrastodon_execution::OperationAuthorizationArgumentMatch;
     use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
-    use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
     use cloud_terrastodon_execution::OperationAuthorizationScope;
     use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
     use cloud_terrastodon_registry::Effect;
@@ -406,7 +405,8 @@ mod tests {
         let output = command.invoke_in_rule_context(&context)?;
         assert!(output.peek_facet().is_some());
 
-        let Some(OperationAuthorizationDecisionResponse::Permit(details)) = context.decision()?
+        let Some(cloud_terrastodon_execution::OperationAuthorizationDecision::Permit(details)) =
+            context.decision()?
         else {
             eyre::bail!("expected emitted permit decision");
         };

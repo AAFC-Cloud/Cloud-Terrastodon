@@ -137,7 +137,7 @@ impl CliCommand for OllamaRunArgs {
         if self.prompt.is_some() {
             CliPipelineInput::Forbidden
         } else {
-            CliPipelineInput::Required(String::SHAPE)
+            CliPipelineInput::required::<String>("prompt")
         }
     }
 

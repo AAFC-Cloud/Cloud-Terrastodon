@@ -1,8 +1,11 @@
-use crate::{
-    DenyResponseDraft, OperationAuthorizationArgumentMatch, OperationAuthorizationDecisionRequest,
-    OperationAuthorizationScope, OutputDisclosureChoice, PermitResponseDraft, PipelineInputMatch,
-    ResourceCapabilityGrant,
-};
+use crate::DenyResponseDraft;
+use crate::OperationAuthorizationArgumentMatch;
+use crate::OperationAuthorizationDecisionRequest;
+use crate::OperationAuthorizationScope;
+use crate::OutputDisclosureChoice;
+use crate::PermitResponseDraft;
+use crate::PipelineInputMatch;
+use crate::ResourceCapabilityGrant;
 use facet::Facet;
 
 /// Typed review choice awaiting submission.
@@ -20,12 +23,7 @@ pub enum ReviewResponseDraft {
 
 impl ReviewResponseDraft {
     pub fn allow_once(request: &OperationAuthorizationDecisionRequest) -> eyre::Result<Self> {
-        let context = &request.scope_context;
-        let scope = if let Some(id) = &context.tool_call_id {
-            OperationAuthorizationScope::ToolCall(id.clone())
-        } else {
-            OperationAuthorizationScope::cell_run(context, request.origin)?
-        };
+        let scope = OperationAuthorizationScope::one_call(request)?;
         let pipeline_match = if let Some(input) = &request.pipeline_input {
             Some(if let Some(value_digest) = input.digest() {
                 PipelineInputMatch::ExactValueDigest {
@@ -44,14 +42,7 @@ impl ReviewResponseDraft {
             None
         };
         let resource_grants = request
-            .resources
-            .iter()
-            .chain(
-                request
-                    .pipeline_input
-                    .iter()
-                    .filter_map(|p| p.resource.as_ref()),
-            )
+            .referenced_resources()
             .map(|r| ResourceCapabilityGrant {
                 kind: r.kind,
                 id: Some(r.id.clone()),

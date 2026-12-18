@@ -41,7 +41,7 @@ Authorization Engine v2 unifies command policy, resource capability ownership, p
    - Keep existing `ask_by_default` declarations across ~200 command macro sites (`crates/registry`, `crates/app`, CLI crates) functioning as a default-rule generator rather than claiming a shell-only removal.
    - Reuse existing `OperationAuthorizationDecisionLogEntry::PermitRevoked` (`operation_authorization_decision_log_entry.rs:20`) — do not add a duplicate `RevokePermit` variant.
 8. **Unified typed `ReviewResponseDraft` across Agent Chat AND Notebook cells:**
-   - Unify both Agent Chat and Notebook cell approvals (`notebook_cell.rs`, `notebook_cell_approval.rs`, retiring raw `{arguments:#?}` and `PermitDraft::for_cell`'s 1-use default) onto `ReviewResponseDraft` (`Permit` vs. `Deny` with validation table, `OptionalJiffSpanProxy` + fieldwise `PartialEq`, preserved form values when toggling Permit ↔ Deny, and a true 1-click `Allow once` preset defaulting to `ShareAutomatically` for non-hidden outputs).
+   - Unify both Agent Chat and Notebook cell approvals (`notebook_cell.rs`, `notebook_cell_approval.rs`, retiring raw `{arguments:#?}` and `PermitDraft::for_cell`'s 1-use default) onto `ReviewResponseDraft` (`Permit` vs. `Deny` with validation table, `OptionalJiffSpanProxy` + fieldwise `PartialEq`, preserved form values when toggling Permit ↔ Deny, and a `One call` preset defaulting to `ShareAutomatically` for non-hidden outputs).
    - Move residual synchronous `evaluate_sync` (`notebook_cell.rs:752-755`) off the egui render thread, and make review grant persistence + chat event publication (`durable_review.rs:205-238`) idempotent via a review transaction ID.
 
 ---
@@ -58,7 +58,7 @@ All production types follow [AGENTS.md](../../AGENTS.md): one type per file, Fac
 | `cloud_terrastodon_execution` | `CallerPrincipal`, `ExpressionSurface`, `ValueProvenance`, `ProvenanceSource`, `DisclosurePolicy`, `FieldProvenancePath`, `ResourceKind`, `ResourceCapabilityRight`, `ResourceDescriptor`, `LiveHandleId`, `LiveHandle`, `LiveHandleRegistry`, `PipelineInputAuthorization`, `PipelineInputMatch`, upgraded `OperationAuthorizationDecisionRequest`, `OperationAuthorizationArgumentMatch`, `OperationAuthorizationPermitDetails`, `ReviewResponseDraft`, `PermitResponseDraft`, `DenyResponseDraft`, `OutputDisclosureChoice`, `DenyContinuationMode`. Stays `figue`-free. |
 | `cloud_terrastodon_app` | Attach `provenance: ValueProvenance` and owning-lease vs. historical-receipt separation to `CliOutput`; bridge `figue::Provenance` into `ProvenanceSource` at CLI parse time. |
 | `cloud_terrastodon_shell` | Upgrade `ShellRuleExpression` & static validator (`$request.arguments` alias, typed presence checks, dynamic comparisons, `RulePhase::Disclosure` + `declassify`); conjunctive deny-dominant `ShellRuleEngine` + fail-closed mandatory baselines; `disclose`, `hide`, `auth preflight`, `review respond` CLIs; immutable `created_by: CallerPrincipal` on `ChatDraft`/`ChatContextDraft`; provenance propagation across `select`/`where`/`map`/`extend`/`from json`/`var`/`chat_binding`/`shell_stream`; fix `notebook run-all` caller identity propagation. |
-| `cloud_terrastodon_ui_egui` | Shared typed `ReviewResponseDraft` UI for Agent Chat + Notebook cells (plus 1-click `Allow once`); idempotent review persistence; move `notebook_cell.rs:752` `evaluate_sync` off render thread; render inert human-only `[[tool-result:#N]]` embeds bound to `(chat_id, tool_call_id, revision)`; fix `OperationPage::execute` synthetic human permit; expose handle/grant revocation in Permissions UI. |
+| `cloud_terrastodon_ui_egui` | Shared typed `ReviewResponseDraft` UI for Agent Chat + Notebook cells (with `One call` and a single `Submit` button); idempotent review persistence; move `notebook_cell.rs:752` `evaluate_sync` off render thread; render inert human-only `[[tool-result:#N]]` embeds bound to `(chat_id, tool_call_id, revision)`; fix `OperationPage::execute` synthetic human permit; expose handle/grant revocation in Permissions UI. |
 
 ---
 
@@ -195,7 +195,7 @@ pub struct ResourceDescriptor {
 - **UI ergonomics & validation table:**
   - `Scope = ToolCall / CellRun` rejects `grant_timespan` / `max_uses > 1` (disabled/cleared automatically in the draft editor).
   - Toggling Permit ↔ Deny preserves drafted fields in memory so users never lose form work.
-  - A 1-click **`Allow once`** preset submits a valid `PermitResponseDraft` (`scope = ToolCall/CellRun`, `argument_match = StructurallyEquivalent`, `output_disclosure = ShareAutomatically` for non-hidden outputs / `KeepHiddenFromModel` for hidden outputs) in one click.
+  - **One call** binds a single use to the waiting `Attempt` ID, caller and reviewed arguments. Detached requests without an attempt ID retain the legacy `ToolCall` or `CellRun` scope. Hidden outputs default to `KeepHiddenFromModel`. **Submit** applies the active draft. An authorized reviewer can separately save a denial matching selected canonical arguments across future agent calls.
 
 ---
 
@@ -267,7 +267,83 @@ stateDiagram-v2
 
 ---
 
+### 3.3 Shell admission and notebook reviews
+
+Each policy implements a noninteractive `preview` and a consuming `evaluate`.
+By default `inspect` calls `preview`. Interactive policies can suspend during
+inspection to collect a review before dispatch. Neither inspection nor
+preflight spends a grant.
+
+The publisher gives the display host a `PublishedStream`. A workspace value
+can identify that stream, but only a successful admission can create a
+`StreamSubscription` for a shell consumer. Admission checks the producer,
+generation and rights, spends the grant and links the job to revocation
+before replaying the first row. A read needed to bind a later operation
+grants only the read. The consumer must still pass its own check once its
+arguments are concrete.
+
+Preflight and execution share the stream consumption plan. An implicit
+drain that supplies a branch retains the producer receipt. Preflight joins
+the possible branch producers and marks row-dependent checks as deferred.
+Job queries bind their full target set before review and use that same
+set to return results.
+
+`ShellRuleEngine` combines contributions for a concrete request. A denial
+vetoes it. An explicit `require-review` requires a fresh, reviewed answer
+for this attempt, even when a reusable grant matches. A permit must cover
+the operation and all required rights. Abstention allows the applicable
+profile default. Old empty rule branches still abstain. A deferred operand
+needs another check after binding. Missing rights, stale snapshots and
+evaluation failures cannot become automatic permits.
+
+`Fields` matches the intersection of selected canonical argument paths.
+Absence differs from a present null value. Hidden arguments require a
+pinned, redacted match. A grant's scope, time window, remaining uses,
+action snapshot, argument match, pipeline constraints and resource rights
+apply together. Admission considers eligible logged grants newest first in
+append order. It stops when covered, charges each selected permit ID once
+and rejects an incomplete set without spending it. Independent decision
+logs cannot jointly fund one admission.
+
+`ReviewSubmission` checks the host's reviewer and combines the answers.
+Any denial suppresses permits in that batch. Stop takes precedence over
+Continue. The chat journal checks the waiting revision. A notebook returns
+the result to its waiting job. Only an explicit edit changes agent rules.
+Running jobs check policy again after review and at each new admission.
+An operation already admitted keeps its existing cancellation contract.
+
+### 3.4 Restricted resource group results
+
+An opt-in [inventory query](../../crates/shell/src/subscription_query.rs)
+checks read authority separately from row visibility. It compiles a direct
+comparison on the original typed subscription ID and keeps the broad result
+private. A [sealed result](../../crates/shell/src/subscription_release.rs)
+rechecks each page against current recipient policy. Ordinary shell output,
+exports and persisted histories have no implicit row policy. See the
+[release tests and rollout limits](shell-planning-and-authorization.md#step-6b-enforce-release-to-each-recipient).
+
+---
+
 ## 4. Schema evolution and backward compatibility
+
+The indexed structured rules remain an offline prototype. Active catalogues
+retain expressions, revisions and legacy notes. New log writers group a
+review's durable responses into `ReviewSubmitted` and the permits charged
+together into `PermitsUsed`. Replay also accepts existing single events.
+One-call denials replay as `CallDenied` evidence only. A transient notebook
+answer stays in memory. Replaying a transaction cannot replenish a spent
+grant. A chat retry after an interrupted notification must use the same
+call and revision. A separate explicit policy edit may already be visible
+if log publication fails. Retry the same edit and review, then refresh
+the policy before dispatch.
+
+Keep a consistent backup of the catalogue, decision log and chat journals
+before upgrading. Older readers can lack the new event, scope and matcher
+variants. Stop writers before downgrading. Use the backup only if no new
+decisions or uses were recorded. Otherwise keep the upgraded reader until
+a verified conversion preserves denials, revocations, use counts, attempt
+bindings and transaction IDs. An older incomplete suspended binding needs
+fresh review. Never truncate the log to make it readable by an older build.
 
 - Reuse existing `OperationAuthorizationDecisionLogEntry::PermitRevoked` (`operation_authorization_decision_log_entry.rs:20`).
 - Every new field on `OperationAuthorizationDecisionRequest`, `OperationAuthorizationScopeContext`, `OperationAuthorizationPermitDetails`, `ChatDraft`, and `ChatContextDraft` carries `#[facet(default)]`.

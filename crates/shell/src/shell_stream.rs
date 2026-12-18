@@ -6,6 +6,7 @@ use cloud_terrastodon_app::OutputFormat;
 use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::LiveHandleId;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
 use cloud_terrastodon_execution::StreamEnd;
 use cloud_terrastodon_execution::StreamHistory;
 use cloud_terrastodon_execution::StreamWriter;
@@ -25,25 +26,36 @@ use teamy_cancellation::CancellationScope;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+mod published_stream;
+pub use published_stream::PublishedStream;
+mod stream_selection;
+mod stream_subscription;
+use cloud_terrastodon_execution::ResourceCapabilityRight;
+use cloud_terrastodon_execution::ResourceDescriptor;
+use cloud_terrastodon_execution::ResourceKind;
+use std::sync::atomic::Ordering;
+pub(crate) use stream_subscription::StreamSubscription;
 pub(crate) type StreamIndex = Arc<Mutex<Vec<Weak<ShellStream>>>>;
 
 pub(crate) struct ShellStream {
-    pub handle_id: LiveHandleId,
-    pub owner: CallerPrincipal,
-    pub revoked: AtomicBool,
-    pub provider: Arc<crate::provider_control::ProviderControl>,
-    pub run_id: Option<String>,
+    #[cfg(test)]
+    pub(crate) cursors: Mutex<Vec<CallerPrincipal>>,
+    handle_id: LiveHandleId,
+    owner: CallerPrincipal,
+    revoked: AtomicBool,
+    provider: Arc<crate::provider_control::ProviderControl>,
+    run_id: Option<String>,
     pub job: Uuid,
-    pub history: Arc<StreamHistory<Value>>,
+    history: Arc<StreamHistory<Value>>,
     pub shape: Option<ShellPipelineShape>,
-    pub command: String,
-    pub started: Instant,
-    pub lineage: Arc<Mutex<ValueProvenance>>,
-    pub scalar: OnceLock<CliOutput>,
+    command: String,
+    started: Instant,
+    lineage: Arc<Mutex<ValueProvenance>>,
+    scalar: OnceLock<CliOutput>,
 }
 
 tokio::task_local! {
-    static HANDLER: Box<dyn Fn(CliOutput)+Send+Sync>;
+    static HANDLER: Box<dyn Fn(PublishedStream)+Send+Sync>;
     static LIVE: (StreamWriter<Value>,Arc<Mutex<ValueProvenance>>);
     static IN_ROW: ();
     static PROVIDER: Arc<crate::provider_control::ProviderControl>;
@@ -56,7 +68,7 @@ pub(crate) async fn in_row<T>(future: impl Future<Output = T>) -> T {
 }
 
 pub async fn with_stream_handler<T>(
-    handler: impl Fn(CliOutput) + Send + Sync + 'static,
+    handler: impl Fn(PublishedStream) + Send + Sync + 'static,
     future: impl Future<Output = T>,
 ) -> T {
     HANDLER.scope(Box::new(handler), future).await
@@ -71,6 +83,12 @@ pub(crate) fn persistent_handler() -> bool {
 }
 pub(crate) fn has_handler() -> bool {
     HANDLER.try_with(|_| ()).is_ok() && LIVE.try_with(|_| ()).is_err()
+}
+
+/// An ordinary stream publisher or an already running producer can observe
+/// rows, progress and lineage before a restricted result is ready.
+pub(crate) fn has_publisher() -> bool {
+    HANDLER.try_with(|_| ()).is_ok() || LIVE.try_with(|_| ()).is_ok()
 }
 
 /// Deliver a domain event batch to a live shell. Standalone callers receive the typed batch.
@@ -115,6 +133,7 @@ pub(crate) fn rows(output: &CliOutput, scope: &CancellationScope) -> Result<Vec<
 
 pub(crate) async fn run<'a>(
     executor: &'a CloudTerrastodonExecutor,
+    owner: CallerPrincipal,
     index: StreamIndex,
     command: String,
     shape: Option<ShellPipelineShape>,
@@ -146,8 +165,10 @@ pub(crate) async fn run<'a>(
         });
     let (writer, history) = StreamHistory::open(token.clone());
     let shared = Arc::new(ShellStream {
+        #[cfg(test)]
+        cursors: Default::default(),
         handle_id: LiveHandleId::new(),
-        owner: executor.caller().clone(),
+        owner,
         revoked: AtomicBool::new(false),
         provider,
         run_id: executor.scope_context().cell_run_id.clone(),
@@ -166,16 +187,16 @@ pub(crate) async fn run<'a>(
         entries.retain(|entry| entry.strong_count() > 0);
         entries.push(Arc::downgrade(&shared));
     }
-    let output = ShellStreamHandle(shared.clone()).into_output();
-    if let Some(handle) = output.live_handle() {
-        executor.live_handles().register(handle);
+    {
+        let handle: Arc<dyn LiveHandle> = shared.clone();
+        executor.live_handles().register(&handle);
         *shared
             .provider
             .handle
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(handle));
+            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(&handle));
     }
-    HANDLER.try_with(|handler| handler(output))?;
+    HANDLER.try_with(|handler| handler(PublishedStream(shared.clone())))?;
     tx.send(writer)
         .map_err(|_| eyre!("failed to start producer"))?;
     let weak = Arc::downgrade(&shared);
@@ -215,13 +236,36 @@ pub(crate) async fn run<'a>(
 }
 
 impl ShellStream {
+    #[cfg(test)]
+    pub(crate) fn fixture(
+        owner: CallerPrincipal,
+        history: Arc<StreamHistory<Value>>,
+        shape: Option<ShellPipelineShape>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            cursors: Default::default(),
+            handle_id: LiveHandleId::new(),
+            owner,
+            revoked: Default::default(),
+            provider: Default::default(),
+            run_id: None,
+            job: Uuid::new_v4(),
+            history,
+            shape,
+            command: "fixture".into(),
+            started: Instant::now(),
+            scalar: Default::default(),
+            lineage: Default::default(),
+        })
+    }
+
     pub(crate) fn provenance(&self) -> ValueProvenance {
         self.lineage
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
-    pub(crate) fn snapshot(&self) -> CliOutput {
+    fn snapshot(&self) -> CliOutput {
         self.scalar
             .get()
             .map(CliOutput::clone_value)
@@ -246,6 +290,129 @@ impl ShellStream {
     }
 }
 
+// Row views and the original output must register the same Arc allocation.
+impl LiveHandle for ShellStream {
+    fn handle_id(&self) -> LiveHandleId {
+        self.handle_id
+    }
+    fn descriptor(&self) -> ResourceDescriptor {
+        use ResourceCapabilityRight::Control;
+        use ResourceCapabilityRight::Read;
+        use ResourceCapabilityRight::Subscribe;
+        let revoked = self.revoked.load(Ordering::Acquire);
+        ResourceDescriptor {
+            kind: ResourceKind::LiveStreamHandle,
+            id: self.history.id().to_string(),
+            owner: self.owner.clone(),
+            live_handle_id: Some(self.handle_id),
+            generation: u64::from(revoked),
+            rights: vec![Read, Subscribe, Control],
+            required_rights: vec![],
+            revoked,
+            label: Some(self.command.clone()),
+        }
+    }
+    fn revoke(&self) {
+        if !self.revoked.swap(true, Ordering::AcqRel) {
+            self.history.cancel();
+            self.provider.terminate();
+        }
+    }
+    fn receipt_summary(&self) -> String {
+        format!("Stream {}", self.history.id())
+    }
+}
+
+impl ShellStream {
+    /// Check the exact producer and rights again after asynchronous review.
+    async fn admit_access(
+        &self,
+        executor: &CloudTerrastodonExecutor,
+        request: &OperationAuthorizationDecisionRequest,
+        rights: Vec<ResourceCapabilityRight>,
+    ) -> Result<()> {
+        let mut expected = self.descriptor();
+        expected.required_rights = rights;
+        ensure!(
+            request
+                .referenced_resources()
+                .any(|resource| resource == &expected),
+            "Stream operation must include the requested rights on its source"
+        );
+        crate::pipeline_authorization::admit_direct(executor, request).await?;
+        ensure!(
+            executor
+                .live_handles()
+                .is_valid_lease(self.handle_id, expected.generation),
+            "Stream revoked during review"
+        );
+        Ok(())
+    }
+
+    /// A fork copies data into another workspace. Use the same admission as an
+    /// explicit snapshot and never transfer a live lease to the child.
+    pub(crate) async fn snapshot_for_fork(
+        &self,
+        input: &CliOutput,
+        executor: &CloudTerrastodonExecutor,
+    ) -> Result<(CliOutput, CliOutput)> {
+        self.admit_access(
+            executor,
+            &fork_snapshot_request(input, executor)?,
+            vec![ResourceCapabilityRight::Read],
+        )
+        .await?;
+        let values = self
+            .history
+            .snapshot()
+            .iter()
+            .map(|v| v.as_ref().clone())
+            .collect::<Vec<_>>();
+        let mut job = self.summary();
+        job.items = values.len();
+        job.state = "Closed (snapshot from parent)".into();
+        let lineage = self.provenance().join(input.provenance());
+        Ok((
+            CliOutput::facet(values).with_provenance(lineage.clone()),
+            CliOutput::facet(job).with_provenance(lineage),
+        ))
+    }
+
+    fn summary(&self) -> crate::job_summary::JobSummary {
+        crate::job_summary::JobSummary {
+            cell_run: self.run_id.clone(),
+            batches: self.history.batches().len(),
+            job: self.job.to_string(),
+            stream: self.history.id().to_string(),
+            command: self.command.clone(),
+            state: self.status().to_owned(),
+            items: self.history.len(),
+        }
+    }
+}
+
+pub(crate) fn fork_snapshot_request(
+    input: &CliOutput,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<OperationAuthorizationDecisionRequest> {
+    let args = crate::snapshot_command::SnapshotCommand {};
+    let command = crate::AgentShellCommand::for_args(&args)?;
+    let mut stage = command.stage(
+        command.name.clone(),
+        Default::default(),
+        Some(facet_reflect::Peek::new(&args)),
+        None,
+        None,
+    );
+    stage.begin_attempt();
+    stage.bind_metadata(
+        executor,
+        input,
+        crate::stream_consumption::StreamConsumption::Forward,
+    )?;
+    Ok(stage.decision_for_executor(executor))
+}
+
 impl CliOutputValue for ShellStreamHandle {
     fn write_to(
         &self,
@@ -253,7 +420,10 @@ impl CliOutputValue for ShellStreamHandle {
         writer: &mut dyn Write,
         scope: &CancellationScope,
     ) -> Result<()> {
-        if let Some(text) = self.0.snapshot().render(Some(format), false, scope)? {
+        // Formatting a workspace handle has no authenticated executor. Only the
+        // publisher's host view or an admitted snapshot may reveal its rows.
+        let receipt = CliOutput::facet(self.0.receipt_summary());
+        if let Some(text) = receipt.render(Some(format), false, scope)? {
             writer.write_all(text.as_bytes())?;
         }
         Ok(())
@@ -272,10 +442,8 @@ pub fn stream_len(value: &CliOutput) -> Option<usize> {
 }
 
 /// Arrival times for the retained prefix. Evicted rows have no arrival metadata.
-pub fn stream_arrival_times(value: &CliOutput, count: usize) -> Vec<jiff::Timestamp> {
-    let Some(stream) = handle(value) else {
-        return Vec::new();
-    };
+pub fn stream_arrival_times(value: &PublishedStream, count: usize) -> Vec<jiff::Timestamp> {
+    let stream = &value.0;
     if stream.scalar.get().is_some() || count == 0 || count > stream.history.len() {
         return Vec::new();
     }
@@ -288,18 +456,14 @@ pub fn stream_arrival_times(value: &CliOutput, count: usize) -> Vec<jiff::Timest
         .collect()
 }
 
-pub fn stream_snapshot(value: &CliOutput) -> Result<Option<CliOutput>> {
-    Ok(handle(value).map(|s| s.snapshot()))
-}
-
 pub(crate) fn progress(items: u64, bytes: u64) {
     if IN_ROW.try_with(|_| ()).is_err() {
         let _ = LIVE.try_with(|(writer, _)| writer.progress(items, bytes));
     }
 }
 
-pub fn stream_progress(value: &CliOutput) -> Option<String> {
-    let stream = handle(value)?;
+pub fn stream_progress(value: &PublishedStream) -> String {
+    let stream = &value.0;
     let count = stream.history.len();
     let elapsed = stream.started.elapsed().as_secs_f64();
     let mut message = format!(
@@ -314,19 +478,44 @@ pub fn stream_progress(value: &CliOutput) -> Option<String> {
             kib / elapsed.max(0.001)
         ));
     }
-    Some(message)
+    message
 }
 
-pub(crate) fn snapshot(input: Option<CliOutput>) -> Result<CliOutput> {
+pub(crate) async fn snapshot(
+    input: Option<CliOutput>,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<CliOutput> {
     let value = input.ok_or_else(|| eyre!("snapshot requires input"))?;
-    Ok(stream_snapshot(&value)?.unwrap_or(value))
+    let request = executor
+        .stage_request()
+        .ok_or_else(|| eyre!("Missing snapshot request"))?;
+    if let Some(stream) = handle(&value) {
+        stream
+            .admit_access(executor, request, vec![ResourceCapabilityRight::Read])
+            .await?;
+        Ok(stream
+            .snapshot()
+            .with_provenance(value.provenance().clone()))
+    } else {
+        crate::pipeline_authorization::admit_direct(executor, request).await?;
+        Ok(value)
+    }
 }
 
-pub(crate) fn cancel(input: Option<CliOutput>) -> Result<CliOutput> {
+pub(crate) async fn cancel(
+    input: Option<CliOutput>,
+    executor: &CloudTerrastodonExecutor,
+) -> Result<CliOutput> {
     let stream = input
         .as_ref()
         .and_then(handle)
         .ok_or_else(|| eyre!("cancel requires a stream handle"))?;
+    let request = executor
+        .stage_request()
+        .ok_or_else(|| eyre!("Missing stream cancellation request"))?;
+    stream
+        .admit_access(executor, request, vec![ResourceCapabilityRight::Control])
+        .await?;
     stream.history.cancel();
     Ok(CliOutput::facet(stream.history.id().to_string()))
 }
@@ -341,15 +530,10 @@ pub(crate) fn new_items(input: Option<CliOutput>) -> Result<CliOutput> {
     Ok(input.with_provenance(p))
 }
 
-/// Replay every accepted item, then follow subsequent batches until closure.
-pub fn subscribe(value: &CliOutput) -> Option<cloud_terrastodon_execution::StreamCursor<Value>> {
-    Some(handle(value)?.history.subscribe())
-}
-
 /// Determine the item contract without inspecting user data. A record with
 /// an Err field does not imply a failed command.
-pub fn stream_is_result(value: &CliOutput) -> bool {
-    let Some(shape) = handle(value).and_then(|stream| stream.shape.as_ref()) else {
+pub fn stream_is_result(value: &PublishedStream) -> bool {
+    let Some(shape) = value.0.shape.as_ref() else {
         return false;
     };
     let item = match shape {
@@ -373,14 +557,6 @@ pub fn stream_is_result(value: &CliOutput) -> bool {
     ShellPipelineShape::innermost(item).is_some_and(|row| matches!(row.def, facet::Def::Result(_)))
 }
 
-pub fn can_force_terminate(value: &CliOutput) -> bool {
-    handle(value).is_some_and(|stream| stream.provider.available())
-}
-
-pub fn force_terminate(value: &CliOutput) -> bool {
-    handle(value).is_some_and(|stream| stream.provider.terminate())
-}
-
 pub(crate) async fn supervise_provider<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
     if let Ok(control) = PROVIDER.try_with(Arc::clone) {
         control.supervise(work).await
@@ -396,6 +572,7 @@ async fn hidden_batch_survives_later_public_batches() -> Result<()> {
             let (writer, history) =
                 StreamHistory::open(teamy_cancellation::CancellationToken::new());
             let stream = ShellStream {
+                cursors: Default::default(),
                 handle_id: Default::default(),
                 owner: cloud_terrastodon_execution::CallerPrincipal::Human,
                 revoked: Default::default(),
@@ -443,9 +620,4 @@ pub(crate) fn provider_state(value: Value, lineage: &ValueProvenance) {
     let _ = PROVIDER.try_with(|p| {
         *p.state.lock().unwrap_or_else(|e| e.into_inner()) = Some((value, lineage.clone()))
     });
-}
-pub fn stream_provider_state(output: &CliOutput) -> Option<CliOutput> {
-    let stream = handle(output)?;
-    let (v, p) = stream.provider.state.lock().ok()?.clone()?;
-    Some(CliOutput::facet(v).with_provenance(p.join(&stream.provenance())))
 }

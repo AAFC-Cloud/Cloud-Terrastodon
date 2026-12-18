@@ -6,6 +6,9 @@ use uuid::Uuid;
 /// against scoped authorization decisions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Facet)]
 pub struct OperationAuthorizationScopeContext {
+    /// Allocated by the execution host for one invocation, including repeated rows.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub attempt_id: Option<Uuid>,
     #[facet(default)]
     pub surface: Option<ExpressionSurface>,
     #[facet(default)]

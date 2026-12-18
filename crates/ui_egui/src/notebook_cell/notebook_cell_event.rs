@@ -1,4 +1,4 @@
-use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_shell::PublishedStream;
 use tokio::sync::oneshot;
 
 /// Scoped to a single execution. Dropping the receiver disconnects stale prompts and bindings.
@@ -10,6 +10,6 @@ pub(super) enum NotebookCellEvent {
     Stream {
         background: bool,
         binding: Option<String>,
-        value: Box<CliOutput>,
+        value: PublishedStream,
     },
 }

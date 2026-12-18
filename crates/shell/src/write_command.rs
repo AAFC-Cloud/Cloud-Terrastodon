@@ -15,21 +15,23 @@ pub struct WriteCommand {
     pub truncate: bool,
 }
 impl WriteCommand {
+    pub(crate) fn right(truncate: bool, available: &[Right]) -> Right {
+        if !truncate && available.contains(&Right::Append) {
+            Right::Append
+        } else {
+            Right::Write
+        }
+    }
     pub(crate) fn invoke(
         &self,
         input: Option<CliOutput>,
         executor: &CloudTerrastodonExecutor,
     ) -> Result<CliOutput> {
-        let right = if !self.truncate
-            && input
-                .as_ref()
-                .and_then(CliOutput::live_handle)
-                .is_some_and(|h| h.descriptor().rights.contains(&Right::Append))
-        {
-            Right::Append
-        } else {
-            Right::Write
-        };
+        let right = input
+            .as_ref()
+            .and_then(CliOutput::live_handle)
+            .map(|h| Self::right(self.truncate, &h.descriptor().rights))
+            .unwrap_or(Right::Write);
         LiveFileHandle::access(input, executor, right, |file, inner, append| {
             // A short or failed write may already have changed the file.
             inner.write_revision.fetch_add(1, Ordering::Relaxed);

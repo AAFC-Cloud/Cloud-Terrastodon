@@ -222,7 +222,7 @@ impl ProviderSession {
                 && executor
                     .live_handles()
                     .resolve_live(handle.handle_id())
-                    .is_some_and(|h| Arc::ptr_eq(&h, handle)),
+                    .is_some_and(|h| h.matches(handle)),
             "invalid provider stream owner or lease"
         );
         handles.push(Arc::downgrade(handle));

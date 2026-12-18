@@ -19,6 +19,8 @@ use crate::value_command::ValueCommand;
 use crate::variable_set_command::VariableSetCommand;
 use crate::where_command::WhereCommand;
 use cloud_terrastodon_execution::CanonicalOperationArguments;
+use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
 use eyre::Report;
 use eyre::Result;
 use eyre::WrapErr;
@@ -26,6 +28,7 @@ use eyre::bail;
 use eyre::ensure;
 use facet::Facet;
 use facet_value::Value;
+use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::fmt;
 use std::str::FromStr;
@@ -248,6 +251,86 @@ impl ShellRuleExpression {
         Ok(built_ins)
     }
 
+    /// Values available for an agent denial. Never copy hidden inputs into rule source.
+    pub fn denial_arguments(
+        request: &OperationAuthorizationDecisionRequest,
+    ) -> Result<BTreeMap<String, String>> {
+        if request.origin != ExecutionOrigin::Agent || request.has_hidden_inputs() {
+            return Ok(BTreeMap::new());
+        }
+        let mut values = BTreeMap::new();
+        if let Some(args) = request
+            .canonical_arguments
+            .as_ref()
+            .and_then(|a| a.value.as_object())
+        {
+            let mut pending = vec![(String::new(), args)];
+            while let Some((prefix, object)) = pending.pop() {
+                for (key, value) in object.iter() {
+                    let name = key.as_str();
+                    if !value.is_null()
+                        && !name.is_empty()
+                        && name
+                            .chars()
+                            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+                    {
+                        let path = format!("{prefix}{name}");
+                        if let Some(nested) = value.as_object() {
+                            pending.push((format!("{path}."), nested));
+                        }
+                        values.insert(path, facet_json::to_string(value)?);
+                    }
+                }
+            }
+        }
+        Ok(values)
+    }
+
+    /// Deny agent requests matching every selected canonical value, ignoring other arguments.
+    /// The caller must explicitly opt in to matching the same fields across commands.
+    pub fn for_agent_denial(
+        request: &OperationAuthorizationDecisionRequest,
+        fields: &[String],
+        all_commands: bool,
+    ) -> Result<Self> {
+        Self::for_agent_fields(request, fields, AgentApprovalRule::Deny, all_commands)
+    }
+
+    pub fn for_agent_fields(
+        request: &OperationAuthorizationDecisionRequest,
+        fields: &[String],
+        action: AgentApprovalRule,
+        all_commands: bool,
+    ) -> Result<Self> {
+        ensure!(
+            !all_commands || action == AgentApprovalRule::Deny,
+            "Only denials may span unrelated schemas"
+        );
+        cloud_terrastodon_execution::OperationAuthorizationArgumentMatch::selected_fields(
+            request, fields,
+        )?;
+        let values = Self::denial_arguments(request)?;
+        let mut body = match action {
+            AgentApprovalRule::Allow => "permit --equivalent-args",
+            AgentApprovalRule::Deny => r#"deny --reason "Denied by saved agent argument rule""#,
+            AgentApprovalRule::Ask => "require-review",
+        }
+        .to_owned();
+        for name in fields.iter().rev() {
+            let expected = values
+                .get(name)
+                .ok_or_else(|| eyre::eyre!("Unavailable argument {name}"))?;
+            let arg = ShellTokenStream::quote_argument(expected);
+            body = format!("if {{ $request.arguments.{name} | is {arg} }} {{ {body} }}");
+        }
+        if !all_commands {
+            let operation =
+                ShellTokenStream::quote_argument(&facet_json::to_string(&request.operation)?);
+            body = format!("if {{ $request.operation | is {operation} }} {{ {body} }}");
+        }
+        format!(r#"if {{ $request.origin | is '"agent"' }} {{ {body} }}"#).parse()
+    }
+
     /// Construct a validated `ct` shell rule expression matching `operation` and optional
     /// structurally equivalent `canonical_arguments` with the requested `action`.
     pub fn for_operation_decision(
@@ -307,7 +390,7 @@ impl ShellRuleExpression {
                 let reason_arg = ShellTokenStream::quote_argument(&reason);
                 format!("deny --reason {reason_arg}")
             }
-            AgentApprovalRule::Ask => String::new(),
+            AgentApprovalRule::Ask => "require-review".to_owned(),
         };
 
         let inner_branch = match canonical_arguments {
@@ -321,24 +404,14 @@ impl ShellRuleExpression {
                     expected_arg.push_str(" --except-arguments ");
                     expected_arg.push_str(&names);
                 }
-                if decision_body.is_empty() {
-                    format!("if {{ $request.canonical_arguments | is {expected_arg} }} {{}}")
-                } else {
-                    format!(
-                        "if {{ $request.canonical_arguments | is {expected_arg} }} {{ {decision_body} }}"
-                    )
-                }
+                format!(
+                    "if {{ $request.canonical_arguments | is {expected_arg} }} {{ {decision_body} }}"
+                )
             }
             None => decision_body,
         };
 
-        let source = if inner_branch.is_empty() {
-            format!("if {{ $request.operation | is {operation_arg} }} {{}}")
-        } else {
-            format!("if {{ $request.operation | is {operation_arg} }} {{ {inner_branch} }}")
-        };
-
-        source.parse()
+        format!("if {{ $request.operation | is {operation_arg} }} {{ {inner_branch} }}").parse()
     }
 }
 

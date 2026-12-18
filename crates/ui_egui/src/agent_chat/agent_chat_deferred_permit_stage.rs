@@ -15,17 +15,16 @@ use teamy_tracing::DiagnosticReport;
 
 /// One stage approved once whose permit-more-than-once decision was deferred until results arrive.
 pub(super) struct AgentChatDeferredPermitStage {
+    index: usize,
     pub stage: AgentShellStage,
     grant: AgentChatDeferredStageGrantDraft,
     rule_error: Option<DiagnosticReport>,
 }
 
 impl AgentChatDeferredPermitStage {
-    pub(super) fn new(
-        stage: AgentShellStage,
-        _scope_context: &OperationAuthorizationScopeContext,
-    ) -> Self {
+    pub(super) fn new(stage: AgentShellStage, index: usize) -> Self {
         Self {
+            index,
             stage,
             grant: AgentChatDeferredStageGrantDraft::default(),
             rule_error: None,
@@ -73,7 +72,7 @@ impl AgentChatDeferredPermitStage {
         );
         if editor.show_grid(
             ui,
-            ("deferred-stage-grant", &self.stage.operation_name),
+            ("deferred-stage-grant", self.index),
             "Grant",
             &mut self.grant,
         ) {
@@ -96,7 +95,7 @@ impl AgentChatDeferredPermitStage {
         offer_scoped_permits: bool,
         scope_context: &OperationAuthorizationScopeContext,
         now: Timestamp,
-    ) -> Result<Option<(String, AgentChatPipelinePermission)>> {
+    ) -> Result<Option<(usize, AgentChatPipelinePermission)>> {
         self.grant.normalize_for_context(
             offer_scoped_permits,
             scope_context,
@@ -105,7 +104,7 @@ impl AgentChatDeferredPermitStage {
         match self.grant.build_permission(&self.stage, scope_context, now) {
             Ok(permission) => {
                 self.rule_error = None;
-                Ok(permission.map(|permission| (self.stage.invocation.clone(), permission)))
+                Ok(permission.map(|permission| (self.index, permission)))
             }
             Err(error) => {
                 let message = format!("{error:#}");

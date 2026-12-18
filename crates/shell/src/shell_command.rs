@@ -50,6 +50,7 @@ use crate::scope_command::ScopeCommand;
 use crate::select_command::SelectCommand;
 use crate::set_diff_command::SetDiffCommand;
 use crate::shape_command::ShapeCommand;
+use crate::shell_children::ShellChildren;
 use crate::shell_pipeline_shape::ShellPipelineShape;
 use crate::shell_row_operation::ShellRowOperation;
 use crate::shell_variable_access::ShellVariableAccess;
@@ -145,8 +146,12 @@ pub enum ShellCommand {
     Debug(DebugCommand),
     /// Emit an authorization denial inside rule evaluation.
     Deny(DenyCommand),
+    /// Require a fresh answer inside rule evaluation.
+    RequireReview(crate::RequireReviewCommand),
     /// Return the supplied text, or pass through the previous result when no text is given.
     Echo(EchoCommand),
+    /// Use agent permissions for subsequent stages until the next semicolon.
+    RunAs(crate::RunAsCommand),
     /// Emit an error log and keep the previous result.
     Error(ErrorCommand),
     /// Add or replace fields on each input record.
@@ -276,6 +281,7 @@ impl ShellCommandArgs {
             ShellCommand::Open(_) => Some(ShellPipelineShape::reflected(ResourceDescriptor::SHAPE)),
             ShellCommand::Account(args) => args.static_source_shape(),
             ShellCommand::Agent(args) => args.static_source_shape(),
+            ShellCommand::RequireReview(_) => Some(ShellPipelineShape::reflected(<()>::SHAPE)),
             ShellCommand::Deny(_) => Some(ShellPipelineShape::reflected(
                 OperationAuthorizationDenyDetails::SHAPE,
             )),
@@ -384,7 +390,12 @@ impl ShellCommandArgs {
             }
             ShellCommand::Debug(args) => args.log.prepare(args),
             ShellCommand::Deny(args) => args.prepare(),
+            ShellCommand::RequireReview(args) => args.prepare(),
             ShellCommand::Echo(args) => args.prepare(),
+            ShellCommand::RunAs(args) => {
+                let command = AgentShellCommand::for_args(args)?;
+                Ok((command, command.name.clone(), false))
+            }
             ShellCommand::Error(args) => args.log.prepare(args),
             ShellCommand::Extend(args) => {
                 let program = args.program()?;
@@ -453,8 +464,20 @@ impl ShellCommandArgs {
         tool_results: Option<&ShellToolResults>,
         rule_store: &AgentApprovalStore,
         workspace: &mut ShellVariableAccess<'_>,
+        children: ShellChildren,
     ) -> Result<CliOutput> {
         let variables = workspace.read();
+        if let ShellChildren::Rows {
+            operation,
+            program,
+            parallelism,
+            ..
+        } = children
+        {
+            return operation
+                .invoke_scoped(input, &program, executor, variables, None, parallelism)
+                .await;
+        }
         match self
             .command
             .ok_or_else(|| eyre::eyre!("missing shell command"))?
@@ -466,14 +489,14 @@ impl ShellCommandArgs {
             ShellCommand::Background(_) => {
                 input.ok_or_else(|| eyre::eyre!("background requires input"))
             }
-            ShellCommand::Cancel(_) => crate::shell_stream::cancel(input),
-            ShellCommand::Snapshot(_) => crate::shell_stream::snapshot(input),
+            ShellCommand::Cancel(_) => crate::shell_stream::cancel(input, executor).await,
+            ShellCommand::Snapshot(_) => crate::shell_stream::snapshot(input, executor).await,
             ShellCommand::New(_) => crate::shell_stream::new_items(input),
             ShellCommand::Pause(args) => {
                 crate::pause_command::pause(args.message, executor, input).await
             }
-            ShellCommand::Job(args) => args.invoke(executor, variables).await,
-            ShellCommand::Stream(args) => args.invoke(executor, variables),
+            ShellCommand::Job(args) => args.query().resolve(variables)?.invoke(executor).await,
+            ShellCommand::Stream(args) => args.query().resolve(variables)?.invoke(executor).await,
             ShellCommand::Hide(_) => Ok(input
                 .ok_or_else(|| eyre::eyre!("hide requires input"))?
                 .with_disclosure(DisclosurePolicy::Hidden)),
@@ -492,22 +515,29 @@ impl ShellCommandArgs {
             ShellCommand::Declassify(_) => {
                 bail!("declassify requires rule evaluation");
             }
+            ShellCommand::RequireReview(_) => {
+                bail!("require-review requires the rule-evaluation context");
+            }
             ShellCommand::Deny(_) => {
                 bail!("deny requires the rule-evaluation context");
             }
             ShellCommand::Echo(args) => args.invoke(input),
+            ShellCommand::RunAs(_) => {
+                bail!("run-as must be handled by the shell pipeline");
+            }
             ShellCommand::Error(args) => {
                 args.log
                     .invoke(input, Level::ERROR, executor.cancellation())
             }
-            ShellCommand::Extend(args) => {
-                ShellRowOperation::Extend
-                    .invoke(input, args.program()?, executor, variables, None)
-                    .await
-            }
+            ShellCommand::Extend(_) => Err(eyre::eyre!("missing extension program")),
             ShellCommand::Field(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Flatten(args) => args.invoke(input, executor.cancellation()),
-            ShellCommand::ForEach(args) => args.invoke(input, executor, variables).await,
+            ShellCommand::ForEach(args) => {
+                let ShellChildren::Template { tokens, .. } = children else {
+                    bail!("missing template");
+                };
+                args.invoke(input, tokens, executor, variables).await
+            }
             ShellCommand::From(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Help(args) => {
                 let context = (executor.origin() == ExecutionOrigin::Agent).then(|| {
@@ -515,8 +545,15 @@ impl ShellCommandArgs {
                 });
                 args.invoke_in_context(context.as_ref(), executor.cancellation())
             }
-            ShellCommand::If(args) => {
-                let (condition, then_branch, else_branch) = args.parse_branches()?;
+            ShellCommand::If(_) => {
+                let ShellChildren::Branch {
+                    condition,
+                    yes: then_branch,
+                    no: else_branch,
+                } = children
+                else {
+                    bail!("missing conditional");
+                };
                 let condition_output = Box::pin(
                     condition
                         .with_input(input.as_ref().map(CliOutput::clone_value))
@@ -528,7 +565,7 @@ impl ShellCommandArgs {
                 } else {
                     else_branch
                 };
-                match chosen {
+                let output = match chosen {
                     Some(branch) => {
                         Box::pin(branch.with_input(input).invoke_nested(
                             executor,
@@ -539,7 +576,12 @@ impl ShellCommandArgs {
                         .await
                     }
                     None => Ok(input.unwrap_or_else(CliOutput::none)),
+                }?;
+                let mut lineage = output.provenance().join(condition_output.provenance());
+                if condition_output.provenance().has_hidden_content() {
+                    lineage = lineage.mark_hidden().mark_predicate_tainted();
                 }
+                Ok(output.with_provenance(lineage))
             }
             ShellCommand::Info(args) => {
                 args.log.invoke(input, Level::INFO, executor.cancellation())
@@ -559,7 +601,7 @@ impl ShellCommandArgs {
             ShellCommand::Read(a) => a.invoke(input, executor),
             ShellCommand::Write(a) => a.invoke(input, executor),
             ShellCommand::Substring(args) => args.invoke_with_executor(input, executor),
-            ShellCommand::Map(args) => args.invoke(input, executor, variables).await,
+            ShellCommand::Map(args) => args.selection.invoke(input, executor.cancellation()),
             ShellCommand::Mod(args) => args.into_events().invoke(executor).await,
             ShellCommand::Notebook(args) => {
                 args.invoke_with_store(executor, tool_results, rule_store, workspace.reborrow())
@@ -572,10 +614,7 @@ impl ShellCommandArgs {
                 bail!("request requires the rule-evaluation context");
             }
             ShellCommand::Reverse(args) => args.invoke(input, executor.cancellation()),
-            ShellCommand::Select(args) => {
-                args.invoke_in(input, executor, variables, ShellRowOperation::Map)
-                    .await
-            }
+            ShellCommand::Select(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::SetDiff(args) => args.invoke(input, variables, executor.cancellation()),
             ShellCommand::Shape(_) => {
                 bail!("shape must be resolved during pipeline planning");
@@ -599,11 +638,7 @@ impl ShellCommandArgs {
             ShellCommand::Where(args) if args.expression.is_empty() => {
                 ResultProjection::Healthy.invoke(input, executor.cancellation())
             }
-            ShellCommand::Where(args) => {
-                ShellRowOperation::Filter
-                    .invoke(input, args.program()?, executor, variables, None)
-                    .await
-            }
+            ShellCommand::Where(_) => Err(eyre::eyre!("missing predicate program")),
             ShellCommand::WhereVariant(args) => args.invoke(input, executor.cancellation()),
         }
     }
@@ -636,6 +671,7 @@ impl ShellCommandArgs {
                 ShellCommand::Review(_) => {
                     bail!("Review cannot run in rules");
                 }
+                ShellCommand::RequireReview(args) => args.invoke_in_rule_context(rule_eval),
                 ShellCommand::Deny(args) => args.clone().invoke_in_rule_context(rule_eval),
                 ShellCommand::If(args) => {
                     let condition = args.parse_cached_condition()?;
@@ -719,6 +755,7 @@ impl ShellCommandArgs {
                     bail!("shape must be resolved during pipeline planning");
                 }
                 ShellCommand::Account(_)
+                | ShellCommand::RunAs(_)
                 | ShellCommand::Repo(_)
                 | ShellCommand::Open(_)
                 | ShellCommand::Read(_)

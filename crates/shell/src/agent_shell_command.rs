@@ -207,7 +207,7 @@ impl AgentShellCommand {
             .map(|(name, shape)| (name.as_str(), *shape))
     }
 
-    fn argument_shape(shape: &'static Shape, path: &[String]) -> Option<&'static Shape> {
+    pub(crate) fn argument_shape(shape: &'static Shape, path: &[String]) -> Option<&'static Shape> {
         let Some((segment, remaining)) = path.split_first() else {
             return Some(shape);
         };
@@ -318,6 +318,8 @@ impl AgentShellCommand {
             Some(CanonicalOperationArguments::new(value))
         });
         AgentShellStage {
+            attempt_id: None,
+            run_as: None,
             argument_provenance: Default::default(),
             resources: Vec::new(),
             pipeline_input: None,

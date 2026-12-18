@@ -31,12 +31,12 @@ pub struct ForEachCommand {
 }
 
 impl ForEachCommand {
-    fn binding(token: &str) -> Option<&str> {
+    pub(crate) fn binding(token: &str) -> Option<&str> {
         let (name, value) = token.split_once('=')?;
         (name.starts_with("--") && name.len() > 2 && value == "{}").then_some(name)
     }
 
-    fn template(&self) -> Result<Vec<ShellToken>> {
+    pub(crate) fn template(&self) -> Result<Vec<ShellToken>> {
         let tokens = ShellTokenStream::new(&self.expression).collect::<Result<Vec<_>>>()?;
         ensure!(
             tokens.iter().any(
@@ -55,7 +55,6 @@ impl ForEachCommand {
             executor.origin() != ExecutionOrigin::Agent,
             "for-each runs in a human shell session",
         );
-        self.template()?;
         let command = AgentShellCommand::for_args(self)?;
         Ok((command, command.name.clone(), true))
     }
@@ -63,12 +62,12 @@ impl ForEachCommand {
     pub(crate) fn invoke<'a>(
         self,
         input: Option<CliOutput>,
+        template: Vec<ShellToken>,
         executor: &'a CloudTerrastodonExecutor,
         variables: Option<&'a ShellVariables>,
     ) -> ExecutionFuture<'a, CliOutput> {
         Box::pin(async move {
             let input = input.ok_or_else(|| eyre!("for-each requires list input"))?;
-            let template = self.template()?;
             let rows = crate::shell_scalar_list::shell_scalar_list(
                 input
                     .peek_facet_rows()

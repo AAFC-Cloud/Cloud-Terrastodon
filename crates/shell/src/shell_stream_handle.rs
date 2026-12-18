@@ -3,10 +3,9 @@ use std::sync::Arc;
 pub(crate) struct ShellStreamHandle(pub Arc<ShellStream>);
 
 use cloud_terrastodon_app::CliOutput;
-use cloud_terrastodon_execution::{
-    LiveHandle, LiveHandleId, ResourceCapabilityRight, ResourceDescriptor, ResourceKind,
-};
-use std::sync::atomic::Ordering;
+use cloud_terrastodon_execution::LiveHandle;
+use cloud_terrastodon_execution::LiveHandleId;
+use cloud_terrastodon_execution::ResourceDescriptor;
 
 impl ShellStreamHandle {
     pub(crate) fn into_output(self) -> CliOutput {
@@ -15,36 +14,6 @@ impl ShellStreamHandle {
     }
 }
 
-// Row views and the original output must register the same Arc allocation.
-impl LiveHandle for ShellStream {
-    fn handle_id(&self) -> LiveHandleId {
-        self.handle_id
-    }
-    fn descriptor(&self) -> ResourceDescriptor {
-        use ResourceCapabilityRight::{Control, Read, Subscribe};
-        let revoked = self.revoked.load(Ordering::Acquire);
-        ResourceDescriptor {
-            kind: ResourceKind::LiveStreamHandle,
-            id: self.history.id().to_string(),
-            owner: self.owner.clone(),
-            live_handle_id: Some(self.handle_id),
-            generation: u64::from(revoked),
-            rights: vec![Read, Subscribe, Control],
-            required_rights: vec![],
-            revoked,
-            label: Some(self.command.clone()),
-        }
-    }
-    fn revoke(&self) {
-        if !self.revoked.swap(true, Ordering::AcqRel) {
-            self.history.cancel();
-            self.provider.terminate();
-        }
-    }
-    fn receipt_summary(&self) -> String {
-        format!("Stream {}", self.history.id())
-    }
-}
 impl LiveHandle for ShellStreamHandle {
     fn handle_id(&self) -> LiveHandleId {
         self.0.handle_id()

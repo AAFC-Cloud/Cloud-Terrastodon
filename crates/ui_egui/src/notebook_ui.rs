@@ -555,44 +555,34 @@ pub(crate) fn poll_notebook_runs(app: &mut MyApp, ctx: &Context) {
         workspace.commit_cell_source(&store, index);
         let profile = workspace.resolved_human_profile();
         let cell = &mut workspace.cells[index];
-        let started =
-            cell.prepare_scheduled_run(&workspace.variables)
-                .and_then(|(revision, review)| {
-                    let caller = workspace
-                        .run_all
-                        .caller()
-                        .ok_or_else(|| eyre::eyre!("Missing Notebook run caller"))?
-                        .clone();
-                    cell.review_caller = review.then(|| caller.clone());
-                    cell.agent_rules = if caller.is_human() {
-                        Vec::new()
-                    } else {
-                        app.agent_chat
-                            .rules
-                            .as_ref()
-                            .ok_or_else(|| eyre::eyre!("Waiting for chat policy"))?
-                            .shell_rules()
-                            .to_vec()
-                    };
+        let started = (|| {
+            let caller = workspace
+                .run_all
+                .caller()
+                .ok_or_else(|| eyre::eyre!("Missing Notebook run caller"))?
+                .clone();
+            cell.agent_profile_id = Some(workspace.agent_profile_id.clone());
+            let (revision, review) = cell.prepare_scheduled_run(&workspace.variables)?;
+            cell.review_caller = review.then(|| caller.clone());
 
-                    if !review {
-                        cell.authorize_and_start(
-                            ctx,
-                            &workspace.variables,
-                            &app.executor.clone().with_caller(caller),
-                            &app.work_cache,
-                            &app.work_tracker,
-                            &workspace.id.to_string(),
-                            &profile,
-                            app.agent_chat
-                                .decision_log
-                                .as_ref()
-                                .ok_or_else(|| eyre::eyre!("Authorization log unavailable"))?,
-                            false,
-                        )?;
-                    }
-                    Ok(revision)
-                });
+            if !review {
+                cell.authorize_and_start(
+                    ctx,
+                    &workspace.variables,
+                    &app.executor.clone().with_caller(caller),
+                    &app.work_cache,
+                    &app.work_tracker,
+                    &workspace.id.to_string(),
+                    &profile,
+                    app.agent_chat
+                        .decision_log
+                        .as_ref()
+                        .ok_or_else(|| eyre::eyre!("Authorization log unavailable"))?,
+                    false,
+                )?;
+            }
+            eyre::Ok(revision)
+        })();
         match started {
             Ok(revision) => workspace.run_all.track(cell.cell_uuid, revision),
             Err(error) => {
@@ -839,6 +829,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
             };
             let total = workspace.cells.len();
             for (index, cell) in workspace.cells.iter_mut().enumerate() {
+                cell.agent_profile_id = Some(workspace.agent_profile_id.clone());
                 if let Some(markdown) = ui
                     .push_id(("insert-above", cell.id), |ui| {
                         show_cell_insertion(ui, false)

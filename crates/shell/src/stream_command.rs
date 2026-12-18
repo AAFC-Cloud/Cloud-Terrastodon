@@ -39,45 +39,9 @@ impl StreamCommand {
     pub(crate) fn query(&self) -> JobQuery<'_> {
         match &self.command {
             StreamSubcommand::List(_) => JobQuery::List,
-            StreamSubcommand::Pause(args) => JobQuery::Show { id: &args.id },
-            StreamSubcommand::Resume(args) => JobQuery::Show { id: &args.id },
-            StreamSubcommand::Show(args) => JobQuery::Show { id: &args.id },
+            StreamSubcommand::Pause(args) => JobQuery::Pause { id: &args.id },
+            StreamSubcommand::Resume(args) => JobQuery::Resume { id: &args.id },
+            StreamSubcommand::Show(args) => JobQuery::Stream { id: &args.id },
         }
-    }
-}
-
-use crate::ShellVariables;
-use cloud_terrastodon_app::CliOutput;
-use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-impl StreamCommand {
-    pub(crate) fn invoke(
-        &self,
-        executor: &CloudTerrastodonExecutor,
-        variables: Option<&ShellVariables>,
-    ) -> Result<CliOutput> {
-        let target = match &self.command {
-            StreamSubcommand::Pause(a) => Some((&a.id, true)),
-            StreamSubcommand::Resume(a) => Some((&a.id, false)),
-            _ => None,
-        };
-        if let Some((id, pause)) = target {
-            let streams = variables
-                .ok_or_else(|| eyre::eyre!("missing workspace"))?
-                .streams
-                .lock()
-                .map_err(|_| eyre::eyre!("stream index unavailable"))?;
-            let stream = streams
-                .iter()
-                .filter_map(|w| w.upgrade())
-                .find(|s| s.history.id().to_string() == *id)
-                .ok_or_else(|| eyre::eyre!("unknown stream"))?;
-            eyre::ensure!(
-                stream.owner == *executor.caller()
-                    && executor.live_handles().is_valid_lease(stream.handle_id, 0),
-                "stream lease unavailable to caller"
-            );
-            stream.provider.pause(pause)?;
-        }
-        self.query().inspect(variables, false)
     }
 }

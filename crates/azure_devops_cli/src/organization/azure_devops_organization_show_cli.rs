@@ -81,7 +81,7 @@ impl CliCommand for AzureDevOpsOrganizationShowArgs {
         if self.organization.is_some() {
             CliPipelineInput::Forbidden
         } else {
-            CliPipelineInput::Required(AzureDevOpsOrganizationUrl::SHAPE)
+            CliPipelineInput::required::<AzureDevOpsOrganizationUrl>("organization")
         }
     }
 

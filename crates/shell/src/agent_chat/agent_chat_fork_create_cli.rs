@@ -27,10 +27,11 @@ pub struct AgentChatForkCreateArgs {
 }
 
 impl AgentChatForkCreateArgs {
-    pub(crate) fn invoke(
+    pub(crate) async fn invoke(
         self,
         rules: &AgentApprovalStore,
         origin: ExecutionOrigin,
+        executor: Option<&cloud_terrastodon_execution::CloudTerrastodonExecutor>,
         variables: Option<&crate::ShellVariables>,
     ) -> Result<CliOutput> {
         let store = rules.chats();
@@ -47,30 +48,24 @@ impl AgentChatForkCreateArgs {
                     copied.get(&format!("{name}_job")).is_none(),
                     "Conflicting job metadata for {name}"
                 );
-                let values = stream.history.snapshot();
+                let executor = executor.ok_or_else(|| {
+                    eyre::eyre!("Copying a live stream requires the authenticated workspace")
+                })?;
+                let (rows, metadata) = stream.snapshot_for_fork(value, executor).await?;
+                copied.set(name, rows)?;
+                copied.set(&format!("{name}_job"), metadata)?;
+            } else {
+                if value.historical_receipt().is_some() {
+                    let executor = executor.ok_or_else(|| {
+                        eyre::eyre!("Copying a receipt requires the authenticated workspace")
+                    })?;
+                    let request = crate::shell_stream::fork_snapshot_request(value, executor)?;
+                    crate::pipeline_authorization::admit_direct(executor, &request).await?;
+                }
                 copied.set(
                     name,
-                    CliOutput::facet(
-                        values
-                            .iter()
-                            .map(|v| v.as_ref().clone())
-                            .collect::<Vec<_>>(),
-                    ),
+                    independent_value(value)?.with_provenance(value.provenance().clone()),
                 )?;
-                copied.set(
-                    &format!("{name}_job"),
-                    CliOutput::facet(crate::job_summary::JobSummary {
-                        job: stream.job.to_string(),
-                        stream: stream.job.to_string(),
-                        command: stream.command.clone(),
-                        cell_run: stream.run_id.clone(),
-                        items: values.len(),
-                        batches: stream.history.batches().len(),
-                        state: "Closed (snapshot from parent)".into(),
-                    }),
-                )?;
-            } else {
-                copied.set(name, independent_value(value)?)?;
             }
         }
         let title = self

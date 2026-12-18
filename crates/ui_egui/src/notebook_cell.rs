@@ -1,7 +1,6 @@
 use crate::agent_chat::show_markdown;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::gui_work_cache::GuiWorkCache;
-use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
 use cloud_terrastodon_execution::CallerPrincipal;
@@ -11,16 +10,21 @@ use cloud_terrastodon_execution::ExpressionSurface;
 use cloud_terrastodon_execution::OperationAuthorizationDecision;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
+use cloud_terrastodon_shell::AgentApprovalStore;
+use cloud_terrastodon_shell::AgentCommandPolicy;
 use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
 use cloud_terrastodon_shell::CommandProfile;
+use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::CommandProfilePolicy;
+use cloud_terrastodon_shell::NotebookAgentAccess;
 use cloud_terrastodon_shell::NotebookCellDisclosure;
 use cloud_terrastodon_shell::NotebookCellExecutionSummary;
 use cloud_terrastodon_shell::NotebookCellId;
 use cloud_terrastodon_shell::NotebookCellKind;
 use cloud_terrastodon_shell::NotebookCellName;
 use cloud_terrastodon_shell::NotebookCellState;
-use cloud_terrastodon_shell::ShellRuleEntry;
+use cloud_terrastodon_shell::PublishedStream;
+use cloud_terrastodon_shell::ShellRunAs;
 use cloud_terrastodon_shell::ShellVariables;
 use eframe::egui::Align;
 use eframe::egui::Button;
@@ -58,6 +62,7 @@ use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
 use tracing::Instrument;
 
+mod automatic_notebook_policy;
 mod notebook_admission;
 pub(crate) mod notebook_authorization_policy;
 mod notebook_cell_action;
@@ -72,6 +77,7 @@ mod notebook_cell_run_completion;
 mod notebook_cell_trust;
 mod notebook_mapped_table;
 mod notebook_result_tables;
+mod notebook_review_outcome;
 mod rendered_cell_text;
 
 use notebook_admission::NotebookAdmission;
@@ -104,7 +110,7 @@ pub(crate) struct NotebookCell {
     auto_run_due: Option<Instant>,
     evaluating_automatically: bool,
     pub(crate) review_caller: Option<CallerPrincipal>,
-    pub(crate) agent_rules: Vec<ShellRuleEntry>,
+    pub(crate) agent_profile_id: Option<CommandProfileId>,
     pub review: Option<Vec<String>>,
     advance_after_review: bool,
     pub(crate) pending_approval: Option<NotebookCellApproval>,
@@ -125,7 +131,7 @@ pub(crate) struct NotebookCell {
     pending: Option<(ExecutionOrigin, oneshot::Receiver<Result<NotebookCellRun>>)>,
     events: Option<mpsc::UnboundedReceiver<NotebookCellEvent>>,
     pause: Option<(String, oneshot::Sender<()>)>,
-    live_output: Option<CliOutput>,
+    live_output: Option<PublishedStream>,
     background_admitted: bool,
     detached: bool,
     published_binding: Option<String>,
@@ -273,7 +279,7 @@ impl NotebookCell {
         // Keep the last accepted rows inspectable beside the terminal error.
         if result.is_err()
             && let Some(handle) = &self.live_output
-            && let Ok(Some(snapshot)) = cloud_terrastodon_shell::stream_snapshot(handle)
+            && let Ok(snapshot) = handle.snapshot()
         {
             let mut preview = NotebookCellOutput::preview(snapshot, result_items);
             preview.set_arrivals(handle);
@@ -400,12 +406,12 @@ impl NotebookCell {
                 } => {
                     if background && !self.background_admitted {
                         if let Some(name) = binding {
-                            variables.set(&name, value.clone_value())?;
+                            variables.set(&name, value.handle())?;
                             self.published_binding = Some(name);
                         }
                         self.background_admitted = true;
                     }
-                    self.live_output = Some(*value);
+                    self.live_output = Some(value);
                     self.next_preview = None;
                     self.preview_error = None;
                 }
@@ -472,24 +478,19 @@ impl NotebookCell {
         self.last_layout = None;
         ui.separator();
         ui.strong("Waiting for permission");
-        let choice = approval.show(ui);
-        let resume = choice == Some(true);
-        let deny = choice == Some(false) || ui.button("Cancel").clicked();
-        if (resume || deny)
+        if approval.show(ui)
             && let Some((approval, sender)) = self.runtime_approval.take()
         {
-            if choice.is_some() {
-                let log = log.clone();
-                self.runtime_grant = Some(crate::background_load::launch(ui, move || {
-                    if !sender.is_closed() {
-                        approval.record_grants(&log)?;
-                        let _ = sender.send(resume);
-                    }
-                    Ok(())
-                }));
-            } else {
-                let _ = sender.send(false);
-            }
+            let log = log.clone();
+            self.runtime_grant = Some(crate::background_load::launch(ui, move || {
+                if !sender.is_closed() {
+                    let _ = sender.send(approval.submit(&log)?);
+                }
+                Ok(())
+            }));
+        } else if ui.button("Cancel").clicked() {
+            // Dropping the reply cancels this wait without recording a decision.
+            self.runtime_approval = None;
         }
     }
 
@@ -675,7 +676,7 @@ impl NotebookCell {
                 self.stop_automatic_run("shell cell started manually");
             } else if !remove {
                 self.run_automatic_if_due(
-                    Instant::now(), ui.ctx(), variables, executor, cache, tracker,
+                    Instant::now(), ui.ctx(), variables, executor, cache, tracker, notebook_id,
                 );
             }
             let mut advance_cell = false;
@@ -788,18 +789,18 @@ impl NotebookCell {
                 ui.strong("Review operation");
                 let submission = approval.show(ui);
                 let cancel = ui.button("Cancel").clicked();
-                if let Some(resume) = submission && let Some(approval) = self.pending_approval.take() {
+                if submission && let Some(approval) = self.pending_approval.take() {
                     self.last_layout = None;
                     let log = decision_log.clone();
-                    if resume {
+                    if !approval.denies() {
                         let source = self.source.clone();
                         self.granting = Some(crate::background_load::launch(ui, move || {
-                            approval.record_grants(&log)?;
+                            approval.submit(&log)?;
                             Ok((approval, source))
                         }));
                     } else {
                         self.runtime_grant = Some(crate::background_load::launch(ui, move || {
-                            approval.record_grants(&log)
+                            approval.submit(&log).map(|_| ())
                         }));
                     }
                 } else if cancel {
@@ -833,18 +834,16 @@ impl NotebookCell {
                 show_cell_error(ui, resize_id, &self.source, error);
             }
             if !self.detached && let Some(value) = &self.live_output {
-                if let Some(progress) = cloud_terrastodon_shell::stream_progress(value) {
-                    ui.monospace(progress);
-                }
+                ui.monospace(cloud_terrastodon_shell::stream_progress(value));
                 let now = Instant::now();
                 if self.next_preview.is_none_or(|next| next <= now)
                     && self.output.as_ref().is_none_or(|output| {
-                        cloud_terrastodon_shell::stream_len(value) != Some(output.arrivals.len())
+                        value.item_count() != output.arrivals.len()
                     })
                 {
                     self.next_preview = Some(now + Duration::from_millis(200));
-                    match cloud_terrastodon_shell::stream_snapshot(value) {
-                        Ok(Some(snapshot)) => {
+                    match value.snapshot() {
+                        Ok(snapshot) => {
                             let mut preview = NotebookCellOutput::preview(
                                 snapshot,
                                 cloud_terrastodon_shell::stream_is_result(value),
@@ -853,7 +852,6 @@ impl NotebookCell {
                             self.output = Some(preview);
                             self.preview_error = None;
                         }
-                        Ok(None) => {}
                         Err(error) => self.preview_error = Some(format!("Preview unavailable · {error}")),
                     }
                 }
@@ -1028,12 +1026,12 @@ impl NotebookCell {
             let cancel = ui.add(Button::new("Cancel").frame_when_inactive(false));
             cancel.context_menu(|ui| {
                 if let Some(value) = self.live_output.as_ref()
-                    && cloud_terrastodon_shell::can_force_terminate(value)
+                    && value.can_force_terminate()
                     && ui.button("Force terminate")
                         .on_hover_text("Kill only this run’s dedicated provider process. Unfinished work may be lost.")
                         .clicked()
                 {
-                    if cloud_terrastodon_shell::force_terminate(value) {
+                    if value.force_terminate() {
                         self.cancel_execution("provider forcibly terminated");
                     }
                     ui.close();
@@ -1175,6 +1173,10 @@ impl NotebookCell {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Automatic preview needs the same notebook identity as manual play"
+    )]
     fn run_automatic_if_due(
         &mut self,
         now: Instant,
@@ -1183,6 +1185,7 @@ impl NotebookCell {
         executor: &CloudTerrastodonExecutor,
         cache: &GuiWorkCache,
         tracker: &AppWorkTracker,
+        notebook_id: &str,
     ) {
         let Some(due) = self.auto_run_due else { return };
         if now < due {
@@ -1199,16 +1202,27 @@ impl NotebookCell {
             .source
             .parse::<CloudTerrastodonShellExpression>()
             .and_then(|mut expression| {
+                if expression.notebook_agent_access()? == NotebookAgentAccess::Run {
+                    return Ok(None);
+                }
                 let read_only = expression.is_read_only_with_variables(variables)?;
                 Ok(read_only.then_some(expression))
             });
         match expression {
             Ok(Some(expression)) => {
+                let caller = self.cell_caller(notebook_id, executor.caller());
+                let scope = executor
+                    .scope_context()
+                    .clone()
+                    .with_notebook_id(notebook_id)
+                    .with_cell_id(self.cell_uuid.to_string())
+                    .with_surface(ExpressionSurface::NotebookCell);
+                let executor = executor.with_scope_context(scope).with_caller(caller);
                 if let Err(error) = self.start_expression(
                     expression,
                     ctx,
                     variables,
-                    executor,
+                    &executor,
                     cache,
                     tracker,
                     NotebookAdmission::Automatic,
@@ -1328,7 +1342,6 @@ impl NotebookCell {
             .with_caller(caller.clone());
         let source = self.source.clone();
         let variables = variables.clone();
-        let agent_rules = self.agent_rules.clone();
         let human_profile = human_profile.clone();
         let decision_log = decision_log.clone();
         self.auto_run_due = None;
@@ -1336,17 +1349,24 @@ impl NotebookCell {
         self.last_layout = None;
         self.checking = Some(crate::background_load::launch_context(ctx, move || {
             let expression = source.parse::<CloudTerrastodonShellExpression>()?;
+            // Agent review happens during preparation, after canonicalization but
+            // before account resolution. Asking here would review raw aliases.
             let stages = expression
                 .review_notebook_with_variables(&variables)?
                 .unwrap_or_default();
             let now = Timestamp::now();
             let mut asking_stages = Vec::new();
             let mut ask_reason = None;
-            for stage in stages.into_iter().filter(|stage| stage.will_execute) {
+            for stage in stages.into_iter().filter(|stage| {
+                stage.will_execute
+                    && !stage.is_caller_transition()
+                    && caller.is_human()
+                    && stage.run_as != Some(ShellRunAs::Agent)
+            }) {
                 let request = stage.decision_for_executor(&authorized_executor);
                 let decision = human_profile.evaluate_sync(
                     &request,
-                    if caller.is_human() { &[] } else { &agent_rules },
+                    &[],
                     Some(&decision_log),
                     now,
                     authorized_executor.cancellation(),
@@ -1476,17 +1496,9 @@ impl NotebookCell {
         let (send, pending) = oneshot::channel();
         let (events, event_receiver) = mpsc::unbounded_channel();
         let automatic = matches!(admission, NotebookAdmission::Automatic);
+        let agent_profile_id = self.agent_profile_id.clone();
         let (prompts, receiver) = mpsc::unbounded_channel();
-        let agent_rules = if executor.caller().is_human() {
-            Vec::new()
-        } else {
-            self.agent_rules.clone()
-        };
-        let job_executor = if automatic {
-            executor.with_read_only_policy()
-        } else {
-            executor.clone()
-        };
+        let job_executor = executor.clone();
         let cache = cache.clone();
         let mut variables = variables.clone();
         let ctx = ctx.clone();
@@ -1498,23 +1510,53 @@ impl NotebookCell {
             &Handle::current(),
             "Run shell cell".to_owned(),
             async move |scope| {
-                let executor = job_executor.with_cancellation_scope(scope);
-                let executor = match admission {
-                    NotebookAdmission::Manual(profile, log) => {
-                        let policy = NotebookAuthorizationPolicy::new(
-                            CommandProfilePolicy::new(
-                                profile,
-                                agent_rules,
-                                log.for_job(executor.cancellation()),
-                            ),
-                            ctx.clone(),
-                            prompts,
-                        );
-                        executor.with_authorization_policy(Arc::new(policy))
-                    }
-                    _ => executor,
-                };
                 let result = async {
+                    let executor = job_executor.with_cancellation_scope(scope);
+                    let agent = if !executor.caller().is_human()
+                        || expression.notebook_agent_access()? != NotebookAgentAccess::None
+                    {
+                        let id = agent_profile_id
+                            .ok_or_else(|| eyre!("Missing notebook agent profile"))?;
+                        let profile = CommandProfile::resolve_built_in(&id)?
+                            .ok_or_else(|| eyre!("Unknown notebook agent profile"))?;
+                        let store = AgentApprovalStore::for_demo_scope(
+                            executor.account_scope().map(|s| s.account_id()),
+                        );
+                        let log = match &admission {
+                            NotebookAdmission::Manual(_, log) => log.clone(),
+                            _ => OperationAuthorizationDecisionLog::open_shared(
+                                store.decision_log_path(),
+                            )?,
+                        };
+                        Some(AgentCommandPolicy::new(
+                            profile,
+                            store,
+                            log.for_job(executor.cancellation()),
+                        ))
+                    } else {
+                        None
+                    };
+                    let executor = match admission {
+                        NotebookAdmission::Manual(profile, log) => {
+                            let mut policy = NotebookAuthorizationPolicy::new(
+                                CommandProfilePolicy::new(
+                                    profile,
+                                    Vec::new(),
+                                    log.for_job(executor.cancellation()),
+                                ),
+                                ctx.clone(),
+                                prompts,
+                                executor.cancellation().clone(),
+                            );
+                            policy.agent = agent;
+                            executor.with_authorization_policy(Arc::new(policy))
+                        }
+                        NotebookAdmission::Automatic => executor.with_authorization_policy(
+                            Arc::new(automatic_notebook_policy::AutomaticNotebookPolicy { agent }),
+                        ),
+                        #[cfg(test)]
+                        NotebookAdmission::Test => executor,
+                    };
                     let job_executor = cache.job_executor(&executor)?;
                     let prepared = expression
                         .prepare_notebook_with_variables(&job_executor, Some(&variables), automatic)
@@ -1532,7 +1574,15 @@ impl NotebookCell {
                     if background && names.len() > 1 {
                         bail!("Use a separate cell for each background assignment");
                     }
-                    let output = if automatic {
+                    let output = if !job_executor.caller().is_human() {
+                        eyre::ensure!(
+                            names.is_empty() && removals.is_empty(),
+                            "Agent runs cannot change human notebook variables"
+                        );
+                        prepared
+                            .invoke_with_variables(&job_executor, &variables)
+                            .await?
+                    } else if automatic {
                         prepared
                             .invoke_with_variables(&job_executor, &variables)
                             .await?
@@ -1555,7 +1605,7 @@ impl NotebookCell {
                                     let _ = events.send(NotebookCellEvent::Stream {
                                         background,
                                         binding: binding.clone(),
-                                        value: Box::new(value),
+                                        value,
                                     });
                                     stream_ctx.request_repaint();
                                 },
@@ -1690,8 +1740,33 @@ mod tests {
         assert!(cell.pause.is_none());
     }
 
-    #[test]
-    fn stream_stop_run_all_releases_foreground_and_leaves_background_running() {
+    async fn published_stream() -> Result<PublishedStream> {
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                let plan = "echo hello | background"
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .prepare_notebook(&executor)
+                    .await?;
+                let (tx, mut rx) = mpsc::unbounded_channel();
+                cloud_terrastodon_shell::with_stream_handler(
+                    move |stream| {
+                        let _ = tx.send(stream);
+                    },
+                    plan.invoke_with_variables(&executor, &ShellVariables::default()),
+                )
+                .await?;
+                eyre::Ok(rx.try_recv()?)
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn stream_stop_run_all_releases_foreground_and_leaves_background_running() {
         let mut cells = vec![
             NotebookCell::new(
                 1,
@@ -1709,7 +1784,7 @@ mod tests {
         cells[0].cancellation = Some(CancellationToken::new());
         cells[0].background_admitted = true;
         assert!(!include_str!("../assets/live-voice.notebook.json").contains("ornith-1.5:9b"));
-        cells[0].live_output = Some(CliOutput::none());
+        cells[0].live_output = Some(published_stream().await.unwrap());
         let (tx, rx) = mpsc::unbounded_channel();
         cells[0].runtime_approvals = Some(rx);
         cells[0].detach();
@@ -1725,8 +1800,8 @@ mod tests {
         assert!(!cells[0].cancellation.as_ref().unwrap().is_cancelled());
     }
 
-    #[test]
-    fn stream_run_all_waits_for_binding_then_interrupts_pause_on_late_failure() {
+    #[tokio::test]
+    async fn stream_run_all_waits_for_binding_then_interrupts_pause_on_late_failure() {
         let mut cells = vec![
             NotebookCell::new(1, true, "# Voice".into(), NotebookCellTrust::Trusted),
             NotebookCell::new(
@@ -1754,7 +1829,7 @@ mod tests {
                 .send(NotebookCellEvent::Stream {
                     background: true,
                     binding: Some("heard".into()),
-                    value: Box::new(CliOutput::facet(Vec::<String>::new())),
+                    value: published_stream().await.unwrap(),
                 })
                 .is_ok()
         );
@@ -1778,8 +1853,8 @@ mod tests {
         assert!(cells[2].cancellation.as_ref().unwrap().is_cancelled());
     }
 
-    #[test]
-    fn stream_completion_preserves_newer_variable_bindings() -> Result<()> {
+    #[tokio::test]
+    async fn stream_completion_preserves_newer_variable_bindings() -> Result<()> {
         let mut variables = ShellVariables::default();
         let mut cell = NotebookCell::new(
             1,
@@ -1796,7 +1871,7 @@ mod tests {
                 .send(NotebookCellEvent::Stream {
                     background: true,
                     binding: Some("heard".into()),
-                    value: Box::new(CliOutput::facet(1_u32)),
+                    value: published_stream().await?,
                 })
                 .is_ok()
         );
@@ -2500,6 +2575,7 @@ mod tests {
                         &executor,
                         &GuiWorkCache::CallerOwned,
                         &tracker,
+                        "automatic-test",
                     );
                 };
                 let start = Instant::now();
@@ -2535,6 +2611,10 @@ mod tests {
                 check(&mut cell, start + delay, &variables);
                 assert!(cell.pending.is_none() && cell.error.is_none());
                 assert!(variables.get("x").is_none());
+                cell.source = "if { value true } { run-as agent | echo hi }".to_owned();
+                cell.schedule_automatic_run(&ctx, start);
+                check(&mut cell, start + delay, &variables);
+                assert!(cell.pending.is_none() && cell.error.is_none());
                 cell.source = "echo pasted".to_owned();
                 cell.trust = NotebookCellTrust::UntrustedClipboard;
                 cell.schedule_automatic_run(&ctx, start);
@@ -2703,6 +2783,7 @@ mod tests {
                     &executor,
                     &GuiWorkCache::CallerOwned,
                     &tracker,
+                    notebook_id,
                 );
                 assert!(cell.pending.is_none());
                 assert!(cell.pending_approval.is_none());
@@ -2742,7 +2823,7 @@ mod tests {
                     origin: ExecutionOrigin::User,
                 };
                 permit.max_uses = Some(3);
-                approval.record_grants(&decision_log)?;
+                approval.submit(&decision_log)?;
 
                 // Human request in this notebook is now permitted. Agent request still asks.
                 let human_req = approval.stages[0].0.clone();
