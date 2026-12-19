@@ -85,12 +85,6 @@ pub(crate) fn has_handler() -> bool {
     HANDLER.try_with(|_| ()).is_ok() && LIVE.try_with(|_| ()).is_err()
 }
 
-/// An ordinary stream publisher or an already running producer can observe
-/// rows, progress and lineage before a restricted result is ready.
-pub(crate) fn has_publisher() -> bool {
-    HANDLER.try_with(|_| ()).is_ok() || LIVE.try_with(|_| ()).is_ok()
-}
-
 /// Deliver a domain event batch to a live shell. Standalone callers receive the typed batch.
 pub(crate) fn emit_events(output: &CliOutput, scope: &CancellationScope) -> Result<bool> {
     if LIVE.try_with(|_| ()).is_err() || IN_ROW.try_with(|_| ()).is_ok() {
