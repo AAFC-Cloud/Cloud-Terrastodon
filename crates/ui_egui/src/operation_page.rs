@@ -1,6 +1,7 @@
 use crate::app::MyApp;
 use crate::background_load::launch;
 use crate::background_load::receive;
+use crate::format_timestamp;
 use crate::notebook_cell::notebook_authorization_policy::ApprovalPrompt;
 use crate::notebook_cell::notebook_authorization_policy::NotebookAuthorizationPolicy;
 use crate::notebook_registry::NotebookRegistry;
@@ -26,6 +27,7 @@ use cloud_terrastodon_shell::ShellNotebookCell;
 use cloud_terrastodon_shell::SplitDirection;
 use cloud_terrastodon_shell::TablePresentation;
 use cloud_terrastodon_shell::UiNode;
+use cloud_terrastodon_shell::mod_store;
 use cloud_terrastodon_shell::resolve_area_constraints;
 use eframe::egui::Align;
 use eframe::egui::Context;
@@ -37,18 +39,22 @@ use eframe::egui::Ui;
 use eframe::egui::UiBuilder;
 use eframe::egui::vec2;
 use eyre::Result;
+use eyre::WrapErr;
 use eyre::ensure;
 use eyre::eyre;
 use facet_reflect::Peek;
+use jiff::Timestamp;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc;
+use std::time::Duration;
 use teamy_cancellation::CancellationToken;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::mpsc::unbounded_channel;
+use tokio::task::spawn_blocking;
 
 type Row = BTreeMap<String, String>;
 type PageContent = (Vec<Row>, Option<UiNode>);
@@ -62,10 +68,11 @@ pub(crate) struct OperationPage {
     prompts: Option<UnboundedReceiver<ApprovalPrompt>>,
     prompt: Option<ApprovalPrompt>,
     grant: Option<mpsc::Receiver<Result<()>>>,
+    grant_error: Option<eyre::Report>,
     source: Option<(String, String)>,
     pending: Option<PendingRun>,
     result: Option<Result<PageContent>>,
-    loaded: Option<jiff::Timestamp>,
+    loaded: Option<Timestamp>,
     editors: HashMap<String, String>,
     new_notebook: Option<(String, String)>,
     draft: Option<OperationAddress>,
@@ -135,21 +142,28 @@ impl OperationPage {
         context: Context,
         prompts: UnboundedSender<ApprovalPrompt>,
     ) -> Result<PageContent> {
-        let (expression, stage) = address.resolve()?;
-        if stage.operation_name != owner {
-            let snapshot = cloud_terrastodon_shell::mod_store()?.snapshot()?;
-            ensure!(
-                OperationAddress::destinations(&snapshot)
-                    .into_iter()
-                    .any(|(id, _, _, page)| id == owner
-                        && page.pipeline == address.pipeline
-                        && page.source == address.source
-                        && stage.operation_name.split('/').nth(2) == id.split('/').next()),
-                "page owner changed"
-            );
-        }
-        let log = OperationAuthorizationDecisionLog::open_shared(store.decision_log_path())?;
-        let executor = Self::page_executor(executor, store, log, context, prompts)?;
+        // Even resolving a page can read the catalogue. Keep it with the
+        // other file-backed checks on a blocking worker.
+        let (expression, executor) = spawn_blocking(move || {
+            let (expression, stage) = address.resolve()?;
+            if stage.operation_name != owner {
+                let snapshot = mod_store()?.snapshot()?;
+                ensure!(
+                    OperationAddress::destinations(&snapshot).into_iter().any(
+                        |(id, _, _, page)| id == owner
+                            && page.pipeline == address.pipeline
+                            && page.source == address.source
+                            && stage.operation_name.split('/').nth(2) == id.split('/').next()
+                    ),
+                    "page owner changed"
+                );
+            }
+            let log = OperationAuthorizationDecisionLog::open_shared(store.decision_log_path())?;
+            let executor = Self::page_executor(executor, store, log, context, prompts)?;
+            eyre::Ok((expression, executor))
+        })
+        .await
+        .wrap_err("Operation setup stopped")??;
         let prepared = expression.prepare_read_only(&executor, None).await?;
         let result = prepared.invoke(&executor).await?;
         if let Some(tree) = result.peek_facet().and_then(|v| v.get::<UiNode>().ok()) {
@@ -235,10 +249,21 @@ impl OperationPage {
     }
 
     fn show_rows(&mut self, ui: &mut Ui, state: &mut PortalTabUiState) {
+        // A failed save also drops the approval sender. The resulting run
+        // cancellation must never replace the reason the save failed.
+        if let Some(Err(error)) = receive(&mut self.grant) {
+            self.grant_error = Some(error.wrap_err("Could not save permission"));
+        }
+        if let Some(error) = &self.grant_error {
+            ui.colored_label(ui.visuals().error_fg_color, format!("{error:#}"));
+            if ui.button("Dismiss").clicked() {
+                self.grant_error = None;
+            }
+        }
         if let Some((rx, cancel)) = &self.pending {
             match rx.try_recv() {
                 Ok(result) => {
-                    self.loaded = Some(jiff::Timestamp::now());
+                    self.loaded = Some(Timestamp::now());
                     state.revision += 1;
                     state.semantics = None;
                     self.result = Some(result);
@@ -254,12 +279,16 @@ impl OperationPage {
                             cancel.request_cancel("Operation cancelled from tab");
                         }
                     });
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(100));
+                    ui.ctx().request_repaint_after(Duration::from_millis(100));
                 }
-                Err(_) => {
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    let error = if cancel.is_cancelled() {
+                        eyre!("operation cancelled")
+                    } else {
+                        eyre!("Operation worker stopped before returning a result")
+                    };
                     self.pending = None;
-                    self.result = Some(Err(eyre!("operation cancelled")));
+                    self.result = Some(Err(error));
                 }
             }
         }
@@ -274,7 +303,7 @@ impl OperationPage {
             }
         };
         if let Some(at) = self.loaded {
-            ui.weak(format!("Snapshot {at}"));
+            ui.weak(format!("Snapshot {}", format_timestamp(at)));
         }
         if let Some(tree) = tree {
             state.hovered_node = None;
@@ -286,6 +315,7 @@ impl OperationPage {
                 &mut self.editors,
                 &mut self.new_notebook,
                 &mut nodes,
+                &mut 0,
             );
             state.semantics = Some(PaneSemanticsSnapshot {
                 generation: state.generation,
@@ -306,49 +336,51 @@ impl OperationPage {
             .id_salt(state.tab_id)
             .scroll_offset(vec2(state.scroll.offset_x, state.scroll.offset_y))
             .show(ui, |ui| {
-                Grid::new("operation-results").striped(true).show(ui, |ui| {
-                    for key in first.keys() {
-                        ui.strong(key);
-                    }
-                    ui.end_row();
-                    let mut group = None;
-                    for row in visible {
-                        if let Some(name) = row.get(&table.group)
-                            && group != Some(name)
-                        {
-                            group = Some(name);
-                            ui.strong(name);
-                            ui.end_row();
-                        }
-                        let reveal =
-                            !table.reveal.is_empty() && row.get("id") == Some(&table.reveal);
+                Grid::new(("operation-results", state.tab_id))
+                    .striped(true)
+                    .show(ui, |ui| {
                         for key in first.keys() {
-                            let text = row.get(key).map(String::as_str).unwrap_or_default();
-                            let response = if key == "id" {
-                                let selected = state.selected_ids.iter().any(|id| id == text);
-                                let response = ui.selectable_label(selected, text);
-                                if response.clicked() {
-                                    if selected {
-                                        state.selected_ids.retain(|id| id != text)
-                                    } else {
-                                        state.selected_ids.push(text.to_owned())
-                                    }
-                                    state.revision += 1;
-                                }
-                                response
-                            } else if reveal {
-                                ui.strong(text)
-                            } else {
-                                ui.label(text)
-                            };
-                            if reveal && self.revealed.as_ref() != Some(&table.reveal) {
-                                response.scroll_to_me(Some(Align::Center));
-                                self.revealed = Some(table.reveal.clone());
-                            }
+                            ui.strong(key);
                         }
                         ui.end_row();
-                    }
-                });
+                        let mut group = None;
+                        for row in visible {
+                            if let Some(name) = row.get(&table.group)
+                                && group != Some(name)
+                            {
+                                group = Some(name);
+                                ui.strong(name);
+                                ui.end_row();
+                            }
+                            let reveal =
+                                !table.reveal.is_empty() && row.get("id") == Some(&table.reveal);
+                            for key in first.keys() {
+                                let text = row.get(key).map(String::as_str).unwrap_or_default();
+                                let response = if key == "id" {
+                                    let selected = state.selected_ids.iter().any(|id| id == text);
+                                    let response = ui.selectable_label(selected, text);
+                                    if response.clicked() {
+                                        if selected {
+                                            state.selected_ids.retain(|id| id != text)
+                                        } else {
+                                            state.selected_ids.push(text.to_owned())
+                                        }
+                                        state.revision += 1;
+                                    }
+                                    response
+                                } else if reveal {
+                                    ui.strong(text)
+                                } else {
+                                    ui.label(text)
+                                };
+                                if reveal && self.revealed.as_ref() != Some(&table.reveal) {
+                                    response.scroll_to_me(Some(Align::Center));
+                                    self.revealed = Some(table.reveal.clone());
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
             });
         let scroll = ScrollState {
             offset_x: output.state.offset.x,
@@ -370,6 +402,7 @@ impl OperationPage {
         editors: &mut HashMap<String, String>,
         notebook: &mut Option<(String, String)>,
         nodes: &mut Vec<SemanticNode>,
+        next_table: &mut usize,
     ) {
         match node {
             UiNode::Split {
@@ -398,7 +431,9 @@ impl OperationPage {
                     if n > 0 {
                         let mut pane = ui.new_child(UiBuilder::new().id_salt(i).max_rect(rect));
                         pane.set_clip_rect(ui.clip_rect().intersect(rect));
-                        Self::render_node(&mut pane, child, state, editors, notebook, nodes);
+                        Self::render_node(
+                            &mut pane, child, state, editors, notebook, nodes, next_table,
+                        );
                     }
                     if horizontal {
                         start.x += extent.x
@@ -428,24 +463,30 @@ impl OperationPage {
                 }
             }
             UiNode::Table(v) => {
+                let index = *next_table;
+                *next_table += 1;
                 let table = if state.table == TablePresentation::default() {
                     &v.presentation
                 } else {
                     &state.table
                 };
                 let rows = Self::visible(&v.rows, table);
-                let output = ScrollArea::both()
-                    .scroll_offset(vec2(state.scroll.offset_x, state.scroll.offset_y))
-                    .show_rows(ui, 20., rows.len(), |ui, range| {
-                        for row in &rows[range] {
-                            ui.horizontal(|ui| {
-                                for (k, v) in *row {
-                                    ui.strong(k);
-                                    ui.label(v);
-                                }
-                            });
-                        }
-                    });
+                let mut area = ScrollArea::both().id_salt(("operation-table", state.tab_id, index));
+                // The tab exposes one scroll position to automation. Other
+                // tables retain their own positions in egui.
+                if index == 0 {
+                    area = area.scroll_offset(vec2(state.scroll.offset_x, state.scroll.offset_y));
+                }
+                let output = area.show_rows(ui, 20., rows.len(), |ui, range| {
+                    for row in &rows[range] {
+                        ui.horizontal(|ui| {
+                            for (k, v) in *row {
+                                ui.strong(k);
+                                ui.label(v);
+                            }
+                        });
+                    }
+                });
                 let scroll = ScrollState {
                     offset_x: output.state.offset.x,
                     offset_y: output.state.offset.y,
@@ -454,7 +495,7 @@ impl OperationPage {
                     viewport_width: output.inner_rect.width(),
                     viewport_height: output.inner_rect.height(),
                 };
-                if state.scroll != scroll {
+                if index == 0 && state.scroll != scroll {
                     state.scroll = scroll;
                     state.revision += 1;
                 }
@@ -566,7 +607,7 @@ impl MyApp {
             .apply(self);
             return;
         }
-        if page.pending.is_none() && ui.button("Refresh").clicked() {
+        if page.pending.is_none() && page.grant.is_none() && ui.button("Refresh").clicked() {
             let (tx, rx) = unbounded_channel();
             page.prompts = Some(rx);
             page.prompt = None;
@@ -587,9 +628,6 @@ impl MyApp {
         }
         let page = self.operation_pages.entry(tab).or_default();
         page.show_rows(ui, self.tabs.active_ui_mut());
-        if let Some(Err(error)) = receive(&mut page.grant) {
-            page.result = Some(Err(error));
-        }
         if page.pending.is_none() {
             page.prompts = None;
             page.prompt = None;
@@ -601,7 +639,7 @@ impl MyApp {
         {
             page.prompt = None;
         }
-        if page.prompt.is_none() {
+        if page.prompt.is_none() && page.grant.is_none() {
             page.prompt = page.prompts.as_mut().and_then(|rx| rx.try_recv().ok());
         }
         if let Some((approval, _)) = &mut page.prompt {
@@ -776,6 +814,103 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn grant_failure_survives_the_following_approval_cancellation() {
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let (save, grant) = mpsc::channel();
+        let (run, pending) = mpsc::channel();
+        let mut page = OperationPage::default();
+        page.grant.replace(grant);
+        page.pending.replace((pending, CancellationToken::new()));
+        let mut state = PortalTabUiState::default();
+        let mut frame = || {
+            let mut output = ctx.run_ui(Default::default(), |ui| page.show_rows(ui, &mut state));
+            output.textures_delta.clear();
+            let tree = output.platform_output.accesskit_update.unwrap();
+            assert!(tree.nodes.iter().any(|(_, node)| {
+                node.value()
+                    .or(node.label())
+                    .is_some_and(|text| text.contains("permission denied"))
+            }));
+        };
+        save.send(Err(
+            eyre!("permission denied").wrap_err("writing decision log")
+        ))
+        .unwrap();
+        frame();
+        run.send(Err(eyre!("Approval cancelled"))).unwrap();
+        frame();
+        frame();
+        assert!(page.pending.is_none());
+    }
+
+    #[test]
+    fn unexpected_disconnect_reports_a_worker_failure() {
+        let (sender, pending) = mpsc::channel();
+        drop(sender);
+        let mut page = OperationPage::default();
+        page.pending.replace((pending, CancellationToken::new()));
+        let ctx = Context::default();
+        ctx.run_ui(Default::default(), |ui| {
+            page.show_rows(ui, &mut PortalTabUiState::default());
+        })
+        .textures_delta
+        .clear();
+        let Some(Err(error)) = &page.result else {
+            panic!("The worker disconnected without a result");
+        };
+        assert!(format!("{error:#}").contains("worker stopped"));
+    }
+
+    #[test]
+    fn split_result_grids_keep_independent_column_widths() {
+        use eframe::egui::Pos2;
+
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let mut tabs = PortalTabs::default();
+        let first = tabs.active_id();
+        let second = tabs.open_background(tabs.active().clone());
+        let mut pages = HashMap::new();
+        let wide = "a much longer first column in the left pane";
+        for (id, value, label) in [(first, wide, "left"), (second, "x", "right")] {
+            let row = Row::from([("a".into(), value.into()), ("b".into(), label.into())]);
+            let page = pages.entry(id).or_insert_with(OperationPage::default);
+            page.result = Some(Ok((vec![row], None)));
+        }
+
+        for pass in 0..3 {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                // Anonymous child UIs share a stable parent ID. A constant
+                // grid ID would reuse the other pane's column measurements.
+                for (tab, x) in [(first, 0.0), (second, 540.0)] {
+                    let rect = Rect::from_min_size(Pos2::new(x, 0.0), vec2(520.0, 350.0));
+                    let mut pane = ui.new_child(UiBuilder::new().max_rect(rect));
+                    pages
+                        .get_mut(&tab)
+                        .unwrap()
+                        .show_rows(&mut pane, &mut tabs.tab_mut(tab).unwrap().ui);
+                }
+            });
+            output.textures_delta.clear();
+            if pass > 0 {
+                let tree = output.platform_output.accesskit_update.unwrap();
+                let x = |label: &str| {
+                    tree.nodes
+                        .iter()
+                        .find(|(_, node)| node.value().or(node.label()) == Some(label))
+                        .unwrap()
+                        .1
+                        .bounds()
+                        .unwrap()
+                        .x0
+                };
+                assert!(x("left") - x(wide) > x("right") - x("x"));
+            }
+        }
+    }
+
     #[test]
     fn cancel_requests_only_the_pending_operation() {
         use eframe::egui::accesskit::Action;

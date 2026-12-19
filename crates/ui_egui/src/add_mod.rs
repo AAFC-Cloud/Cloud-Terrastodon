@@ -1,9 +1,12 @@
 use crate::background_load::launch;
 use crate::background_load::receive;
 use crate::mod_manager::primary;
+use crate::mod_progress::ModProgress;
 use crate::path_executable::PathExecutable;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
+#[cfg(windows)]
+use crate::sta_apartment::StaApartment;
 use cloud_terrastodon_mods::Build;
 use eframe::egui::Button;
 use eframe::egui::Frame;
@@ -20,7 +23,7 @@ use std::sync::mpsc::Receiver;
 #[derive(Default)]
 pub(crate) struct AddMod {
     pub cancelled: bool,
-    pub progress: crate::mod_progress::ModProgress,
+    pub progress: ModProgress,
     path: String,
     paths: Vec<PathExecutable>,
     scan: Option<Receiver<Result<Vec<PathExecutable>>>>,
@@ -43,7 +46,7 @@ impl AddMod {
         if let Some(result) = receive(&mut self.scan) {
             match result {
                 Ok(rows) => self.paths = rows,
-                Err(error) => self.error = Some(error.to_string()),
+                Err(error) => self.error = Some(format!("{error:#}")),
             }
         }
         if let Some(result) = receive(&mut self.picker) {
@@ -53,7 +56,7 @@ impl AddMod {
                     self.error = None;
                 }
                 Ok(None) => (),
-                Err(error) => self.error = Some(error.to_string()),
+                Err(error) => self.error = Some(format!("{error:#}")),
             }
         }
         if let Some(result) = receive(&mut self.inspection) {
@@ -81,29 +84,48 @@ impl AddMod {
             }
         }
         if let Some(build) = &self.review {
-            let path = build.origin.executable()?;
+            let Some(path) = build.origin.executable() else {
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    "This build has no executable path.",
+                );
+                if ui.button("Back").clicked() {
+                    self.review = None;
+                }
+                return None;
+            };
             let manifest = &build.manifest;
             let mut back = false;
             let mut add = false;
             ScrollArea::vertical().show(ui, |ui| {
-                Frame::group(ui.style()).inner_margin(14).corner_radius(8).show(ui, |ui| {
-                    ui.strong(format!("{}   ·   {}", manifest.provider, manifest.version));
-                    ui.label(path.display().to_string());
-                    ui.monospace(&build.digest);
-                    ui.separator();
-                    for descriptor in &manifest.mods {
-                        let commands = descriptor.commands.iter().map(|command| command.name.as_str()).collect::<Vec<_>>();
-                        ui.strong(&descriptor.id);
-                        ui.label(commands.join(", "));
-                    }
-                    if !manifest.dependencies.is_empty() {
-                        ui.collapsing(format!("Runtime files ({})", manifest.dependencies.len()), |ui| {
-                            for name in manifest.dependencies.keys() {
-                                ui.monospace(name);
-                            }
-                        });
-                    }
-                });
+                Frame::group(ui.style())
+                    .inner_margin(14)
+                    .corner_radius(8)
+                    .show(ui, |ui| {
+                        ui.strong(format!("{}   ·   {}", manifest.provider, manifest.version));
+                        ui.label(path.display().to_string());
+                        ui.monospace(&build.digest);
+                        ui.separator();
+                        for descriptor in &manifest.mods {
+                            let commands = descriptor
+                                .commands
+                                .iter()
+                                .map(|command| command.name.as_str())
+                                .collect::<Vec<_>>();
+                            ui.strong(&descriptor.id);
+                            ui.label(commands.join(", "));
+                        }
+                        if !manifest.dependencies.is_empty() {
+                            ui.collapsing(
+                                format!("Runtime files ({})", manifest.dependencies.len()),
+                                |ui| {
+                                    for name in manifest.dependencies.keys() {
+                                        ui.monospace(name);
+                                    }
+                                },
+                            );
+                        }
+                    });
                 ui.add_space(10.0);
                 ui.add_enabled_ui(!saving, |ui| {
                     ui.radio_value(&mut self.in_place, false, "Keep a managed copy");
@@ -111,7 +133,7 @@ impl AddMod {
                     ui.radio_value(&mut self.in_place, true, "Track in place");
                     ui.weak("Use the original files. Changing them can suspend this build.");
                     ui.add_space(10.0);
-                    ui.label("Adding a build grants no permissions. You can permit and activate it in the list.");
+                    ui.label("Permit and activate the build in the mod list.");
                     ui.horizontal(|ui| {
                         back = ui.button("Back").clicked();
                         add = ui.add(primary("Add build")).clicked();
@@ -128,7 +150,7 @@ impl AddMod {
             return None;
         }
 
-        ui.label("Enter a name on PATH or choose an executable. Review reads the embedded manifest without running the program.");
+        ui.label("Review reads the manifest without running the program.");
         let busy = self.inspection.is_some() || self.picker.is_some();
         let mut inspect = false;
         ui.add_enabled_ui(!busy, |ui| {
@@ -136,7 +158,7 @@ impl AddMod {
                 let field = ui.add(
                     TextEdit::singleline(&mut self.path)
                         .id(ui.id().with("provider-path"))
-                        .hint_text("teamy-tts or a full path to an .exe")
+                        .hint_text("Name on PATH or full executable path")
                         .desired_width((ui.available_width() - 210.0).clamp(150.0, 600.0)),
                 );
                 if field.changed() {
@@ -144,7 +166,10 @@ impl AddMod {
                 }
                 #[cfg(windows)]
                 if ui.button("Browse…").clicked() {
-                    self.picker = Some(launch(ui, browse));
+                    match open_picker(ui) {
+                        Ok(receiver) => self.picker = Some(receiver),
+                        Err(error) => self.error = Some(format!("{error:#}")),
+                    }
                 }
                 let enter = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
                 let ready = !self.path.trim().is_empty();
@@ -200,7 +225,29 @@ impl AddMod {
 }
 
 #[cfg(windows)]
-fn browse() -> Result<Option<String>> {
+fn open_picker(ui: &Ui) -> Result<Receiver<Result<Option<String>>>> {
+    use std::sync::mpsc;
+    use std::thread;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
+
+    // SAFETY: Query the GUI thread's active window while handling the click.
+    // A null handle is also valid for an unowned file dialog.
+    let owner = unsafe { GetActiveWindow() } as isize;
+    let ctx = ui.ctx().clone();
+    let (sender, receiver) = mpsc::channel();
+    thread::Builder::new()
+        .name("mod-file-picker".into())
+        .spawn(move || {
+            let _ = sender.send(browse(owner));
+            ctx.request_repaint();
+        })
+        .wrap_err("Could not start the file picker")?;
+    Ok(receiver)
+}
+
+#[cfg(windows)]
+fn browse(owner: isize) -> Result<Option<String>> {
+    use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::Controls::Dialogs::CommDlgExtendedError;
     use windows_sys::Win32::UI::Controls::Dialogs::GetOpenFileNameW;
     use windows_sys::Win32::UI::Controls::Dialogs::OFN_EXPLORER;
@@ -208,12 +255,14 @@ fn browse() -> Result<Option<String>> {
     use windows_sys::Win32::UI::Controls::Dialogs::OFN_NOCHANGEDIR;
     use windows_sys::Win32::UI::Controls::Dialogs::OFN_PATHMUSTEXIST;
     use windows_sys::Win32::UI::Controls::Dialogs::OPENFILENAMEW;
+    let _apartment = StaApartment::initialize()?;
     let mut path = vec![0_u16; 32_768];
-    let filter = "Executables (*.exe)\0*.exe\0\0"
+    let filter = "Executables (*.exe, *.cmd, *.bat)\0*.exe;*.cmd;*.bat\0\0"
         .encode_utf16()
         .collect::<Vec<_>>();
     let mut request = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: owner as HWND,
         lpstrFile: path.as_mut_ptr(),
         nMaxFile: path.len() as u32,
         lpstrFilter: filter.as_ptr(),

@@ -53,7 +53,7 @@ impl DurableToolCallCard {
         mut stage_actions: impl FnMut(&mut Ui, usize, &mut DurableGrantPromotion) -> Result<()>,
     ) -> Result<()> {
         let command = call.expression()?;
-        let style = AgentChatBubblePalette::for_visuals(ui.visuals()).tool;
+        let style = AgentChatBubblePalette::for_ui(ui).tool;
         let paired_label = if error.is_some() {
             "Copy with error"
         } else {

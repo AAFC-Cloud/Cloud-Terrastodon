@@ -1,6 +1,8 @@
 use crate::agent_chat::show_markdown;
 use crate::app::MyApp;
+use crate::background_load::load;
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::format_timestamp;
 use crate::notebook_view::NotebookView;
 use crate::portal_tab_open::PortalTabOpen;
 use cloud_terrastodon_execution::ExecutionOrigin;
@@ -14,6 +16,7 @@ use cloud_terrastodon_shell::NotebookSnapshot;
 use eframe::egui::Button;
 use eframe::egui::Color32;
 use eframe::egui::Frame;
+use eframe::egui::Id;
 use eframe::egui::Label;
 use eframe::egui::Margin;
 use eframe::egui::Panel;
@@ -24,6 +27,8 @@ use eframe::egui::SliderClamping;
 use eframe::egui::Stroke;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
+use std::sync::Arc;
+use std::time::Duration;
 use teamy_tracing::gui::DiagnosticReportView;
 
 /// Render the Sync.in / PiratePad-style History timeline scrubber blade for one Notebook.
@@ -43,20 +48,22 @@ pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: N
         .open
         .get(&notebook_id)
         .map_or(0, |ws| ws.revision.as_u64());
-    let key = ui.make_persistent_id(("events", notebook_id));
-    let events =
-        match crate::background_load::load(ui, key, revision, std::time::Duration::MAX, move |_| {
-            store.load_events(notebook_id).map(std::sync::Arc::new)
-        }) {
-            Ok(Some(events)) => events,
-            Ok(None) => return,
-            Err(error) => {
-                let report = capture_gui_failure(error, "Could not load notebook history");
-                ui.label("Could not load this notebook's append-only revision log.");
-                DiagnosticReportView::new(&report).show(ui);
-                return;
-            }
-        };
+    let key = ui.make_persistent_id(("events", store.notebook_path(notebook_id)));
+    let events = match load(ui, key, revision, Duration::MAX, move |_| {
+        store.load_events(notebook_id).map(Arc::new)
+    }) {
+        Ok(Some(events)) => events,
+        Ok(None) => {
+            ui.weak("Loading notebook history...");
+            return;
+        }
+        Err(error) => {
+            let report = capture_gui_failure(error, "Could not load notebook history");
+            ui.label("Could not load this notebook's append-only revision log.");
+            DiagnosticReportView::new(&report).show(ui);
+            return;
+        }
+    };
     let latest_rev = events
         .last()
         .map(|event| event.revision)
@@ -159,18 +166,6 @@ pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: N
 
     ui.add_space(8.0);
 
-    let snapshot = match NotebookSnapshot::replay(notebook_id, &events, Some(selected)) {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            let report = capture_gui_failure(error, "Could not materialize historical revision");
-            DiagnosticReportView::new(&report).show(ui);
-            return;
-        }
-    };
-
-    let selected_event = events.iter().find(|event| event.revision == selected);
-    let touched_cell = selected_event.and_then(event_touched_cell);
-
     let mut clicked_revision = None;
     let available_width = ui.available_width().max(0.0);
     let event_list_width = (available_width * 0.34)
@@ -189,8 +184,8 @@ pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: N
             ScrollArea::vertical()
                 .id_salt(("notebook-history-event-scroll", notebook_id))
                 .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    for event in events.iter() {
+                .show_rows(ui, 26.0, events.len(), |ui, visible| {
+                    for event in &events[visible] {
                         let is_selected = event.revision == selected;
                         let actor_color = match event.actor {
                             ExecutionOrigin::User => Color32::from_rgb(0, 95, 184),
@@ -218,7 +213,7 @@ pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: N
                             .on_hover_text(format!(
                                 "r{} at {} by {}\n{}",
                                 event.revision,
-                                event.timestamp,
+                                format_timestamp(event.timestamp),
                                 event.actor.label(),
                                 event.kind.summary()
                             ))
@@ -230,10 +225,34 @@ pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: N
                 });
         });
 
-    let final_selected = clicked_revision.unwrap_or(selected);
+    let selected = clicked_revision.unwrap_or(selected);
     if let Some(workspace) = app.notebooks.open.get_mut(&notebook_id) {
-        workspace.history_selected_revision = Some(final_selected);
+        workspace.history_selected_revision = Some(selected);
     }
+
+    // Use one replay slot for the slider. A different revision must never
+    // appear under the current selection, even while the worker catches up.
+    let version = Id::new((latest_rev, selected)).value();
+    let history = Arc::clone(&events);
+    let snapshot = match load(ui, key.with("preview"), version, Duration::MAX, move |_| {
+        NotebookSnapshot::replay(notebook_id, &history, Some(selected)).map(Arc::new)
+    }) {
+        Ok(Some(snapshot)) => snapshot,
+        Ok(None) => {
+            ui.weak(format!("Loading revision {selected}..."));
+            return;
+        }
+        Err(error) => {
+            let report = capture_gui_failure(error, "Could not load this revision");
+            DiagnosticReportView::new(&report).show(ui);
+            return;
+        }
+    };
+    let selected_event = events
+        .binary_search_by_key(&selected, |event| event.revision)
+        .ok()
+        .and_then(|index| events.get(index));
+    let touched_cell = selected_event.and_then(event_touched_cell);
 
     // Read-only materialized snapshot preview
     ScrollArea::vertical()
@@ -256,7 +275,7 @@ pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: N
                         "{} by {} at {}",
                         event.kind.summary(),
                         event.actor.label(),
-                        event.timestamp
+                        format_timestamp(event.timestamp)
                     ))
                     .small()
                     .weak(),
@@ -339,7 +358,7 @@ pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: N
                             let mut meta = format!(
                                 "Last run: {status} by {} at {}",
                                 summary.actor.label(),
-                                summary.executed_at
+                                format_timestamp(summary.executed_at)
                             );
                             if let Some(shape) = &summary.output_shape {
                                 meta.push_str(&format!(" · {shape}"));

@@ -1,9 +1,15 @@
+use crate::format_timestamp;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::reflected_table_row_details::ReflectedTableRowDetails;
 use crate::reflected_value::ReflectedValue;
-use cloud_terrastodon_ctmp::{Command, Output};
-use cloud_terrastodon_mods::{InventoryRow, Snapshot};
-use eframe::egui::{Label, RichText, ScrollArea, Ui};
+use cloud_terrastodon_ctmp::Command;
+use cloud_terrastodon_ctmp::Output;
+use cloud_terrastodon_mods::InventoryRow;
+use cloud_terrastodon_mods::Snapshot;
+use eframe::egui::Label;
+use eframe::egui::RichText;
+use eframe::egui::ScrollArea;
+use eframe::egui::Ui;
 
 pub(crate) struct ModDetails<'a>(pub &'a Snapshot);
 
@@ -21,7 +27,7 @@ impl ModDetails<'_> {
                 row.provider, build.manifest.protocol
             ));
             ui.label(&row.origin);
-            ui.label(format!("Added on   {}", row.added_on));
+            ui.label(format!("Added on   {}", format_timestamp(row.added_on)));
             ui.monospace(&build.digest);
             if let Some(issue) = &row.issue {
                 ui.colored_label(ui.visuals().warn_fg_color, issue);
@@ -244,7 +250,7 @@ impl<'row> ReflectedTableRowDetails<'row> for ModDetails<'_> {
                 ui.colored_label(ui.visuals().warn_fg_color, issue);
             }
             ui.label(&row.origin);
-            ui.label(format!("Added on   {}", row.added_on));
+            ui.label(format!("Added on   {}", format_timestamp(row.added_on)));
             ui.monospace(&build.digest);
             let roots = descriptor
                 .commands

@@ -2,6 +2,7 @@ use super::agent_chat_bubble_style::AgentChatBubbleStyle;
 use eframe::egui::Color32;
 use eframe::egui::CornerRadius;
 use eframe::egui::Stroke;
+use eframe::egui::Ui;
 use eframe::egui::Visuals;
 use eframe::egui::ecolor::Hsva;
 
@@ -19,8 +20,8 @@ pub(super) struct AgentChatBubblePalette {
 
 impl AgentChatBubblePalette {
     /// Build a chat palette from the active OS accent preference and egui theme visuals.
-    pub(super) fn for_visuals(visuals: &Visuals) -> Self {
-        Self::from_user_accent(windows_user_accent_color(), visuals)
+    pub(super) fn for_ui(ui: &mut Ui) -> Self {
+        Self::from_user_accent(windows_user_accent_color(ui), ui.visuals())
     }
 
     /// Build a chat palette from an explicit user accent color and theme visuals.
@@ -62,11 +63,7 @@ impl AgentChatBubblePalette {
         // Tool calls use a lightened variant of the agent's complementary hue so they stay
         // visibly tied to the assistant turn while receding behind primary replies.
         let tool_fill = if dark {
-            blend(
-                agent.fill,
-                blend(agent_accent, Color32::WHITE, 0.55),
-                0.14,
-            )
+            blend(agent.fill, blend(agent_accent, Color32::WHITE, 0.55), 0.14)
         } else {
             blend(surface, agent_accent, 0.065)
         };
@@ -94,7 +91,10 @@ impl AgentChatBubblePalette {
         let error_fg = visuals.error_fg_color;
         let error = AgentChatBubbleStyle {
             fill: blend(surface, error_fg, if dark { 0.16 } else { 0.08 }),
-            stroke: Stroke::new(1.0, blend(surface, error_fg, if dark { 0.42 } else { 0.32 })),
+            stroke: Stroke::new(
+                1.0,
+                blend(surface, error_fg, if dark { 0.42 } else { 0.32 }),
+            ),
             label: error_fg,
             corner_radius: CornerRadius::same(10),
         };
@@ -170,26 +170,26 @@ fn color_from_argb_dword(value: u32) -> Color32 {
 }
 
 #[cfg(windows)]
-fn windows_user_accent_color() -> Color32 {
-    use std::sync::Mutex;
-    use std::sync::OnceLock;
+fn windows_user_accent_color(ui: &mut Ui) -> Color32 {
+    use crate::background_load;
+    use eframe::egui::Id;
+    use std::sync::Arc;
     use std::time::Duration;
-    use std::time::Instant;
+    use tokio::runtime::Handle;
 
-    const REFRESH_INTERVAL: Duration = Duration::from_secs(5);
-    static CACHED: OnceLock<Mutex<(Instant, Color32)>> = OnceLock::new();
-
-    let now = Instant::now();
-    let cache = CACHED.get_or_init(|| Mutex::new((now, read_windows_accent_from_registry())));
-    match cache.lock() {
-        Ok(mut guard) => {
-            if now.saturating_duration_since(guard.0) >= REFRESH_INTERVAL {
-                let refreshed = read_windows_accent_from_registry();
-                *guard = (now, refreshed);
-            }
-            guard.1
+    if Handle::try_current().is_err() {
+        return FALLBACK_WINDOWS_ACCENT;
+    }
+    let key = Id::new("agent-chat-windows-accent");
+    match background_load::load(ui, key, 0, Duration::from_secs(5), |_| {
+        Ok(Arc::new(read_windows_accent_from_registry()))
+    }) {
+        Ok(Some(accent)) => *accent,
+        Ok(None) => FALLBACK_WINDOWS_ACCENT,
+        Err(error) => {
+            tracing::warn!(error = %format!("{error:#}"), "Could not load Windows accent color");
+            FALLBACK_WINDOWS_ACCENT
         }
-        Err(_) => read_windows_accent_from_registry(),
     }
 }
 
@@ -198,24 +198,10 @@ fn read_windows_accent_from_registry() -> Color32 {
     use std::ffi::c_void;
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
+    use windows_sys::Win32::System::Registry::RRF_RT_REG_DWORD;
+    use windows_sys::Win32::System::Registry::RegGetValueW;
     use windows_sys::w;
-
-    type Hkey = *mut c_void;
-    const HKEY_CURRENT_USER: Hkey = (-2147483647_i32 as isize) as Hkey;
-    const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
-
-    #[link(name = "advapi32")]
-    unsafe extern "system" {
-        fn RegGetValueW(
-            hkey: Hkey,
-            lp_sub_key: *const u16,
-            lp_value: *const u16,
-            dw_flags: u32,
-            pdw_type: *mut u32,
-            pv_data: *mut c_void,
-            pcb_data: *mut u32,
-        ) -> u32;
-    }
 
     fn read_dwm_dword(value_name: *const u16) -> Option<u32> {
         let mut value = 0_u32;
@@ -246,7 +232,7 @@ fn read_windows_accent_from_registry() -> Color32 {
 }
 
 #[cfg(not(windows))]
-fn windows_user_accent_color() -> Color32 {
+fn windows_user_accent_color(_ui: &mut Ui) -> Color32 {
     FALLBACK_WINDOWS_ACCENT
 }
 

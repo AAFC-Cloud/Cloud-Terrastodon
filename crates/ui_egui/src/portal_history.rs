@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::collections::VecDeque;
 
 const STORAGE_KEY: &str = "cloud_terrastodon.portal_history.v1";
-const MAX_VISITS: usize = 1024;
+pub(crate) const MAX_VISITS: usize = 1024;
 
 /// The window's recent navigation across all tabs, including closed tabs.
 #[derive(Default)]

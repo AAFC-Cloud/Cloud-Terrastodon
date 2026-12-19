@@ -1,12 +1,16 @@
-use crate::background_load::{launch, receive};
+use crate::background_load::launch;
+use crate::background_load::receive;
 use crate::portal_navigation::NAVIGATION_PAGES;
 use cloud_terrastodon_mods::Snapshot;
-use cloud_terrastodon_shell::{
-    NavEntryPresentation, NavEntrySnapshot, NavEntrySource, NavEntrySpec, OperationAddress,
-};
+use cloud_terrastodon_shell::NavEntryPresentation;
+use cloud_terrastodon_shell::NavEntrySnapshot;
+use cloud_terrastodon_shell::NavEntrySource;
+use cloud_terrastodon_shell::NavEntrySpec;
+use cloud_terrastodon_shell::OperationAddress;
 use eframe::egui::Ui;
 use eyre::Result;
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
+use std::sync::mpsc;
 
 /// Only immutable catalogue data crosses into evaluation. No executor, store or provider.
 #[derive(Default)]
@@ -15,6 +19,7 @@ pub(crate) struct NavSnapshotWorker {
     pins: Vec<(String, OperationAddress)>,
     pending: Option<mpsc::Receiver<Result<Arc<Vec<NavEntrySnapshot>>>>>,
     pub current: Arc<Vec<NavEntrySnapshot>>,
+    pub error: Option<String>,
 }
 impl NavSnapshotWorker {
     pub fn update(
@@ -36,8 +41,16 @@ impl NavSnapshotWorker {
                 Ok(Arc::new(Self::evaluate(catalogue.as_deref(), pins)))
             }));
         }
-        if let Some(Ok(snapshot)) = receive(&mut self.pending) {
-            self.current = snapshot
+        match receive(&mut self.pending) {
+            Some(Ok(snapshot)) => {
+                self.current = snapshot;
+                self.error = None;
+            }
+            Some(Err(error)) => {
+                tracing::warn!(error = %format!("{error:#}"), "Could not refresh navigation");
+                self.error = Some(format!("{error:#}"));
+            }
+            None => {}
         }
     }
     /// Deliberately closed interpreter: no shell dispatch, variables, authorization
@@ -119,20 +132,68 @@ impl NavSnapshotWorker {
         entries
     }
 }
-#[test]
-fn local_frames() {
-    let ctx = eframe::egui::Context::default();
-    let cached = Arc::new(NavSnapshotWorker::evaluate(None, vec![]));
-    let mut worker = NavSnapshotWorker {
-        current: cached.clone(),
-        ..Default::default()
+#[tokio::test]
+async fn pinned_navigation_refreshes_and_preserves_the_last_snapshot_on_failure() -> Result<()> {
+    use eframe::egui::Context;
+    use std::time::Duration;
+    use tokio::task::yield_now;
+    use tokio::time::timeout;
+
+    let ctx = Context::default();
+    let mut worker = NavSnapshotWorker::default();
+    let address = "echo hello".parse::<OperationAddress>()?;
+    let catalogue = Arc::new(Snapshot {
+        catalogue: Default::default(),
+        rows: vec![],
+    });
+    let frame = |worker: &mut NavSnapshotWorker| {
+        ctx.run_ui(Default::default(), |ui| {
+            worker.update(
+                ui,
+                Some(catalogue.clone()),
+                vec![("greeting".into(), address.clone())],
+            );
+        })
+        .textures_delta
+        .clear();
     };
-    for _ in 0..4 {
-        let mut frame = ctx.run_ui(Default::default(), |ui| {
-            worker.update(ui, None, vec![]);
-            assert!(Arc::ptr_eq(&cached, &worker.current));
-            assert!(worker.pending.is_none());
-        });
-        frame.textures_delta.clear();
+    timeout(Duration::from_secs(5), async {
+        loop {
+            frame(&mut worker);
+            if worker.pending.is_none() {
+                break;
+            }
+            yield_now().await;
+        }
+    })
+    .await?;
+    let cached = worker.current.clone();
+    assert!(cached.iter().any(|item| {
+        item.entry.key == "greeting" && item.entry.address.as_ref() == Some(&address)
+    }));
+    assert!(cached.iter().any(|item| {
+        item.entry.key == "mods" && item.entry.presentation.badge.as_deref() == Some("0")
+    }));
+    frame(&mut worker);
+    assert!(worker.pending.is_none());
+    assert!(Arc::ptr_eq(&cached, &worker.current));
+
+    let (sender, receiver) = mpsc::channel();
+    worker.pending = Some(receiver);
+    sender
+        .send(Err(
+            eyre::eyre!("catalogue unavailable").wrap_err("reading pins")
+        ))
+        .unwrap();
+    for _ in 0..2 {
+        frame(&mut worker);
+        assert!(Arc::ptr_eq(&cached, &worker.current));
+        assert!(
+            worker
+                .error
+                .as_deref()
+                .is_some_and(|text| text.contains("catalogue unavailable"))
+        );
     }
+    Ok(())
 }

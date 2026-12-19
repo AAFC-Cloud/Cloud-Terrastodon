@@ -13,6 +13,7 @@ mod agent_chat_output_buffer;
 mod agent_chat_state;
 mod chat_update;
 mod chat_updates;
+mod chat_write_guard;
 mod durable_chat;
 pub(crate) use durable_chat::load_inventory;
 mod agent_chat_prompt_ui;

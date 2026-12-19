@@ -1,7 +1,7 @@
 use crate::notebook_permissions_sort_column::NotebookPermissionsSortColumn;
 
 /// Active sort column and direction for the Notebook Permissions blade table.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub(crate) struct NotebookPermissionsSort {
     pub column: NotebookPermissionsSortColumn,
     pub ascending: bool,

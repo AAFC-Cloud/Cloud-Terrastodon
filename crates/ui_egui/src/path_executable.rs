@@ -1,9 +1,15 @@
-use eyre::{Result, bail};
+use eyre::Result;
+use eyre::bail;
+use eyre::eyre;
 use facet::Facet;
 use std::collections::HashSet;
 use std::env;
 use std::fs;
+use std::path::Path;
 use std::path::PathBuf;
+
+#[cfg(windows)]
+const EXECUTABLE_EXTENSIONS: [&str; 3] = ["exe", "cmd", "bat"];
 
 #[derive(Facet)]
 pub(crate) struct PathExecutable {
@@ -25,7 +31,34 @@ impl PathExecutable {
         Self::scan_in(Self::directories())
     }
 
-    // Read directory entries only. The user chooses which file to inspect.
+    fn is_executable(path: &Path) -> bool {
+        #[cfg(windows)]
+        if !Self::has_executable_extension(path) {
+            return false;
+        }
+        let Ok(metadata) = path.metadata() else {
+            return false;
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o111 == 0 {
+                return false;
+            }
+        }
+        metadata.is_file()
+    }
+
+    #[cfg(windows)]
+    fn has_executable_extension(path: &Path) -> bool {
+        path.extension().is_some_and(|suffix| {
+            EXECUTABLE_EXTENSIONS
+                .iter()
+                .any(|ext| suffix.eq_ignore_ascii_case(ext))
+        })
+    }
+
+    // Only inspect metadata until the user chooses a build.
     fn scan_in(directories: impl Iterator<Item = PathBuf>) -> Vec<Self> {
         directories
             .filter_map(|dir| fs::read_dir(dir).ok())
@@ -33,7 +66,7 @@ impl PathExecutable {
             .flatten()
             .filter_map(|entry| {
                 let path = entry.path();
-                if !path.extension()?.eq_ignore_ascii_case("exe") || !path.is_file() {
+                if !Self::is_executable(&path) {
                     return None;
                 }
                 Some(Self {
@@ -55,24 +88,30 @@ impl PathExecutable {
         }
         let path = PathBuf::from(input);
         if path.is_absolute() || path.components().count() > 1 {
-            if path.is_file() {
+            if Self::is_executable(&path) {
                 return Ok(path);
             }
-            bail!("Could not find a file at {input}.");
+            bail!("Could not find an executable at {input}.");
         }
-        let name = if path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-        {
-            path
+        #[cfg(windows)]
+        let names = if Self::has_executable_extension(&path) {
+            vec![path]
         } else {
-            PathBuf::from(format!("{input}.exe"))
+            EXECUTABLE_EXTENSIONS
+                .map(|ext| PathBuf::from(format!("{input}.{ext}")))
+                .to_vec()
         };
+        #[cfg(not(windows))]
+        let names = [path];
         // Resolve a bare name in PATH order, independent of the table's sort.
-        directories.find_map(|dir| {
-            let candidate = dir.join(&name);
-            candidate.is_file().then_some(candidate)
-        }).ok_or_else(|| eyre::eyre!("Could not find {input} on PATH. Browse for the executable or enter its full path."))
+        directories
+            .find_map(|dir| {
+                names
+                    .iter()
+                    .map(|name| dir.join(name))
+                    .find(|file| Self::is_executable(file))
+            })
+            .ok_or_else(|| eyre!("Could not find {input} on PATH. Enter the full executable path."))
     }
 }
 
@@ -81,6 +120,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(windows)]
     fn preserves_path_precedence_and_explicit_choices() -> Result<()> {
         let root = tempfile::tempdir()?;
         let first = root.path().join("z tools");
@@ -106,6 +146,36 @@ mod tests {
             last.join("my.tool.exe")
         );
         assert!(PathExecutable::resolve_in("absent", dirs()).is_err());
+        fs::write(first.join("helper.CMD"), "")?;
+        fs::write(last.join("helper.exe"), "")?;
+        fs::write(last.join("script.bat"), "")?;
+        assert_eq!(PathExecutable::scan_in(dirs()).len(), 5);
+        assert_eq!(
+            PathExecutable::resolve_in("helper", dirs())?,
+            first.join("helper.cmd")
+        );
+        assert_eq!(
+            PathExecutable::resolve_in("script.bat", dirs())?,
+            last.join("script.bat")
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_scan_and_resolution_require_executable_files() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir()?;
+        let tool = root.path().join("my.tool");
+        fs::write(&tool, "")?;
+        fs::write(root.path().join("disabled.exe"), "")?;
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755))?;
+        let dirs = || std::iter::once(root.path().to_owned());
+        let rows = PathExecutable::scan_in(dirs());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "my.tool");
+        assert_eq!(PathExecutable::resolve_in("my.tool", dirs())?, tool);
+        assert!(PathExecutable::resolve_in("disabled.exe", dirs()).is_err());
         Ok(())
     }
 }

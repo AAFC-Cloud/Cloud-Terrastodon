@@ -1,14 +1,16 @@
 use crate::app::MyApp;
+use crate::background_load::receive;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::icons::page_icon;
+use crate::load_state::LoadState;
 use crate::notebook_cell::NotebookCellAction;
 use crate::notebook_history_ui::show_notebook_history;
-use crate::notebook_permissions_row::NotebookPermissionsRow;
 use crate::notebook_permissions_ui::show_notebook_permissions;
 use crate::notebook_registry::NotebookRegistry;
 use crate::notebook_row::NotebookRow;
 use crate::notebook_run_all::NotebookRunAll;
 use crate::notebook_view::NotebookView;
+use crate::notebook_write_grants::NotebookWriteGrants;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
@@ -47,7 +49,6 @@ use eframe::egui::TextEdit;
 use eframe::egui::Ui;
 use eframe::egui::UiBuilder;
 use eframe::egui::vec2;
-use jiff::Timestamp;
 use std::collections::HashMap;
 use teamy_tracing::gui::DiagnosticReportView;
 
@@ -179,7 +180,10 @@ fn show_notebook_examples(app: &mut MyApp, ui: &mut Ui) {
             ui.menu_button(format!("Create {title} and assign to…"), |ui| {
                 let inventory = match crate::agent_chat::load_inventory(ui, app, store.clone()) {
                     Ok(Some(inventory)) => inventory,
-                    Ok(None) => return,
+                    Ok(None) => {
+                        ui.weak("Loading chats...");
+                        return;
+                    }
                     Err(error) => {
                         app.notebooks.error = Some(capture_gui_failure(error, "Could not list chats"));
                         return;
@@ -274,17 +278,41 @@ fn show_notebooks_list(app: &mut MyApp, ui: &mut Ui) {
     }
 
     ui.add_space(8.0);
+    if app.notebooks.loading_summaries() {
+        ui.weak("Loading notebooks...");
+        return;
+    }
     let Some(decision_log) = app.agent_chat.decision_log(ui) else {
         return;
     };
-    let now = Timestamp::now();
+    let key = Id::new(("notebook-write-grants", app.notebooks.store().directory()));
+    let grants = match NotebookWriteGrants::load(
+        ui,
+        key,
+        &app.notebooks.summaries,
+        app.notebooks.generation,
+        app.agent_chat.rules_generation,
+        decision_log,
+    ) {
+        Ok(LoadState::Loading) => {
+            ui.weak("Loading write grants...");
+            return;
+        }
+        Ok(LoadState::Ready(grants) | LoadState::Refreshing(grants)) => Some(grants),
+        Err(error) => {
+            ui.colored_label(ui.visuals().error_fg_color, format!("{error:#}"));
+            None
+        }
+    };
     let rows: Vec<NotebookRow> = app
         .notebooks
         .summaries
         .iter()
         .map(|summary| {
-            let write_grants =
-                NotebookPermissionsRow::count_active_write_grants(summary.id, &decision_log, now);
+            let write_grants = grants
+                .as_ref()
+                .and_then(|grants| grants.counts.get(&summary.id))
+                .copied();
             let session = app
                 .notebooks
                 .open
@@ -478,7 +506,7 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
     CentralPanel::default()
         .frame(Frame::NONE.inner_margin(Margin::symmetric(16, 12)))
         .show(ui, |ui| {
-            let mut renamed = false;
+            let mut refresh = false;
             if let Some(workspace) = app.notebooks.open.get_mut(&id) {
                 if view == NotebookView::Editor {
                     ui.horizontal_wrapped(|ui| {
@@ -492,9 +520,12 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
                                 && ui.input(|input| input.key_pressed(Key::Enter)))
                         {
                             let draft = workspace.title_draft.clone();
-                            renamed = workspace.rename(&store, draft);
+                            refresh = workspace.rename(&store, draft);
                         }
                         ui.label(RichText::new(format!("r{revision}")).monospace().weak());
+                        if ui.button("Refresh").clicked() {
+                            refresh = true;
+                        }
                     });
                     ui.separator();
                 }
@@ -504,8 +535,9 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
                     });
                 }
             }
-            if renamed {
+            if refresh {
                 app.notebooks.refresh_summaries();
+                ui.ctx().request_repaint();
             }
 
             match view {
@@ -525,11 +557,19 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
 /// authorization requests remain attached to the originating cell.
 pub(crate) fn poll_notebook_runs(app: &mut MyApp, ctx: &Context) {
     let store = app.notebooks.store().clone();
+    app.notebooks.poll_stored_variable(ctx);
     let mut changed = false;
     for workspace in app.notebooks.open.values_mut() {
         changed |= workspace.poll_writes();
-        if !workspace.writes.is_empty() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(40));
+        if let Some(result) = receive(&mut workspace.permission_change) {
+            workspace.permissions_generation = workspace.permissions_generation.wrapping_add(1);
+            match result {
+                Ok(()) => changed = true,
+                Err(error) => {
+                    workspace.last_error =
+                        Some(capture_gui_failure(error, "Could not save permission"));
+                }
+            }
         }
         let mut completions = Vec::new();
         for (index, cell) in workspace.cells.iter_mut().enumerate() {
@@ -556,6 +596,7 @@ pub(crate) fn poll_notebook_runs(app: &mut MyApp, ctx: &Context) {
         let profile = workspace.resolved_human_profile();
         let cell = &mut workspace.cells[index];
         let started = (|| {
+            let profile = profile?;
             let caller = workspace
                 .run_all
                 .caller()
@@ -700,7 +741,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                         ui.ctx().copy_text(document);
                         status = Some("Copied notebook source".to_owned());
                     }
-                    Err(error) => status = Some(error.to_string()),
+                    Err(error) => status = Some(format!("{error:#}")),
                 }
             }
             if ui
@@ -724,7 +765,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                             mutated_store = true;
                             status = None;
                         }
-                        Err(error) => status = Some(error.to_string()),
+                        Err(error) => status = Some(format!("{error:#}")),
                     }
                 }
             }
@@ -776,7 +817,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                             mutated_store = true;
                             status = None;
                         }
-                        Some(Err(error)) => status = Some(error.to_string()),
+                        Some(Err(error)) => status = Some(format!("{error:#}")),
                         None => {}
                     }
                 }
@@ -805,13 +846,18 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
     let notebook_id_str = id.to_string();
     let mut action = None;
     let mut insertion = None;
-    let human_profile = app
-        .notebooks
-        .open
-        .get(&id)
-        .map(|workspace| workspace.resolved_human_profile());
-    let Some(human_profile) = human_profile else {
+    let Some(workspace) = app.notebooks.open.get(&id) else {
         return;
+    };
+    let human_profile = match workspace.resolved_human_profile() {
+        Ok(profile) => profile,
+        Err(error) => {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("Could not load the human profile: {error:#}"),
+            );
+            return;
+        }
     };
 
     ScrollArea::vertical()
@@ -1052,7 +1098,7 @@ fn show_variables(ui: &mut Ui, variables: &mut ShellVariables) {
         error = variables
             .rename(&old, &name)
             .err()
-            .map(|error| error.to_string());
+            .map(|error| format!("{error:#}"));
     }
     if let Some(name) = remove {
         variables.remove(&name);
@@ -1088,7 +1134,7 @@ fn show_commands(app: &mut MyApp, ui: &mut Ui) {
             });
         }
         Err(error) => {
-            ui.label(error.to_string());
+            ui.label(format!("{error:#}"));
         }
     }
 }

@@ -1,6 +1,12 @@
 use super::agent_chat_attachment::AgentChatAttachment;
+use super::agent_chat_attachment::DecodedAttachment;
+use super::durable_page::DurablePage;
+use crate::background_load::launch;
+use crate::background_load::load_with_activity;
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::load_state::LoadState;
 use crate::portal_tab_open::PortalTabOpen;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_shell::CommandProfile;
 use cloud_terrastodon_shell::CommandProfileId;
@@ -13,9 +19,11 @@ use eframe::egui::ComboBox;
 use eframe::egui::CursorIcon;
 use eframe::egui::Event;
 use eframe::egui::Frame;
+use eframe::egui::Id;
 use eframe::egui::Image;
 use eframe::egui::Key;
 use eframe::egui::KeyboardShortcut;
+use eframe::egui::Label;
 use eframe::egui::Layout;
 use eframe::egui::Margin;
 use eframe::egui::Modifiers;
@@ -32,9 +40,16 @@ use eframe::egui::Ui;
 use eframe::egui::Vec2;
 use eframe::egui::scroll_area::DragScroll;
 use eframe::egui::scroll_area::ScrollSource;
+use eyre::Result;
 use jiff::Timestamp;
+use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::Receiver;
+use std::sync::mpsc::TryRecvError;
+use std::time::Duration;
 use std::time::Instant;
+use teamy_tracing::DiagnosticReport;
 use teamy_tracing::gui::escape_display;
 
 /// A window-local editor. Only a successful append clears its input.
@@ -43,18 +58,18 @@ pub(super) struct AgentChatComposer {
     pub sending_blocked: bool,
     pub running: bool,
     pub blocked_enter: bool,
-    pub(super) attaching: Option<std::sync::mpsc::Receiver<eyre::Result<Vec<AgentChatAttachment>>>>,
+    pub(super) attaching: VecDeque<Receiver<Result<Vec<DecodedAttachment>>>>,
+    pub(super) writing: bool,
     pub draft: String,
     pub draft_started_at: Option<Instant>,
     pub attachments: Vec<AgentChatAttachment>,
     pub vision: bool,
     pub steer: bool,
     pub save: bool,
-    pub error: Option<teamy_tracing::DiagnosticReport>,
+    pub error: Option<DiagnosticReport>,
 }
 impl AgentChatComposer {
-    const MAX_ATTACHMENTS: usize = 4;
-    fn record_error(&mut self, report: teamy_tracing::DiagnosticReport) {
+    fn record_error(&mut self, report: DiagnosticReport) {
         self.error = Some(report);
     }
 }
@@ -176,23 +191,29 @@ fn show_composer_with_limit(
                 })
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = item_spacing_y;
-                    ui.horizontal_wrapped(|ui| {
-                        for (index, attachment) in thread.attachments.iter().enumerate() {
-                            ui.push_id(index, |ui| {
-                                ui.vertical(|ui| {
-                                    show_thumbnail(ui, index, &attachment.thumbnail);
-                                    let button =
-                                        ui.add(Button::new("Remove").frame_when_inactive(false));
-                                    attachment_interacted |= button.hovered()
-                                        || button.is_pointer_button_down_on()
-                                        || button.clicked();
-                                    if button.clicked() {
-                                        remove = Some(index);
-                                    }
-                                });
-                            });
-                        }
-                    });
+                    ScrollArea::horizontal()
+                        .id_salt("composer-attachments")
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                for (index, attachment) in thread.attachments.iter().enumerate() {
+                                    ui.push_id(index, |ui| {
+                                        ui.vertical(|ui| {
+                                            show_thumbnail(ui, index, &attachment.thumbnail);
+                                            let button = ui.add_enabled(
+                                                !thread.writing,
+                                                Button::new("Remove").frame_when_inactive(false),
+                                            );
+                                            attachment_interacted |= button.hovered()
+                                                || button.is_pointer_button_down_on()
+                                                || button.clicked();
+                                            if button.clicked() {
+                                                remove = Some(index);
+                                            }
+                                        });
+                                    });
+                                }
+                            })
+                        });
                 })
                 .response
                 .rect
@@ -232,6 +253,7 @@ fn show_composer_with_limit(
             .show(ui, |ui| {
                 ui.add(
                     TextEdit::multiline(&mut thread.draft)
+                        .interactive(!thread.writing)
                         .id(draft_id)
                         .desired_rows(3)
                         .desired_width(f32::INFINITY)
@@ -264,23 +286,19 @@ fn show_composer_with_limit(
         }
         edit_response = Some(edit);
         if AgentChatAttachment::take_paste_shortcut(ui, draft_id) {
-            let available = AgentChatComposer::MAX_ATTACHMENTS - thread.attachments.len();
-            if thread.attaching.is_none() {
-                let ctx = ui.ctx().clone();
-                let vision = thread.vision;
-                thread.attaching = Some(crate::background_load::launch(ui, move || {
-                    let images = AgentChatAttachment::from_clipboard(&ctx, available)?;
-                    eyre::ensure!(
-                        images.is_empty() || vision,
-                        "this model does not advertise vision"
-                    );
-                    Ok(images)
-                }));
-                thread.sending_blocked = true;
-            }
+            let vision = thread.vision;
+            thread.attaching.push_back(launch(ui, move || {
+                let images = AgentChatAttachment::from_clipboard()?;
+                eyre::ensure!(
+                    images.is_empty() || vision,
+                    "this model does not advertise vision"
+                );
+                Ok(images)
+            }));
         }
         let has_content = !thread.draft.trim().is_empty() || !thread.attachments.is_empty();
-        let can_send = has_content && !thread.sending_blocked;
+        let can_save = has_content && !thread.writing && thread.attaching.is_empty();
+        let can_send = can_save && !thread.sending_blocked;
         let toolbar = Frame::NONE
             .inner_margin(Margin {
                 left: 10,
@@ -320,21 +338,23 @@ fn show_composer_with_limit(
                             .add_enabled(can_send && thread.running, Button::new("Steer"))
                             .on_disabled_hover_text("Steer requires an active run and a message.")
                             .clicked();
+                        thread.save = ui
+                            .add_enabled(can_save, Button::new("Save draft"))
+                            .clicked();
                         if keyboard_send || can_send {
                             thread.blocked_enter = keyboard_send && !can_send;
                         }
-                        if thread.blocked_enter {
+                        if thread.writing {
+                            ui.weak("Saving...");
+                        } else if !thread.attaching.is_empty() {
+                            ui.weak("Loading attachments...");
+                        } else if thread.blocked_enter {
                             ui.weak(if !has_content {
                                 "Enter a message first"
-                            } else if thread.attaching.is_some() {
-                                "Wait for attachments"
                             } else {
                                 "Sending unavailable · check Mods or save a draft"
                             });
                         }
-                        thread.save = ui
-                            .add_enabled(has_content, Button::new("Save draft"))
-                            .clicked();
                         can_send && (send || keyboard_send)
                     },
                 )
@@ -384,9 +404,9 @@ fn show_composer_with_limit(
 
 pub(super) fn show_permissions(
     ui: &mut Ui,
-    app: &mut super::durable_page::DurablePage<'_>,
+    app: &mut DurablePage<'_>,
     chat: &ChatSnapshot,
-) -> eyre::Result<Option<ChatChange>> {
+) -> Result<Option<ChatChange>> {
     let mut edit = None;
     let now = Timestamp::now();
     let mut profile = chat.profile.clone();
@@ -440,7 +460,7 @@ pub(super) fn show_permissions(
     }
     let path = app.rules.decision_log_path();
     let id = chat.status.chat_id;
-    let key = eframe::egui::Id::new(("chat-permits", id, &path));
+    let key = Id::new(("chat-permits", id, &path));
     let mut scope_context = OperationAuthorizationScopeContext::default()
         .with_thread_id(chat.status.chat_id.to_string());
     if !chat.status.state.terminal()
@@ -448,54 +468,27 @@ pub(super) fn show_permissions(
     {
         scope_context = chat.review_scope(call.id);
     }
-    type LogSnapshot = (
-        Option<(u64, std::time::SystemTime)>,
-        cloud_terrastodon_execution::OperationAuthorizationDecisionLog,
-    );
-    let Some(log) = crate::background_load::load::<LogSnapshot>(
-        ui,
-        key.with("log"),
-        0,
-        std::time::Duration::from_secs(2),
-        move |previous| {
-            use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
-            let stamp = match std::fs::metadata(&path) {
-                Ok(m) => Some((m.len(), m.modified()?)),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => return Err(error.into()),
-            };
-            if let Some(old) = previous {
-                let (prior, _) = old.as_ref();
-                if *prior == stamp {
-                    return Ok(old);
-                }
-            }
-            Ok(std::sync::Arc::new((
-                stamp,
-                OperationAuthorizationDecisionLog::open_shared(path)?,
-            )))
-        },
-    )?
-    else {
-        return Ok(edit);
-    };
-    let log = &log.1;
-    let version = key.with((chat.status.revision, log.revision())).value();
-    let reader = log.clone();
-    let Some(permits) = crate::background_load::load(
+    // Even reading the decision log's revision takes a file lock.
+    let (cached, current) = match load_with_activity(
         ui,
         key,
-        version,
-        std::time::Duration::from_secs(2),
+        chat.status.revision,
+        Duration::from_secs(2),
+        None,
         move |_| {
-            reader
-                .active_permits_for_scope(&scope_context, now)
-                .map(std::sync::Arc::new)
+            let log = OperationAuthorizationDecisionLog::open_shared(path)?;
+            let permits = log.active_permits_for_scope(&scope_context, now)?;
+            Ok(Arc::new((log, permits)))
         },
-    )?
-    else {
-        return Ok(edit);
+    )? {
+        LoadState::Loading => {
+            ui.weak("Loading chat permissions...");
+            return Ok(edit);
+        }
+        LoadState::Ready(cached) => (cached, true),
+        LoadState::Refreshing(cached) => (cached, false),
     };
+    let (log, permits) = cached.as_ref();
     if permits.is_empty() {
         ui.weak("No active permits for this chat.");
         return Ok(edit);
@@ -507,10 +500,13 @@ pub(super) fn show_permissions(
                 ui.push_id(index, |ui| {
                     ui.horizontal(|ui| {
                         ui.menu_button("Actions", |ui| {
-                            if ui.button("Revoke").clicked() {
+                            if ui.add_enabled(current, Button::new("Revoke")).clicked() {
                                 revoke = Some((permit.permit_id, false));
                             }
-                            if ui.button("Revoke and cancel").clicked() {
+                            if ui
+                                .add_enabled(current, Button::new("Revoke and cancel"))
+                                .clicked()
+                            {
                                 revoke = Some((permit.permit_id, true));
                             }
                         });
@@ -527,7 +523,7 @@ pub(super) fn show_permissions(
                         if let Ok(Some(expiry)) = permit.expires_at() {
                             summary.push_str(&format!(" · until {}", expiry.strftime("%H:%M UTC")));
                         }
-                        ui.add(eframe::egui::Label::new(escape_display(&summary)).truncate())
+                        ui.add(Label::new(escape_display(&summary)).truncate())
                             .on_hover_text(escape_display(&permit.operation));
                     });
                 });
@@ -538,7 +534,7 @@ pub(super) fn show_permissions(
     .on_hover_text("Inspect or revoke active permits covering this thread");
     if let Some((permit_id, cancel)) = revoke {
         let log = log.clone();
-        super::durable_chat::background(ui, id, move |_| {
+        super::durable_chat::background(ui, id, move |ctx| {
             log.revoke_with_cancellation(
                 permit_id,
                 Timestamp::now(),
@@ -546,6 +542,7 @@ pub(super) fn show_permissions(
                 cancel,
             )?;
 
+            ctx.data_mut(|data| super::durable_chat::invalidate_chat(data, key));
             Ok(())
         });
     }
@@ -553,32 +550,39 @@ pub(super) fn show_permissions(
 }
 
 pub(super) fn attach_dropped_images(ui: &Ui, thread: &mut AgentChatComposer, paths: Vec<PathBuf>) {
-    if let Some(result) = crate::background_load::receive(&mut thread.attaching) {
+    // Queue new drops during a write, but only attach them to the next draft
+    // once the current submit has completed.
+    while !thread.writing
+        && let Some(job) = thread.attaching.front()
+    {
+        let result = match job.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => break,
+            Err(TryRecvError::Disconnected) => Err(eyre::eyre!("Attachment worker stopped")),
+        };
+        thread.attaching.pop_front();
         match result {
-            Ok(images) => thread.attachments.extend(images),
+            Ok(images) => thread.attachments.extend(
+                images
+                    .into_iter()
+                    .map(|image| AgentChatAttachment::from_decoded(ui.ctx(), image)),
+            ),
             Err(error) => thread.record_error(capture_gui_failure(
                 error,
                 "Could not attach Agent Chat image",
             )),
         }
     }
-    if !paths.is_empty() && thread.attaching.is_none() {
+    if !paths.is_empty() {
         let vision = thread.vision;
-        let count = thread.attachments.len();
-        let ctx = ui.ctx().clone();
-        thread.attaching = Some(crate::background_load::launch(ui, move || {
+        thread.attaching.push_back(launch(ui, move || {
             eyre::ensure!(vision, "this model does not advertise vision");
-            eyre::ensure!(
-                count + paths.len() <= AgentChatComposer::MAX_ATTACHMENTS,
-                "at most four images may be attached to each message"
-            );
             paths
                 .into_iter()
-                .map(|path| AgentChatAttachment::from_file(&ctx, &path))
+                .map(|path| AgentChatAttachment::from_file(&path))
                 .collect()
         }));
     }
-    thread.sending_blocked |= thread.attaching.is_some();
 }
 
 pub(super) fn show_thumbnail(ui: &mut Ui, index: usize, thumbnail: &TextureHandle) {

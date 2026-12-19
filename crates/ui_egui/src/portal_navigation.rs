@@ -145,6 +145,16 @@ impl MyApp {
                             open.apply(self);
                         }
                     }
+                    if let Some(error) = &self.nav_worker.error {
+                        ui.colored_label(
+                            ui.visuals().error_fg_color,
+                            if expanded { error } else { "!" },
+                        )
+                        .on_hover_text(error);
+                        if expanded && ui.small_button("Dismiss").clicked() {
+                            self.nav_worker.error = None;
+                        }
+                    }
                     let page = PortalPage::About;
                     let icon = Image::new(page_icon(page)).fit_to_exact_size(Vec2::splat(20.0));
                     let response = ui.add_sized(

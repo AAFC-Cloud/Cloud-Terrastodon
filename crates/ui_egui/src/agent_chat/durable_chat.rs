@@ -4,16 +4,25 @@ use super::agent_chat_token_rate::AgentChatTokenRate;
 use super::agent_chat_tool_result::AgentChatToolResult;
 use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
 use super::agent_chat_transcript::show_message;
+use super::chat_write_guard::ChatWriteGuard;
 use super::durable_page::DurablePage;
 use super::estimate_text_tokens::estimate_text_tokens;
 use super::transcript_copy::TranscriptCopy;
 use crate::app::MyApp;
+use crate::background_load::load;
+use crate::background_load::load_with_activity;
 use crate::chat_view::ChatView;
+use crate::load_state::LoadState;
 use crate::portal_tab_target::PortalTabTarget;
+use cloud_terrastodon_command::app_work::AppWorkTracker;
 use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::ExecutionOrigin::User;
+use cloud_terrastodon_ollama_types::OllamaImage;
 use cloud_terrastodon_ollama_types::OllamaMessage;
 use cloud_terrastodon_ollama_types::OllamaMessageRole;
+use cloud_terrastodon_ollama_types::OllamaModelCapability;
+use cloud_terrastodon_ollama_types::OllamaModelName;
+use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::AgentChatThreadId;
 use cloud_terrastodon_shell::agent_chat::*;
 use eframe::egui::ScrollArea;
@@ -25,10 +34,10 @@ use std::sync::Weak;
 use std::time::Duration;
 
 pub(super) fn create(
-    rules: &cloud_terrastodon_shell::AgentApprovalStore,
-    model: cloud_terrastodon_ollama_types::OllamaModelName,
+    rules: &AgentApprovalStore,
+    model: OllamaModelName,
     title: String,
-    images: Vec<cloud_terrastodon_ollama_types::OllamaImage>,
+    images: Vec<OllamaImage>,
 ) -> Result<PortalTabTarget> {
     let store = rules.chats();
     let status = store.create(model, title, rules.prompt_store().load()?, User)?;
@@ -51,8 +60,9 @@ pub(super) fn create(
     })
 }
 
-use crate::background_load::load;
-use crate::background_load::load_with_activity;
+fn running(status: &ChatStatus) -> bool {
+    !status.paused && !status.state.terminal() && !status.state.blocked()
+}
 
 pub(super) fn invalidate_chat(data: &mut egui::util::IdTypeMap, key: egui::Id) {
     // Keep displaying the last projection. Revoke any pre-write reader's right to publish.
@@ -65,9 +75,8 @@ pub(crate) fn load_inventory(
     app: &MyApp,
     store: ChatStore,
 ) -> Result<Option<Arc<ChatInventory>>> {
-    ui.ctx().request_repaint_after(Duration::from_millis(500));
     let key = ui.make_persistent_id("durable-chat-inventory");
-    load_with_activity(
+    let inventory = load_with_activity(
         ui,
         key,
         0,
@@ -78,18 +87,25 @@ pub(crate) fn load_inventory(
             "Loading chats",
         )),
         move |previous| store.inventory(previous.as_deref()).map(Arc::new),
-    )
-    .map(|state| state.visible())
+    )?
+    .visible();
+    if inventory.as_ref().is_some_and(|list| {
+        list.rows
+            .iter()
+            .any(|row| running(row) && !list.archived.contains(&row.chat_id))
+    }) {
+        ui.ctx().request_repaint_after(Duration::from_millis(500));
+    }
+    Ok(inventory)
 }
 
 pub(super) fn inventory(app: &mut MyApp, ui: &mut Ui) -> Result<Option<usize>> {
     let Some(inventory) = load_inventory(ui, app, app.agent_chat.approval_store().chats())? else {
+        ui.weak("Loading chats...");
         return Ok(None);
     };
-    if inventory.rows.is_empty() {
-        return Ok(Some(0));
-    }
     let key = ui.make_persistent_id("chat-filters");
+    let inventory_key = ui.make_persistent_id("durable-chat-inventory");
     let (mut search, mut sort, mut archived) = ui
         .data(|d| d.get_temp::<(String, u8, bool)>(key))
         .unwrap_or_default();
@@ -99,8 +115,15 @@ pub(super) fn inventory(app: &mut MyApp, ui: &mut Ui) -> Result<Option<usize>> {
             ui.selectable_value(&mut sort, i as u8, *label);
         }
         ui.checkbox(&mut archived, "Archived");
+        if ui.button("Refresh").clicked() {
+            ui.data_mut(|data| invalidate_chat(data, inventory_key));
+            ui.ctx().request_repaint();
+        }
     });
     ui.data_mut(|d| d.insert_temp(key, (search.clone(), sort, archived)));
+    if inventory.rows.is_empty() {
+        return Ok(Some(0));
+    }
     let search = search.to_lowercase();
     let mut rows: Vec<_> = inventory
         .rows
@@ -119,9 +142,13 @@ pub(super) fn inventory(app: &mut MyApp, ui: &mut Ui) -> Result<Option<usize>> {
     }
     let confirmation = key.with("confirm");
     let failure = key.with("error");
-    if let Some(e) = ui.data_mut(|d| d.remove_temp::<String>(failure)) {
-        ui.colored_label(ui.visuals().error_fg_color, &e);
-        ui.data_mut(|d| d.insert_temp(failure, e.clone()));
+    if let Some(error) = ui.data(|d| d.get_temp::<String>(failure)) {
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+            if ui.button("Dismiss").clicked() {
+                ui.data_mut(|d| d.remove::<String>(failure));
+            }
+        });
     }
     if let Some((id, title, value)) =
         ui.data(|d| d.get_temp::<(AgentChatThreadId, String, bool)>(confirmation))
@@ -141,9 +168,11 @@ pub(super) fn inventory(app: &mut MyApp, ui: &mut Ui) -> Result<Option<usize>> {
                 tokio::task::spawn_blocking(move || {
                     let result = store.set_archived(id, value);
                     ctx.data_mut(|d| {
-                        d.remove::<String>(failure);
                         if let Err(e) = result {
                             d.insert_temp(failure, format!("{e:#}"));
+                        } else {
+                            d.insert_temp(egui::Id::new(("chat-archived", id)), value);
+                            invalidate_chat(d, inventory_key);
                         }
                     });
                     ctx.request_repaint();
@@ -228,6 +257,7 @@ pub(super) fn inventory(app: &mut MyApp, ui: &mut Ui) -> Result<Option<usize>> {
             && let Some(row) = rows.iter().find(|r| r.chat_id == *id)
         {
             app.agent_chat.titles.insert(*id, row.title.clone());
+            ui.data_mut(|data| data.insert_temp(egui::Id::new(("chat-archived", id)), archived));
         }
         app.navigate_current_tab(target)
     }
@@ -272,38 +302,51 @@ fn pump(app: &MyApp, ui: &Ui, id: AgentChatThreadId, one: bool) -> Result<()> {
                     d.insert_temp(egui::Id::new(("chat-error", id)), format!("{e:#}"))
                 });
             }
+            ctx.data_mut(|data| invalidate_chat(data, egui::Id::new(("chat-projection", id))));
             ctx.request_repaint();
             Ok(())
         },
     )?;
+    // The last snapshot can still be idle when the driver takes ownership.
+    ui.ctx().request_repaint_after(Duration::from_millis(350));
     Ok(())
 }
 
 pub(super) fn show(
+    page: &mut DurablePage<'_>,
+    tracker: &AppWorkTracker,
+    ui: &mut Ui,
+    id: AgentChatThreadId,
+    view: ChatView,
+) -> Result<(Option<bool>, LoadState<ChatSnapshot>)> {
+    let store = page.rules.chats();
+    let key = egui::Id::new(("chat-projection", id));
+    let state = load_with_activity(
+        ui,
+        key,
+        0,
+        Duration::from_millis(300),
+        Some((tracker, page.scope, "Loading conversation")),
+        move |_| store.shared_snapshot(id),
+    )?;
+    let chat = match &state {
+        LoadState::Loading => {
+            ui.weak("Loading conversation...");
+            return Ok((None, state));
+        }
+        LoadState::Ready(chat) | LoadState::Refreshing(chat) => chat,
+    };
+    let run = render(page, ui, chat.clone(), view)?;
+    Ok((run, state))
+}
+
+pub(super) fn show_tab(
     app: &mut MyApp,
     ui: &mut Ui,
     id: AgentChatThreadId,
     view: ChatView,
 ) -> Result<()> {
     let rules = app.agent_chat.approval_store();
-    let store = rules.chats();
-    ui.ctx().request_repaint_after(Duration::from_millis(350));
-    let key = egui::Id::new(("chat-projection", id));
-    let Some(chat) = load_with_activity(
-        ui,
-        key,
-        0,
-        Duration::from_millis(300),
-        Some((
-            &app.work_tracker,
-            app.executor.cancellation(),
-            "Loading conversation",
-        )),
-        move |_| store.shared_snapshot(id),
-    )?
-    .visible() else {
-        return Ok(());
-    };
     let mut page = DurablePage {
         tab: app.tabs.active_id(),
         mods: Some(&mut app.mods),
@@ -312,16 +355,16 @@ pub(super) fn show(
         scope: app.executor.cancellation(),
         navigation: None,
     };
-    let run = render(&mut page, ui, chat.clone(), view)?;
+    let (run, state) = show(&mut page, &app.work_tracker, ui, id, view)?;
     let retitle = egui::Id::new(("retitle", id));
     if ui
         .data_mut(|d| d.remove_temp::<bool>(retitle))
         .unwrap_or(false)
+        && let Some(snapshot) = state.visible()
     {
         let executor = app.executor.clone();
         let ctx = ui.ctx().clone();
         let store = rules.chats();
-        let snapshot = chat;
         let rules = rules.clone();
         app.work_tracker.spawn_cancellable(
             app.executor.cancellation(),
@@ -336,6 +379,7 @@ pub(super) fn show(
                         d.insert_temp(egui::Id::new(("chat-error", id)), format!("{e:#}"))
                     });
                 }
+                ctx.data_mut(|data| invalidate_chat(data, egui::Id::new(("chat-projection", id))));
                 ctx.request_repaint();
                 Ok(())
             },
@@ -356,22 +400,14 @@ pub(super) fn background(
     work: impl FnOnce(&egui::Context) -> Result<()> + Send + 'static,
 ) {
     let ctx = ui.ctx().clone();
-    let writing = egui::Id::new(("chat-projection", id)).with("writing");
-    ctx.data_mut(|d| *d.get_temp_mut_or_default::<u32>(writing) += 1);
+    let guard = ChatWriteGuard::begin(&ctx, id);
     tokio::task::spawn_blocking(move || {
-        let result = work(&ctx);
-        ctx.data_mut(|d| {
-            let count = d.get_temp_mut_or_default::<u32>(writing);
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                d.remove::<u32>(writing);
-            }
-            if let Err(error) = result {
+        let _guard = guard;
+        if let Err(error) = work(&ctx) {
+            ctx.data_mut(|d| {
                 d.insert_temp(egui::Id::new(("chat-error", id)), format!("{error:#}"));
-            }
-            invalidate_chat(d, egui::Id::new(("chat-projection", id)));
-        });
-        ctx.request_repaint();
+            });
+        }
     });
 }
 
@@ -385,17 +421,18 @@ pub(super) fn render(
     let store = app.rules.chats();
     let cache_key = egui::Id::new(("chat-projection", id));
     let status = &chat.status;
+    // The worker publishes "clear" before releasing its guard. Check the
+    // guard first so a completion cannot re-enable an uncleared draft.
+    let writing = ChatWriteGuard::pending(ui.ctx(), id);
     if ui
         .data_mut(|d| d.remove_temp::<bool>(cache_key.with("clear")))
         .is_some()
+        && let Some(composer) = app.agent_chat.composers.get_mut(&id)
     {
-        app.agent_chat.composers.remove(&id);
-    }
-    if ui
-        .data(|d| d.get_temp::<u32>(cache_key.with("writing")))
-        .is_some()
-    {
-        ui.disable();
+        composer.draft.clear();
+        composer.attachments.clear();
+        composer.draft_started_at = None;
+        composer.blocked_enter = false;
     }
     app.agent_chat.titles.insert(id, status.title.clone());
     if !status.state.blocked() {
@@ -504,6 +541,10 @@ pub(super) fn render(
             } else {
                 ui.weak("Live");
             }
+            if ui.button("Refresh").clicked() {
+                ui.data_mut(|data| invalidate_chat(data, cache_key));
+                ui.ctx().request_repaint();
+            }
         });
         ui.data_mut(|d| {
             if rev == status.revision {
@@ -518,6 +559,14 @@ pub(super) fn render(
         }
     }
     if view != ChatView::History {
+        if running(status)
+            && !ui.data(|data| {
+                data.get_temp::<bool>(egui::Id::new(("chat-archived", id)))
+                    .unwrap_or_default()
+            })
+        {
+            ui.ctx().request_repaint_after(Duration::from_millis(350));
+        }
         show_status(ui, &chat, false);
     }
     let mut ready = true;
@@ -539,13 +588,17 @@ pub(super) fn render(
     {
         ui.horizontal_wrapped(|ui| {
             ui.weak(format!("Managed by notebook {driver}"));
-            if ui.button("Release notebook driver").clicked() {
+            if ui
+                .add_enabled(!writing, egui::Button::new("Release notebook driver"))
+                .clicked()
+            {
                 edit = Some(ChatChange::Driver(None));
             }
         });
     }
     let attempt = egui::Id::new(("chat-auto-run", id));
     if view != ChatView::History
+        && !writing
         && ready
         && chat.driver.is_none()
         && !status.paused
@@ -559,7 +612,9 @@ pub(super) fn render(
     match view {
         ChatView::Conversation | ChatView::Permissions => {
             ui.horizontal(|ui| {
-                let reason = if status.paused {
+                let reason = if writing {
+                    "Saving..."
+                } else if status.paused {
                     "Chat paused. Resume to continue."
                 } else if chat.driver.is_some() {
                     "Managed by a notebook"
@@ -569,7 +624,7 @@ pub(super) fn render(
                 for (label, one) in [("Step", true), ("Run", false)] {
                     if ui
                         .add_enabled(
-                            ready && chat.driver.is_none() && !status.paused,
+                            !writing && ready && chat.driver.is_none() && !status.paused,
                             egui::Button::new(label),
                         )
                         .on_disabled_hover_text(reason)
@@ -579,7 +634,10 @@ pub(super) fn render(
                     }
                 }
                 if ui
-                    .button(if status.paused { "Resume" } else { "Pause" })
+                    .add_enabled(
+                        !writing,
+                        egui::Button::new(if status.paused { "Resume" } else { "Pause" }),
+                    )
                     .clicked()
                 {
                     edit = Some(if status.paused {
@@ -598,8 +656,11 @@ pub(super) fn render(
             let submitted = if view == ChatView::Permissions {
                 ScrollArea::vertical()
                     .show(ui, |ui| -> Result<bool> {
-                        if let Some(change) =
-                            super::agent_chat_composer::show_permissions(ui, app, &chat)?
+                        if let Some(change) = ui
+                            .add_enabled_ui(!writing, |ui| {
+                                super::agent_chat_composer::show_permissions(ui, app, &chat)
+                            })
+                            .inner?
                         {
                             edit = Some(change);
                         }
@@ -638,19 +699,16 @@ pub(super) fn render(
                     .models
                     .iter()
                     .find(|m| m.name == status.model)
-                    .is_some_and(|m| {
-                        m.capabilities.contains(
-                            &cloud_terrastodon_ollama_types::OllamaModelCapability::Vision,
-                        )
-                    });
+                    .is_some_and(|m| m.capabilities.contains(&OllamaModelCapability::Vision));
                 let composer = app.agent_chat.composers.entry(id).or_default();
                 composer.vision = vision;
                 composer.running = !status.state.terminal() && !status.paused;
                 composer.sending_blocked = !ready;
+                composer.writing = writing;
                 let paths = AgentChatAttachment::take_dropped_images(ui.ctx(), ui.max_rect());
                 attach_dropped_images(ui, composer, paths);
                 if let Some(error) = &composer.error {
-                    ui.colored_label(ui.visuals().error_fg_color, error.report.to_string());
+                    ui.colored_label(ui.visuals().error_fg_color, format!("{:#}", error.report));
                     if ui.button("Dismiss attachment error").clicked() {
                         composer.error = None;
                     }
@@ -733,6 +791,7 @@ pub(super) fn render(
                     reader.at(id, Some(rev)).map(Arc::new)
                 })?
                 else {
+                    ui.weak("Loading chat history...");
                     return Ok(None);
                 };
                 snapshot
@@ -749,6 +808,7 @@ pub(super) fn render(
                     ))
                 })?
                 else {
+                    ui.weak("Loading chat history...");
                     return Ok(None);
                 };
                 ScrollArea::both().id_salt(("json", id)).show_rows(
@@ -773,115 +833,161 @@ pub(super) fn render(
             }
         }
         ChatView::Drafts => {
-            ScrollArea::vertical().show(ui, |ui| {
-                for draft in &chat.edits.drafts {
-                    let key = (app.tab, id, draft.id());
-                    ui.group(|ui| {
-                        ui.weak(format!("{} · revision {}", draft.id(), draft.revision));
-                        ui.push_id(draft.revision, |ui| {
-                            for thumbnail in AgentChatAttachment::thumbnails(ui, &draft.message) {
-                                ui.image(&thumbnail);
-                            }
-                        });
-                        let editor = app
-                            .agent_chat
-                            .editors
-                            .get(&key)
-                            .and_then(|slot| slot.lock().ok()?.take());
-                        if let Some((lock, mut current)) = editor {
-                            ui.add(
-                                egui::TextEdit::multiline(&mut current.message.message.content)
-                                    .desired_width(f32::INFINITY),
-                            );
-                            if ui.button("Save and release").clicked() {
-                                let revised = current.revised(
-                                    CallerPrincipal::Human,
-                                    current.message.message.clone(),
+            ScrollArea::vertical()
+                .show(ui, |ui| -> Result<()> {
+                    for draft in &chat.edits.drafts {
+                        let key = (app.tab, id, draft.id());
+                        ui.group(|ui| -> Result<()> {
+                            ui.weak(format!("{} · revision {}", draft.id(), draft.revision));
+                            ui.push_id(draft.revision, |ui| {
+                                for thumbnail in AgentChatAttachment::thumbnails(ui, &draft.message)
+                                {
+                                    ui.image(&thumbnail);
+                                }
+                            });
+                            let editor =
+                                app.agent_chat
+                                    .editors
+                                    .get(&key)
+                                    .map(|slot| {
+                                        slot.lock().map(|mut editor| editor.take()).map_err(
+                                            |error| eyre::eyre!("Reading draft editor: {error}"),
+                                        )
+                                    })
+                                    .transpose()?
+                                    .flatten();
+                            if let Some((lock, mut current)) = editor {
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut current.message.message.content)
+                                        .desired_width(f32::INFINITY),
                                 );
-                                let slot = app.agent_chat.editors.entry(key).or_default();
-                                let weak = Arc::downgrade(slot);
-                                background(ui, id, move |_| {
-                                    if let Err(error) = lock.save(User, current.revision, revised) {
-                                        if let Some(slot) = weak.upgrade() {
-                                            *slot.lock().map_err(|_| {
-                                                eyre::eyre!("Draft editor unavailable")
-                                            })? = Some((lock, current));
+                                if ui
+                                    .add_enabled(!writing, egui::Button::new("Save and release"))
+                                    .clicked()
+                                {
+                                    let revised = current.revised(
+                                        CallerPrincipal::Human,
+                                        current.message.message.clone(),
+                                    );
+                                    let slot = app.agent_chat.editors.entry(key).or_default();
+                                    let weak = Arc::downgrade(slot);
+                                    background(ui, id, move |_| {
+                                        if let Err(error) =
+                                            lock.save(User, current.revision, revised)
+                                        {
+                                            if let Some(slot) = weak.upgrade() {
+                                                match slot.lock() {
+                                                    Ok(mut editor) => {
+                                                        *editor = Some((lock, current))
+                                                    }
+                                                    Err(lock_error) => {
+                                                        return Err(error.wrap_err(format!(
+                                                            "Restoring draft editor: {lock_error}"
+                                                        )));
+                                                    }
+                                                }
+                                            }
+                                            return Err(error);
                                         }
-                                        return Err(error);
+                                        Ok(())
+                                    });
+                                    return Ok(());
+                                }
+                                if ui.button("Discard edits and release").clicked() {
+                                    app.agent_chat.editors.remove(&key);
+                                } else {
+                                    let mut slot = app
+                                        .agent_chat
+                                        .editors
+                                        .entry(key)
+                                        .or_default()
+                                        .lock()
+                                        .map_err(|error| {
+                                            eyre::eyre!("Updating draft editor: {error}")
+                                        })?;
+                                    *slot = Some((lock, current));
+                                }
+                                return Ok(());
+                            }
+                            ui.label(&draft.message.message.content);
+                            if ui
+                                .add_enabled(!writing, egui::Button::new("Edit"))
+                                .clicked()
+                            {
+                                let store = store.clone();
+                                let draft = draft.clone();
+                                let weak =
+                                    Arc::downgrade(app.agent_chat.editors.entry(key).or_default());
+                                background(ui, id, move |_| {
+                                    let lock = store.lock_draft(id, draft.id(), false)?;
+                                    if let Some(slot) = weak.upgrade() {
+                                        *slot.lock().map_err(|error| {
+                                            eyre::eyre!("Opening draft editor: {error}")
+                                        })? = Some((lock, draft));
                                     }
                                     Ok(())
                                 });
-                                return;
                             }
-                            if ui.button("Discard edits and release").clicked() {
-                                app.agent_chat.editors.remove(&key);
-                            } else if let Ok(mut slot) =
-                                app.agent_chat.editors.entry(key).or_default().lock()
-                            {
-                                *slot = Some((lock, current));
-                            }
-                            return;
-                        }
-                        ui.label(&draft.message.message.content);
-                        if ui.button("Edit").clicked() {
-                            let store = store.clone();
-                            let draft = draft.clone();
-                            let weak =
-                                Arc::downgrade(app.agent_chat.editors.entry(key).or_default());
-                            background(ui, id, move |_| {
-                                let lock = store.lock_draft(id, draft.id(), false)?;
-                                if let Some(slot) = weak.upgrade() {
-                                    *slot
-                                        .lock()
-                                        .map_err(|_| eyre::eyre!("Draft editor unavailable"))? =
-                                        Some((lock, draft));
-                                }
-                                Ok(())
-                            });
-                        }
-                        if ui.button("Delete draft").clicked() {
-                            edit = Some(ChatChange::Edit(ChatEdit::DraftRemoved(draft.id())));
-                        }
-                        if ui.add_enabled(ready, egui::Button::new("Queue")).clicked() {
-                            edit = Some(ChatChange::Edit(ChatEdit::QueueEnqueued {
-                                message_id: draft.id(),
-                                delivery: ChatDelivery::Queue,
-                                position: None,
-                            }));
-                        }
-                    });
-                }
-                for (index, q) in chat.queue.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        for (label, next) in [
-                            ("↑", index.checked_sub(1)),
-                            ("↓", (index + 1 < chat.queue.len()).then_some(index + 1)),
-                        ] {
                             if ui
-                                .add_enabled(next.is_some(), egui::Button::new(label))
+                                .add_enabled(!writing, egui::Button::new("Delete draft"))
                                 .clicked()
-                                && let Some(next) = next
                             {
-                                let mut order: Vec<_> =
-                                    chat.queue.iter().map(|q| q.message.id).collect();
-                                order.swap(index, next);
-                                edit = Some(ChatChange::Edit(ChatEdit::QueueReordered { order }));
+                                edit = Some(ChatChange::Edit(ChatEdit::DraftRemoved(draft.id())));
                             }
-                        }
-                        if ui.button("Cancel delivery").clicked() {
-                            edit = Some(ChatChange::Edit(ChatEdit::QueueCancelled {
-                                message_id: q.message.id,
-                            }));
-                        }
-                        if ui.button("Return to drafts").clicked() {
-                            edit = Some(ChatChange::Edit(ChatEdit::QueueDequeued {
-                                message_id: q.message.id,
-                            }));
-                        }
-                        ui.label(&q.message.message.content);
-                    });
-                }
-            });
+                            if ui
+                                .add_enabled(!writing && ready, egui::Button::new("Queue"))
+                                .clicked()
+                            {
+                                edit = Some(ChatChange::Edit(ChatEdit::QueueEnqueued {
+                                    message_id: draft.id(),
+                                    delivery: ChatDelivery::Queue,
+                                    position: None,
+                                }));
+                            }
+                            Ok(())
+                        })
+                        .inner?;
+                    }
+                    for (index, q) in chat.queue.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            for (label, next) in [
+                                ("↑", index.checked_sub(1)),
+                                ("↓", (index + 1 < chat.queue.len()).then_some(index + 1)),
+                            ] {
+                                if ui
+                                    .add_enabled(
+                                        !writing && next.is_some(),
+                                        egui::Button::new(label),
+                                    )
+                                    .clicked()
+                                    && let Some(next) = next
+                                {
+                                    let mut order: Vec<_> =
+                                        chat.queue.iter().map(|q| q.message.id).collect();
+                                    order.swap(index, next);
+                                    edit =
+                                        Some(ChatChange::Edit(ChatEdit::QueueReordered { order }));
+                                }
+                            }
+                            if ui.button("Cancel delivery").clicked() {
+                                edit = Some(ChatChange::Edit(ChatEdit::QueueCancelled {
+                                    message_id: q.message.id,
+                                }));
+                            }
+                            if ui
+                                .add_enabled(!writing, egui::Button::new("Return to drafts"))
+                                .clicked()
+                            {
+                                edit = Some(ChatChange::Edit(ChatEdit::QueueDequeued {
+                                    message_id: q.message.id,
+                                }));
+                            }
+                            ui.label(&q.message.message.content);
+                        });
+                    }
+                    Ok(())
+                })
+                .inner?;
         }
         ChatView::Settings => {
             ui.label(format!("Chat ID   {id}"));
@@ -894,17 +1000,21 @@ pub(super) fn render(
                 if ui.text_edit_singleline(&mut title).changed() {
                     ui.data_mut(|d| d.insert_temp(key, title.clone()));
                 }
-                if ui.button("Rename").clicked() {
+                if ui
+                    .add_enabled(!writing, egui::Button::new("Rename"))
+                    .clicked()
+                {
                     match title.parse() {
                         Ok(name) => edit = Some(ChatChange::Renamed(name)),
                         Err(e) => {
-                            ui.data_mut(|d| d.insert_temp(error_key, format!("{e}")));
+                            ui.data_mut(|d| d.insert_temp(error_key, format!("{e:#}")));
+                            ui.ctx().request_repaint();
                         }
                     }
                 }
                 if ui
                     .add_enabled(
-                        status.state.terminal() && !chat.messages.is_empty(),
+                        !writing && status.state.terminal() && !chat.messages.is_empty(),
                         egui::Button::new("Recompute title"),
                     )
                     .clicked()
@@ -912,15 +1022,28 @@ pub(super) fn render(
                     ui.data_mut(|d| d.insert_temp(egui::Id::new(("retitle", id)), true));
                 }
             });
-            ui.add_enabled_ui(status.state.terminal(),|ui|{
-                egui::ComboBox::from_id_salt(("chat-model",id)).selected_text(status.model.as_str()).show_ui(ui,|ui|{
-                    for model in &app.agent_chat.models.models{
-                        if model.remote_model.is_some()||model.remote_host.is_some() || (!model.capabilities.is_empty()&&!model.capabilities.contains(&cloud_terrastodon_ollama_types::OllamaModelCapability::Completion)){continue;}
-                        if ui.selectable_label(status.model==model.name,model.name.as_str()).clicked(){
-                            edit=Some(ChatChange::Model(model.name.clone()));
+            ui.add_enabled_ui(!writing && status.state.terminal(), |ui| {
+                egui::ComboBox::from_id_salt(("chat-model", id))
+                    .selected_text(status.model.as_str())
+                    .show_ui(ui, |ui| {
+                        for model in &app.agent_chat.models.models {
+                            if model.remote_model.is_some()
+                                || model.remote_host.is_some()
+                                || (!model.capabilities.is_empty()
+                                    && !model
+                                        .capabilities
+                                        .contains(&OllamaModelCapability::Completion))
+                            {
+                                continue;
+                            }
+                            if ui
+                                .selectable_label(status.model == model.name, model.name.as_str())
+                                .clicked()
+                            {
+                                edit = Some(ChatChange::Model(model.name.clone()));
+                            }
                         }
-                    }
-                });
+                    });
             });
             ui.separator();
             ScrollArea::vertical().show(ui, |ui| ui.label(&chat.system_prompt));
@@ -928,20 +1051,31 @@ pub(super) fn render(
         ChatView::Limits => {
             let rules = app.rules.clone();
             let source = chat.clone();
-            let usage_key =
-                cache_key.with(("usage", rules.generation(), app.agent_chat.rules_generation));
-            let Some(cached) = load(ui, usage_key, status.revision, Duration::MAX, move |_| {
-                let policy = source.policy(&rules)?;
-                let usage = source.usage_with_policy(None, &policy)?;
-                let drafts = source
-                    .edits
-                    .context_drafts
-                    .iter()
-                    .map(|draft| source.usage_with_policy(Some(draft.id), &policy))
-                    .collect::<Result<Vec<_>>>()?;
-                Ok(Arc::new((usage, drafts)))
-            })?
+            let usage_key = cache_key.with("usage");
+            let version = usage_key
+                .with((
+                    status.revision,
+                    rules.generation(),
+                    app.agent_chat.rules_generation,
+                ))
+                .value();
+            let Some(cached) =
+                load_with_activity(ui, usage_key, version, Duration::MAX, None, move |_| {
+                    let policy = source.policy(&rules)?;
+                    let usage = source.usage_with_policy(None, &policy)?;
+                    let drafts = source
+                        .edits
+                        .context_drafts
+                        .iter()
+                        .map(|draft| {
+                            Ok((draft.id, source.usage_with_policy(Some(draft.id), &policy)?))
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    Ok(Arc::new((usage, drafts)))
+                })?
+                .visible()
             else {
+                ui.weak("Loading chat limits...");
                 return Ok(None);
             };
             let (usage, drafts) = cached.as_ref();
@@ -949,10 +1083,10 @@ pub(super) fn render(
                 "{} messages · approximately {} text tokens · {} images excluded",
                 usage.message_count, usage.estimated_text_tokens, usage.image_count
             ));
-            for (draft, usage) in chat.edits.context_drafts.iter().zip(drafts) {
+            for (id, usage) in drafts {
                 ui.label(format!(
                     "{} · {} messages · approximately {} tokens",
-                    draft.id, usage.message_count, usage.estimated_text_tokens
+                    id, usage.message_count, usage.estimated_text_tokens
                 ));
             }
             let draft_key = ui.make_persistent_id((
@@ -975,60 +1109,62 @@ pub(super) fn render(
             ));
             ui.label(format!(
                 "Requested {} · remaining {} · reserved {} · shared this batch {} · available for next result {}",
-                usage.resolved_limits.context_tokens.map_or("runner default".to_string(),|n|n.to_string()),
+                usage.resolved_limits.context_tokens.map_or_else(|| "runner default".to_owned(), |n| n.to_string()),
                 display(usage.estimated_remaining),
                 usage.response_reserve,
                 usage.batch_reply_tokens,
                 usage.effective_share_tokens
             ));
-            ui.horizontal(|ui| {
-                if let Some(max) = measured.model_maximum
-                    && ui.button("Use model maximum").clicked()
+            ui.add_enabled_ui(!writing, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some(max) = measured.model_maximum
+                        && ui.button("Use model maximum").clicked()
+                    {
+                        limits.context_tokens = Some(max);
+                        edit = Some(ChatChange::Limits(limits.clone()));
+                    }
+                    if ui.button("Restore defaults").clicked() {
+                        edit = Some(ChatChange::Limits(ChatLimits::default()));
+                    }
+                });
+                ui.label("Context tokens (zero uses the model default)");
+                let mut n = limits.context_tokens.unwrap_or_default();
+                let context = ui.add(egui::DragValue::new(&mut n));
+                #[cfg(test)]
+                ui.data_mut(|d| d.insert_temp(cache_key.with("context-rect"), context.rect));
+                limits.context_tokens = (n != 0).then_some(n);
+                let mut inherit = limits.share_tokens.is_none();
+                let mut tokens = limits
+                    .share_tokens
+                    .or(usage.resolved_limits.share_tokens)
+                    .unwrap_or_default();
+                let toggled = ui
+                    .checkbox(&mut inherit, "Inherit output sharing limit")
+                    .changed();
+                let edited = ui.add_enabled(
+                    !inherit,
+                    egui::DragValue::new(&mut tokens).suffix(" tokens"),
+                );
+                limits.share_tokens = (!inherit).then_some(tokens);
+                let dirty = limits.context_tokens != chat.limits.context_tokens
+                    || limits.share_tokens != chat.limits.share_tokens;
+                if dirty
+                    && (toggled
+                        || context.drag_stopped()
+                        || context.lost_focus()
+                        || edited.drag_stopped()
+                        || edited.lost_focus())
+                    && edit.is_none()
                 {
-                    limits.context_tokens = Some(max);
                     edit = Some(ChatChange::Limits(limits.clone()));
                 }
-                if ui.button("Restore defaults").clicked() {
-                    edit = Some(ChatChange::Limits(ChatLimits::default()));
-                }
-            });
-            ui.label("Context tokens (zero uses the model default)");
-            let mut n = limits.context_tokens.unwrap_or_default();
-            let context = ui.add(egui::DragValue::new(&mut n));
-            #[cfg(test)]
-            ui.data_mut(|d| d.insert_temp(cache_key.with("context-rect"), context.rect));
-            limits.context_tokens = (n != 0).then_some(n);
-            let mut inherit = limits.share_tokens.is_none();
-            let mut tokens = limits
-                .share_tokens
-                .or(usage.resolved_limits.share_tokens)
-                .unwrap_or_default();
-            let toggled = ui
-                .checkbox(&mut inherit, "Inherit output sharing limit")
-                .changed();
-            let edited = ui.add_enabled(
-                !inherit,
-                egui::DragValue::new(&mut tokens).suffix(" tokens"),
-            );
-            limits.share_tokens = (!inherit).then_some(tokens);
-            let dirty = limits.context_tokens != chat.limits.context_tokens
-                || limits.share_tokens != chat.limits.share_tokens;
-            if dirty
-                && (toggled
-                    || context.drag_stopped()
-                    || context.lost_focus()
-                    || edited.drag_stopped()
-                    || edited.lost_focus())
-                && edit.is_none()
-            {
-                edit = Some(ChatChange::Limits(limits.clone()));
-            }
-            ui.data_mut(|d| {
-                if dirty && edit.is_none() {
-                    d.insert_temp(draft_key, limits);
-                } else {
-                    d.remove::<ChatLimits>(draft_key)
-                }
+                ui.data_mut(|d| {
+                    if dirty && edit.is_none() {
+                        d.insert_temp(draft_key, limits);
+                    } else {
+                        d.remove::<ChatLimits>(draft_key)
+                    }
+                });
             });
         }
     }
@@ -1117,7 +1253,11 @@ fn show_local_embed(
     ui.group(|ui| {
         if let Some((_, _, _, text)) = preview {
             ui.strong(format!("Local tool result #{index}"));
-            ui.monospace(text.chars().take(2048).collect::<String>());
+            let mut chars = text.chars();
+            ui.monospace(chars.by_ref().take(2048).collect::<String>());
+            if chars.next().is_some() {
+                ui.weak("… (truncated — open tool details to view full output)");
+            }
             true
         } else {
             ui.weak(format!("Tool result #{index} unavailable"));
@@ -1192,7 +1332,7 @@ fn show_review(
 ) -> Result<bool> {
     ui.push_id((record.id, revision), |ui| {
         if matches!(chat.status.state, ChatState::AwaitingDisclosure { .. }) {
-            let palette = AgentChatBubblePalette::for_visuals(ui.visuals());
+            let palette = AgentChatBubblePalette::for_ui(ui);
             show_message(
                 ui,
                 "Tool command",
@@ -1204,8 +1344,14 @@ fn show_review(
                 false,
             );
         }
-        ui.group(|ui| super::durable_review::DurableReview::show(app, ui, chat, record, revision))
+        let writing = ChatWriteGuard::pending(ui.ctx(), chat.status.chat_id);
+        ui.group(|ui| {
+            ui.add_enabled_ui(!writing, |ui| {
+                super::durable_review::DurableReview::show(app, ui, chat, record, revision)
+            })
             .inner
+        })
+        .inner
     })
     .inner
 }
@@ -1217,7 +1363,7 @@ fn show_transcript(
     mut app: Option<&mut DurablePage<'_>>,
     copy: &mut TranscriptCopy,
 ) -> Result<bool> {
-    let palette = AgentChatBubblePalette::for_visuals(ui.visuals());
+    let palette = AgentChatBubblePalette::for_ui(ui);
     let mut submitted = false;
     let live = app.is_some();
     let key = egui::Id::new(("transcript-index", chat.status.chat_id, live));

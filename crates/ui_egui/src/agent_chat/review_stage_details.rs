@@ -1,3 +1,4 @@
+use crate::format_timestamp;
 use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
 use cloud_terrastodon_shell::agent_chat::ChatReviewStage;
@@ -19,7 +20,7 @@ pub(super) fn show_stage_details(ui: &mut Ui, stage: &ChatReviewStage) {
             escape_display(&stale.format_notice()),
         );
     } else if let Some(time) = review.evaluation.last_granted_at {
-        ui.weak(format!("Last permitted at {time}"));
+        ui.weak(format!("Last permitted at {}", format_timestamp(time)));
     }
     if let Some(identity) = &stage.identity {
         ui.weak(escape_display(&identity.to_string()));

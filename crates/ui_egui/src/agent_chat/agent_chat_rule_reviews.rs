@@ -11,6 +11,7 @@ use eframe::egui::CollapsingHeader;
 use eframe::egui::Label;
 use eframe::egui::RichText;
 use eframe::egui::TextEdit;
+use eframe::egui::TextStyle;
 use eframe::egui::Ui;
 use egui_extras::Column;
 use teamy_tracing::gui::escape_display;
@@ -27,13 +28,19 @@ pub(super) fn show_rule_reviews<'a>(
     ui.heading("Rules");
     let mut decision = None;
     let narrow = ui.available_width() < 600.0;
+    // Leave room for the proposal editor and the approvals table below.
+    let line_height = ui
+        .text_style_height(&TextStyle::Body)
+        .max(ui.spacing().interact_size.y);
+    let row_height = 4.0 * (line_height + ui.spacing().item_spacing.y);
+    let height = (ui.available_height() * 0.5).max(2.0 * row_height + ui.spacing().item_spacing.y);
     show_inventory_table(ui, |table| {
         table
             .id_salt("agent-rule-reviews")
             .column(Column::initial(188.0).at_least(110.0).clip(true))
             .column(Column::initial(210.0).at_least(80.0).clip(true))
             .column(Column::remainder().clip(true))
-            .max_scroll_height(260.0)
+            .max_scroll_height(height)
             .header(28.0, |mut header| {
                 for label in ["Actions", "Rule ID", "Expression and status"] {
                     header.col(|ui| {
@@ -42,7 +49,7 @@ pub(super) fn show_rule_reviews<'a>(
                 }
             })
             .body(|body| {
-                body.rows(84.0, ordered.len(), |mut row| {
+                body.rows(row_height, ordered.len(), |mut row| {
                     let record = ordered[row.index()];
                     row.col(|ui| {
                         ui.vertical(|ui| {
@@ -85,7 +92,7 @@ pub(super) fn show_rule_reviews<'a>(
                                 if narrow {
                                     ui.menu_button("Actions", &mut actions);
                                 } else {
-                                    ui.horizontal(actions);
+                                    ui.horizontal_wrapped(actions);
                                 }
                             });
                         });
@@ -102,7 +109,16 @@ pub(super) fn show_rule_reviews<'a>(
                                 AgentRuleDefinition::Shell { .. } => "User",
                                 AgentRuleDefinition::Legacy { .. } => "Legacy",
                             };
-                            ui.weak(format!("{kind} · Revision {}", record.current.revision));
+                            ui.add(
+                                Label::new(
+                                    RichText::new(format!(
+                                        "{kind} · Revision {}",
+                                        record.current.revision
+                                    ))
+                                    .weak(),
+                                )
+                                .truncate(),
+                            );
                         });
                     });
                     row.col(|ui| {
@@ -137,8 +153,17 @@ pub(super) fn show_rule_reviews<'a>(
                                         describe_definition(&previous.definition),
                                     ),
                                 };
-                                ui.weak(format!("Revision {} {state}", previous.revision))
-                                    .on_hover_text(detail);
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(format!(
+                                            "Revision {} {state}",
+                                            previous.revision
+                                        ))
+                                        .weak(),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(detail);
                             }
                         });
                     });
@@ -203,7 +228,6 @@ pub(super) fn show_shell_rule_authoring(
                     && let Some(Ok(valid)) = validation
                 {
                     submitted = Some(valid);
-                    draft.clear();
                 }
                 if (!draft.id.is_empty()
                     || !draft.description.is_empty()

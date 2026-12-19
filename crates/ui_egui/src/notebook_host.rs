@@ -27,7 +27,7 @@ impl MyApp {
         snapshot: cloud_terrastodon_shell::NotebookSnapshot,
     ) -> Result<NotebookHostReply> {
         let notebook = request.notebook();
-        self.notebooks.accept(snapshot.clone());
+        self.notebooks.accept(ctx, snapshot.clone());
         let workspace = self
             .notebooks
             .open

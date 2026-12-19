@@ -1,11 +1,21 @@
 use crate::inventory_table::show_inventory_table;
-use crate::portal_log_ui::{log_record_text, log_scopes, log_time_text, show_record};
+use crate::portal_log_ui::level_text;
+use crate::portal_log_ui::log_record_text;
+use crate::portal_log_ui::log_scopes;
+use crate::portal_log_ui::log_time_text;
+use crate::portal_log_ui::show_record;
 use crate::reflected_table_sort::ReflectedTableSort;
-use eframe::egui::{Button, ComboBox, RichText, ScrollArea, Ui};
+use eframe::egui::Button;
+use eframe::egui::ComboBox;
+use eframe::egui::RichText;
+use eframe::egui::ScrollArea;
+use eframe::egui::Ui;
 use egui_extras::Column;
 use std::collections::VecDeque;
-use teamy_tracing::capture::{LogLevel, LogRecord};
-use teamy_tracing::gui::{LogView, escape_display};
+use teamy_tracing::capture::LogLevel;
+use teamy_tracing::capture::LogRecord;
+use teamy_tracing::gui::LogView;
+use teamy_tracing::gui::escape_display;
 
 /// A per-run log window. Sequence numbers survive eviction and filtering.
 /// Layout only visits the visible rows. Full reports are rendered on demand.
@@ -110,7 +120,7 @@ impl RunLogView {
                 let entry = record(id);
                 let key = match sort.column {
                     0 => sort.text_key(&log_time_text(entry)),
-                    1 => sort.text_key(&format!("{:?}", entry.level)),
+                    1 => sort.text_key(level_text(entry.level)),
                     2 => sort.text_key(&log_scopes(entry)),
                     _ => sort.text_key(&entry.message),
                 };
@@ -138,7 +148,7 @@ impl RunLogView {
             ui.label("Filter");
             changed |= ui.text_edit_singleline(&mut self.filters.filter).changed();
             ComboBox::from_id_salt("minimum_log_level")
-                .selected_text(format!("{:?}", self.filters.minimum_level))
+                .selected_text(level_text(self.filters.minimum_level))
                 .show_ui(ui, |ui| {
                     for level in [
                         LogLevel::Trace,
@@ -151,7 +161,7 @@ impl RunLogView {
                             .selectable_value(
                                 &mut self.filters.minimum_level,
                                 level,
-                                format!("{level:?}"),
+                                level_text(level),
                             )
                             .changed();
                     }
@@ -213,7 +223,7 @@ impl RunLogView {
                 .stick_to_bottom(self.filters.follow_tail)
                 .min_scrolled_height(BODY_HEIGHT)
                 .max_scroll_height(BODY_HEIGHT)
-                .column(Column::exact(44.0))
+                .column(Column::initial(56.0).at_least(44.0).clip(true))
                 .column(Column::initial(98.0).at_least(65.0).clip(true))
                 .column(Column::initial(60.0).at_least(48.0).clip(true))
                 .column(Column::initial(146.0).at_least(60.0).clip(true))
@@ -263,7 +273,7 @@ impl RunLogView {
                                 LogLevel::Warn => ui.visuals().warn_fg_color,
                                 LogLevel::Error => ui.visuals().error_fg_color,
                             };
-                            ui.label(RichText::new(format!("{:?}", record.level)).color(color));
+                            ui.label(RichText::new(level_text(record.level)).color(color));
                         });
                         row.col(|ui| {
                             let scopes = log_scopes(record);

@@ -1,25 +1,40 @@
 use super::agent_chat_state::AgentChat;
+use super::chat_update::ChatUpdate;
+use super::chat_write_guard::ChatWriteGuard;
+use super::durable_chat;
+use super::durable_chat::invalidate_chat;
 use super::durable_chat::render;
 use super::durable_page::DurablePage;
 use crate::chat_view::ChatView;
+use crate::load_state::LoadState;
+use crate::portal_tab_id::PortalTabId;
 use cloud_terrastodon_azure::ArbitraryJson;
 use cloud_terrastodon_cache::WorkCache;
+use cloud_terrastodon_command::app_work::AppWorkTracker;
 use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
 use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin::Agent;
 use cloud_terrastodon_execution::ExecutionOrigin::User;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
+use cloud_terrastodon_execution::ReviewResponseDraft;
 use cloud_terrastodon_ollama_types::*;
+use cloud_terrastodon_shell::AgentApprovalRule;
 use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::NotebookId;
+use cloud_terrastodon_shell::ReviewSubmission;
 use cloud_terrastodon_shell::agent_chat::*;
 use eframe::egui::accesskit::Action;
 use eframe::egui::accesskit::ActionRequest;
 use eframe::egui::accesskit::TreeId;
 use eframe::egui::{self};
 use eyre::Result;
+use std::cell::Cell;
 use std::sync::Arc;
+use std::time::Duration;
 use teamy_cancellation::CancellationToken;
+use teamy_tracing::capture::LogBuffer;
+use tokio::time::timeout;
 
 #[tokio::test]
 async fn permissions_idle_frames_keep_the_loaded_decision_log() -> Result<()> {
@@ -206,14 +221,16 @@ async fn chat_parity_standalone_review_and_read_only_history() -> Result<()> {
                     message: msg.clone(),
                 }),
             )?;
-            let mut chat = AgentChat::default();chat.rules=Some(rules.load()?);
+            let mut chat = AgentChat::default();
+            chat.rules = Some(rules.load()?);
             let reopened = AgentApprovalStore::new(dir.path().into());
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
-            let updates=chat.live.sender.clone();
-            let revision_key=std::cell::Cell::new(egui::Id::NULL);
+            let updates = chat.live.sender.clone();
+            let revision_key = Cell::new(egui::Id::NULL);
             let mut frame = |view, events| {
-                assert!(chat.live.poll(&teamy_tracing::capture::LogBuffer::new()).is_empty());
+                assert!(chat.live.poll(&LogBuffer::new()).is_empty());
+                let snapshot = reopened.chats().shared_snapshot(id).unwrap();
                 let mut run = None;
                 let mut output = ctx.run_ui(
                     egui::RawInput {
@@ -225,15 +242,16 @@ async fn chat_parity_standalone_review_and_read_only_history() -> Result<()> {
                         ..Default::default()
                     },
                     |ui| {
-                        revision_key.set(ui.make_persistent_id(("revision",id)));
-                        let mut page = DurablePage { tab: crate::portal_tab_id::PortalTabId(0),
-mods:None,
+                        revision_key.set(ui.make_persistent_id(("revision", id)));
+                        let mut page = DurablePage {
+                            tab: PortalTabId(0),
+                            mods: None,
                             agent_chat: &mut chat,
                             rules: &reopened,
                             scope: executor.cancellation(),
                             navigation: None,
                         };
-                        run = render(&mut page, ui, reopened.chats().shared_snapshot(id).unwrap(), view).unwrap();
+                        run = render(&mut page, ui, snapshot.clone(), view).unwrap();
                     },
                 );
                 output.textures_delta.clear();
@@ -241,13 +259,20 @@ mods:None,
             };
             assert_eq!(frame(ChatView::History, vec![]).1, None);
             // Scrubbing an ordinary conversation must not drive its queued message.
-            ctx.data_mut(|data|{data.insert_temp(revision_key.get(),1_u64);});
-            let (archive,run)=frame(ChatView::Conversation,vec![]);
-            assert_eq!(run,None);
-            let archive=archive.accesskit_update.unwrap();
-            assert!(archive.nodes.iter().any(|(_,n)|n.label().or(n.value())==Some("Archive · read only")));
-            assert!(!archive.nodes.iter().any(|(_,n)|matches!(n.label(),Some("Run"|"Send"|"Submit"))));
-            ctx.data_mut(|data|data.remove::<u64>(revision_key.get()));
+            ctx.data_mut(|data| data.insert_temp(revision_key.get(), 1_u64));
+            let (archive, run) = frame(ChatView::Conversation, vec![]);
+            assert_eq!(run, None);
+            let archive = archive.accesskit_update.unwrap();
+            assert!(archive.nodes.iter().any(|(_, node)| {
+                node.label().or(node.value()) == Some("Archive · read only")
+            }));
+            assert!(
+                !archive
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| { matches!(node.label(), Some("Run" | "Send" | "Submit")) })
+            );
+            ctx.data_mut(|data| data.remove::<u64>(revision_key.get()));
             store.append(id, None, User, ChatChange::Delivered(msg.id))?;
             let mut current = ChatCallId::default();
             for batch in 0..2 {
@@ -264,14 +289,23 @@ mods:None,
                     options: None,
                     tools: ChatStore::tools(&rules)?,
                 }))?;
-                if batch==0{
-                    let rev=store.snapshot(id)?.status.revision;
-                    for fragment in ["live ","response"]{
-                        updates.send(super::chat_update::ChatUpdate::Delta(id,rev,fragment.into())).unwrap();
+                if batch == 0 {
+                    let rev = store.snapshot(id)?.status.revision;
+                    for fragment in ["live ", "response"] {
+                        updates
+                            .send(ChatUpdate::Delta(id, rev, fragment.into()))
+                            .unwrap();
                     }
-                    ctx.memory_mut(|m|m.data.clear());
-                    let tree=frame(ChatView::Conversation,vec![]).0.accesskit_update.unwrap();
-                    assert!(tree.nodes.iter().any(|(_,n)|n.label().or(n.value()).is_some_and(|v|v.contains("live response"))));
+                    ctx.memory_mut(|m| m.data.clear());
+                    let tree = frame(ChatView::Conversation, vec![])
+                        .0
+                        .accesskit_update
+                        .unwrap();
+                    assert!(tree.nodes.iter().any(|(_, node)| {
+                        node.label()
+                            .or(node.value())
+                            .is_some_and(|v| v.contains("live response"))
+                    }));
                 }
                 let mut assistant =
                     OllamaMessage::new(OllamaMessageRole::Assistant, format!("batch {batch}"));
@@ -311,12 +345,8 @@ mods:None,
                             let chat = store.snapshot(id)?;
                             let record = chat.call(call)?;
                             let scope = chat.review_scope(call);
-                            let mut submission = cloud_terrastodon_shell::ReviewSubmission::chat(
-                                id,
-                                call,
-                                revision,
-                                cloud_terrastodon_execution::CallerPrincipal::Human,
-                            );
+                            let mut submission =
+                                ReviewSubmission::chat(id, call, revision, CallerPrincipal::Human);
                             for (index, stage) in record
                                 .stages
                                 .iter()
@@ -331,16 +361,13 @@ mods:None,
                                 submission.answer(
                                     index,
                                     &req,
-                                    cloud_terrastodon_execution::ReviewResponseDraft::allow_once(
-                                        &req,
-                                    )?,
+                                    ReviewResponseDraft::allow_once(&req)?,
                                     vec![],
                                     None,
                                 )?;
                             }
-                            let choice = submission
-                                .choice(cloud_terrastodon_shell::AgentApprovalRule::Allow)?;
-                            let log = cloud_terrastodon_execution::OperationAuthorizationDecisionLog::open_shared(
+                            let choice = submission.choice(AgentApprovalRule::Allow)?;
+                            let log = OperationAuthorizationDecisionLog::open_shared(
                                 rules.decision_log_path(),
                             )?;
                             store.submit_review(id, call, revision, choice, || {
@@ -352,7 +379,7 @@ mods:None,
                                 id,
                                 call,
                                 revision,
-                                cloud_terrastodon_shell::agent_chat::ChatReviewChoice::Share,
+                                ChatReviewChoice::Share,
                                 || Ok(()),
                             )?;
                         }
@@ -383,16 +410,25 @@ mods:None,
                     .filter(|(_, n)| n.label() == Some(needle) || n.value() == Some(needle))
                     .collect::<Vec<_>>()
             };
-            assert!(tree.nodes.iter().any(|(_,n)|n.label().or(n.value()).is_some_and(|v|v.contains("Tool result #0"))));
+            assert!(tree.nodes.iter().any(|(_, node)| {
+                node.label()
+                    .or(node.value())
+                    .is_some_and(|v| v.contains("Tool result #0"))
+            }));
             assert!(!nodes("System prompt").is_empty());
             assert!(!nodes("Rich").is_empty() && !nodes("JSON").is_empty());
             let submits = nodes("Submit");
-            let copy=nodes("Copy conversation")[0].0;
-            let copied=frame(ChatView::Conversation,vec![egui::Event::AccessKitActionRequest(ActionRequest{
-                action:Action::Click,target_tree:TreeId::ROOT,target_node:copy,data:None,
-            })]).0;
-            assert!(copied.commands.iter().any(|c| matches!(c,egui::OutputCommand::CopyText(text)
-                if text.contains("repeat this") && text.contains("batch 0") && !text.contains("batch 1"))));
+            let copied = frame(
+                ChatView::Conversation,
+                vec![click(&tree, "Copy conversation")],
+            )
+            .0;
+            assert!(copied.commands.iter().any(|command| {
+                matches!(command, egui::OutputCommand::CopyText(text)
+                    if text.contains("repeat this")
+                        && text.contains("batch 0")
+                        && !text.contains("batch 1"))
+            }));
             assert_eq!(
                 submits.len(),
                 1,
@@ -413,9 +449,12 @@ mods:None,
                 data: None,
             });
             assert_eq!(frame(ChatView::Conversation, vec![click]).1, None);
-            tokio::time::timeout(std::time::Duration::from_secs(5),async{
-                  while ctx.data(|d|d.get_temp::<u32>(egui::Id::new(("chat-projection",id)).with("writing"))).is_some(){tokio::task::yield_now().await;}
-            }).await?;
+            timeout(Duration::from_secs(5), async {
+                while ChatWriteGuard::pending(&ctx, id) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
             let decided = reopened.chats().snapshot(id)?;
             assert_eq!(decided.call(current)?.execution, ChatGate::Approved);
             frame(ChatView::Conversation, vec![]);
@@ -495,8 +534,8 @@ async fn chat_parity_window_sign_in_reports_launch_and_refreshes_closed_credenti
     .await?
 }
 
-#[test]
-fn chat_parity_reopened_draft_displays_its_saved_attachment() -> Result<()> {
+#[tokio::test]
+async fn chat_parity_reopened_draft_displays_its_saved_attachment() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let rules = AgentApprovalStore::new(dir.path().into());
     let store = rules.chats();
@@ -522,21 +561,30 @@ fn chat_parity_reopened_draft_displays_its_saved_attachment() -> Result<()> {
     assert_eq!(saved.id(), draft.id());
     assert_eq!(saved.message.message.content, "draft caption");
     let ctx = egui::Context::default();
-    let mut texture = None;
-    for _ in 0..2 {
+    let frame = || {
+        let mut texture = None;
         let mut output = ctx.run_ui(Default::default(), |ui| {
             let images =
                 super::agent_chat_attachment::AgentChatAttachment::thumbnails(ui, &saved.message);
-            assert_eq!(images.len(), 1);
-            if let Some(id) = texture {
-                assert_eq!(images[0].id(), id);
+            if let Some(image) = images.first() {
+                assert_eq!(images.len(), 1);
+                texture = Some(image.id());
+                ui.image(image);
             }
-            texture = Some(images[0].id());
-            ui.image(&images[0]);
         });
         output.textures_delta.clear();
-    }
-    assert!(texture.is_some());
+        texture
+    };
+    let texture = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(texture) = frame() {
+                break texture;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    assert_eq!(frame(), Some(texture));
     Ok(())
 }
 
@@ -777,58 +825,142 @@ async fn leaving_drafts_and_closing_tab_release_the_os_lock() -> Result<()> {
 }
 
 #[tokio::test]
+async fn panicking_write_releases_the_composer_and_reports_failure() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(directory.path().into());
+    let store = rules.chats();
+    let id = store
+        .create("local".parse()?, "Write".into(), String::new(), User)?
+        .chat_id;
+    let chat = store.shared_snapshot(id)?;
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut state = AgentChat::default();
+    state.composers.entry(id).or_default().draft = "retry me".into();
+
+    ctx.run_ui(Default::default(), |ui| {
+        durable_chat::background(ui, id, |_| panic!("write interrupted"));
+    })
+    .textures_delta
+    .clear();
+    timeout(Duration::from_secs(5), async {
+        while ChatWriteGuard::pending(&ctx, id) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+
+    CancellationToken::new().with_scope(|scope| {
+        let mut page = DurablePage {
+            tab: PortalTabId(0),
+            mods: None,
+            agent_chat: &mut state,
+            rules: &rules,
+            scope: &scope,
+            navigation: None,
+        };
+        let tree = chat_frame(&ctx, &mut page, &chat, ChatView::Conversation, vec![]);
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("Send") && !node.is_disabled())
+        );
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.label().or(node.value()) == Some("Chat write failed unexpectedly.")
+        }));
+        eyre::Ok(())
+    })
+}
+
+#[tokio::test]
 async fn live_revision_keeps_toolbar_and_last_projection() -> Result<()> {
-    use super::durable_chat::invalidate_chat;
-    use crate::background_load::Loaded;
-    use crate::portal_tab_id::PortalTabId;
-    use std::time::Instant;
     let dir = tempfile::tempdir()?;
     let rules = AgentApprovalStore::new(dir.path().into());
     let store = rules.chats();
     let id = store
         .create("local".parse()?, "Live".into(), String::new(), User)?
         .chat_id;
-    let mut snapshot = store.snapshot(id)?;
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let key = egui::Id::new(("chat-projection", id));
-    CancellationToken::new().with_scope(|scope| {
-        let mut chat = AgentChat::default();
-        let mut page = DurablePage {
-            tab: PortalTabId(0),
-            mods: None,
-            agent_chat: &mut chat,
-            rules: &rules,
-            scope: &scope,
-            navigation: None,
-        };
-        let frame = |page: &mut DurablePage<'_>, snapshot| {
-            let tree = chat_frame(
-                &ctx,
-                page,
-                &Arc::new(snapshot),
-                ChatView::Conversation,
-                vec![],
-            );
-            tree.nodes
-                .iter()
-                .find(|(_, n)| n.label() == Some("Rich"))
-                .unwrap()
-                .1
-                .bounds()
-                .unwrap()
-                .y0
-        };
-        let y = frame(&mut page, snapshot.clone());
-        ctx.data_mut(|d| {
-            let cached: Loaded<ChatSnapshot> = (0, Instant::now(), Ok(Arc::new(snapshot.clone())));
-            d.insert_temp(key, cached);
-            invalidate_chat(d, key);
-            assert!(d.get_temp::<Loaded<ChatSnapshot>>(key).is_some());
-            assert_eq!(d.get_temp::<bool>(key.with("stale")), Some(true));
-        });
-        snapshot.status.revision += 1;
-        assert_eq!(frame(&mut page, snapshot), y);
-        eyre::Ok(())
-    })
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let tracker = AppWorkTracker::new();
+            let mut chat = AgentChat::default();
+            let mut page = DurablePage {
+                tab: PortalTabId(0),
+                mods: None,
+                agent_chat: &mut chat,
+                rules: &rules,
+                scope: &scope,
+                navigation: None,
+            };
+            let mut frame = || {
+                let mut state = None;
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let (run, loaded) =
+                        durable_chat::show(&mut page, &tracker, ui, id, ChatView::Conversation)
+                            .unwrap();
+                    assert_eq!(run, None);
+                    state = Some(loaded);
+                });
+                output.textures_delta.clear();
+                let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+                (
+                    state.unwrap(),
+                    output.platform_output.accesskit_update.unwrap(),
+                    delay,
+                )
+            };
+            let y = |tree: &egui::accesskit::TreeUpdate, label| {
+                tree.nodes
+                    .iter()
+                    .find(|(_, node)| node.label().or(node.value()) == Some(label))
+                    .unwrap_or_else(|| panic!("missing {label}"))
+                    .1
+                    .bounds()
+                    .unwrap()
+                    .y0
+            };
+            let (loading, tree, _) = frame();
+            assert!(matches!(loading, LoadState::Loading));
+            assert!(y(&tree, "Loading conversation...").is_finite());
+
+            // Drain initial layout and asynchronous paint requests before checking idle behavior.
+            let (initial, ready) = timeout(Duration::from_secs(5), async {
+                loop {
+                    if let (LoadState::Ready(chat), tree, Duration::MAX) = frame() {
+                        break (chat, tree);
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            assert_eq!(initial.status.revision, 1);
+            let toolbar_y = y(&ready, "Rich");
+            let send_y = y(&ready, "Send");
+            store.append(id, None, User, ChatChange::Paused)?;
+            ctx.data_mut(|data| invalidate_chat(data, key));
+            let (refresh, tree, _) = frame();
+            assert!(matches!(refresh, LoadState::Refreshing(chat) if Arc::ptr_eq(&chat, &initial)));
+            assert_eq!(y(&tree, "Rich"), toolbar_y);
+            assert_eq!(y(&tree, "Send"), send_y);
+            assert!(y(&tree, "Pause").is_finite());
+
+            let updated = timeout(Duration::from_secs(5), async {
+                loop {
+                    if let (LoadState::Ready(chat), tree, Duration::MAX) = frame()
+                        && chat.status.paused
+                    {
+                        break tree;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            assert!(y(&updated, "Resume").is_finite());
+            assert_eq!(y(&updated, "Rich"), toolbar_y);
+            tracker.finish(&scope).await
+        })
+        .await
 }

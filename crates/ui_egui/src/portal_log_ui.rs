@@ -470,13 +470,13 @@ fn level_color(level: LogLevel) -> Color32 {
     }
 }
 
-fn level_text(level: LogLevel) -> &'static str {
+pub(crate) fn level_text(level: LogLevel) -> &'static str {
     match level {
-        LogLevel::Trace => "Trace",
-        LogLevel::Debug => "Debug",
-        LogLevel::Info => "Info",
-        LogLevel::Warn => "Warn",
-        LogLevel::Error => "Error",
+        LogLevel::Trace => "TRACE",
+        LogLevel::Debug => "DEBUG",
+        LogLevel::Info => "INFO",
+        LogLevel::Warn => "WARN",
+        LogLevel::Error => "ERROR",
     }
 }
 

@@ -26,6 +26,7 @@ use cloud_terrastodon_shell::ShellVariables;
 use eframe::egui::Context;
 use eyre::Result;
 use std::collections::HashMap;
+use std::sync::Arc;
 use teamy_tracing::DiagnosticReport;
 
 type NotebookWrite = (
@@ -34,6 +35,7 @@ type NotebookWrite = (
 );
 /// Live editing, variable, and execution state for one persisted Notebook.
 pub(crate) struct NotebookWorkspace {
+    ctx: Context,
     pub id: NotebookId,
     pub title: String,
     pub title_draft: String,
@@ -54,7 +56,8 @@ pub(crate) struct NotebookWorkspace {
     pub permissions_write_only: bool,
     pub permissions_granted_only: bool,
     pub permission_change: Option<std::sync::mpsc::Receiver<Result<()>>>,
-    pub permissions_cache: NotebookPermissionsCache,
+    pub permissions_cache: Option<Arc<NotebookPermissionsCache>>,
+    pub permissions_generation: u64,
     pub import: Option<String>,
     pub last_error: Option<DiagnosticReport>,
     pub(crate) writes:
@@ -67,6 +70,7 @@ pub(crate) struct NotebookWorkspace {
 impl Default for NotebookWorkspace {
     fn default() -> Self {
         let mut workspace = Self {
+            ctx: Context::default(),
             id: NotebookId::new(),
             title: "Untitled notebook".to_owned(),
             title_draft: "Untitled notebook".to_owned(),
@@ -84,7 +88,8 @@ impl Default for NotebookWorkspace {
             permissions_write_only: false,
             permissions_granted_only: false,
             permission_change: None,
-            permissions_cache: NotebookPermissionsCache::default(),
+            permissions_cache: None,
+            permissions_generation: 0,
             import: None,
             last_error: None,
             writes: Default::default(),
@@ -126,8 +131,9 @@ impl NotebookWorkspace {
         status
     }
     /// Materialize an interactive GUI workspace from a persisted [`NotebookSnapshot`].
-    pub fn from_snapshot(snapshot: NotebookSnapshot) -> Self {
+    pub fn from_snapshot(ctx: &Context, snapshot: NotebookSnapshot) -> Self {
         let mut workspace = Self {
+            ctx: ctx.clone(),
             id: snapshot.id,
             title_draft: snapshot.title.clone(),
             title: snapshot.title,
@@ -145,7 +151,8 @@ impl NotebookWorkspace {
             permissions_write_only: false,
             permissions_granted_only: false,
             permission_change: None,
-            permissions_cache: NotebookPermissionsCache::default(),
+            permissions_cache: None,
+            permissions_generation: 0,
             import: None,
             last_error: None,
             writes: Default::default(),
@@ -198,11 +205,9 @@ impl NotebookWorkspace {
         }
     }
 
-    pub fn resolved_human_profile(&self) -> CommandProfile {
-        CommandProfile::resolve_built_in(&self.human_profile_id)
-            .ok()
-            .flatten()
-            .unwrap_or_else(CommandProfile::always_ask)
+    pub fn resolved_human_profile(&self) -> Result<CommandProfile> {
+        CommandProfile::resolve_built_in(&self.human_profile_id)?
+            .ok_or_else(|| eyre::eyre!("Unknown human profile {}", self.human_profile_id))
     }
 
     pub fn rename(&mut self, store: &NotebookStore, title: String) -> bool {
@@ -544,6 +549,7 @@ impl NotebookWorkspace {
         drop(pending);
         let id = self.id;
         let store = store.clone();
+        let ctx = self.ctx.clone();
         tokio::task::spawn_blocking(move || {
             loop {
                 // Keep the head queued until the append finishes. Only the first
@@ -560,6 +566,7 @@ impl NotebookWorkspace {
                     .append_event(id, ExecutionOrigin::User, kind)
                     .and_then(|_| store.snapshot(id, None));
                 let _ = tx.send(result);
+                ctx.request_repaint();
                 let mut pending = queue.lock().unwrap_or_else(|e| e.into_inner());
                 pending.pop_front();
                 if pending.is_empty() {

@@ -1,4 +1,5 @@
 use crate::add_mod::AddMod;
+use crate::format_timestamp;
 use crate::mod_details::ModDetails;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_target::PortalTabTarget;
@@ -16,6 +17,7 @@ use eframe::egui::RichText;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
 use eyre::Result;
+use jiff::Timestamp;
 use std::collections::HashMap;
 use std::sync::mpsc;
 #[cfg(test)]
@@ -125,12 +127,11 @@ impl ModManager {
     }
 
     pub(crate) fn show_catalogue_status(&self, ui: &mut Ui) {
-        if !cloud_terrastodon_shell::host_catalogue_enabled() {
-            ui.weak("Provider catalogue disabled.");
-        } else if let Some(error) = &self.error {
+        if let Some(error) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
+        } else if !cloud_terrastodon_shell::host_catalogue_enabled() {
+            ui.weak("Provider catalogue disabled.");
         } else {
-            ui.spinner();
             ui.weak("Loading provider catalogue…");
         }
     }
@@ -255,10 +256,8 @@ impl ModManager {
         self.refresh(ui);
         if let Some(snapshot) = &self.snapshot {
             ModDetails(snapshot).page(ui, key);
-        } else if let Some(error) = &self.error {
-            ui.colored_label(ui.visuals().error_fg_color, error);
         } else {
-            ui.spinner();
+            self.show_catalogue_status(ui);
         }
     }
 
@@ -278,7 +277,9 @@ impl ModManager {
             self.refresh(ui);
         }
         let busy = self.pending.is_some();
-        if let Some(error) = &self.error {
+        if let Some(error) = &self.error
+            && (self.snapshot.is_some() || matches!(target, PortalTabTarget::ModAdd))
+        {
             ui.colored_label(ui.visuals().error_fg_color, error);
             if ui.button("Dismiss").clicked() {
                 self.error = None;
@@ -427,7 +428,12 @@ impl ModManager {
                 ReflectedTableColumn::new("Version", "version").with_width(100.0),
                 ReflectedTableColumn::new("Added on", "added_on")
                     .with_header_hint("When this build was registered, in UTC.")
-                    .with_width(235.0),
+                    .with_cell_renderer(|ui, cell| {
+                        if let Some(&time) = cell.get::<Timestamp>() {
+                            ui.label(format_timestamp(time));
+                        }
+                    })
+                    .with_width(175.0),
                 ReflectedTableColumn::new("Present", "present")
                     .with_header_hint(PRESENT_HINT)
                     .with_cell_renderer(status_badge)
@@ -464,6 +470,8 @@ impl ModManager {
             if activated.is_some() {
                 return activated.map(PortalTabTarget::ModVersion);
             }
+        } else {
+            self.show_catalogue_status(ui);
         }
         if discover {
             self.submit(ui, Store::discover);
@@ -484,7 +492,7 @@ pub(crate) fn primary(label: &'static str) -> Button<'static> {
 const PRESENT_HINT: &str = "The executable and declared runtime files match this build.";
 const PERMITTED_HINT: &str = "You have approved this exact build for use.";
 const SELECTED_HINT: &str = "The version chosen for this mod, even when its files are missing.";
-const ACTIVE_HINT: &str = "Present, permitted, selected and free of conflicts. Individual operations still require permission.";
+const ACTIVE_HINT: &str = "Ready to use. Commands may still ask for permission.";
 
 fn accent(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
@@ -684,7 +692,7 @@ mod tests {
         click_row(
             &mut page,
             &context,
-            "teamy-tts or a full path to an .exe",
+            "Name on PATH or full executable path",
             Modifiers::NONE,
         );
         let focused = context.memory(|m| m.focused()).unwrap();
@@ -762,7 +770,7 @@ mod tests {
         let context = Context::default();
         context.data_mut(|d| d.insert_temp(Id::new("test-route"), PortalTabTarget::ModAdd));
         let click = |page: &mut ModManager, text| click_row(page, &context, text, Modifiers::NONE);
-        click(&mut page, "teamy-tts or a full path to an .exe");
+        click(&mut page, "Name on PATH or full executable path");
         draw_page(
             &mut page,
             &context,

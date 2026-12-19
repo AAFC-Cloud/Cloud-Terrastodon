@@ -1,4 +1,5 @@
 use super::agent_chat_attachment::AgentChatAttachment;
+use super::agent_chat_composer::attach_dropped_images;
 use super::agent_chat_model_load::AgentChatModelLoad;
 use super::agent_chat_model_status::show_model_status;
 use super::agent_chat_prompt_ui::show_system_prompt;
@@ -6,6 +7,8 @@ use super::agent_chat_rule_reviews::show_rule_reviews;
 use super::agent_chat_rule_reviews::show_shell_rule_authoring;
 use super::agent_chat_state::AgentChat;
 use crate::app::MyApp;
+use crate::background_load;
+use crate::capture_gui_failure::capture_gui_failure;
 use crate::chat_view::ChatView;
 use crate::format_token_count::format_token_count;
 use crate::icons::page_icon;
@@ -23,6 +26,7 @@ use cloud_terrastodon_ollama_types::OllamaModelCapability;
 use cloud_terrastodon_shell::AgentApprovalRule;
 use cloud_terrastodon_shell::AgentApprovalTarget;
 use cloud_terrastodon_shell::AgentChatSettings;
+use cloud_terrastodon_shell::AgentChatThreadId;
 use cloud_terrastodon_shell::AgentModelDefaults;
 use cloud_terrastodon_shell::AgentRuleReviewDecision;
 use cloud_terrastodon_shell::AgentShellCommand;
@@ -45,6 +49,8 @@ use eframe::egui::text::LayoutJob;
 use eframe::egui::text::TextFormat;
 use egui_extras::Column;
 use std::path::PathBuf;
+use teamy_tracing::gui::DiagnosticReportView;
+
 fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
     let mut open = None;
     match target {
@@ -53,41 +59,72 @@ fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
             let mut images = ui
                 .data_mut(|d| d.remove_temp::<Vec<PathBuf>>(key))
                 .unwrap_or_default();
-            images.extend(AgentChatAttachment::take_dropped_images(
-                ui.ctx(),
-                ui.max_rect(),
-            ));
-            if let Some(result) = crate::background_load::receive(&mut app.agent_chat.creating) {
+            let dropped = AgentChatAttachment::take_dropped_images(ui.ctx(), ui.max_rect());
+            if app.agent_chat.creating.is_some() {
+                // The worker already owns the original selection. Later drops
+                // belong to the new composer, or to this form if creation fails.
+                app.agent_chat.creating_drops.extend(dropped);
+            } else {
+                images.extend(dropped);
+            }
+            if let Some(result) = background_load::receive(&mut app.agent_chat.creating) {
                 match result {
-                    Ok(target) => {
+                    Ok((target, vision)) => {
+                        if let PortalTabTarget::Chat { id, .. } = &target
+                            && !app.agent_chat.creating_drops.is_empty()
+                        {
+                            let composer = app.agent_chat.composers.entry(*id).or_default();
+                            composer.vision = vision;
+                            attach_dropped_images(
+                                ui,
+                                composer,
+                                std::mem::take(&mut app.agent_chat.creating_drops),
+                            );
+                        }
                         images.clear();
+                        app.agent_chat.creating_error = None;
                         open = Some(target)
                     }
                     Err(error) => {
-                        ui.colored_label(ui.visuals().error_fg_color, error.to_string());
+                        images.append(&mut app.agent_chat.creating_drops);
+                        app.agent_chat.creating_error =
+                            Some(capture_gui_failure(error, "Could not create chat"));
                     }
                 }
             }
-            if app.agent_chat.creating.is_some() {
-                ui.spinner();
-            } else if let Some(model) = show_chat_model_picker(ui, app, &mut images) {
+            if let Some(error) = &app.agent_chat.creating_error {
+                DiagnosticReportView::new(error).show(ui);
+                if ui.button("Dismiss").clicked() {
+                    app.agent_chat.creating_error = None;
+                }
+            }
+            let creating = app.agent_chat.creating.is_some() || open.is_some();
+            if let Some(model) = ui
+                .add_enabled_ui(!creating, |ui| show_chat_model_picker(ui, app, &mut images))
+                .inner
+            {
                 let rules = app.agent_chat.approval_store();
                 let images = images.clone();
-                let ctx = ui.ctx().clone();
-                app.agent_chat.creating = Some(crate::background_load::launch(ui, move || {
-                    eyre::ensure!(images.len() <= 4, "At most four images may be attached");
+                app.agent_chat.creating = Some(background_load::launch(ui, move || {
                     let attachments = images
                         .iter()
-                        .map(|path| AgentChatAttachment::from_file(&ctx, path).map(|a| a.image))
+                        .map(|path| AgentChatAttachment::from_file(path).map(|(image, _)| image))
                         .collect::<eyre::Result<Vec<_>>>()?;
-                    super::durable_chat::create(&rules, model.name, "New chat".into(), attachments)
+                    let vision = model.capabilities.contains(&OllamaModelCapability::Vision);
+                    let target = super::durable_chat::create(
+                        &rules,
+                        model.name,
+                        "New chat".into(),
+                        attachments,
+                    )?;
+                    Ok((target, vision))
                 }));
             }
             ui.data_mut(|d| d.insert_temp(key, images));
         }
         PortalTabTarget::Chat { id, view } => {
             app.agent_chat.selected.insert(app.tabs.active_id(), id);
-            if let Err(e) = super::durable_chat::show(app, ui, id, view) {
+            if let Err(e) = super::durable_chat::show_tab(app, ui, id, view) {
                 ui.colored_label(ui.visuals().error_fg_color, format!("{e:#}"));
             }
         }
@@ -291,7 +328,12 @@ fn show_chat_model_picker(
     app: &mut MyApp,
     pending_images: &mut Vec<PathBuf>,
 ) -> Option<OllamaModel> {
-    ui.strong("Choose a model to start a new chat");
+    ui.horizontal(|ui| {
+        ui.strong("Choose a model to start a new chat");
+        if app.agent_chat.creating.is_some() {
+            ui.weak("Creating chat...");
+        }
+    });
     show_model_status(ui, app);
     let catalogue = &app.agent_chat.models;
     if !pending_images.is_empty() {
@@ -377,10 +419,7 @@ fn show_model_card(ui: &mut Ui, model: &OllamaModel, width: f32, needs_vision: b
         .clicked()
 }
 
-pub(super) fn show_agent_chat_header_bar(
-    ui: &mut Ui,
-    chat: Option<(&str, cloud_terrastodon_shell::AgentChatThreadId)>,
-) {
+pub(super) fn show_agent_chat_header_bar(ui: &mut Ui, chat: Option<(&str, AgentChatThreadId)>) {
     Frame::NONE
         .inner_margin(Margin::symmetric(12, 4))
         .show(ui, |ui| {
@@ -391,11 +430,8 @@ pub(super) fn show_agent_chat_header_bar(
                 );
                 ui.vertical(|ui| {
                     let title = chat.map_or("Agent Chat", |(title, _)| title);
-                    ui.add(
-                        eframe::egui::Label::new(RichText::new(title).strong().size(22.))
-                            .truncate(),
-                    )
-                    .on_hover_text(title);
+                    ui.add(Label::new(RichText::new(title).strong().size(22.)).truncate())
+                        .on_hover_text(title);
                     if let Some((_, id)) = chat {
                         let text = id.to_string();
                         if ui.link(&text).on_hover_text("Copy chat ID").clicked() {
@@ -408,12 +444,16 @@ pub(super) fn show_agent_chat_header_bar(
 }
 
 fn show_models(ui: &mut Ui, app: &mut MyApp) {
-    ui.heading("Installed models");
+    ui.horizontal(|ui| {
+        ui.heading("Installed models");
+        app.agent_chat.show_rules_status(ui);
+    });
     if let Some(server) = &app.agent_chat.models.server {
         ui.weak(server.to_string());
     }
     show_model_status(ui, app);
-    app.agent_chat.show_rules_status(ui);
+    // Keep both cells editable for the whole frame, even after an earlier row starts a save.
+    let editable = app.agent_chat.ready_rules().is_some();
     let catalogue = &app.agent_chat.models;
     if catalogue.models.is_empty() {
         return;
@@ -524,28 +564,39 @@ fn show_models(ui: &mut Ui, app: &mut MyApp) {
                                 .on_hover_text("No loaded context or saved Modelfile override reported by Ollama");
                         }
                     });
+                    let mut edited = None;
                     row.col(|ui| {
-                        let Some(rules) = app.agent_chat.ready_rules() else {
+                        let Some(rules) = &app.agent_chat.rules else {
                             ui.weak("—");
                             return;
                         };
+                        if !editable {
+                            ui.disable();
+                        }
                         let defaults = rules.model_defaults(model.name.as_str());
-                        edit_model_context_default(ui, app, model.name.as_str(), *maximum, defaults);
+                        edited = edit_model_context_default(ui, model.name.as_str(), *maximum, defaults);
                     });
                     row.col(|ui| {
-                        let Some(rules) = app.agent_chat.ready_rules() else {
+                        let Some(rules) = &app.agent_chat.rules else {
                             ui.weak("—");
                             return;
                         };
-                        let defaults = rules.model_defaults(model.name.as_str());
-                        let global_result_tokens = rules.settings.max_result_tokens;
-                        edit_model_result_default(
+                        if !editable {
+                            ui.disable();
+                        }
+                        let defaults = edited.unwrap_or_else(|| rules.model_defaults(model.name.as_str()));
+                        let edited = edit_model_result_default(
                             ui,
-                            app,
                             model.name.as_str(),
-                            global_result_tokens,
+                            rules.settings.max_result_tokens,
                             defaults,
-                        );
+                        ).or(edited);
+                        if editable && let Some(defaults) = edited {
+                            let model = model.name.clone();
+                            app.agent_chat.update_rules(ui, move |store| {
+                                store.set_model_defaults(model.as_str(), defaults)
+                            });
+                        }
                     });
                     row.col(|ui| {
                         let description = capabilities_label(model);
@@ -559,11 +610,10 @@ fn show_models(ui: &mut Ui, app: &mut MyApp) {
 
 fn edit_model_context_default(
     ui: &mut Ui,
-    app: &mut MyApp,
     model: &str,
     maximum: Option<u64>,
     defaults: AgentModelDefaults,
-) {
+) -> Option<AgentModelDefaults> {
     let edit_id = ui.make_persistent_id(("model-context-default", model));
     let mut custom = defaults.context_tokens.is_some();
     let mut save = None;
@@ -625,18 +675,15 @@ fn edit_model_context_default(
             max_result_tokens: defaults.max_result_tokens,
         });
     }
-    if let Some(defaults) = save {
-        save_model_defaults(ui, app, model, defaults);
-    }
+    save
 }
 
 fn edit_model_result_default(
     ui: &mut Ui,
-    app: &mut MyApp,
     model: &str,
     inherited: usize,
     defaults: AgentModelDefaults,
-) {
+) -> Option<AgentModelDefaults> {
     let edit_id = ui.make_persistent_id(("model-result-default", model));
     let mut custom = defaults.max_result_tokens.is_some();
     let mut save = None;
@@ -669,16 +716,9 @@ fn edit_model_result_default(
             });
         }
     }
-    if let Some(defaults) = save {
-        save_model_defaults(ui, app, model, defaults);
-    }
+    save
 }
 
-fn save_model_defaults(ui: &Ui, app: &mut MyApp, model: &str, defaults: AgentModelDefaults) {
-    let model = model.to_owned();
-    app.agent_chat
-        .update_rules(ui, move |store| store.set_model_defaults(&model, defaults));
-}
 fn capabilities_label(model: &OllamaModel) -> String {
     let mut description = capabilities(model);
     if model.remote_model.is_some() || model.remote_host.is_some() {
@@ -699,24 +739,26 @@ fn capabilities(model: &OllamaModel) -> String {
         .join(", ")
 }
 
-fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
-    if ui
-        .add_enabled(
-            chat.ready_rules().is_some() || chat.rules_error.is_some(),
-            Button::new("Reload approvals"),
-        )
-        .clicked()
-    {
-        chat.reload_approvals();
-        ui.ctx().request_repaint();
-    }
-    chat.show_rules_status(ui);
-    if chat.ready_rules().is_none() {
-        return;
-    }
+pub(super) fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(
+                !chat.updating_rules() && (chat.rules.is_some() || chat.rules_error.is_some()),
+                Button::new("Reload approvals"),
+            )
+            .clicked()
+        {
+            chat.reload_approvals();
+            ui.ctx().request_repaint();
+        }
+        chat.show_rules_status(ui);
+    });
     let Some(rules) = &chat.rules else {
         return;
     };
+    if chat.ready_rules().is_none() {
+        ui.disable();
+    }
     ui.weak("Commands use the latest saved rules. Other changes apply to new turns.");
     ui.add_space(8.0);
     let apply_limits = show_result_limits(
@@ -745,8 +787,11 @@ fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
     let commands = match AgentShellCommand::catalogue() {
         Ok(commands) => commands,
         Err(error) => {
-            ui.label(format!("Could not load agent commands: {error:#}"));
-            return;
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("Could not load agent commands: {error:#}"),
+            );
+            &[]
         }
     };
     let gates = [
@@ -820,7 +865,7 @@ fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
             order.reverse();
         }
     }
-    let mut changed = None;
+    let mut changed = Vec::new();
     show_inventory_table(ui, |table| {
         table
             .id_salt("agent-approvals")
@@ -856,19 +901,20 @@ fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
                             });
                     });
                     if rule != *current {
-                        changed = Some((target.clone(), rule));
+                        changed.push((target.clone(), rule));
                     }
                 });
             });
     });
     let settings_changed = apply_limits || approval_changed || read_only_changed;
-    if settings_changed || changed.is_some() || rule_review.is_some() || proposed_rule.is_some() {
+    if settings_changed || !changed.is_empty() || rule_review.is_some() || proposed_rule.is_some() {
         let max = chat.max_result_tokens_edit;
         let unknown = chat.unknown_context_tokens_edit;
         if apply_limits {
             chat.max_result_tokens_edit = None;
             chat.unknown_context_tokens_edit = None;
         }
+        chat.saving_shell_rule = proposed_rule.is_some();
         chat.update_rules(ui, move |store| {
             let mut saved = None;
             if settings_changed {
@@ -889,7 +935,7 @@ fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
                     }
                 })?);
             }
-            if let Some((target, rule)) = changed {
+            for (target, rule) in changed {
                 saved = Some(store.set(&target, rule)?);
             }
             if let Some((id, revision, decision)) = rule_review {

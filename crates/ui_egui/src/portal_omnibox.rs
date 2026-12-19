@@ -2,7 +2,11 @@ use crate::background_load::launch;
 use crate::background_load::receive;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_target::PortalTabTarget;
+use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
 use cloud_terrastodon_shell::OperationAddress;
+use cloud_terrastodon_shell::host_catalogue_enabled;
+use cloud_terrastodon_shell::mod_store;
+use cloud_terrastodon_shell::with_display_catalogue;
 use eframe::egui::Align;
 use eframe::egui::Frame;
 use eframe::egui::Id;
@@ -16,12 +20,16 @@ use eframe::egui::Vec2;
 use eframe::egui::text::CCursor;
 use eframe::egui::text::CCursorRange;
 use eframe::egui::text_edit::TextEditOutput;
+use eyre::Result;
+use eyre::WrapErr;
+use std::io;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::mpsc::Receiver;
 
 pub(crate) const OMNIBOX_CONTENT_HEIGHT: f32 = 26.0;
-type PageParse = Arc<Mutex<Option<Receiver<eyre::Result<(OperationAddress, String)>>>>>;
+type ParsedPage = Option<(OperationAddress, String)>;
+type PageParse = Arc<Mutex<Option<Receiver<Result<ParsedPage>>>>>;
 
 /// A tab's uncommitted address edit. Resource filters only change on submission.
 #[derive(Clone, Default)]
@@ -44,9 +52,9 @@ impl PortalOmnibox {
         ui.input_mut(|input| {
             if input.consume_key(command, Key::P) {
                 self.start_draft("> ");
-            } else if input.consume_key(command, Key::N)
-                || (!input.modifiers.shift && input.consume_key(Modifiers::CTRL, Key::K))
-            {
+            } else if input.consume_key(command, Key::N) {
+                self.start_draft("? ");
+            } else if !input.modifiers.shift && input.consume_key(Modifiers::CTRL, Key::K) {
                 self.start_draft("");
             } else if input.consume_key(Modifiers::CTRL, Key::L) {
                 if self.studio {
@@ -115,12 +123,32 @@ impl PortalOmnibox {
         let text = self.draft.as_deref()?.trim();
         let explicit = self.command();
         if submit && self.pending.is_none() {
-            if explicit.is_none() && (text.is_empty() || text.starts_with('?')) {
+            if text.starts_with('?') || (explicit.is_none() && text.is_empty()) {
                 return Some((PortalTabTarget::Page(PortalPage::Resources), self.search()));
             }
+            let command = explicit.is_some() || text.starts_with("ct ") || text.contains('|');
             let source = explicit.unwrap_or(text).to_owned();
             self.pending = Some(Arc::new(Mutex::new(Some(launch(ui, move || {
-                OperationAddress::parse_with_owner(&source)
+                // Load the catalogue separately so a failed read cannot be
+                // mistaken for a resource name. Only unrecognized bare input
+                // may fall back to search. Keep page admission errors visible.
+                let catalogue = host_catalogue_enabled()
+                    .then(|| mod_store()?.snapshot().map(Arc::new))
+                    .transpose()
+                    .wrap_err("Could not load the mod catalogue")?;
+                with_display_catalogue(catalogue, || {
+                    match OperationAddress::parse_with_owner(&source) {
+                        Ok(page) => Ok(Some(page)),
+                        Err(error)
+                            if !command
+                                && !error.is::<io::Error>()
+                                && source.parse::<CloudTerrastodonShellExpression>().is_err() =>
+                        {
+                            Ok(None)
+                        }
+                        Err(error) => Err(error),
+                    }
+                })
             })))));
             return None;
         }
@@ -131,21 +159,20 @@ impl PortalOmnibox {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()),
         )?;
-        let command = explicit.is_some() || text.starts_with("ct ") || text.contains('|');
         self.pending = None;
         match result {
-            Ok((address, owner)) => Some((
+            Ok(Some((address, owner))) => Some((
                 PortalTabTarget::Operation {
                     owner,
                     address: Box::new(address),
                 },
                 String::new(),
             )),
-            Err(error) if command => {
+            Err(error) => {
                 self.error = Some(format!("{error:#}"));
                 None
             }
-            Err(_) => Some((PortalTabTarget::Page(PortalPage::Resources), self.search())),
+            Ok(None) => Some((PortalTabTarget::Page(PortalPage::Resources), self.search())),
         }
     }
 
@@ -231,7 +258,7 @@ impl PortalOmnibox {
         });
         let mut output = TextEdit::singleline(&mut text)
             .id(id)
-            .hint_text("Search resources or type > for commands")
+            .hint_text("Enter an expression, > for a command or ? to search")
             .font(if monospace && self.draft.is_none() && search.is_empty() {
                 TextStyle::Monospace
             } else {
@@ -407,12 +434,8 @@ mod tests {
             &mut bar,
             vec![key(Key::N, Modifiers::CTRL | Modifiers::SHIFT)]
         ));
-        assert_eq!(bar.draft.as_deref(), Some(""));
-        assert!(!frame(
-            &ctx,
-            &mut bar,
-            vec![Event::Text("? storage".into())]
-        ));
+        assert_eq!(bar.draft.as_deref(), Some("? "));
+        assert!(!frame(&ctx, &mut bar, vec![Event::Text("storage".into())]));
         assert!(frame(
             &ctx,
             &mut bar,
@@ -454,7 +477,7 @@ mod tests {
         let mut bar = PortalOmnibox::default();
         bar.start_draft("echo hello");
         let mut submit = true;
-        tokio::time::timeout(Duration::from_secs(10),async {
+        tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 let mut result = None;
                 let mut output = ctx.run_ui(Default::default(), |ui| {
@@ -463,12 +486,46 @@ mod tests {
                 });
                 output.textures_delta.clear();
                 if let Some(page) = result {
-                    assert!(matches!(page.0, PortalTabTarget::Operation { address, .. } if address.operation() == "echo hello"));
+                    let PortalTabTarget::Operation { address, .. } = page.0 else {
+                        panic!("A bare expression was treated as a search");
+                    };
+                    assert_eq!(address.operation(), "echo hello");
                     break;
                 }
                 tokio::task::yield_now().await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn a_failed_background_read_cannot_turn_into_a_search() {
+        use std::sync::mpsc;
+        let ctx = Context::default();
+        let mut bar = PortalOmnibox::default();
+        bar.start_draft("storage");
+        let (sender, receiver) = mpsc::channel();
+        bar.pending = Some(Arc::new(Mutex::new(Some(receiver))));
+        sender
+            .send(Err(
+                eyre::eyre!("access denied").wrap_err("reading mod catalogue")
+            ))
+            .unwrap();
+        ctx.run_ui(Default::default(), |ui| {
+            assert!(bar.submission(ui, false).is_none());
+            assert!(
+                bar.error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("access denied"))
+            );
+            bar.start_draft("? echo hello");
+            let (page, search) = bar.submission(ui, true).unwrap();
+            assert_eq!(page, PortalTabTarget::Page(PortalPage::Resources));
+            assert_eq!(search, "echo hello");
+        })
+        .textures_delta
+        .clear();
     }
 
     #[test]

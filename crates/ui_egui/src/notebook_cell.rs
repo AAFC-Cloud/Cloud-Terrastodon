@@ -60,6 +60,7 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
+use tokio::task::spawn_blocking;
 use tracing::Instrument;
 
 mod automatic_notebook_policy;
@@ -1524,9 +1525,13 @@ impl NotebookCell {
                         );
                         let log = match &admission {
                             NotebookAdmission::Manual(_, log) => log.clone(),
-                            _ => OperationAuthorizationDecisionLog::open_shared(
-                                store.decision_log_path(),
-                            )?,
+                            _ => {
+                                let path = store.decision_log_path();
+                                spawn_blocking(move || {
+                                    OperationAuthorizationDecisionLog::open_shared(path)
+                                })
+                                .await??
+                            }
                         };
                         Some(AgentCommandPolicy::new(
                             profile,
@@ -2671,7 +2676,7 @@ mod tests {
 
             let context = Context::default();
             context.global_style_mut(|style| style.animation_time = 0.0);
-            let human_profile = workspace.resolved_human_profile();
+            let human_profile = workspace.resolved_human_profile()?;
             let notebook_id = workspace.id.to_string();
             let decision_log = OperationAuthorizationDecisionLog::in_memory();
             let mut render = || {

@@ -9,6 +9,7 @@ use eyre::Result;
 use eyre::ensure;
 use image::ImageEncoder;
 use std::sync::Mutex;
+use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
 /// Correlate each captured frame to the caller that requested it, including
@@ -45,13 +46,27 @@ impl WindowCapture {
             {
                 let image = image.clone();
                 let region = capture.region;
-                std::thread::spawn(move || {
-                    let response = match encode(&image, region) {
-                        Ok(bytes) => WindowReply::Png(bytes),
-                        Err(error) => WindowReply::Error(error.to_string()),
-                    };
-                    let _ = reply.send(response);
-                });
+                let encode_frame = move || match encode(&image, region) {
+                    Ok(bytes) => WindowReply::Png(bytes),
+                    Err(error) => WindowReply::Error(format!("{error:#}")),
+                };
+                match Handle::try_current() {
+                    Ok(handle) => {
+                        handle.spawn_blocking(move || {
+                            let _ = reply.send(encode_frame());
+                        });
+                    }
+                    #[cfg(not(test))]
+                    Err(error) => {
+                        let _ = reply.send(WindowReply::Error(format!(
+                            "Cannot start capture: {error:#}"
+                        )));
+                    }
+                    #[cfg(test)]
+                    Err(_) => {
+                        let _ = reply.send(encode_frame());
+                    }
+                }
             }
         }
     }

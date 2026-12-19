@@ -3,6 +3,8 @@ use cloud_terrastodon_command::app_work::AppWorkTracker;
 use eframe::egui::Ui;
 use eframe::egui::{self};
 use eyre::Result;
+use std::panic::AssertUnwindSafe;
+use std::panic::catch_unwind;
 use std::sync::Arc;
 use std::sync::Weak;
 use std::sync::mpsc;
@@ -50,7 +52,11 @@ pub(crate) fn launch_context<T: Send + 'static>(
     let (tx, rx) = mpsc::channel();
     let ctx = ctx.clone();
     tokio::task::spawn_blocking(move || {
-        let _ = tx.send(task());
+        // An unwinding worker must also wake an idle window. The task is
+        // consumed here and is never resumed after a panic.
+        let result = catch_unwind(AssertUnwindSafe(task))
+            .unwrap_or_else(|_| Err(eyre::eyre!("Background operation panicked")));
+        let _ = tx.send(result);
         ctx.request_repaint();
     });
     rx
@@ -78,7 +84,7 @@ pub(crate) fn load<T: Send + Sync + 'static>(
     interval: Duration,
     read: impl FnOnce(Option<Arc<T>>) -> Result<Arc<T>> + Send + 'static,
 ) -> Result<Option<Arc<T>>> {
-    // Archive and permission views must never show a different revision.
+    // Historical views must never show a different revision.
     Ok(
         match load_with_activity(ui, key, version, interval, None, read)? {
             LoadState::Ready(value) => Some(value),
@@ -95,9 +101,14 @@ pub(crate) fn load_with_activity<T: Send + Sync + 'static>(
     activity: Option<(&AppWorkTracker, &CancellationScope, &'static str)>,
     read: impl FnOnce(Option<Arc<T>>) -> Result<Arc<T>> + Send + 'static,
 ) -> Result<LoadState<T>> {
-    let cached = ui.data(|d| d.get_temp::<Loaded<T>>(key));
+    let (cached, stale) = ui.data(|d| {
+        (
+            d.get_temp::<Loaded<T>>(key),
+            d.get_temp::<bool>(key.with("stale")).unwrap_or_default(),
+        )
+    });
     let busy = key.with("loading");
-    if (ui.data(|d| d.get_temp::<bool>(key.with("stale")).unwrap_or_default())
+    if (stale
         || cached.as_ref().is_none_or(|(v, at, result)| {
             *v != version
                 || at.elapsed()
@@ -149,7 +160,7 @@ pub(crate) fn load_with_activity<T: Send + Sync + 'static>(
         }
     }
     match cached {
-        Some((v, _, result)) if v == version => {
+        Some((v, _, result)) if v == version && !stale => {
             result.map(LoadState::Ready).map_err(|e| eyre::eyre!(e))
         }
         Some((_, _, Ok(value))) => Ok(LoadState::Refreshing(value)),

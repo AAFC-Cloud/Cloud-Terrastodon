@@ -10,7 +10,8 @@ use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
 use cloud_terrastodon_execution::OperationAuthorizationScope;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
-use cloud_terrastodon_execution::{PermitResponseDraft, ReviewResponseDraft};
+use cloud_terrastodon_execution::PermitResponseDraft;
+use cloud_terrastodon_execution::ReviewResponseDraft;
 use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_registry::RegisteredOperation;
 use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
@@ -20,6 +21,7 @@ use cloud_terrastodon_shell::CommandProfile;
 use cloud_terrastodon_shell::NotebookId;
 use cloud_terrastodon_shell::ReviewSubmission;
 use eyre::Result;
+use eyre::WrapErr;
 use jiff::Timestamp;
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -55,11 +57,11 @@ impl NotebookPermissionsRow {
         decision_log: &OperationAuthorizationDecisionLog,
         now: Timestamp,
         scope: &CancellationScope,
-    ) -> Vec<Self> {
+    ) -> Result<Vec<Self>> {
         let notebook_id_str = notebook_id.to_string();
         let active_decisions = decision_log
             .active_decisions_for_notebook(&notebook_id_str, now)
-            .unwrap_or_default();
+            .wrap_err("Could not read notebook permissions")?;
 
         // Map (canonical operation, principal) -> most recent active decision + uses.
         let mut active_by_key: HashMap<
@@ -93,7 +95,7 @@ impl NotebookPermissionsRow {
             .with_thread_id(&notebook_id_str);
         let commands =
             AgentShellCommand::catalogue_for_context(&CloudTerrastodonShellContext::notebook())
-                .unwrap_or_default();
+                .wrap_err("Could not load notebook commands")?;
 
         let mut rows = Vec::with_capacity(commands.len() * 2);
         for command in commands
@@ -101,11 +103,10 @@ impl NotebookPermissionsRow {
             .filter(|command| !command.name.starts_with("tool-result "))
         {
             let operation = command.canonical_operation_name();
-            let registered = RegisteredOperation::for_shape(command.registration.shape)
-                .ok()
-                .flatten();
+            let registered = RegisteredOperation::for_shape(command.registration.shape)?;
             let subspace_snapshot = registered
-                .and_then(|registered| registered.expand_snapshot(0).ok())
+                .map(|registered| registered.expand_snapshot(0))
+                .transpose()?
                 .unwrap_or_else(|| TransitiveActionSubspaceSnapshot {
                     operation: operation.clone(),
                     subspace: "default".to_owned(),
@@ -113,7 +114,8 @@ impl NotebookPermissionsRow {
                     children: Vec::new(),
                 });
             let has_non_read_effect = registered
-                .and_then(|registered| registered.possible_effects().ok())
+                .map(RegisteredOperation::possible_effects)
+                .transpose()?
                 .map_or(!command.is_read_only(), |effects| {
                     effects.iter().any(|effect| *effect != Effect::Read)
                 });
@@ -140,8 +142,6 @@ impl NotebookPermissionsRow {
                     scope_context: scope_context.clone(),
                     parent_permit: None,
                 };
-                let evaluated =
-                    profile.evaluate_sync(&request, &[], Some(decision_log), now, scope);
                 let (granted, denied, status_label, source_label, permit_id, uses) =
                     if let Some((response, uses)) = active_decision {
                         match response {
@@ -163,8 +163,12 @@ impl NotebookPermissionsRow {
                             ),
                         }
                     } else {
-                        match evaluated {
-                            Ok(OperationAuthorizationDecision::Permit(permit)) => {
+                        match profile
+                            .evaluate_sync(&request, &[], Some(decision_log), now, scope)
+                            .wrap_err_with(|| {
+                                format!("Could not evaluate {operation} for {}", profile.id)
+                            })? {
+                            OperationAuthorizationDecision::Permit(permit) => {
                                 let detail =
                                     permit.rule_id.as_deref().unwrap_or("read-only subspace");
                                 (
@@ -176,7 +180,7 @@ impl NotebookPermissionsRow {
                                     0,
                                 )
                             }
-                            Ok(OperationAuthorizationDecision::Deny(deny)) => {
+                            OperationAuthorizationDecision::Deny(deny) => {
                                 let detail = deny.rule_id.as_deref().unwrap_or("policy");
                                 (
                                     false,
@@ -187,9 +191,8 @@ impl NotebookPermissionsRow {
                                     0,
                                 )
                             }
-                            Ok(OperationAuthorizationDecision::Ask(_))
-                            | Ok(OperationAuthorizationDecision::Abstain)
-                            | Err(_) => (
+                            OperationAuthorizationDecision::Ask(_)
+                            | OperationAuthorizationDecision::Abstain => (
                                 false,
                                 false,
                                 "Ask",
@@ -273,7 +276,7 @@ impl NotebookPermissionsRow {
             }
         }
 
-        rows
+        Ok(rows)
     }
 
     /// Grant this row's operation for its principal scoped to `notebook_id`.
@@ -390,20 +393,23 @@ impl NotebookPermissionsRow {
         notebook_id: NotebookId,
         decision_log: &OperationAuthorizationDecisionLog,
         now: Timestamp,
-    ) -> usize {
-        let notebook_id_str = notebook_id.to_string();
-        decision_log
-            .active_decisions_for_notebook(&notebook_id_str, now)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|(response, _)| {
-                matches!(
-                    response,
-                    OperationAuthorizationDecisionResponse::Permit(permit)
-                        if !permit.approved_subspace_snapshot.is_read_only()
-                )
-            })
-            .count()
+    ) -> Result<(usize, Option<Timestamp>)> {
+        let mut count = 0;
+        let mut next_expiry = None;
+        for (decision, _) in
+            decision_log.active_decisions_for_notebook(&notebook_id.to_string(), now)?
+        {
+            if let OperationAuthorizationDecisionResponse::Permit(permit) = decision
+                && !permit.approved_subspace_snapshot.is_read_only()
+            {
+                count += 1;
+                if let Some(expiry) = permit.expires_at()? {
+                    next_expiry =
+                        Some(next_expiry.map_or(expiry, |current: Timestamp| current.min(expiry)));
+                }
+            }
+        }
+        Ok((count, next_expiry))
     }
 
     pub fn sort_indicator(
@@ -448,7 +454,7 @@ mod tests {
                 &decision_log,
                 now,
                 &scope,
-            );
+            )?;
             // Locate a Human write row that currently requires asking (e.g. a non-core write command).
             let target_human_write = initial_rows
                 .iter()
@@ -463,7 +469,8 @@ mod tests {
 
             target_human_write.grant_in_notebook(&decision_log, notebook_id)?;
             assert_eq!(
-                NotebookPermissionsRow::count_active_write_grants(notebook_id, &decision_log, now),
+                NotebookPermissionsRow::count_active_write_grants(notebook_id, &decision_log, now)?
+                    .0,
                 1
             );
 
@@ -474,7 +481,7 @@ mod tests {
                 &decision_log,
                 now,
                 &scope,
-            );
+            )?;
             NotebookPermissionsRow::sort_rows(&mut rows, NotebookPermissionsSort::default());
 
             // Default sort places Granted Write rows at the very top of the table.
@@ -507,7 +514,8 @@ mod tests {
             // Revoking the permit removes it from active write grants immediately.
             decision_log.revoke_permit(permit_id, now, Some("test revoke".to_owned()))?;
             assert_eq!(
-                NotebookPermissionsRow::count_active_write_grants(notebook_id, &decision_log, now),
+                NotebookPermissionsRow::count_active_write_grants(notebook_id, &decision_log, now)?
+                    .0,
                 0
             );
             Ok(())

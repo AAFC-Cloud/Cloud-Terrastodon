@@ -1,8 +1,10 @@
+use crate::portal_history::MAX_VISITS;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_tabs::PortalTabs;
 use cloud_terrastodon_shell::WindowEvent;
 use cloud_terrastodon_shell::WindowEventKind;
 use std::collections::BTreeMap;
+use std::collections::VecDeque;
 
 /// Retained tab changes for the window event subscription.
 ///
@@ -10,7 +12,7 @@ use std::collections::BTreeMap;
 /// mutation sites, so a new tab operation cannot silently omit its event.
 #[derive(Default)]
 pub(crate) struct WindowEventLog {
-    events: Vec<WindowEvent>,
+    events: VecDeque<WindowEvent>,
     tabs: BTreeMap<u64, PortalTabTarget>,
     active: Option<u64>,
     initialized: bool,
@@ -46,8 +48,13 @@ impl WindowEventLog {
             });
         }
         for kind in changes {
-            let sequence = self.events.last().map_or(1, |event| event.sequence + 1);
-            self.events.push(WindowEvent { sequence, kind });
+            let sequence = self.events.back().map_or(1, |event| event.sequence + 1);
+            // Match the portal's navigation history budget. Sequence numbers
+            // stay monotonic so a subscriber can detect a gap after eviction.
+            if self.events.len() == MAX_VISITS {
+                self.events.pop_front();
+            }
+            self.events.push_back(WindowEvent { sequence, kind });
         }
         self.tabs = current;
         self.active = active;
@@ -114,6 +121,30 @@ mod tests {
     ) -> Vec<WindowEventKind> {
         diff_targets(before, after, old, new, Clone::clone)
     }
+    #[test]
+    fn evicting_old_events_does_not_reset_the_subscription_cursor() {
+        use crate::portal_page::PortalPage;
+
+        let mut tabs = PortalTabs::default();
+        let mut log = WindowEventLog::default();
+        log.observe(&tabs);
+        for page in [PortalPage::Mods, PortalPage::Notebooks]
+            .into_iter()
+            .cycle()
+            .take(MAX_VISITS + 2)
+        {
+            tabs.navigate_current(PortalTabTarget::Page(page));
+            log.observe(&tabs);
+        }
+        let retained = log.after(0);
+        assert_eq!(retained.len(), MAX_VISITS);
+        let cursor = retained[retained.len() - 2].sequence;
+        assert!(cursor > MAX_VISITS as u64);
+        let tail = log.after(cursor);
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].sequence, cursor + 1);
+    }
+
     #[test]
     fn conversation_identity_changes_navigation_once() {
         let ctx = eframe::egui::Context::default();

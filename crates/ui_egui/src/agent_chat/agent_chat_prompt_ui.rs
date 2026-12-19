@@ -1,90 +1,98 @@
 use super::agent_chat_state::AgentChat;
 use crate::app::MyApp;
+use crate::background_load;
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::format_timestamp;
+use crate::load_state::LoadState;
 use crate::portal_tab_id::PortalTabId;
 use cloud_terrastodon_shell::AGENT_CHAT_SYSTEM_PROMPT_TEMPLATE;
+use cloud_terrastodon_shell::AgentPromptStore;
 use cloud_terrastodon_shell::BUILT_IN_SYSTEM_PROMPT_UPDATED_AT;
 use cloud_terrastodon_shell::SystemPromptSelection;
+use cloud_terrastodon_shell::agent_chat::ChatStatus;
+use eframe::egui::Button;
 use eframe::egui::ComboBox;
 use eframe::egui::Label;
 use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
 use eframe::egui::TextEdit;
 use eframe::egui::Ui;
+use std::sync::Arc;
+use std::time::Duration;
 use teamy_tracing::gui::DiagnosticReportView;
 
 pub(super) fn show_system_prompt(ui: &mut Ui, app: &mut MyApp) {
     ui.heading("System prompt");
+    let view_id = ui.make_persistent_id("system-prompt-rendered");
+    let mut rendered = ui
+        .data(|data| data.get_temp::<bool>(view_id))
+        .unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut rendered, false, "Template");
+        ui.selectable_value(&mut rendered, true, "Rendered");
+    });
+    ui.data_mut(|data| data.insert_temp(view_id, rendered));
+    if !rendered {
+        let store = app.agent_chat.approval_store().prompt_store();
+        show_prompt_template(ui, &mut app.agent_chat, store);
+        return;
+    }
+
     let store = app.agent_chat.approval_store().chats();
     let inventory = match super::durable_chat::load_inventory(ui, app, store.clone()) {
         Ok(Some(inventory)) => inventory,
-        Ok(None) => return,
+        Ok(None) => {
+            ui.weak("Loading chats...");
+            return;
+        }
         Err(error) => {
             ui.label(format!("{error:#}"));
             return;
         }
     };
-    let chat = &mut app.agent_chat;
-    let tab = app.tabs.active_id();
-    let rows = &inventory.rows;
-    let view_id = ui.make_persistent_id("system-prompt-rendered");
-    let mut rendered = !rows.is_empty()
-        && ui
-            .data(|data| data.get_temp::<bool>(view_id))
-            .unwrap_or_default();
-    ui.horizontal(|ui| {
-        ui.selectable_value(&mut rendered, false, "Template");
-        ui.add_enabled_ui(!rows.is_empty(), |ui| {
-            ui.selectable_value(&mut rendered, true, "Rendered");
-        })
-        .response
-        .on_disabled_hover_text("Create a thread to preview its rendered prompt");
-    });
-    ui.data_mut(|data| data.insert_temp(view_id, rendered));
-
-    if rendered && let Some(index) = choose_thread(ui, chat, tab, rows) {
-        let thread = &rows[index];
-        let id = thread.chat_id;
-        let key = ui.make_persistent_id(("prompt-text", id));
-        let prompt = match crate::background_load::load(
-            ui,
-            key,
-            thread.revision,
-            std::time::Duration::MAX,
-            move |_| {
-                Ok(std::sync::Arc::new(
-                    store.shared_snapshot(id)?.model_system_prompt(),
-                ))
-            },
-        ) {
-            Ok(Some(text)) => text,
-            Ok(None) => return,
-            Err(e) => {
-                ui.label(e.to_string());
-                return;
-            }
-        };
-        if ui.button("Copy prompt").clicked() {
-            ui.ctx().copy_text(prompt.as_ref().clone());
-        }
-        ui.separator();
-        ScrollArea::vertical()
-            .id_salt(("rendered-prompt", thread.chat_id))
-            .show(ui, |ui| show_prompt_text(ui, &prompt));
+    let Some(index) = choose_thread(
+        ui,
+        &mut app.agent_chat,
+        app.tabs.active_id(),
+        &inventory.rows,
+    ) else {
+        ui.weak("Create a chat to preview its prompt.");
         return;
+    };
+    let thread = &inventory.rows[index];
+    let id = thread.chat_id;
+    let key = ui.make_persistent_id(("prompt-text", id));
+    let prompt = match background_load::load_with_activity(
+        ui,
+        key,
+        thread.revision,
+        Duration::MAX,
+        None,
+        move |_| Ok(Arc::new(store.shared_snapshot(id)?.model_system_prompt())),
+    ) {
+        Ok(LoadState::Ready(text) | LoadState::Refreshing(text)) => text,
+        Ok(LoadState::Loading) => {
+            ui.weak("Loading system prompt...");
+            return;
+        }
+        Err(error) => {
+            ui.colored_label(ui.visuals().error_fg_color, format!("{error:#}"));
+            return;
+        }
+    };
+    if ui.button("Copy prompt").clicked() {
+        ui.ctx().copy_text(prompt.as_ref().clone());
     }
-
-    show_prompt_template(ui, chat, chat.approval_store().prompt_store());
+    ui.separator();
+    ScrollArea::vertical()
+        .id_salt(("rendered-prompt", id))
+        .show(ui, |ui| show_prompt_text(ui, &prompt));
 }
 
-fn show_prompt_template(
-    ui: &mut Ui,
-    chat: &mut AgentChat,
-    store: cloud_terrastodon_shell::AgentPromptStore,
-) {
+fn show_prompt_template(ui: &mut Ui, chat: &mut AgentChat, store: AgentPromptStore) {
     ui.label("Changes apply to new threads. Thread details are added when the prompt is rendered.");
 
-    if let Some(result) = crate::background_load::receive(&mut chat.prompt_job) {
+    if let Some(result) = background_load::receive(&mut chat.prompt_job) {
         match result {
             Ok(prompt) => {
                 chat.prompt = Some(prompt);
@@ -99,21 +107,17 @@ fn show_prompt_template(
             }
         }
     }
-    if chat.prompt_job.is_some() {
-        ui.spinner();
-        return;
-    }
     let Some(prompt) = chat.prompt.as_ref() else {
-        if let Some(e) = &chat.prompt_error {
-            DiagnosticReportView::new(e).show(ui);
-            if !ui.button("Retry").clicked() {
-                return;
+        if chat.prompt_job.is_none() {
+            if let Some(error) = &chat.prompt_error {
+                DiagnosticReportView::new(error).show(ui);
+                if !ui.button("Retry").clicked() {
+                    return;
+                }
             }
+            chat.prompt_job = Some(background_load::launch(ui, move || store.selection()));
         }
-        chat.prompt_job = Some(crate::background_load::launch(ui, move || {
-            store.selection()
-        }));
-        ui.spinner();
+        ui.weak("Loading system prompt...");
         return;
     };
     if let Some(e) = &chat.prompt_error {
@@ -129,13 +133,19 @@ fn show_prompt_template(
             show_prompt_text(ui, AGENT_CHAT_SYSTEM_PROMPT_TEMPLATE)
         });
         let ui = &mut columns[1];
-        ui.heading("User prompt");
+        let saving = chat.prompt_job.is_some();
+        ui.horizontal(|ui| {
+            ui.heading("User prompt");
+            if saving {
+                ui.weak("Saving...");
+            }
+        });
         match prompt {
             SystemPromptSelection::BuiltInDefault => {
                 ui.label("Using built-in default");
             }
             SystemPromptSelection::Customized { updated_at, .. } => {
-                ui.label(format!("Customized · {updated_at}"));
+                ui.label(format!("Customized · {}", format_timestamp(*updated_at)));
                 if prompt.built_in_newer() {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
@@ -145,11 +155,18 @@ fn show_prompt_template(
             }
         }
         ui.horizontal_wrapped(|ui| {
-            let save = ui.button("Save prompt").clicked();
-            if ui.button("Discard changes").clicked() {
+            let save = ui
+                .add_enabled(!saving, Button::new("Save prompt"))
+                .clicked();
+            if ui
+                .add_enabled(!saving, Button::new("Discard changes"))
+                .clicked()
+            {
                 *draft = prompt.text().to_owned();
             }
-            let reset = ui.button("Reset to built-in default").clicked();
+            let reset = ui
+                .add_enabled(!saving, Button::new("Reset to built-in default"))
+                .clicked();
             if ui.button("Copy prompt").clicked() {
                 ui.ctx().copy_text(draft.clone());
             }
@@ -159,14 +176,15 @@ fn show_prompt_template(
                 } else {
                     draft.clone()
                 };
-                chat.prompt_job = Some(crate::background_load::launch(ui, move || {
+                chat.prompt_job = Some(background_load::launch(ui, move || {
                     store.save(&text)?;
                     store.selection()
                 }));
             }
         });
         ScrollArea::vertical().id_salt("user").show(ui, |ui| {
-            ui.add(
+            ui.add_enabled(
+                chat.prompt_job.is_none(),
                 TextEdit::multiline(draft)
                     .code_editor()
                     .desired_width(f32::INFINITY)
@@ -188,7 +206,7 @@ fn choose_thread(
     ui: &mut Ui,
     chat: &mut AgentChat,
     tab: PortalTabId,
-    rows: &[cloud_terrastodon_shell::agent_chat::ChatStatus],
+    rows: &[ChatStatus],
 ) -> Option<usize> {
     let selected = chat
         .selected
@@ -218,7 +236,6 @@ fn choose_thread(
 
 #[tokio::test]
 async fn template_idle_frames_reuse_loaded_prompt() -> eyre::Result<()> {
-    use cloud_terrastodon_shell::AgentPromptStore;
     let dir = tempfile::tempdir()?;
     let store = AgentPromptStore::new(dir.path().into());
     std::fs::write(dir.path().join("system-prompt.txt"), "Temporary prompt")?;

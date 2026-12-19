@@ -6,8 +6,12 @@ use super::chat_updates::ChatUpdates;
 use super::durable_review::DurableReview;
 use super::durable_tool_call_card::DurableToolCallCard;
 use crate::app::MyApp;
+use crate::background_load;
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::chat_view::ChatView;
 use crate::portal_tab_id::PortalTabId;
+use crate::portal_tab_target::PortalTabTarget;
+use crate::portal_tabs::PortalTabs;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
@@ -15,13 +19,17 @@ use cloud_terrastodon_shell::AgentApprovalPolicy;
 use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::AgentChatThreadId;
 use cloud_terrastodon_shell::AgentRuleState;
+use cloud_terrastodon_shell::SystemPromptSelection;
 use cloud_terrastodon_shell::agent_chat::ChatCallId;
 use cloud_terrastodon_shell::agent_chat::ChatDraft;
 use cloud_terrastodon_shell::agent_chat::ChatDraftLock;
 use cloud_terrastodon_shell::agent_chat::ChatMessageId;
 use eframe::egui::Context;
+use eframe::egui::Id;
 use eframe::egui::Ui;
 use std::collections::HashMap;
+use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::mpsc::Receiver;
@@ -33,6 +41,7 @@ use teamy_tracing::gui::DiagnosticReportView;
 // Only the visible editor owns a strong reference. Workers may return the
 // acquired lock or failed save to that editor, but cannot recreate it.
 type DraftSlot = Arc<Mutex<Option<(ChatDraftLock, ChatDraft)>>>;
+type RuleUpdate = Box<dyn FnOnce(AgentApprovalStore) -> eyre::Result<AgentApprovalPolicy> + Send>;
 
 /// Live views, model inventory, and approval rules owned by one GUI window.
 #[derive(Default)]
@@ -48,20 +57,22 @@ pub(crate) struct AgentChat {
     pub(super) selected: HashMap<PortalTabId, AgentChatThreadId>,
     pub(super) models: AgentChatModelCatalogue,
     pub(crate) rules: Option<AgentApprovalPolicy>,
-    pub(super) rules_generation: u64,
+    pub(crate) rules_generation: u64,
     pub(super) loaded_generation: u64,
     pub(super) rules_error: Option<DiagnosticReport>,
     pub(crate) decision_log: Option<OperationAuthorizationDecisionLog>,
     pub(super) shell_rule_draft: AgentChatShellRuleDraft,
     pub(super) max_result_tokens_edit: Option<usize>,
     pub(super) unknown_context_tokens_edit: Option<usize>,
-    pub(super) prompt: Option<cloud_terrastodon_shell::SystemPromptSelection>,
-    pub(super) prompt_job: Option<
-        std::sync::mpsc::Receiver<eyre::Result<cloud_terrastodon_shell::SystemPromptSelection>>,
-    >,
-    pub(super) creating:
-        Option<std::sync::mpsc::Receiver<eyre::Result<crate::portal_tab_target::PortalTabTarget>>>,
+    pub(super) prompt: Option<SystemPromptSelection>,
+    pub(super) prompt_job: Option<Receiver<eyre::Result<SystemPromptSelection>>>,
+    pub(super) creating: Option<Receiver<eyre::Result<(PortalTabTarget, bool)>>>,
+    pub(super) creating_drops: Vec<PathBuf>,
+    pub(super) creating_error: Option<DiagnosticReport>,
     approval_job: Option<Receiver<eyre::Result<(AgentApprovalPolicy, u64)>>>,
+    approval_queue: VecDeque<RuleUpdate>,
+    // The rule editor submits only when idle and stays disabled through completion.
+    pub(super) saving_shell_rule: bool,
     pub(super) prompt_draft: Option<String>,
     pub(super) prompt_error: Option<DiagnosticReport>,
     scoped_store: Option<AgentApprovalStore>,
@@ -86,18 +97,21 @@ impl AgentChat {
 
     pub(crate) fn decision_log(
         &mut self,
-        ui: &mut eframe::egui::Ui,
+        ui: &mut Ui,
     ) -> Option<OperationAuthorizationDecisionLog> {
         if self.decision_log.is_none() {
             let path = self.approval_store().decision_log_path();
-            let key = eframe::egui::Id::new(("decision-log", &path));
-            match crate::background_load::load(ui, key, 0, Duration::MAX, move |_| {
-                OperationAuthorizationDecisionLog::open_shared(path).map(std::sync::Arc::new)
+            let key = Id::new(("decision-log", &path));
+            match background_load::load(ui, key, 0, Duration::MAX, move |_| {
+                OperationAuthorizationDecisionLog::open_shared(path).map(Arc::new)
             }) {
                 Ok(Some(log)) => self.decision_log = Some(log.as_ref().clone()),
-                Ok(None) => return None,
+                Ok(None) => {
+                    ui.weak("Loading permissions...");
+                    return None;
+                }
                 Err(error) => {
-                    ui.colored_label(ui.visuals().error_fg_color, error.to_string());
+                    ui.colored_label(ui.visuals().error_fg_color, format!("{error:#}"));
                     return None;
                 }
             }
@@ -114,17 +128,23 @@ impl AgentChat {
 
     pub(super) fn update_rules(
         &mut self,
-        ui: &eframe::egui::Ui,
+        ui: &Ui,
         work: impl FnOnce(AgentApprovalStore) -> eyre::Result<AgentApprovalPolicy> + Send + 'static,
     ) {
-        let store = self.approval_store();
-        if self.approval_job.is_some() {
-            return;
+        self.approval_queue.push_back(Box::new(work));
+        self.start_next_update(ui.ctx());
+    }
+
+    fn start_next_update(&mut self, ctx: &Context) {
+        if self.approval_job.is_none()
+            && let Some(work) = self.approval_queue.pop_front()
+        {
+            let store = self.approval_store();
+            self.approval_job = Some(background_load::launch_context(ctx, move || {
+                let policy = work(store.clone())?;
+                Ok((policy, store.generation()))
+            }));
         }
-        self.approval_job = Some(crate::background_load::launch(ui, move || {
-            let policy = work(store.clone())?;
-            Ok((policy, store.generation()))
-        }));
     }
 
     pub(super) fn poll_rules(
@@ -133,13 +153,16 @@ impl AgentChat {
         tracker: &AppWorkTracker,
         scope: &CancellationScope,
     ) {
-        if let Some(result) = crate::background_load::receive(&mut self.approval_job) {
+        if let Some(result) = background_load::receive(&mut self.approval_job) {
+            let saved_draft = std::mem::take(&mut self.saving_shell_rule);
             match result {
                 Ok((policy, generation)) => {
                     self.loaded_generation = generation;
                     self.rules_generation = self.rules_generation.wrapping_add(1);
                     self.rules = Some(policy);
-                    self.rules_error = None;
+                    if saved_draft {
+                        self.shell_rule_draft.clear();
+                    }
                 }
                 Err(error) => {
                     self.rules_error = Some(capture_gui_failure(
@@ -148,6 +171,8 @@ impl AgentChat {
                     ))
                 }
             }
+            // A later success must not hide a failed edit. Reload clears the report.
+            self.start_next_update(ctx);
         }
         if self.approval_job.is_none()
             && ((self.rules.is_none() && self.rules_error.is_none())
@@ -157,16 +182,11 @@ impl AgentChat {
             self.loaded_generation = store.generation();
             let (tx, rx) = std::sync::mpsc::channel();
             let ctx = ctx.clone();
-            match crate::background_load::spawn_read(
-                tracker,
-                scope,
-                "Loading chat approvals",
-                move || {
-                    let generation = store.generation();
-                    let _ = tx.send(store.load().map(|policy| (policy, generation)));
-                    ctx.request_repaint();
-                },
-            ) {
+            match background_load::spawn_read(tracker, scope, "Loading chat approvals", move || {
+                let generation = store.generation();
+                let _ = tx.send(store.load().map(|policy| (policy, generation)));
+                ctx.request_repaint();
+            }) {
                 Ok(()) => self.approval_job = Some(rx),
                 Err(error) => {
                     self.rules_error =
@@ -182,19 +202,21 @@ impl AgentChat {
             .filter(|_| self.approval_job.is_none() && self.rules_error.is_none())
     }
 
+    pub(super) fn updating_rules(&self) -> bool {
+        self.approval_job.is_some()
+    }
+
     pub(super) fn show_rules_status(&self, ui: &mut Ui) {
-        if self.approval_job.is_some() || (self.rules.is_none() && self.rules_error.is_none()) {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(if self.rules.is_some() {
-                    "Updating chat approvals…"
-                } else {
-                    "Loading chat approvals…"
-                });
+        if self.updating_rules() || (self.rules.is_none() && self.rules_error.is_none()) {
+            ui.weak(if self.rules.is_some() {
+                "Updating chat approvals..."
+            } else {
+                "Loading chat approvals..."
             });
-        } else if let Some(error) = &self.rules_error {
+        }
+        if let Some(error) = &self.rules_error {
             ui.collapsing(
-                "Could not load approvals. Reload in Rules & Profiles.",
+                "Could not update approvals. Reload in Rules & Profiles.",
                 |ui| DiagnosticReportView::new(error).show(ui),
             );
         }
@@ -221,6 +243,11 @@ impl AgentChat {
 
 impl MyApp {
     pub(crate) fn poll_agent_chat(&mut self, ctx: &Context) {
+        // Keep draining accepted writes after the user navigates away from Agent Chat.
+        if self.agent_chat.updating_rules() {
+            self.agent_chat
+                .poll_rules(ctx, &self.work_tracker, self.executor.cancellation());
+        }
         self.agent_chat.models.poll();
         if self.agent_chat.models.is_loading() {
             ctx.request_repaint_after(Duration::from_millis(150));
@@ -252,9 +279,7 @@ impl MyApp {
 }
 
 impl AgentChat {
-    pub(crate) fn retain_visible_editors(&mut self, tabs: &crate::portal_tabs::PortalTabs) {
-        use crate::chat_view::ChatView;
-        use crate::portal_tab_target::PortalTabTarget;
+    pub(crate) fn retain_visible_editors(&mut self, tabs: &PortalTabs) {
         self.editors.retain(|(tab, id, _), _| {
             let Some(current) = tabs.tab(*tab) else {
                 return false;
@@ -267,27 +292,33 @@ impl AgentChat {
         self.pending_reviews
             .retain(|(tab, _), _| tabs.tab(*tab).is_some());
         self.follow_latest.retain(|tab, _| tabs.tab(*tab).is_some());
+        self.selected.retain(|tab, _| tabs.tab(*tab).is_some());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::agent_chat_ui::show_agent_chat_navigation;
+    use super::super::agent_chat_ui::show_tools;
     use super::*;
     use crate::portal_page::PortalPage;
     use crate::portal_tab_open::PortalTabOpen;
-    use crate::portal_tab_target::PortalTabTarget;
     use crate::sidebar_state::SidebarState;
     use eframe::egui::Event;
+    use eframe::egui::Modifiers;
+    use eframe::egui::PointerButton;
+    use eframe::egui::Pos2;
     use eframe::egui::RawInput;
+    use eframe::egui::Rect;
+    use eframe::egui::Shape;
+    use eframe::egui::Vec2;
     use eframe::egui::accesskit::Action;
     use eframe::egui::accesskit::ActionRequest;
     use eframe::egui::accesskit::TreeId;
     use teamy_cancellation::CancellationToken;
 
     #[tokio::test]
-    async fn save_publishes_once_without_reloading() -> eyre::Result<()> {
-        use std::time::Duration;
+    async fn same_frame_saves_publish_in_order_without_reloading() -> eyre::Result<()> {
         let dir = tempfile::tempdir()?;
         let store = AgentApprovalStore::new(dir.path().into());
         let mut chat = AgentChat {
@@ -302,20 +333,128 @@ mod tests {
                     chat.update_rules(ui, |store| {
                         store.update_settings(|s| s.force_approval = true)
                     });
+                    chat.update_rules(ui, |store| {
+                        let policy = store.load()?;
+                        eyre::ensure!(policy.settings.force_approval, "Second save ran first");
+                        store.update_settings(|s| s.read_only = true)
+                    });
                 });
                 output.textures_delta.clear();
                 tokio::time::timeout(Duration::from_secs(5), async {
-                    while chat.rules_generation == 0 {
+                    while chat.updating_rules() {
                         chat.poll_rules(&ctx, &tracker, &scope);
                         tokio::task::yield_now().await;
                     }
                 })
                 .await?;
                 chat.poll_rules(&ctx, &tracker, &scope);
-                assert!(chat.ready_rules().unwrap().settings.force_approval);
+                let saved = store.load()?;
+                assert!(saved.settings.force_approval);
+                assert!(saved.settings.read_only);
+                assert_eq!(chat.ready_rules().unwrap().settings, saved.settings);
                 assert_eq!(chat.loaded_generation, store.generation());
-                assert_eq!(chat.rules_generation, 1);
+                assert_eq!(chat.rules_generation, 2);
                 assert!(tracker.is_empty()?);
+                tracker.finish(&scope).await
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn failed_proposal_preserves_the_draft_until_a_successful_retry() -> eyre::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let blocked = directory.path().join("file-instead-of-directory");
+        std::fs::write(&blocked, "")?;
+        let draft = AgentChatShellRuleDraft {
+            id: "allow-echo".into(),
+            description: "Allow echo".into(),
+            expression: r#"if { $request.operation | is '"cloud_terrastodon_shell::echo_command::EchoCommand"' } { permit --timeout 30s --any-args }"#.into(),
+        };
+        let mut chat = AgentChat {
+            scoped_store: Some(AgentApprovalStore::new(blocked)),
+            rules: Some(AgentApprovalPolicy::default()),
+            shell_rule_draft: draft.clone(),
+            ..Default::default()
+        };
+        let ctx = Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        let frame = |chat: &mut AgentChat, events| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 1600.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show_tools(ui, chat),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let click = |chat: &mut AgentChat, label: &str| {
+            let pos = frame(chat, vec![])
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        let center = text.visual_bounding_rect().center();
+                        clipped.clip_rect.contains(center).then_some(center)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing {label}"));
+            for pressed in [true, false] {
+                frame(
+                    chat,
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        let tracker = AppWorkTracker::new();
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let drain = async |chat: &mut AgentChat| {
+                    tokio::time::timeout(Duration::from_secs(5), async {
+                        while chat.updating_rules() {
+                            chat.poll_rules(&ctx, &tracker, &scope);
+                            tokio::task::yield_now().await;
+                        }
+                    })
+                    .await
+                };
+                click(&mut chat, "Add shell rule");
+                click(&mut chat, "Save rule proposal");
+                assert!(chat.updating_rules());
+                assert_eq!(chat.shell_rule_draft.expression, draft.expression);
+                drain(&mut chat).await?;
+                assert!(chat.rules_error.is_some());
+                assert_eq!(chat.shell_rule_draft.id, draft.id);
+                assert_eq!(chat.shell_rule_draft.description, draft.description);
+                assert_eq!(chat.shell_rule_draft.expression, draft.expression);
+
+                chat.scoped_store = Some(AgentApprovalStore::new(directory.path().into()));
+                click(&mut chat, "Reload approvals");
+                chat.poll_rules(&ctx, &tracker, &scope);
+                drain(&mut chat).await?;
+                click(&mut chat, "Save rule proposal");
+                assert!(chat.updating_rules());
+                assert_eq!(chat.shell_rule_draft.expression, draft.expression);
+                drain(&mut chat).await?;
+                assert!(
+                    chat.ready_rules()
+                        .unwrap()
+                        .rule_records()
+                        .iter()
+                        .any(|record| record.id.as_str() == draft.id)
+                );
+                assert!(chat.shell_rule_draft.expression.is_empty());
                 tracker.finish(&scope).await
             })
             .await

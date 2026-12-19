@@ -18,31 +18,44 @@ pub(crate) fn show_demo_mode(app: &mut MyApp, ui: &mut Ui) {
                     context.request_discard("demo mode changed");
                 }
                 Err(error) => {
-                    context.data_mut(|d| d.insert_temp(id, error.to_string()));
+                    context.data_mut(|d| d.insert_temp(id, format!("{error:#}")));
                 }
             }
         });
     }
-    if app.demo_inventory.is_some() {
-        ui.spinner();
-        ui.disable();
+    let busy = app.demo_inventory.is_some();
+    ui.add_enabled_ui(!busy, |ui| show_account_controls(app, ui));
+    if busy {
+        ui.weak("Loading accounts…");
     }
+
+    let error_id = ui.make_persistent_id("demo-mode-error");
+    if let Some(error) = ui.data(|data| data.get_temp::<String>(error_id)) {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+        if ui.button("Dismiss").clicked() {
+            ui.data_mut(|data| data.remove::<String>(error_id));
+        }
+    }
+}
+
+fn show_account_controls(app: &mut MyApp, ui: &mut Ui) {
     if let Some(id) = app.egui_config.demo_account {
-        ui.label("Only the demo account and its associated tenant are available in this window and Agent Chat.");
-        if let Some(account) = app
+        ui.label("This window and Agent Chat use only the demo account and its tenant.");
+        match app
             .account_picker
             .catalogue
             .as_ref()
-            .ok()
-            .and_then(|catalogue| catalogue.by_id(id).ok())
+            .map_err(|error| format!("{error:#}"))
+            .and_then(|catalogue| catalogue.by_id(id).map_err(|error| format!("{error:#}")))
         {
-            ui.strong(AzureAccountPicker::display_alias(
-                account.alias.as_str(),
-                true,
-            ));
-            ui.weak(AzureAccountDetails::namespace_label(&account.namespace));
-        } else {
-            ui.label("The demo account is unavailable.");
+            Ok(account) => {
+                ui.strong(AzureAccountPicker::display_alias(
+                    account.alias.as_str(),
+                    true,
+                ));
+                ui.weak(AzureAccountDetails::namespace_label(&account.namespace));
+            }
+            Err(error) => show_catalogue_error(ui, error),
         }
         ui.add_space(8.0);
         if ui.button("Stop demo mode").clicked() {
@@ -51,10 +64,15 @@ pub(crate) fn show_demo_mode(app: &mut MyApp, ui: &mut Ui) {
     } else {
         choose_demo_account(app, ui);
     }
+}
 
-    let error_id = ui.make_persistent_id("demo-mode-error");
-    if let Some(error) = ui.data(|data| data.get_temp::<String>(error_id)) {
-        ui.colored_label(ui.visuals().error_fg_color, error);
+fn show_catalogue_error(ui: &mut Ui, error: String) {
+    let dismissed = ui.make_persistent_id("dismissed-account-error");
+    if ui.data(|data| data.get_temp::<String>(dismissed)).as_ref() != Some(&error) {
+        ui.colored_label(ui.visuals().error_fg_color, &error);
+        if ui.button("Dismiss").clicked() {
+            ui.data_mut(|data| data.insert_temp(dismissed, error));
+        }
     }
 }
 
@@ -94,9 +112,9 @@ fn choose_demo_account(app: &mut MyApp, ui: &mut Ui) {
             selected = None;
             ui.label("Register an account to start demo mode.");
         }
-        Err(_) => {
+        Err(error) => {
             selected = None;
-            ui.label("Could not load accounts.");
+            show_catalogue_error(ui, format!("{error:#}"));
         }
     }
     if let Some(id) = selected {

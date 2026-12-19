@@ -105,7 +105,7 @@ impl NotebookCellApproval {
                     Ok(editor) => valid &= editor.show(ui, request, self.force_ask),
                     Err(error) => {
                         valid = false;
-                        ui.label(error.to_string());
+                        ui.label(format!("{error:#}"));
                     }
                 }
             });
@@ -136,7 +136,7 @@ impl NotebookCellApproval {
     pub fn submit(&self, log: &OperationAuthorizationDecisionLog) -> Result<NotebookReviewOutcome> {
         let mut submission = self.submission.retry();
         for (index, (request, _, editor)) in self.stages.iter().enumerate() {
-            let editor = editor.as_ref().map_err(|e| eyre::eyre!("{e}"))?;
+            let editor = editor.as_ref().map_err(|error| eyre::eyre!("{error:#}"))?;
             submission.answer(
                 index,
                 request,

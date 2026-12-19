@@ -23,8 +23,14 @@ use eframe::egui::Id;
 use eframe::egui::Ui;
 use eyre::Result;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
+use std::sync::mpsc::TryRecvError;
+use std::time::Duration;
+use std::time::SystemTime;
 use teamy_tracing::DiagnosticReport;
+
+type PendingVariable = (Id, Receiver<Result<(NotebookSnapshot, CliOutput)>>);
 
 /// Multi-notebook manager owned by one GUI window, backed by [`NotebookStore`].
 pub(crate) struct NotebookRegistry {
@@ -36,6 +42,7 @@ pub(crate) struct NotebookRegistry {
     pub(crate) generation: u64,
     pub open: HashMap<NotebookId, NotebookWorkspace>,
     pub active_variable_notebook: Option<NotebookId>,
+    storing_variable: Option<PendingVariable>,
     pub new_title_draft: String,
     pub error: Option<DiagnosticReport>,
 }
@@ -61,6 +68,7 @@ impl NotebookRegistry {
             generation: 0,
             open: HashMap::new(),
             active_variable_notebook: None,
+            storing_variable: None,
             new_title_draft: String::new(),
             error: None,
         }
@@ -73,6 +81,10 @@ impl NotebookRegistry {
     pub fn refresh_summaries(&mut self) {
         self.summaries_loaded = false;
         self.generation = self.generation.wrapping_add(1);
+    }
+
+    pub fn loading_summaries(&self) -> bool {
+        self.listing.is_some() && self.summaries.is_empty()
     }
 
     pub fn ensure_summaries_loaded(&mut self, ui: &Ui) {
@@ -135,7 +147,7 @@ impl NotebookRegistry {
             match result {
                 Ok(snapshot) => {
                     let id = snapshot.id;
-                    self.accept(snapshot);
+                    self.accept(ui.ctx(), snapshot);
                     self.refresh_summaries();
                     self.active_variable_notebook = Some(id);
                     return Some(id);
@@ -150,25 +162,25 @@ impl NotebookRegistry {
         None
     }
 
-    pub fn accept(&mut self, snapshot: NotebookSnapshot) {
+    pub fn accept(&mut self, ctx: &Context, snapshot: NotebookSnapshot) {
         if let Some(workspace) = self.open.get_mut(&snapshot.id) {
             if workspace.writes.is_empty() && snapshot.revision > workspace.revision {
                 workspace.apply_snapshot(snapshot);
             }
         } else {
             self.open
-                .insert(snapshot.id, NotebookWorkspace::from_snapshot(snapshot));
+                .insert(snapshot.id, NotebookWorkspace::from_snapshot(ctx, snapshot));
         }
     }
 
     pub fn refresh_open(&mut self, ui: &mut Ui, id: NotebookId) {
-        use std::time::Duration;
         let store = self.store.clone();
         let path = store.notebook_path(id);
         let key = Id::new(("notebook", &path));
         let interval = Duration::from_millis(750);
-        ui.ctx().request_repaint_after(interval);
-        let result = crate::background_load::load::<((u64, std::time::SystemTime), NotebookSnapshot)>(
+        // User input, focus changes and active runs already wake egui. Only
+        // check the file on those frames, never on an idle repaint timer.
+        let result = crate::background_load::load::<((u64, SystemTime), NotebookSnapshot)>(
             ui,
             key,
             self.generation,
@@ -181,7 +193,7 @@ impl NotebookRegistry {
                 {
                     return Ok(previous);
                 }
-                Ok(std::sync::Arc::new((stamp, store.snapshot(id, None)?)))
+                Ok(Arc::new((stamp, store.snapshot(id, None)?)))
             },
         );
         match result {
@@ -191,7 +203,7 @@ impl NotebookRegistry {
                     .get(&id)
                     .is_none_or(|ws| ws.revision < snapshot.1.revision)
                 {
-                    self.accept(snapshot.1.clone());
+                    self.accept(ui.ctx(), snapshot.1.clone());
                 }
                 self.active_variable_notebook = Some(id);
             }
@@ -213,6 +225,37 @@ impl NotebookRegistry {
             })
     }
 
+    // Poll independently of the originating tab so closing it never leaves
+    // other Store buttons disabled or discards a completed capture.
+    pub fn poll_stored_variable(&mut self, ctx: &Context) {
+        let Some((id, job)) = &self.storing_variable else {
+            return;
+        };
+        let result = match job.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(eyre::eyre!("Variable worker stopped")),
+        };
+        let id = *id;
+        self.storing_variable = None;
+        match result {
+            Ok((snapshot, value)) => {
+                let notebook_id = snapshot.id;
+                self.accept(ctx, snapshot);
+                self.active_variable_notebook = Some(notebook_id);
+                self.refresh_summaries();
+                if let Some(workspace) = self.open.get_mut(&notebook_id) {
+                    let name = workspace.variables.store(value);
+                    ctx.data_mut(|data| data.insert_temp(id, (notebook_id, name)));
+                }
+            }
+            Err(error) => {
+                let message = format!("Could not store variable: {error:#}");
+                ctx.data_mut(|data| data.insert_temp(id.with("store-error"), message));
+            }
+        }
+    }
+
     /// Capture the current view's value on demand and offer to inspect it in a Notebook.
     pub fn show_store_variable(
         &mut self,
@@ -224,11 +267,12 @@ impl NotebookRegistry {
     ) -> Option<(PortalTabOpen, NotebookId, String)> {
         let mut stored = ui.data(|data| data.get_temp::<(NotebookId, String)>(id));
         if ui
-            .add_enabled(capture.is_some(), button)
+            .add_enabled(capture.is_some() && self.storing_variable.is_none(), button)
             .on_hover_text(description)
             .clicked()
             && let Some(capture) = capture
         {
+            ui.data_mut(|data| data.remove::<String>(id.with("store-error")));
             let value = capture();
             if let Some(notebook_id) = self.active_variable_notebook
                 && let Some(workspace) = self.open.get_mut(&notebook_id)
@@ -238,53 +282,25 @@ impl NotebookRegistry {
                 stored = Some((notebook_id, name));
             } else {
                 let store = self.store.clone();
-                let ctx = ui.ctx().clone();
-                tokio::task::spawn_blocking(move || {
-                    let result = (|| -> Result<_> {
-                        if let Some(first) = store.list()?.first() {
-                            store.snapshot(first.id, None)
-                        } else {
-                            Self::create(
-                                &store,
-                                "Scratchpad".into(),
-                                vec![ShellNotebookCell::Code(String::new())],
-                            )
-                        }
-                    })()
-                    .map_err(|e| e.to_string());
-                    ctx.data_mut(|d| {
-                        d.insert_temp(
-                            id.with("capture"),
-                            Some((result, std::sync::Arc::new(value))),
-                        )
-                    });
-                    ctx.request_repaint();
+                let job = launch(ui, move || {
+                    let snapshot = if let Some(first) = store.list()?.first() {
+                        store.snapshot(first.id, None)?
+                    } else {
+                        Self::create(
+                            &store,
+                            "Scratchpad".into(),
+                            vec![ShellNotebookCell::Code(String::new())],
+                        )?
+                    };
+                    Ok((snapshot, value))
                 });
+                self.storing_variable = Some((id, job));
             }
         }
-        if let Some((result, value)) = ui.data_mut(|d| {
-            d.remove_temp::<Option<(Result<NotebookSnapshot, String>, std::sync::Arc<CliOutput>)>>(
-                id.with("capture"),
-            )
-            .flatten()
-        }) {
-            match result {
-                Ok(snapshot) => {
-                    let notebook_id = snapshot.id;
-                    self.accept(snapshot);
-                    self.active_variable_notebook = Some(notebook_id);
-                    if let Some(ws) = self.open.get_mut(&notebook_id) {
-                        let name = ws.variables.store(value.clone_value());
-                        ui.data_mut(|d| d.insert_temp(id, (notebook_id, name.clone())));
-                        stored = Some((notebook_id, name));
-                    }
-                }
-                Err(e) => {
-                    self.error = Some(capture_gui_failure(
-                        eyre::eyre!(e),
-                        "Could not store variable",
-                    ))
-                }
+        if let Some(error) = ui.data(|data| data.get_temp::<String>(id.with("store-error"))) {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+            if ui.small_button("Dismiss").clicked() {
+                ui.data_mut(|data| data.remove::<String>(id.with("store-error")));
             }
         }
         let (notebook_id, name) = stored.filter(|(notebook_id, name)| {
@@ -341,8 +357,11 @@ mod tests {
     use cloud_terrastodon_shell::NotebookSnapshot;
     use cloud_terrastodon_shell::NotebookStore;
     use cloud_terrastodon_shell::ShellNotebookCell;
+    use eframe::egui::Context;
+    use eframe::egui::ViewportId;
     use eyre::Result;
     use std::fs;
+    use std::time::Duration;
 
     #[tokio::test]
     async fn notebook_frames_reuse_snapshot_then_refresh_agent_edits() -> Result<()> {
@@ -350,14 +369,21 @@ mod tests {
         let store = NotebookStore::new(dir.path().to_owned());
         let id = store.create("First", ExecutionOrigin::User)?.id;
         let mut registry = NotebookRegistry::with_store(store.clone());
-        let ctx = eframe::egui::Context::default();
+        let ctx = Context::default();
         let frame = |registry: &mut NotebookRegistry| {
             let mut output = ctx.run_ui(Default::default(), |ui| registry.refresh_open(ui, id));
             output.textures_delta.clear();
+            output.viewport_output[&ViewportId::ROOT].repaint_delay
         };
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(5), async {
             while !registry.open.contains_key(&id) {
                 frame(&mut registry);
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while frame(&mut registry) != Duration::MAX {
                 tokio::task::yield_now().await;
             }
         })
@@ -379,10 +405,10 @@ mod tests {
             frame(&mut registry);
             assert_eq!(registry.open[&id].revision, before);
         }
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(5), async {
             while registry.open[&id].revision == before {
                 frame(&mut registry);
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
         .await?;
@@ -399,6 +425,7 @@ mod tests {
         ));
         let store = NotebookStore::new(dir.join("notebooks"));
         let mut registry = NotebookRegistry::with_store(store.clone());
+        let ctx = Context::default();
 
         let first = NotebookRegistry::create(
             &store,
@@ -406,14 +433,14 @@ mod tests {
             vec![ShellNotebookCell::Code(String::new())],
         )?;
         let first_id = first.id;
-        registry.accept(first);
+        registry.accept(&ctx, first);
         let template_cells: Vec<ShellNotebookCell> =
             facet_json::from_str(GROUP_ACCESS_REVIEW_NOTEBOOK)?;
         let template_count = template_cells.len();
         let review =
             NotebookRegistry::create(&store, "Group access review".into(), template_cells)?;
         let review_id = review.id;
-        registry.accept(review);
+        registry.accept(&ctx, review);
         registry.summaries = store.list()?;
 
         assert_eq!(registry.summaries.len(), 2);
@@ -455,7 +482,7 @@ mod tests {
             },
         )?;
 
-        registry.accept(store.snapshot(first_id, None)?);
+        registry.accept(&ctx, store.snapshot(first_id, None)?);
         // Opening/syncing pulls the Agent's new cell into the live workspace without losing cell 0.
         {
             let ws = registry.open.get_mut(&first_id).unwrap();
@@ -509,7 +536,7 @@ mod tests {
             ExecutionOrigin::User,
         )?;
         let forked_id = fork.id;
-        registry.accept(fork);
+        registry.accept(&ctx, fork);
         registry.summaries = store.list()?;
         assert_ne!(forked_id, first_id);
         assert_eq!(registry.summaries.len(), 3);

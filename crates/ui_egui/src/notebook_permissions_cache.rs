@@ -1,10 +1,14 @@
 use crate::notebook_permissions_row::NotebookPermissionsRow;
 use crate::notebook_permissions_sort::NotebookPermissionsSort;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
+use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
 use cloud_terrastodon_shell::CommandProfile;
 use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::NotebookId;
+use eyre::Result;
+use eyre::eyre;
 use jiff::Timestamp;
+use std::sync::Arc;
 use teamy_cancellation::CancellationScope;
 
 /// Per-workspace cache for the Notebook Permissions blade.
@@ -13,14 +17,16 @@ use teamy_cancellation::CancellationScope;
 /// and timed permit expiry. The visible index projection is invalidated by the
 /// base row set or by search, filter, and sort changes, so idle frames and
 /// window resizes reuse both without rebuilding the catalogue evaluation.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct NotebookPermissionsCache {
-    rows: Vec<NotebookPermissionsRow>,
-    visible_indices: Vec<usize>,
+    rows: Arc<[NotebookPermissionsRow]>,
+    visible_indices: Arc<[usize]>,
+    pub running: Vec<OperationAuthorizationPermitDetails>,
+    rules_generation: u64,
     human_profile_id: Option<CommandProfileId>,
     agent_profile_id: Option<CommandProfileId>,
     log_revision: u64,
-    next_expiry: Option<Timestamp>,
+    pub next_expiry: Option<Timestamp>,
     rows_generation: u64,
     search: String,
     write_only: bool,
@@ -45,42 +51,46 @@ impl NotebookPermissionsCache {
         human_profile_id: &CommandProfileId,
         agent_profile_id: &CommandProfileId,
         decision_log: &OperationAuthorizationDecisionLog,
+        rules_generation: u64,
         now: Timestamp,
         scope: &CancellationScope,
         search: &str,
         write_only: bool,
         granted_only: bool,
         sort: NotebookPermissionsSort,
-    ) {
+    ) -> Result<()> {
+        // Even revision() can acquire a file lock. This whole refresh runs
+        // on a blocking worker, including the running-jobs menu.
         let log_revision = decision_log.revision();
+        let running = decision_log.running_permits_for_notebook(&notebook_id.to_string())?;
         let expiry_elapsed = self.next_expiry.is_some_and(|expiry| now >= expiry);
         let base_changed = self.human_profile_id.as_ref() != Some(human_profile_id)
             || self.agent_profile_id.as_ref() != Some(agent_profile_id)
             || self.log_revision != log_revision
+            || self.rules_generation != rules_generation
+            || self.running != running
             || expiry_elapsed;
         if base_changed {
-            let human_profile = CommandProfile::resolve_built_in(human_profile_id)
-                .ok()
-                .flatten()
-                .unwrap_or_else(CommandProfile::always_ask);
-            let agent_profile = CommandProfile::resolve_built_in(agent_profile_id)
-                .ok()
-                .flatten()
-                .unwrap_or_else(CommandProfile::always_ask);
-            self.rows = NotebookPermissionsRow::build_rows(
+            let human_profile = CommandProfile::resolve_built_in(human_profile_id)?
+                .ok_or_else(|| eyre!("Unknown human profile {human_profile_id}"))?;
+            let agent_profile = CommandProfile::resolve_built_in(agent_profile_id)?
+                .ok_or_else(|| eyre!("Unknown agent profile {agent_profile_id}"))?;
+            let rows = NotebookPermissionsRow::build_rows(
                 notebook_id,
                 &human_profile,
                 &agent_profile,
                 decision_log,
                 now,
                 scope,
-            );
+            )?;
+            self.next_expiry =
+                decision_log.earliest_active_expiry_for_notebook(&notebook_id.to_string(), now)?;
+            self.rows = rows.into();
+            self.running = running;
+            self.rules_generation = rules_generation;
             self.human_profile_id = Some(human_profile_id.clone());
             self.agent_profile_id = Some(agent_profile_id.clone());
             self.log_revision = log_revision;
-            self.next_expiry = decision_log
-                .earliest_active_expiry_for_notebook(&notebook_id.to_string(), now)
-                .unwrap_or(None);
             self.rows_generation = self.rows_generation.saturating_add(1);
             self.visible_projection_valid = false;
         }
@@ -93,6 +103,7 @@ impl NotebookPermissionsCache {
         {
             self.rebuild_visible_indices(search, write_only, granted_only, sort);
         }
+        Ok(())
     }
 
     /// Total number of cached base rows.
@@ -144,7 +155,7 @@ impl NotebookPermissionsCache {
             .collect();
         visible_indices.sort_by(|&left, &right| self.rows[left].compare(&self.rows[right], sort));
 
-        self.visible_indices = visible_indices;
+        self.visible_indices = visible_indices.into();
         self.search = search.to_owned();
         self.write_only = write_only;
         self.granted_only = granted_only;
@@ -229,13 +240,14 @@ mod tests {
                 &human_profile_id,
                 &agent_profile_id,
                 &decision_log,
+                0,
                 now,
                 scope,
                 "",
                 false,
                 false,
                 NotebookPermissionsSort::default(),
-            );
+            )?;
             let generation = cache.rows_generation;
             let visible = cache.visible_indices.clone();
             let total = cache.total_rows();
@@ -245,13 +257,14 @@ mod tests {
                 &human_profile_id,
                 &agent_profile_id,
                 &decision_log,
+                0,
                 now,
                 scope,
                 "",
                 false,
                 false,
                 NotebookPermissionsSort::default(),
-            );
+            )?;
 
             assert_eq!(cache.rows_generation, generation);
             assert_eq!(cache.visible_indices, visible);
@@ -277,13 +290,14 @@ mod tests {
                 &human_profile_id,
                 &agent_profile_id,
                 &decision_log,
+                0,
                 now,
                 scope,
                 "",
                 false,
                 false,
                 NotebookPermissionsSort::default(),
-            );
+            )?;
             let initial_generation = cache.rows_generation;
             assert_eq!(decision_log.revision(), 0);
 
@@ -295,13 +309,14 @@ mod tests {
                 &human_profile_id,
                 &agent_profile_id,
                 &decision_log,
+                0,
                 now,
                 scope,
                 "",
                 false,
                 false,
                 NotebookPermissionsSort::default(),
-            );
+            )?;
             assert_eq!(cache.rows_generation, initial_generation + 1);
 
             decision_log
@@ -313,13 +328,14 @@ mod tests {
                 &human_profile_id,
                 &agent_profile_id,
                 &decision_log,
+                0,
                 now,
                 scope,
                 "",
                 false,
                 false,
                 NotebookPermissionsSort::default(),
-            );
+            )?;
             assert_eq!(cache.rows_generation, initial_generation + 2);
             eyre::Ok(())
         })
@@ -341,13 +357,14 @@ mod tests {
                 &human_profile_id,
                 &agent_profile_id,
                 &decision_log,
+                0,
                 now,
                 scope,
                 "",
                 false,
                 false,
                 NotebookPermissionsSort::default(),
-            );
+            )?;
             let initial_generation = cache.rows_generation;
 
             agent_profile_id = CommandProfileId::built_in_always_ask();
@@ -356,13 +373,14 @@ mod tests {
                 &human_profile_id,
                 &agent_profile_id,
                 &decision_log,
+                0,
                 now,
                 scope,
                 "",
                 false,
                 false,
                 NotebookPermissionsSort::default(),
-            );
+            )?;
             assert_eq!(cache.rows_generation, initial_generation + 1);
             eyre::Ok(())
         })
@@ -384,13 +402,14 @@ mod tests {
                 &human_profile_id,
                 &agent_profile_id,
                 &decision_log,
+                0,
                 now,
                 scope,
                 "",
                 false,
                 false,
                 NotebookPermissionsSort::default(),
-            );
+            )?;
             let generation = cache.rows_generation;
             let unfiltered = cache.visible_indices.clone();
 
@@ -399,13 +418,14 @@ mod tests {
                 &human_profile_id,
                 &agent_profile_id,
                 &decision_log,
+                0,
                 now,
                 scope,
                 "zzzz-no-such-command",
                 false,
                 false,
                 NotebookPermissionsSort::default(),
-            );
+            )?;
             assert_eq!(cache.rows_generation, generation);
             assert!(cache.visible_indices.is_empty());
             assert_ne!(cache.visible_indices, unfiltered);
@@ -415,13 +435,14 @@ mod tests {
                 &human_profile_id,
                 &agent_profile_id,
                 &decision_log,
+                0,
                 now,
                 scope,
                 "",
                 true,
                 false,
                 NotebookPermissionsSort::default(),
-            );
+            )?;
             assert_eq!(cache.rows_generation, generation);
             assert!(
                 cache
@@ -435,13 +456,14 @@ mod tests {
                 &human_profile_id,
                 &agent_profile_id,
                 &decision_log,
+                0,
                 now,
                 scope,
                 "",
                 false,
                 true,
                 NotebookPermissionsSort::default(),
-            );
+            )?;
             assert_eq!(cache.rows_generation, generation);
             assert!(
                 cache
@@ -459,13 +481,14 @@ mod tests {
                 &human_profile_id,
                 &agent_profile_id,
                 &decision_log,
+                0,
                 now,
                 scope,
                 "",
                 false,
                 false,
                 sort,
-            );
+            )?;
             assert_eq!(cache.rows_generation, generation);
             assert_eq!(cache.sort, sort);
             eyre::Ok(())
@@ -490,13 +513,14 @@ mod tests {
                 &human_profile_id,
                 &agent_profile_id,
                 &decision_log,
+                0,
                 now,
                 scope,
                 "",
                 false,
                 false,
                 NotebookPermissionsSort::default(),
-            );
+            )?;
             let generation = cache.rows_generation;
             let expiry = cache.next_expiry.expect("timed permit expiry");
             assert!(expiry > now);
@@ -506,13 +530,14 @@ mod tests {
                 &human_profile_id,
                 &agent_profile_id,
                 &decision_log,
+                0,
                 now,
                 scope,
                 "",
                 false,
                 false,
                 NotebookPermissionsSort::default(),
-            );
+            )?;
             assert_eq!(cache.rows_generation, generation);
 
             cache.refresh(
@@ -520,13 +545,14 @@ mod tests {
                 &human_profile_id,
                 &agent_profile_id,
                 &decision_log,
+                0,
                 expiry,
                 scope,
                 "",
                 false,
                 false,
                 NotebookPermissionsSort::default(),
-            );
+            )?;
             assert_eq!(cache.rows_generation, generation + 1);
             assert!(cache.next_expiry.is_none());
             eyre::Ok(())
