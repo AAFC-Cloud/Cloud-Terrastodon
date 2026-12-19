@@ -24,6 +24,7 @@ use cloud_terrastodon_shell::AgentApprovalRule;
 use cloud_terrastodon_shell::AgentApprovalTarget;
 use cloud_terrastodon_shell::AgentChatSettings;
 use cloud_terrastodon_shell::AgentModelDefaults;
+use cloud_terrastodon_shell::AgentRuleReviewDecision;
 use cloud_terrastodon_shell::AgentShellCommand;
 use eframe::egui::Button;
 use eframe::egui::CentralPanel;
@@ -737,7 +738,7 @@ fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
         .on_hover_text("Allow reads and transformations. Applies to new turns.")
         .changed();
     let rule_review = show_rule_reviews(ui, rules.rule_records())
-        .map(|(record, enabled)| (record.id.clone(), record.current.revision, enabled));
+        .map(|(record, decision)| (record.id.clone(), record.current.revision, decision));
     ui.add_space(6.0);
     let proposed_rule = show_shell_rule_authoring(ui, &mut chat.shell_rule_draft);
     ui.add_space(8.0);
@@ -860,7 +861,8 @@ fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
                 });
             });
     });
-    if apply_limits || approval_changed || read_only_changed {
+    let settings_changed = apply_limits || approval_changed || read_only_changed;
+    if settings_changed || changed.is_some() || rule_review.is_some() || proposed_rule.is_some() {
         let max = chat.max_result_tokens_edit;
         let unknown = chat.unknown_context_tokens_edit;
         if apply_limits {
@@ -868,34 +870,48 @@ fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
             chat.unknown_context_tokens_edit = None;
         }
         chat.update_rules(ui, move |store| {
-            store.update_settings(|settings| {
-                if apply_limits {
-                    if let Some(tokens) = max {
-                        settings.max_result_tokens = tokens;
+            let mut saved = None;
+            if settings_changed {
+                saved = Some(store.update_settings(|settings| {
+                    if apply_limits {
+                        if let Some(tokens) = max {
+                            settings.max_result_tokens = tokens;
+                        }
+                        if let Some(tokens) = unknown {
+                            settings.unknown_context_tokens = tokens;
+                        }
                     }
-                    if let Some(tokens) = unknown {
-                        settings.unknown_context_tokens = tokens;
+                    if approval_changed {
+                        settings.force_approval = force_approval;
                     }
+                    if read_only_changed {
+                        settings.read_only = read_only;
+                    }
+                })?);
+            }
+            if let Some((target, rule)) = changed {
+                saved = Some(store.set(&target, rule)?);
+            }
+            if let Some((id, revision, decision)) = rule_review {
+                if decision == AgentRuleReviewDecision::Delete {
+                    store.delete_rule(&id, revision)?;
+                    saved = None;
+                } else {
+                    saved = Some(store.review_rule(
+                        &id,
+                        revision,
+                        decision == AgentRuleReviewDecision::Enable,
+                    )?);
                 }
-                if approval_changed {
-                    settings.force_approval = force_approval;
-                }
-                if read_only_changed {
-                    settings.read_only = read_only;
-                }
-            })
-        });
-    }
-    if let Some((target, rule)) = changed {
-        chat.update_rules(ui, move |store| store.set(&target, rule));
-    }
-    if let Some((id, revision, enabled)) = rule_review {
-        chat.update_rules(ui, move |store| store.review_rule(&id, revision, enabled));
-    }
-    if let Some((id, expression, description)) = proposed_rule {
-        chat.update_rules(ui, move |store| {
-            store.propose_shell_rule(id.as_ref(), expression, description)?;
-            store.load()
+            }
+            if let Some((id, expression, description)) = proposed_rule {
+                store.propose_shell_rule(id.as_ref(), expression, description)?;
+                saved = None;
+            }
+            match saved {
+                Some(policy) => Ok(policy),
+                None => store.load(),
+            }
         });
     }
 }

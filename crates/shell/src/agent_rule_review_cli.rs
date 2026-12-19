@@ -9,7 +9,7 @@ use facet::Facet;
 use facet::Shape;
 use teamy_cancellation::CancellationScope;
 
-/// Enable or keep disabled the revision shown by `ct agent rule list`.
+/// Enable, keep disabled, or delete the revision shown by `ct agent rule list`.
 #[derive(Debug, Facet)]
 pub struct AgentRuleReviewArgs {
     /// The rule's stable ID.
@@ -18,7 +18,7 @@ pub struct AgentRuleReviewArgs {
     /// The revision being reviewed.
     #[facet(figue::named)]
     pub revision: u32,
-    /// Choose enable or keep-disabled.
+    /// Choose enable, keep-disabled, or delete.
     #[facet(figue::named)]
     pub decision: AgentRuleReviewDecision,
 }
@@ -29,6 +29,12 @@ impl AgentRuleReviewArgs {
         scope: &CancellationScope,
         store: &AgentApprovalStore,
     ) -> Result<CliOutput> {
+        if self.decision == AgentRuleReviewDecision::Delete {
+            let deleted = scope.with_deferral("deleting a disabled Agent Chat rule", |_| {
+                store.delete_rule(&self.id, self.revision)
+            })?;
+            return Ok(CliOutput::facet(deleted));
+        }
         let policy = scope.with_deferral("saving an Agent Chat rule review", |_| {
             store.review_rule(
                 &self.id,

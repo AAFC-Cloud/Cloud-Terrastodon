@@ -1,3 +1,8 @@
+use crate::background_load::launch;
+use crate::background_load::receive;
+use crate::portal_page::PortalPage;
+use crate::portal_tab_target::PortalTabTarget;
+use cloud_terrastodon_shell::OperationAddress;
 use eframe::egui::Align;
 use eframe::egui::Frame;
 use eframe::egui::Id;
@@ -11,8 +16,12 @@ use eframe::egui::Vec2;
 use eframe::egui::text::CCursor;
 use eframe::egui::text::CCursorRange;
 use eframe::egui::text_edit::TextEditOutput;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::mpsc::Receiver;
 
 pub(crate) const OMNIBOX_CONTENT_HEIGHT: f32 = 26.0;
+type PageParse = Arc<Mutex<Option<Receiver<eyre::Result<(OperationAddress, String)>>>>>;
 
 /// A tab's uncommitted address edit. Resource filters only change on submission.
 #[derive(Clone, Default)]
@@ -22,10 +31,15 @@ pub(crate) struct PortalOmnibox {
     pub error: Option<String>,
     focus: bool,
     select_all: bool,
+    explicit_command: bool,
+    pending: Option<PageParse>,
 }
 
 impl PortalOmnibox {
     pub fn shortcuts(&mut self, ui: &Ui) {
+        if ui.ctx().egui_wants_keyboard_input() {
+            return;
+        }
         let command = Modifiers::CTRL | Modifiers::SHIFT;
         ui.input_mut(|input| {
             if input.consume_key(command, Key::P) {
@@ -70,9 +84,21 @@ impl PortalOmnibox {
     }
 
     pub fn toggle_studio(&mut self, expression: Option<String>) {
+        self.pending = None;
         self.draft = if self.studio {
-            self.draft.as_ref().map(|text| format!("> {text}"))
+            self.draft.take().and_then(|text| {
+                let flat = text.lines().collect::<Vec<_>>().join(" ");
+                if flat.trim().is_empty() {
+                    None
+                } else if self.explicit_command {
+                    Some(format!("> {flat}"))
+                } else {
+                    Some(flat)
+                }
+            })
         } else {
+            self.explicit_command =
+                self.command().is_some() || (self.draft.is_none() && expression.is_some());
             self.command()
                 .map(str::to_owned)
                 .or_else(|| self.draft.take())
@@ -82,6 +108,56 @@ impl PortalOmnibox {
         self.error = None;
         self.focus = true;
         self.select_all = false;
+    }
+
+    /// Resolve only on submission. A literal '?' search bypasses command discovery.
+    pub fn submission(&mut self, ui: &Ui, submit: bool) -> Option<(PortalTabTarget, String)> {
+        let text = self.draft.as_deref()?.trim();
+        let explicit = self.command();
+        if submit && self.pending.is_none() {
+            if explicit.is_none() && (text.is_empty() || text.starts_with('?')) {
+                return Some((PortalTabTarget::Page(PortalPage::Resources), self.search()));
+            }
+            let source = explicit.unwrap_or(text).to_owned();
+            self.pending = Some(Arc::new(Mutex::new(Some(launch(ui, move || {
+                OperationAddress::parse_with_owner(&source)
+            })))));
+            return None;
+        }
+        let result = receive(
+            &mut *self
+                .pending
+                .as_ref()?
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )?;
+        let command = explicit.is_some() || text.starts_with("ct ") || text.contains('|');
+        self.pending = None;
+        match result {
+            Ok((address, owner)) => Some((
+                PortalTabTarget::Operation {
+                    owner,
+                    address: Box::new(address),
+                },
+                String::new(),
+            )),
+            Err(error) if command => {
+                self.error = Some(format!("{error:#}"));
+                None
+            }
+            Err(_) => Some((PortalTabTarget::Page(PortalPage::Resources), self.search())),
+        }
+    }
+
+    pub fn with_toolbar<T>(
+        &mut self,
+        ui: &mut Ui,
+        id: Id,
+        row: impl FnOnce(&mut Ui, &mut Self) -> (T, bool),
+    ) -> (T, bool) {
+        let (action, submit) = row(ui, self);
+        let studio_submit = self.studio && ui.push_id(id, |ui| self.show_studio(ui)).inner;
+        (action, submit || studio_submit)
     }
 
     pub fn show_studio(&mut self, ui: &mut Ui) -> bool {
@@ -101,6 +177,7 @@ impl PortalOmnibox {
         let len = text.chars().count();
         self.apply_focus(ui, &mut output, len);
         if output.response.changed() {
+            self.pending = None;
             self.error = None;
         }
         ui.button("Open expression (Ctrl+Enter)").clicked() || submit
@@ -167,6 +244,7 @@ impl PortalOmnibox {
             .min_size(Vec2::new(0.0, OMNIBOX_CONTENT_HEIGHT))
             .show(ui);
         if output.response.changed() {
+            self.pending = None;
             self.error = None;
             self.draft = Some(text.clone());
         } else if !self.focus && output.response.gained_focus() && self.draft.is_none() {
@@ -261,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn only_an_explicit_command_prefix_opens_an_expression() {
+    fn explicit_command_and_literal_search_prefixes() {
         let mut bar = PortalOmnibox::default();
         for (text, query) in [
             ("ct help list", "ct help list"),
@@ -322,6 +400,13 @@ mod tests {
             &mut bar,
             vec![key(Key::N, Modifiers::CTRL | Modifiers::SHIFT)]
         ));
+        assert_eq!(bar.command(), Some("help list | count"));
+        frame(&ctx, &mut bar, vec![key(Key::Escape, Modifiers::NONE)]);
+        assert!(!frame(
+            &ctx,
+            &mut bar,
+            vec![key(Key::N, Modifiers::CTRL | Modifiers::SHIFT)]
+        ));
         assert_eq!(bar.draft.as_deref(), Some(""));
         assert!(!frame(
             &ctx,
@@ -334,6 +419,56 @@ mod tests {
             vec![key(Key::Enter, Modifiers::NONE)]
         ));
         assert_eq!(bar.search(), "storage");
+    }
+
+    #[test]
+    fn studio_preserves_search_and_sits_below_controls() {
+        let ctx = Context::default();
+        let mut bar = PortalOmnibox::default();
+        bar.toggle_studio(None);
+        let mut bottom = 0.;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            bar.with_toolbar(ui, Id::new("test"), |ui, _| {
+                bottom = ui.button("Studio").rect.bottom();
+                ((), false)
+            });
+        });
+        out.textures_delta.clear();
+        let editor = ctx
+            .read_response(ctx.memory(|m| m.focused()).unwrap())
+            .unwrap();
+        assert!(editor.rect.top() >= bottom);
+        bar.toggle_studio(None);
+        assert!(bar.draft.is_none());
+        bar.start_draft("storage");
+        bar.toggle_studio(None);
+        bar.draft = Some("storage\r\naccount".into());
+        bar.toggle_studio(None);
+        assert_eq!(bar.draft.as_deref(), Some("storage account"));
+    }
+
+    #[tokio::test]
+    async fn bare_expression_opens_without_studio() {
+        use std::time::Duration;
+        let ctx = Context::default();
+        let mut bar = PortalOmnibox::default();
+        bar.start_draft("echo hello");
+        let mut submit = true;
+        tokio::time::timeout(Duration::from_secs(10),async {
+            loop {
+                let mut result = None;
+                let mut output = ctx.run_ui(Default::default(), |ui| {
+                    result = bar.submission(ui, submit);
+                    submit = false;
+                });
+                output.textures_delta.clear();
+                if let Some(page) = result {
+                    assert!(matches!(page.0, PortalTabTarget::Operation { address, .. } if address.operation() == "echo hello"));
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
     }
 
     #[test]

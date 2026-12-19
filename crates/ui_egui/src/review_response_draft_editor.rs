@@ -190,7 +190,7 @@ impl ReviewResponseDraftEditor {
                 }
             }
         }
-        let mut errors = p.validate().err().unwrap_or_default();
+        let mut errors = Vec::new();
         if single {
             p.grant_timespan = None;
             p.max_uses = Some(1);
@@ -238,10 +238,11 @@ impl ReviewResponseDraftEditor {
             ui.label("Note");
             ui.text_edit_singleline(p.note.get_or_insert_default());
         });
+        errors.extend(p.validate().err().unwrap_or_default());
         for error in &errors {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
-        errors.is_empty() && p.validate().is_ok()
+        errors.is_empty()
     }
     pub fn submit(ui: &mut Ui, valid: bool) -> bool {
         ui.add_enabled(valid, Button::new("Submit")).clicked()
@@ -313,7 +314,7 @@ mod tests {
                 editor.is_permit = choice;
                 let mut frame_output = ctx.run_ui(Default::default(), |ui| {
                     let valid = editor.show(ui, &req, false);
-                    assert_eq!(valid, frame != 0);
+                    assert!(valid, "frame {frame}");
                     ReviewResponseDraftEditor::submit(ui, valid);
                 });
                 frame_output.textures_delta.clear();

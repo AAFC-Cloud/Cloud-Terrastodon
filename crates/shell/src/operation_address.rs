@@ -5,8 +5,9 @@ use crate::shell_token::ShellToken;
 use crate::shell_token_stream::ShellTokenStream;
 use cloud_terrastodon_ctmp::Command;
 use cloud_terrastodon_mods::Snapshot;
+use eyre::Result;
+use eyre::WrapErr;
 use eyre::ensure;
-use eyre::{Result, WrapErr};
 use facet::Facet;
 use std::fmt::Display;
 use std::str::FromStr;
@@ -42,7 +43,16 @@ impl OperationAddress {
         let stages = expression.review_stages(None).wrap_err(
             "Expected a read-only page. Use an ActionCell or Notebook for effectful commands",
         )?;
+        // Foreign transforms need the same active provider check as sources.
+        let mut snapshot = None;
         for stage in &stages {
+            if stage.built_in()?.is_none() {
+                let active = match &snapshot {
+                    Some(active) => active,
+                    None => snapshot.insert(crate::mod_store()?.snapshot()?),
+                };
+                stage.require_active(active)?;
+            }
             ensure!(
                 stage.is_read_only()?
                     && !matches!(
@@ -124,6 +134,13 @@ impl OperationAddress {
 impl FromStr for OperationAddress {
     type Err = eyre::Report;
     fn from_str(text: &str) -> Result<Self> {
+        Self::parse_with_owner(text).map(|(address, _)| address)
+    }
+}
+
+impl OperationAddress {
+    /// Parse and validate a page once, retaining the source operation for tab ownership.
+    pub fn parse_with_owner(text: &str) -> Result<(Self, String)> {
         let text = text.trim();
         let text = text.strip_prefix("ct ").unwrap_or(text).trim();
         ensure!(
@@ -176,10 +193,10 @@ impl FromStr for OperationAddress {
             table,
             pipeline,
         };
-        address.resolve().wrap_err(
+        let (_, source) = address.resolve().wrap_err(
             "Use a read-only pipeline here. Use an ActionCell or Notebook for writes and streams",
         )?;
-        Ok(address)
+        Ok((address, source.operation_name))
     }
 }
 

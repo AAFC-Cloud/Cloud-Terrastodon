@@ -7,4 +7,5 @@ use facet::Facet;
 pub enum AgentRuleReviewDecision {
     Enable,
     KeepDisabled,
+    Delete,
 }

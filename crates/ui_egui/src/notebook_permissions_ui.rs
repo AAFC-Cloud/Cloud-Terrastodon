@@ -10,7 +10,7 @@ use crate::portal_search::portal_search;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_execution::ExecutionOrigin;
-use cloud_terrastodon_shell::CommandProfileId;
+use cloud_terrastodon_shell::CommandProfile;
 use cloud_terrastodon_shell::NotebookId;
 use eframe::egui::Button;
 use eframe::egui::Color32;
@@ -51,45 +51,42 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
         )
     };
 
-    let built_in_profiles = [
-        (
-            CommandProfileId::built_in_strict_ask(),
-            "Strict ask on writes",
-        ),
-        (
-            CommandProfileId::built_in_read_only_core(),
-            "Read-only + Workspace Core",
-        ),
-        (CommandProfileId::built_in_always_ask(), "Always ask"),
-        (CommandProfileId::built_in_read_only(), "Read-only"),
-    ];
+    let (human_profiles, agent_profiles) = match CommandProfile::built_in_human_profiles()
+        .and_then(|human| Ok((human, CommandProfile::built_in_agent_profiles()?)))
+    {
+        Ok(profiles) => profiles,
+        Err(error) => {
+            ui.label(format!("Could not load profiles: {error:#}"));
+            return;
+        }
+    };
 
     let mut open_global_rules = false;
     ui.horizontal_wrapped(|ui| {
         ui.strong("Human profile:");
-        let human_label = built_in_profiles
+        let human_label = human_profiles
             .iter()
-            .find(|(id, _)| *id == human_profile_id)
-            .map_or(human_profile_id.as_str(), |(_, label)| *label);
+            .find(|profile| profile.id == human_profile_id)
+            .map_or(human_profile_id.as_str(), |profile| profile.name.as_str());
         ComboBox::from_id_salt(("notebook-human-profile", notebook_id))
             .selected_text(human_label)
             .show_ui(ui, |ui| {
-                for (id, label) in &built_in_profiles {
-                    ui.selectable_value(&mut human_profile_id, id.clone(), *label);
+                for profile in &human_profiles {
+                    ui.selectable_value(&mut human_profile_id, profile.id.clone(), &profile.name);
                 }
             });
 
         ui.separator();
         ui.strong("Agent profile:");
-        let agent_label = built_in_profiles
+        let agent_label = agent_profiles
             .iter()
-            .find(|(id, _)| *id == agent_profile_id)
-            .map_or(agent_profile_id.as_str(), |(_, label)| *label);
+            .find(|profile| profile.id == agent_profile_id)
+            .map_or(agent_profile_id.as_str(), |profile| profile.name.as_str());
         ComboBox::from_id_salt(("notebook-agent-profile", notebook_id))
             .selected_text(agent_label)
             .show_ui(ui, |ui| {
-                for (id, label) in &built_in_profiles {
-                    ui.selectable_value(&mut agent_profile_id, id.clone(), *label);
+                for profile in &agent_profiles {
+                    ui.selectable_value(&mut agent_profile_id, profile.id.clone(), &profile.name);
                 }
             });
 
@@ -185,12 +182,12 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
     show_inventory_table(ui, |table| {
         table
             .id_salt(("notebook-permissions-actions-first", notebook_id))
-            .column(Column::exact(132.0))
-            .column(Column::initial(78.0).at_least(64.0))
-            .column(Column::initial(84.0).at_least(68.0))
-            .column(Column::initial(78.0).at_least(64.0))
-            .column(Column::initial(220.0).at_least(120.0))
-            .column(Column::remainder().at_least(180.0))
+            .column(Column::initial(132.0).at_least(96.0).clip(true))
+            .column(Column::initial(78.0).at_least(64.0).clip(true))
+            .column(Column::initial(84.0).at_least(68.0).clip(true))
+            .column(Column::initial(78.0).at_least(64.0).clip(true))
+            .column(Column::initial(220.0).at_least(120.0).clip(true))
+            .column(Column::remainder().at_least(180.0).clip(true))
             .header(28.0, |mut header| {
                 header.col(|ui| {
                     ui.strong("Action");

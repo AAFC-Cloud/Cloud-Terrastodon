@@ -1,3 +1,4 @@
+use crate::load_state::LoadState;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
 use eframe::egui::Ui;
 use eframe::egui::{self};
@@ -77,7 +78,13 @@ pub(crate) fn load<T: Send + Sync + 'static>(
     interval: Duration,
     read: impl FnOnce(Option<Arc<T>>) -> Result<Arc<T>> + Send + 'static,
 ) -> Result<Option<Arc<T>>> {
-    load_with_activity(ui, key, version, interval, None, read)
+    // Archive and permission views must never show a different revision.
+    Ok(
+        match load_with_activity(ui, key, version, interval, None, read)? {
+            LoadState::Ready(value) => Some(value),
+            LoadState::Loading | LoadState::Refreshing(_) => None,
+        },
+    )
 }
 
 pub(crate) fn load_with_activity<T: Send + Sync + 'static>(
@@ -87,34 +94,37 @@ pub(crate) fn load_with_activity<T: Send + Sync + 'static>(
     interval: Duration,
     activity: Option<(&AppWorkTracker, &CancellationScope, &'static str)>,
     read: impl FnOnce(Option<Arc<T>>) -> Result<Arc<T>> + Send + 'static,
-) -> Result<Option<Arc<T>>> {
-    let cached = ui
-        .data(|d| d.get_temp::<Loaded<T>>(key))
-        .filter(|(v, _, _)| *v == version);
+) -> Result<LoadState<T>> {
+    let cached = ui.data(|d| d.get_temp::<Loaded<T>>(key));
     let busy = key.with("loading");
-    if cached.as_ref().is_none_or(|(_, at, result)| {
-        at.elapsed()
-            >= if result.is_ok() {
-                interval
+    if (ui.data(|d| d.get_temp::<bool>(key.with("stale")).unwrap_or_default())
+        || cached.as_ref().is_none_or(|(v, at, result)| {
+            *v != version
+                || at.elapsed()
+                    >= if result.is_ok() {
+                        interval
+                    } else {
+                        Duration::from_secs(2)
+                    }
+        }))
+        && let Some(owner) = ui.data_mut(|d| {
+            // A cancelled task may never start. Only a live reader owns the slot.
+            if d.get_temp::<Weak<()>>(busy)
+                .and_then(|w| w.upgrade())
+                .is_some()
+            {
+                None
             } else {
-                Duration::from_secs(2)
+                let owner = Arc::new(());
+                d.insert_temp(busy, Arc::downgrade(&owner));
+                Some(owner)
             }
-    }) && let Some(owner) = ui.data_mut(|d| {
-        // A cancelled task may never start. Only a live reader owns the slot.
-        if d.get_temp::<Weak<()>>(busy)
-            .and_then(|w| w.upgrade())
-            .is_some()
-        {
-            None
-        } else {
-            let owner = Arc::new(());
-            d.insert_temp(busy, Arc::downgrade(&owner));
-            Some(owner)
-        }
-    }) {
+        })
+    {
         let ctx = ui.ctx().clone();
         let previous = cached
             .as_ref()
+            .filter(|(v, _, _)| *v == version)
             .and_then(|(_, _, r)| r.as_ref().ok())
             .cloned();
         let run = move || {
@@ -123,6 +133,7 @@ pub(crate) fn load_with_activity<T: Send + Sync + 'static>(
                 if d.get_temp::<Weak<()>>(busy)
                     .is_some_and(|w| w.ptr_eq(&Arc::downgrade(&owner)))
                 {
+                    d.remove::<bool>(key.with("stale"));
                     d.insert_temp(key, (version, Instant::now(), result));
                     d.remove::<Weak<()>>(busy);
                 }
@@ -137,18 +148,13 @@ pub(crate) fn load_with_activity<T: Send + Sync + 'static>(
             tokio::task::spawn_blocking(run);
         }
     }
-    if let Some((_, _, result)) = cached {
-        return result.map(Some).map_err(|e| eyre::eyre!(e));
+    match cached {
+        Some((v, _, result)) if v == version => {
+            result.map(LoadState::Ready).map_err(|e| eyre::eyre!(e))
+        }
+        Some((_, _, Ok(value))) => Ok(LoadState::Refreshing(value)),
+        _ => Ok(LoadState::Loading),
     }
-    if let Some((_, _, description)) = activity {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label(description);
-        });
-    } else {
-        ui.spinner();
-    }
-    Ok(None)
 }
 
 #[cfg(test)]
@@ -156,6 +162,32 @@ mod tests {
     use super::*;
     use teamy_cancellation::CancellationToken;
     use tokio::time::timeout;
+
+    #[test]
+    fn pending_revision_preserves_display_without_allocating_widgets() {
+        let ctx = egui::Context::default();
+        let key = egui::Id::new("rich-steps");
+        let owner = Arc::new(());
+        ctx.data_mut(|d| {
+            let prior: Loaded<Vec<u64>> = (1, Instant::now(), Ok(Arc::new(vec![1])));
+            d.insert_temp(key, prior);
+            d.insert_temp(key.with("loading"), Arc::downgrade(&owner));
+        });
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let y = ui.cursor().min.y;
+            let state =
+                load_with_activity::<Vec<u64>>(ui, key, 2, Duration::MAX, None, |_| unreachable!())
+                    .unwrap();
+            assert!(matches!(state,LoadState::Refreshing(steps) if *steps == [1]));
+            assert!(
+                load::<Vec<u64>>(ui, key, 2, Duration::MAX, |_| unreachable!())
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(ui.button("Revision").rect.min.y, y);
+        });
+        out.textures_delta.clear();
+    }
 
     #[tokio::test]
     async fn initial_read_is_tracked_once_and_reused_across_frames() -> Result<()> {
@@ -174,7 +206,8 @@ mod tests {
                             Some((&tracker, &scope, "Loading chats")),
                             |_| Ok(Arc::new(42)),
                         )
-                        .unwrap();
+                        .unwrap()
+                        .visible();
                     });
                     output.textures_delta.clear();
                     value

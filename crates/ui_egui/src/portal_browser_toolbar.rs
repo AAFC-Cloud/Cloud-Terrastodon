@@ -6,7 +6,6 @@ use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_tabs::PortalTabs;
 use crate::sidebar_expansion_toggle::sidebar_vertical_expand_button;
-use cloud_terrastodon_shell::OperationAddress;
 use eframe::egui::Align;
 use eframe::egui::Key;
 use eframe::egui::Layout;
@@ -88,92 +87,78 @@ impl MyApp {
             .data_mut(|d| d.remove_temp::<PortalOmnibox>(id))
             .unwrap_or_default();
         omnibox.shortcuts(ui);
-        let mut submit = omnibox.studio && ui.push_id(id, |ui| omnibox.show_studio(ui)).inner;
-        let action = ui
-            .allocate_ui_with_layout(
-                Vec2::new(ui.available_width(), PortalBrowserControl::SIZE),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    if self.navigation_collapsed_vertically {
-                        sidebar_vertical_expand_button(
-                            ui,
-                            &mut self.navigation_collapsed_vertically,
-                            "main navigation",
-                            false,
-                        );
-                    }
-                    let mut action = None;
-                    for (control, enabled) in [
-                        (PortalBrowserControl::Back, can_go_back),
-                        (PortalBrowserControl::Forward, can_go_forward),
-                        (PortalBrowserControl::Refresh, can_refresh),
-                        (PortalBrowserControl::Home, can_go_home),
-                    ] {
-                        if matches!(control, PortalBrowserControl::Forward) && !enabled {
-                            continue;
+        let (action, submit) = omnibox.with_toolbar(ui, id, |ui, omnibox| {
+            let mut submit = false;
+            let action = ui
+                .allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), PortalBrowserControl::SIZE),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if self.navigation_collapsed_vertically {
+                            sidebar_vertical_expand_button(
+                                ui,
+                                &mut self.navigation_collapsed_vertically,
+                                "main navigation",
+                                false,
+                            );
                         }
-                        let response = control.show(ui, enabled);
-                        if response.clicked() || response.middle_clicked() {
-                            action = Some((control, response));
-                        }
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let response = PortalBrowserControl::History.show(ui, can_open_history);
-                        if response.clicked() || response.middle_clicked() {
-                            action = Some((PortalBrowserControl::History, response));
-                        }
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            if ui.selectable_label(omnibox.studio, "Studio").clicked() {
-                                let expression = match target {
-                                    PortalTabTarget::Operation { address, .. } => {
-                                        Some(address.to_string())
-                                    }
-                                    _ => None,
-                                };
-                                omnibox.toggle_studio(expression);
-                                ui.ctx().request_repaint();
+                        let mut action = None;
+                        for (control, enabled) in [
+                            (PortalBrowserControl::Back, can_go_back),
+                            (PortalBrowserControl::Forward, can_go_forward),
+                            (PortalBrowserControl::Refresh, can_refresh),
+                            (PortalBrowserControl::Home, can_go_home),
+                        ] {
+                            if matches!(control, PortalBrowserControl::Forward) && !enabled {
+                                continue;
                             }
-                            if !omnibox.studio {
-                                submit = ui
-                                    .push_id(id, |ui| {
-                                        self.show_portal_address(ui, target, &mut omnibox)
-                                    })
-                                    .inner;
+                            let response = control.show(ui, enabled);
+                            if response.clicked() || response.middle_clicked() {
+                                action = Some((control, response));
                             }
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let response = PortalBrowserControl::History.show(ui, can_open_history);
+                            if response.clicked() || response.middle_clicked() {
+                                action = Some((PortalBrowserControl::History, response));
+                            }
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                if ui.selectable_label(omnibox.studio, "Studio").clicked() {
+                                    let expression = match target {
+                                        PortalTabTarget::Operation { address, .. } => {
+                                            Some(address.to_string())
+                                        }
+                                        _ => None,
+                                    };
+                                    omnibox.toggle_studio(expression);
+                                    ui.ctx().request_repaint();
+                                }
+                                if !omnibox.studio {
+                                    submit = ui
+                                        .push_id(id, |ui| {
+                                            self.show_portal_address(ui, target, omnibox)
+                                        })
+                                        .inner;
+                                }
+                            });
                         });
-                    });
-                    action
-                },
-            )
-            .inner;
+                        action
+                    },
+                )
+                .inner;
 
-        if submit {
-            if let Some(command) = omnibox.command() {
-                match command
-                    .parse::<OperationAddress>()
-                    .and_then(|address| Ok((address.resolve()?.1, address)))
-                {
-                    Ok((stage, address)) => {
-                        self.navigate_tab_with(
-                            PortalTabTarget::Operation {
-                                owner: stage.operation_name,
-                                address: Box::new(address),
-                            },
-                            |app, _| app.azure.resource_search.clear(),
-                        );
-                        return;
-                    }
-                    Err(error) => omnibox.error = Some(format!("{error:#}")),
-                }
-            } else {
-                let search = omnibox.search();
-                self.navigate_tab_with(
-                    PortalTabTarget::Page(PortalPage::Resources),
-                    move |app, _| app.azure.resource_search = search,
-                );
-                return;
-            }
+            (action, submit)
+        });
+        if let Some((target, search)) = omnibox.submission(ui, submit) {
+            // Leave confirmation may run later. Retain the edit until navigation commits.
+            ui.data_mut(|d| d.insert_temp(id, omnibox));
+            let ctx = ui.ctx().clone();
+            self.navigate_tab_with(target, move |app, _| {
+                ctx.data_mut(|d| d.remove::<PortalOmnibox>(id));
+                app.azure.resource_search = search;
+            });
+            return;
         }
         if let Some(error) = &omnibox.error
             && ui

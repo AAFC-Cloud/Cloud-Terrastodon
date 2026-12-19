@@ -51,12 +51,12 @@ pub(super) fn create(
     })
 }
 
-use crate::background_load::Loaded;
 use crate::background_load::load;
 use crate::background_load::load_with_activity;
 
-fn invalidate_chat(data: &mut egui::util::IdTypeMap, key: egui::Id) {
-    data.remove::<Loaded<ChatSnapshot>>(key);
+pub(super) fn invalidate_chat(data: &mut egui::util::IdTypeMap, key: egui::Id) {
+    // Keep displaying the last projection. Revoke any pre-write reader's right to publish.
+    data.insert_temp(key.with("stale"), true);
     data.remove::<Weak<()>>(key.with("loading"));
 }
 
@@ -79,6 +79,7 @@ pub(crate) fn load_inventory(
         )),
         move |previous| store.inventory(previous.as_deref()).map(Arc::new),
     )
+    .map(|state| state.visible())
 }
 
 pub(super) fn inventory(app: &mut MyApp, ui: &mut Ui) -> Result<Option<usize>> {
@@ -300,7 +301,7 @@ pub(super) fn show(
         )),
         move |_| store.shared_snapshot(id),
     )?
-    else {
+    .visible() else {
         return Ok(());
     };
     let mut page = DurablePage {
@@ -356,11 +357,15 @@ pub(super) fn background(
 ) {
     let ctx = ui.ctx().clone();
     let writing = egui::Id::new(("chat-projection", id)).with("writing");
-    ctx.data_mut(|d| d.insert_temp(writing, true));
+    ctx.data_mut(|d| *d.get_temp_mut_or_default::<u32>(writing) += 1);
     tokio::task::spawn_blocking(move || {
         let result = work(&ctx);
         ctx.data_mut(|d| {
-            d.remove::<bool>(writing);
+            let count = d.get_temp_mut_or_default::<u32>(writing);
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                d.remove::<u32>(writing);
+            }
             if let Err(error) = result {
                 d.insert_temp(egui::Id::new(("chat-error", id)), format!("{error:#}"));
             }
@@ -387,7 +392,7 @@ pub(super) fn render(
         app.agent_chat.composers.remove(&id);
     }
     if ui
-        .data(|d| d.get_temp::<bool>(cache_key.with("writing")))
+        .data(|d| d.get_temp::<u32>(cache_key.with("writing")))
         .is_some()
     {
         ui.disable();
@@ -444,14 +449,18 @@ pub(super) fn render(
         rev = ui.data(|d| d.get_temp::<u64>(key)).unwrap_or(rev).min(rev);
         let history_store = store.clone();
         let through = status.revision;
-        let steps = if !json {
-            load(
+        // A live conversation already has a revision range. Replay rich
+        // history only once the user scrubs away from the tip or opens History.
+        let steps = if !json && (view == ChatView::History || rev != through) {
+            load_with_activity(
                 ui,
                 key.with("rich-steps"),
                 through,
                 Duration::MAX,
+                None,
                 move |_| history_store.rich_revisions(id, through).map(Arc::new),
             )?
+            .visible()
         } else {
             None
         };

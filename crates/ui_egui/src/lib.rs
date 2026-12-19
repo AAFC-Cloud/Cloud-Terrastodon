@@ -102,6 +102,7 @@ mod gui_work_cache;
 mod helix_account_details;
 pub mod icons;
 mod inventory_table;
+mod load_state;
 mod local_path_preview;
 mod management_group_hierarchy;
 mod management_group_inventory_row;

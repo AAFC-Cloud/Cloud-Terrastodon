@@ -3,6 +3,7 @@ use crate::inventory_table::show_inventory_table;
 use cloud_terrastodon_shell::AgentRuleDefinition;
 use cloud_terrastodon_shell::AgentRuleId;
 use cloud_terrastodon_shell::AgentRuleRecord;
+use cloud_terrastodon_shell::AgentRuleReviewDecision;
 use cloud_terrastodon_shell::AgentRuleState;
 use cloud_terrastodon_shell::ShellRuleExpression;
 use eframe::egui::Button;
@@ -17,7 +18,7 @@ use teamy_tracing::gui::escape_display;
 pub(super) fn show_rule_reviews<'a>(
     ui: &mut Ui,
     records: &'a [AgentRuleRecord],
-) -> Option<(&'a AgentRuleRecord, bool)> {
+) -> Option<(&'a AgentRuleRecord, AgentRuleReviewDecision)> {
     let mut ordered: Vec<_> = records.iter().collect();
     ordered.sort_by_key(|record| {
         record.current.state != AgentRuleState::DisabledAwaitingReview
@@ -28,13 +29,9 @@ pub(super) fn show_rule_reviews<'a>(
     let narrow = ui.available_width() < 600.0;
     show_inventory_table(ui, |table| {
         table
-            .id_salt(("agent-rule-reviews", narrow))
-            .column(Column::exact(if narrow { 80.0 } else { 188.0 }))
-            .column(
-                Column::initial(if narrow { 90.0 } else { 210.0 })
-                    .at_most(if narrow { 110.0 } else { 320.0 })
-                    .clip(true),
-            )
+            .id_salt("agent-rule-reviews")
+            .column(Column::initial(188.0).at_least(110.0).clip(true))
+            .column(Column::initial(210.0).at_least(80.0).clip(true))
             .column(Column::remainder().clip(true))
             .max_scroll_height(260.0)
             .header(28.0, |mut header| {
@@ -45,7 +42,7 @@ pub(super) fn show_rule_reviews<'a>(
                 }
             })
             .body(|body| {
-                body.rows(72.0, ordered.len(), |mut row| {
+                body.rows(84.0, ordered.len(), |mut row| {
                     let record = ordered[row.index()];
                     row.col(|ui| {
                         ui.vertical(|ui| {
@@ -66,7 +63,7 @@ pub(super) fn show_rule_reviews<'a>(
                                         && record.current.state != AgentRuleState::Enabled
                                         && ui.button("Enable").clicked()
                                     {
-                                        decision = Some((record, true));
+                                        decision = Some((record, AgentRuleReviewDecision::Enable));
                                     }
                                     if record.current.state != AgentRuleState::Disabled {
                                         let label = if record.active().is_some() {
@@ -75,8 +72,14 @@ pub(super) fn show_rule_reviews<'a>(
                                             "Keep disabled"
                                         };
                                         if ui.button(label).clicked() {
-                                            decision = Some((record, false));
+                                            decision = Some((
+                                                record,
+                                                AgentRuleReviewDecision::KeepDisabled,
+                                            ));
                                         }
+                                    }
+                                    if record.can_delete() && ui.button("Delete").clicked() {
+                                        decision = Some((record, AgentRuleReviewDecision::Delete));
                                     }
                                 };
                                 if narrow {
@@ -88,49 +91,56 @@ pub(super) fn show_rule_reviews<'a>(
                         });
                     });
                     row.col(|ui| {
-                        ui.add(
-                            Label::new(RichText::new(record.id.as_str()).monospace()).truncate(),
-                        )
-                        .on_hover_text(record.id.as_str());
-                        let kind = match &record.current.definition {
-                            AgentRuleDefinition::BuiltInShell { .. } => "Built-in",
-                            AgentRuleDefinition::Shell { .. } => "User",
-                            AgentRuleDefinition::Legacy { .. } => "Legacy",
-                        };
-                        ui.weak(format!("{kind} · Revision {}", record.current.revision));
-                    });
-                    row.col(|ui| {
-                        let description = describe_definition(&record.current.definition);
-                        ui.add(Label::new(description.as_str()).truncate())
-                            .on_hover_text(description);
-                        if let Some(expression) = record.current.definition.shell_expression() {
-                            let source = escape_display(expression.as_str());
+                        ui.vertical(|ui| {
                             ui.add(
-                                Label::new(RichText::new(source.as_str()).monospace().small())
+                                Label::new(RichText::new(record.id.as_str()).monospace())
                                     .truncate(),
                             )
-                            .on_hover_text(source);
-                        }
-                        if let Some(diagnostic) = &record.current.diagnostic {
-                            let text = escape_display(diagnostic);
-                            ui.add(
-                                Label::new(
-                                    RichText::new(text.as_str()).color(ui.visuals().error_fg_color),
-                                )
-                                .truncate(),
-                            )
-                            .on_hover_text(text);
-                        }
-                        if let Some(previous) = &record.previous {
-                            let (state, detail) = match &previous.diagnostic {
-                                Some(diagnostic) => ("unresolved", escape_display(diagnostic)),
-                                None => {
-                                    ("remains enabled", describe_definition(&previous.definition))
-                                }
+                            .on_hover_text(record.id.as_str());
+                            let kind = match &record.current.definition {
+                                AgentRuleDefinition::BuiltInShell { .. } => "Built-in",
+                                AgentRuleDefinition::Shell { .. } => "User",
+                                AgentRuleDefinition::Legacy { .. } => "Legacy",
                             };
-                            ui.weak(format!("Revision {} {state}", previous.revision))
-                                .on_hover_text(detail);
-                        }
+                            ui.weak(format!("{kind} · Revision {}", record.current.revision));
+                        });
+                    });
+                    row.col(|ui| {
+                        ui.vertical(|ui| {
+                            let description = describe_definition(&record.current.definition);
+                            ui.add(Label::new(description.as_str()).truncate())
+                                .on_hover_text(description);
+                            if let Some(expression) = record.current.definition.shell_expression() {
+                                let source = escape_display(expression.as_str());
+                                ui.add(
+                                    Label::new(RichText::new(source.as_str()).monospace().small())
+                                        .truncate(),
+                                )
+                                .on_hover_text(source);
+                            }
+                            if let Some(diagnostic) = &record.current.diagnostic {
+                                let text = escape_display(diagnostic);
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(text.as_str())
+                                            .color(ui.visuals().error_fg_color),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(text);
+                            }
+                            if let Some(previous) = &record.previous {
+                                let (state, detail) = match &previous.diagnostic {
+                                    Some(diagnostic) => ("unresolved", escape_display(diagnostic)),
+                                    None => (
+                                        "remains enabled",
+                                        describe_definition(&previous.definition),
+                                    ),
+                                };
+                                ui.weak(format!("Revision {} {state}", previous.revision))
+                                    .on_hover_text(detail);
+                            }
+                        });
                     });
                 });
             });
@@ -221,6 +231,103 @@ mod tests {
     use eframe::egui::Rect;
     use eframe::egui::Shape;
     use eframe::egui::Vec2;
+
+    #[test]
+    fn delete_legacy_from_resizable_table() -> eyre::Result<()> {
+        use cloud_terrastodon_shell::AgentApprovalStore;
+        use eframe::egui::Event;
+        use eframe::egui::Modifiers;
+        use eframe::egui::PointerButton;
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join("command-rules.txt"), "legacy".repeat(400))?;
+        let store = AgentApprovalStore::new(dir.path().into());
+        let policy = store.load()?;
+        let record = policy
+            .rule_records()
+            .iter()
+            .find(|r| matches!(r.current.definition, AgentRuleDefinition::Legacy { .. }))
+            .unwrap();
+        let mut user = record.clone();
+        user.id = "user-rule".parse()?;
+        let expression = policy.shell_rules()[0].expression.clone();
+        user.current.definition = AgentRuleDefinition::Shell {
+            description: Some("Long user description".repeat(200)),
+            expression: expression.clone(),
+        };
+        user.current.diagnostic = None;
+        let records = [record.clone(), user];
+        let ctx = Context::default();
+        let frame = |events| {
+            let mut action = None;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 350.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    action = show_rule_reviews(ui, &records);
+                },
+            );
+            output.textures_delta.clear();
+            (output, action)
+        };
+        let label = |output: &eframe::egui::FullOutput, prefix: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Text(t) if t.galley.text().starts_with(prefix) => {
+                        let rect = Rect::from_min_size(t.pos, t.galley.size());
+                        assert!(shape.clip_rect.contains(rect.center()), "{prefix}");
+                        Some((rect, shape.clip_rect))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {prefix}"))
+        };
+        let (out, _) = frame(vec![]);
+        let (id, _) = label(&out, "legacy-command");
+        assert!(label(&out, "Legacy · Revision").0.top() > id.top());
+        assert!(label(&out, "Legacy command rule").0.top() > label(&out, "Legacy rule:").0.top());
+        assert!(
+            label(&out, &escape_display(expression.as_str())).0.top()
+                > label(&out, "Long user description").0.top()
+        );
+        let (delete, clip) = label(&out, "Delete");
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        let edge = Pos2::new(clip.right(), delete.center().y);
+        let end = edge + Vec2::new(48., 0.);
+        frame(vec![Event::PointerMoved(edge)]);
+        frame(vec![button(edge, true)]);
+        frame(vec![Event::PointerMoved(end)]);
+        frame(vec![button(end, false)]);
+        let (out, _) = frame(vec![]);
+        assert!(label(&out, "legacy-command").0.left() > id.left() + 20.);
+        let pos = label(&out, "Delete").0.center();
+        frame(vec![Event::PointerMoved(pos), button(pos, true)]);
+        let (selected, decision) = frame(vec![button(pos, false)]).1.unwrap();
+        assert_eq!(decision, AgentRuleReviewDecision::Delete);
+        assert!(
+            store
+                .delete_rule(&selected.id, selected.current.revision + 1)
+                .is_err()
+        );
+        store.delete_rule(&selected.id, selected.current.revision)?;
+        assert!(
+            !store
+                .load()?
+                .rule_records()
+                .iter()
+                .any(|r| r.id == selected.id)
+        );
+        Ok(())
+    }
 
     #[test]
     fn long_legacy_rule_actions_stay_visible_after_resize() {

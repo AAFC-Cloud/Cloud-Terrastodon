@@ -137,7 +137,7 @@ async fn limits_idle_frames_and_pointer_drag_commit_once() -> Result<()> {
                 frame(vec![egui::Event::PointerMoved(pos)]);
                 assert_eq!(store.history(id)?.len(), 1);
                 assert!(
-                    ctx.data(|d| d.get_temp::<bool>(key.with("writing")))
+                    ctx.data(|d| d.get_temp::<u32>(key.with("writing")))
                         .is_none()
                 );
             }
@@ -148,7 +148,7 @@ async fn limits_idle_frames_and_pointer_drag_commit_once() -> Result<()> {
             frame(vec![button(pos, false)]);
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 while ctx
-                    .data(|d| d.get_temp::<bool>(key.with("writing")))
+                    .data(|d| d.get_temp::<u32>(key.with("writing")))
                     .is_some()
                 {
                     tokio::task::yield_now().await;
@@ -414,7 +414,7 @@ mods:None,
             });
             assert_eq!(frame(ChatView::Conversation, vec![click]).1, None);
             tokio::time::timeout(std::time::Duration::from_secs(5),async{
-                  while ctx.data(|d|d.get_temp::<bool>(egui::Id::new(("chat-projection",id)).with("writing"))).is_some(){tokio::task::yield_now().await;}
+                  while ctx.data(|d|d.get_temp::<u32>(egui::Id::new(("chat-projection",id)).with("writing"))).is_some(){tokio::task::yield_now().await;}
             }).await?;
             let decided = reopened.chats().snapshot(id)?;
             assert_eq!(decided.call(current)?.execution, ChatGate::Approved);
@@ -751,7 +751,7 @@ async fn leaving_drafts_and_closing_tab_release_the_os_lock() -> Result<()> {
                 tokio::time::timeout(std::time::Duration::from_secs(5), async {
                     while ctx
                         .data(|d| {
-                            d.get_temp::<bool>(
+                            d.get_temp::<u32>(
                                 egui::Id::new(("chat-projection", id)).with("writing"),
                             )
                         })
@@ -774,4 +774,61 @@ async fn leaving_drafts_and_closing_tab_release_the_os_lock() -> Result<()> {
             eyre::Ok(())
         })
         .await
+}
+
+#[tokio::test]
+async fn live_revision_keeps_toolbar_and_last_projection() -> Result<()> {
+    use super::durable_chat::invalidate_chat;
+    use crate::background_load::Loaded;
+    use crate::portal_tab_id::PortalTabId;
+    use std::time::Instant;
+    let dir = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(dir.path().into());
+    let store = rules.chats();
+    let id = store
+        .create("local".parse()?, "Live".into(), String::new(), User)?
+        .chat_id;
+    let mut snapshot = store.snapshot(id)?;
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let key = egui::Id::new(("chat-projection", id));
+    CancellationToken::new().with_scope(|scope| {
+        let mut chat = AgentChat::default();
+        let mut page = DurablePage {
+            tab: PortalTabId(0),
+            mods: None,
+            agent_chat: &mut chat,
+            rules: &rules,
+            scope: &scope,
+            navigation: None,
+        };
+        let frame = |page: &mut DurablePage<'_>, snapshot| {
+            let tree = chat_frame(
+                &ctx,
+                page,
+                &Arc::new(snapshot),
+                ChatView::Conversation,
+                vec![],
+            );
+            tree.nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some("Rich"))
+                .unwrap()
+                .1
+                .bounds()
+                .unwrap()
+                .y0
+        };
+        let y = frame(&mut page, snapshot.clone());
+        ctx.data_mut(|d| {
+            let cached: Loaded<ChatSnapshot> = (0, Instant::now(), Ok(Arc::new(snapshot.clone())));
+            d.insert_temp(key, cached);
+            invalidate_chat(d, key);
+            assert!(d.get_temp::<Loaded<ChatSnapshot>>(key).is_some());
+            assert_eq!(d.get_temp::<bool>(key.with("stale")), Some(true));
+        });
+        snapshot.status.revision += 1;
+        assert_eq!(frame(&mut page, snapshot), y);
+        eyre::Ok(())
+    })
 }

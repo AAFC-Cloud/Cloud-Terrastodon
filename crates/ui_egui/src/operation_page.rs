@@ -100,21 +100,19 @@ impl OperationPage {
         executor: CloudTerrastodonExecutor,
         store: AgentApprovalStore,
         log: OperationAuthorizationDecisionLog,
-        foreign: bool,
         context: Context,
         prompts: UnboundedSender<ApprovalPrompt>,
     ) -> Result<CloudTerrastodonExecutor> {
-        let scope = executor
+        let mut scope = executor
             .scope_context()
             .clone()
-            .with_fresh_tool_call_id()
             .with_surface(ExpressionSurface::Omnibar);
-        let mut executor = executor
+        scope.tool_call_id = None;
+        let executor = executor
             .with_scope_context(scope)
             .with_caller(executor.caller().clone());
-        if foreign {
-            executor = executor.with_authorization_policy(Arc::new(log.clone()));
-        }
+        // The profile excludes ctmp operations from automatic read permits.
+        // Only the interactive policy should resolve asks against the shared log.
         let policy = CommandProfilePolicy::new(
             CommandProfile::read_only()?,
             store.load()?.shell_rules().to_vec(),
@@ -151,14 +149,7 @@ impl OperationPage {
             );
         }
         let log = OperationAuthorizationDecisionLog::open_shared(store.decision_log_path())?;
-        let executor = Self::page_executor(
-            executor,
-            store,
-            log,
-            stage.built_in()?.is_none(),
-            context,
-            prompts,
-        )?;
+        let executor = Self::page_executor(executor, store, log, context, prompts)?;
         let prepared = expression.prepare_read_only(&executor, None).await?;
         let result = prepared.invoke(&executor).await?;
         if let Some(tree) = result.peek_facet().and_then(|v| v.get::<UiNode>().ok()) {
@@ -851,12 +842,11 @@ mod tests {
                 .with_caller(caller.clone());
                 let log = OperationAuthorizationDecisionLog::in_memory();
                 let revision = log.revision();
-                for (source, foreign) in [("agent prompt set hello", false), ("echo hello", true)] {
+                for source in ["agent prompt set hello", "echo hello"] {
                     let page = OperationPage::page_executor(
                         executor.clone(),
                         AgentApprovalStore::new(dir.path().into()),
                         log.clone(),
-                        foreign,
                         Context::default(),
                         unbounded_channel().0,
                     )?;
@@ -878,6 +868,70 @@ mod tests {
             })
             .await
     }
+    #[tokio::test]
+    async fn foreign_page_approval_is_consumed_without_chat_disclosure() -> Result<()> {
+        use cloud_terrastodon_cache::WorkCache;
+        use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+        use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
+        use std::time::Duration;
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let dir = tempfile::tempdir()?;
+                let log = OperationAuthorizationDecisionLog::in_memory();
+                let ctx = Context::default();
+                ctx.enable_accesskit();
+                let (tx, mut rx) = unbounded_channel();
+                let page = OperationPage::page_executor(
+                    CloudTerrastodonExecutor::new(
+                        WorkCache::temporary()?,
+                        Arc::new(AnonymousAuthenticationProvider),
+                        scope,
+                    ),
+                    AgentApprovalStore::new(dir.path().into()),
+                    log.clone(),
+                    ctx.clone(),
+                    tx,
+                )?;
+                let mut request = "echo hello"
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .review_notebook_with_variables(&Default::default())?
+                    .unwrap()[0]
+                    .decision_for_executor(&page);
+                request.operation = "ctmp/test/build/read".into();
+                request
+                    .subspace_snapshot
+                    .as_mut()
+                    .unwrap()
+                    .operation
+                    .clone_from(&request.operation);
+                request.scope_context.attempt_id =
+                    Some("00000000-0000-4000-8000-000000000001".parse()?);
+                assert!(request.scope_context.tool_call_id.is_none());
+                let review = async {
+                    let (mut approval, sender) = rx.recv().await.unwrap();
+                    let mut out = ctx.run_ui(Default::default(), |ui| {
+                        approval.show(ui);
+                    });
+                    out.textures_delta.clear();
+                    let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+                    assert!(!nodes.iter().any(|(_, n)| matches!(
+                        n.label().or(n.value()),
+                        Some("Share automatically" | "Review output first" | "Keep hidden")
+                    )));
+                    assert!(sender.send(approval.submit(&log)?).is_ok());
+                    eyre::Ok(())
+                };
+                let (result, reviewed) = tokio::time::timeout(Duration::from_secs(5), async {
+                    tokio::join!(page.evaluate_authorization_request(&request), review)
+                })
+                .await?;
+                reviewed?;
+                result?;
+                eyre::Ok(())
+            })
+            .await
+    }
+
     #[test]
     fn operation_page_address_round_trip() -> Result<()> {
         let text = "ct az resource-group list --account primary --tenant 00000000-0000-0000-0000-000000000002 | table --filter location=canadacentral --sort name --descending --reveal b";

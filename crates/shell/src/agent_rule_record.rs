@@ -16,6 +16,14 @@ pub struct AgentRuleRecord {
 }
 
 impl AgentRuleRecord {
+    /// Only inactive, non-shipped rules can be removed without changing live permissions.
+    pub fn can_delete(&self) -> bool {
+        !matches!(
+            self.current.definition,
+            AgentRuleDefinition::BuiltInShell { .. }
+        ) && self.enabled_revision().is_none()
+    }
+
     pub fn active(&self) -> Option<&AgentRuleRevision> {
         self.enabled_revision()
             .filter(|revision| revision.diagnostic.is_none())

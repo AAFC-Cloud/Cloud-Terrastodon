@@ -372,6 +372,12 @@ impl AgentApprovalStore {
         .map(|(policy, ())| policy)
     }
 
+    /// Remove a disabled rule under the same lock as a review, returning the deleted revision.
+    pub fn delete_rule(&self, id: &AgentRuleId, revision: u32) -> Result<AgentRuleRecord> {
+        self.update(|policy| Self::catalog_mut(policy)?.remove_rule(id, revision))
+            .map(|(_, record)| record)
+    }
+
     /// Apply an explicit review decision to exactly the revision the user saw.
     pub fn review_rule(
         &self,

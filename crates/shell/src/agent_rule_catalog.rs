@@ -237,6 +237,29 @@ impl AgentRuleCatalog {
         Ok(record)
     }
 
+    pub(crate) fn remove_rule(
+        &mut self,
+        id: &AgentRuleId,
+        revision: u32,
+    ) -> Result<AgentRuleRecord> {
+        id.require_user_id()?;
+        let index = self
+            .records
+            .iter()
+            .position(|r| &r.id == id)
+            .ok_or_else(|| eyre!("unknown rule ID {id}"))?;
+        let record = &self.records[index];
+        ensure!(
+            record.current.revision == revision,
+            "Rule {id} changed. Reload before deleting"
+        );
+        ensure!(
+            record.can_delete(),
+            "Only disabled user or legacy rules can be deleted"
+        );
+        Ok(self.records.remove(index))
+    }
+
     pub(crate) fn review(&mut self, id: &AgentRuleId, revision: u32, enabled: bool) -> Result<()> {
         ensure!(
             enabled || !Self::mandatory(id.as_str()),

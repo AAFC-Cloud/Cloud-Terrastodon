@@ -21,6 +21,7 @@ use eframe::egui::Ui;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 use teamy_cancellation::CancellationScope;
 use teamy_tracing::DiagnosticReport;
@@ -62,10 +63,10 @@ pub(crate) struct AgentChat {
     >,
     pub(super) creating:
         Option<std::sync::mpsc::Receiver<eyre::Result<crate::portal_tab_target::PortalTabTarget>>>,
-    approval_job: Option<std::sync::mpsc::Receiver<eyre::Result<AgentApprovalPolicy>>>,
+    approval_job: Option<Receiver<eyre::Result<(AgentApprovalPolicy, u64)>>>,
     pub(super) prompt_draft: Option<String>,
     pub(super) prompt_error: Option<DiagnosticReport>,
-    demo_account: Option<CloudTerrastodonAccountId>,
+    scoped_store: Option<AgentApprovalStore>,
 }
 
 impl AgentChat {
@@ -74,13 +75,15 @@ impl AgentChat {
     }
     pub(crate) fn for_demo_account(account_id: CloudTerrastodonAccountId) -> Self {
         Self {
-            demo_account: Some(account_id),
+            scoped_store: Some(AgentApprovalStore::for_demo_scope(Some(account_id))),
             ..Self::default()
         }
     }
 
     pub(crate) fn approval_store(&self) -> AgentApprovalStore {
-        AgentApprovalStore::for_demo_scope(self.demo_account)
+        self.scoped_store
+            .clone()
+            .unwrap_or_else(AgentApprovalStore::app_home)
     }
 
     pub(crate) fn decision_log(
@@ -117,8 +120,13 @@ impl AgentChat {
         work: impl FnOnce(AgentApprovalStore) -> eyre::Result<AgentApprovalPolicy> + Send + 'static,
     ) {
         let store = self.approval_store();
-        self.loaded_generation = store.generation();
-        self.approval_job = Some(crate::background_load::launch(ui, move || work(store)));
+        if self.approval_job.is_some() {
+            return;
+        }
+        self.approval_job = Some(crate::background_load::launch(ui, move || {
+            let policy = work(store.clone())?;
+            Ok((policy, store.generation()))
+        }));
     }
 
     pub(super) fn poll_rules(
@@ -129,7 +137,8 @@ impl AgentChat {
     ) {
         if let Some(result) = crate::background_load::receive(&mut self.approval_job) {
             match result {
-                Ok(policy) => {
+                Ok((policy, generation)) => {
+                    self.loaded_generation = generation;
                     self.rules_generation = self.rules_generation.wrapping_add(1);
                     self.rules = Some(policy);
                     self.rules_error = None;
@@ -155,7 +164,8 @@ impl AgentChat {
                 scope,
                 "Loading chat approvals",
                 move || {
-                    let _ = tx.send(store.load());
+                    let generation = store.generation();
+                    let _ = tx.send(store.load().map(|policy| (policy, generation)));
                     ctx.request_repaint();
                 },
             ) {
@@ -271,6 +281,42 @@ mod tests {
     use eframe::egui::accesskit::TreeId;
     use teamy_cancellation::CancellationToken;
 
+    #[tokio::test]
+    async fn save_publishes_once_without_reloading() -> eyre::Result<()> {
+        use std::time::Duration;
+        let dir = tempfile::tempdir()?;
+        let store = AgentApprovalStore::new(dir.path().into());
+        let mut chat = AgentChat {
+            scoped_store: Some(store.clone()),
+            ..Default::default()
+        };
+        let ctx = Context::default();
+        let tracker = AppWorkTracker::new();
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let mut output = ctx.run_ui(Default::default(), |ui| {
+                    chat.update_rules(ui, |store| {
+                        store.update_settings(|s| s.force_approval = true)
+                    });
+                });
+                output.textures_delta.clear();
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while chat.rules_generation == 0 {
+                        chat.poll_rules(&ctx, &tracker, &scope);
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await?;
+                chat.poll_rules(&ctx, &tracker, &scope);
+                assert!(chat.ready_rules().unwrap().settings.force_approval);
+                assert_eq!(chat.loaded_generation, store.generation());
+                assert_eq!(chat.rules_generation, 1);
+                assert!(tracker.is_empty()?);
+                tracker.finish(&scope).await
+            })
+            .await
+    }
+
     #[test]
     fn pending_approvals_leave_chat_navigation_enabled() -> eyre::Result<()> {
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -327,7 +373,9 @@ mod tests {
             chat.rules = Some(AgentApprovalPolicy::default());
             assert!(chat.ready_rules().is_none());
             chat.loaded_generation = chat.approval_store().generation();
-            sender.send(Ok(AgentApprovalPolicy::default())).unwrap();
+            sender
+                .send(Ok((AgentApprovalPolicy::default(), chat.loaded_generation)))
+                .unwrap();
             chat.poll_rules(&ctx, &tracker, &scope);
             assert!(chat.ready_rules().is_some());
             eyre::Ok(())
