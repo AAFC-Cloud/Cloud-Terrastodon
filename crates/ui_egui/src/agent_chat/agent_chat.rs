@@ -3,6 +3,8 @@ use super::agent_chat_model_catalogue::AgentChatModelCatalogue;
 use super::agent_chat_model_load::AgentChatModelLoad;
 use super::agent_chat_shell_rule_draft::AgentChatShellRuleDraft;
 use super::chat_updates::ChatUpdates;
+use super::durable_review::DurableReview;
+use super::durable_tool_call_card::DurableToolCallCard;
 use crate::app::MyApp;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::portal_tab_id::PortalTabId;
@@ -13,6 +15,7 @@ use cloud_terrastodon_shell::AgentApprovalPolicy;
 use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::AgentChatThreadId;
 use cloud_terrastodon_shell::AgentRuleState;
+use cloud_terrastodon_shell::agent_chat::ChatCallId;
 use cloud_terrastodon_shell::agent_chat::ChatDraft;
 use cloud_terrastodon_shell::agent_chat::ChatDraftLock;
 use cloud_terrastodon_shell::agent_chat::ChatMessageId;
@@ -36,14 +39,9 @@ type DraftSlot = Arc<Mutex<Option<(ChatDraftLock, ChatDraft)>>>;
 pub(crate) struct AgentChat {
     pub(super) editors: HashMap<(PortalTabId, AgentChatThreadId, ChatMessageId), DraftSlot>,
     pub(crate) follow_latest: HashMap<PortalTabId, AgentChatThreadId>,
-    pub(super) completed_reviews: HashMap<
-        cloud_terrastodon_shell::agent_chat::ChatCallId,
-        super::agent_chat_pipeline_review::AgentChatPipelineReview,
-    >,
-    pub(super) pending_reviews: HashMap<
-        cloud_terrastodon_shell::AgentChatThreadId,
-        (u64, super::durable_review::DurableReview),
-    >,
+    pub(super) completed_reviews: HashMap<(PortalTabId, ChatCallId), DurableToolCallCard>,
+    pub(super) pending_reviews:
+        HashMap<(PortalTabId, AgentChatThreadId), (u64, u64, DurableReview)>,
     pub(super) composers: HashMap<AgentChatThreadId, AgentChatComposer>,
     pub(super) live: ChatUpdates,
     pub(super) titles: HashMap<AgentChatThreadId, String>,
@@ -258,10 +256,16 @@ impl AgentChat {
         use crate::chat_view::ChatView;
         use crate::portal_tab_target::PortalTabTarget;
         self.editors.retain(|(tab, id, _), _| {
-    let Some(current) = tabs.tab(*tab) else {return false;};
-    tabs.pane_active(current.pane) == Some(*tab)
-        && matches!(current.target(), PortalTabTarget::Chat { id: active, view: ChatView::Drafts } if active == id)
-});
+            let Some(current) = tabs.tab(*tab) else {
+                return false;
+            };
+            tabs.pane_active(current.pane) == Some(*tab)
+                && matches!(current.target(), PortalTabTarget::Chat { id: active, view: ChatView::Drafts } if active == id)
+        });
+        self.completed_reviews
+            .retain(|(tab, _), _| tabs.tab(*tab).is_some());
+        self.pending_reviews
+            .retain(|(tab, _), _| tabs.tab(*tab).is_some());
         self.follow_latest.retain(|tab, _| tabs.tab(*tab).is_some());
     }
 }

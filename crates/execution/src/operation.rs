@@ -28,6 +28,11 @@ pub trait Operation: Sized + Send {
     /// page handler. Other operations deliver their result at completion.
     const STREAMS_ROWS: bool = false;
 
+    /// Interactive operations and unbounded watches can opt out of refreshable
+    /// pages even when they have a read-only subspace. Finite row-streaming
+    /// queries remain eligible unless they opt out.
+    const PAGE_ELIGIBLE: bool = true;
+
     /// Inspect this operation's concrete arguments via Facet reflection.
     fn inspect_arguments<F, R>(&self, inspect: F) -> R
     where
@@ -66,9 +71,7 @@ pub fn action_subspace_ref<T: Operation>(subspace: T::Subspace) -> ActionSubspac
 }
 
 /// Expand the concrete action subspace of `operation` into a transitive snapshot tree.
-pub fn operation_snapshot<T: Operation>(
-    operation: &T,
-) -> Result<TransitiveActionSubspaceSnapshot> {
+pub fn operation_snapshot<T: Operation>(operation: &T) -> Result<TransitiveActionSubspaceSnapshot> {
     let (_, subspace_index) = action_subspace_variant(operation.subspace())?;
     if RegisteredOperation::for_shape(T::OPERATION_SHAPE)?.is_some() {
         return RegisteredOperation::expand_snapshot_for_shape(T::OPERATION_SHAPE, subspace_index);

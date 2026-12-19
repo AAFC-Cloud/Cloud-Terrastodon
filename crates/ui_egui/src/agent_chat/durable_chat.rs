@@ -399,7 +399,7 @@ pub(super) fn render(
     }
     app.agent_chat.titles.insert(id, status.title.clone());
     if !status.state.blocked() {
-        app.agent_chat.pending_reviews.remove(&id);
+        app.agent_chat.pending_reviews.remove(&(app.tab, id));
     }
     let refined = egui::Id::new(("refined", id));
     if let Some(thread) = ui.data_mut(|d| {
@@ -708,11 +708,10 @@ pub(super) fn render(
                     .inner?
             };
             if submitted {
-                ui.data_mut(|d| invalidate_chat(d, cache_key));
+                // Only the successful background write may resume the driver.
+                // A simultaneous manual Step or Run would race the journal.
+                run = None;
                 ui.ctx().request_repaint();
-                if !status.paused {
-                    run = Some(false);
-                }
             }
         }
         ChatView::History => {
@@ -1197,7 +1196,7 @@ fn show_review(
             show_message(
                 ui,
                 "Tool command",
-                &record.expression().unwrap_or_default(),
+                &display_command(record),
                 &[],
                 None,
                 None,
@@ -1264,7 +1263,7 @@ fn show_transcript(
                 {
                     result.show(
                         ui,
-                        call.expression().ok().as_deref(),
+                        Some(&display_command(call)),
                         page.scope,
                         &mut page.navigation,
                     );
@@ -1291,7 +1290,7 @@ fn show_transcript(
                             Duration::from_millis(c.execution_millis),
                         )
                     }),
-                    pair.and_then(|c| c.expression().ok()).as_deref(),
+                    pair.map(display_command).as_deref(),
                     None,
                     &palette,
                     false,
@@ -1316,22 +1315,22 @@ fn show_transcript(
                 );
                 if label == "Assistant" {
                     for index in cloud_terrastodon_shell::tool_result_embeds(&m.message.content) {
-                        let preview = chat.calls.get(index).and_then(|call| {
+                        let visible = chat.calls.get(index).and_then(|call| {
                             let reply = call.model_reply.as_ref()?;
                             chat.messages
                                 .iter()
                                 .take_while(|entry| entry.id != m.id)
                                 .find(|entry| entry.id == reply.id)?;
-                            let results = app
-                                .as_deref()?
-                                .rules
-                                .chats()
-                                .session(chat.status.chat_id)
-                                .ok()?;
-                            results.preview(call.id, index).map(|text| {
+                            Some(call)
+                        });
+                        let preview = if let (Some(page), Some(call)) = (app.as_deref(), visible) {
+                            let session = page.rules.chats().session(chat.status.chat_id)?;
+                            session.preview(call.id, index).map(|text| {
                                 (chat.status.chat_id, chat.status.revision, call.id, text)
                             })
-                        });
+                        } else {
+                            None
+                        };
                         ui.push_id((chat.status.chat_id, chat.status.revision, index), |ui| {
                             show_local_embed(
                                 ui,
@@ -1435,6 +1434,13 @@ fn show_transcript(
         }
     }
     Ok(submitted)
+}
+
+fn display_command(call: &ChatToolCall) -> String {
+    match call.expression() {
+        Ok(command) => command,
+        Err(error) => format!("Invalid tool command ({error:#})"),
+    }
 }
 
 pub(super) fn gate(value: &ChatGate) -> &'static str {

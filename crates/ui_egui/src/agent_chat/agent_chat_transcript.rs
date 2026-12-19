@@ -1,22 +1,14 @@
 use super::agent_chat_bubble_palette::AgentChatBubblePalette;
 use super::agent_chat_bubble_style::AgentChatBubbleStyle;
 use super::agent_chat_composer::show_thumbnail;
-#[cfg(test)]
-use super::agent_chat_entry::AgentChatEntry;
 use super::agent_chat_message_body::plain_message_text;
 use super::agent_chat_message_body::show_markdown;
 use super::agent_chat_message_body::show_terminal_text;
 use super::agent_chat_terminal_style::AgentChatTerminalStyle;
 use super::agent_chat_token_rate::AgentChatTokenRate;
 use super::agent_chat_tool_logs::AgentChatToolLogs;
-#[cfg(test)]
-use super::agent_chat_tool_result::AgentChatToolResult;
-#[cfg(test)]
-use super::agent_chat_transcript_action::AgentChatTranscriptAction;
 use super::estimate_text_tokens::estimate_text_tokens;
 use crate::format_token_count::format_token_count;
-#[cfg(test)]
-use crate::portal_tab_open::PortalTabOpen;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::Color32;
@@ -33,8 +25,6 @@ use eframe::egui::TextStyle;
 use eframe::egui::TextureHandle;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
-#[cfg(test)]
-use teamy_cancellation::CancellationScope;
 use teamy_tracing::DiagnosticReport;
 use teamy_tracing::gui::DiagnosticReportView;
 
@@ -204,101 +194,6 @@ fn system_prompt_preview_snippet(prompt: &str) -> (String, bool) {
     } else {
         (snippet, false)
     }
-}
-
-#[cfg(test)]
-fn preceding_tool_command(before: &[AgentChatEntry]) -> Option<&str> {
-    for entry in before.iter().rev() {
-        if entry.label == "Tool command" {
-            return Some(entry.text.as_str());
-        }
-        if !matches!(entry.label, "Tool" | "Tool result") {
-            return None;
-        }
-    }
-    None
-}
-
-#[cfg(test)]
-fn following_tool_outcome(
-    after: &[AgentChatEntry],
-) -> (Option<&str>, Option<&AgentChatToolResult>) {
-    let mut paired_error = None;
-    let mut paired_result = None;
-    for entry in after {
-        if entry.label == "Tool" {
-            paired_error.get_or_insert(entry.text.as_str());
-        } else if entry.label == "Tool result" {
-            paired_result = paired_result.or(entry.tool_result.as_ref());
-        } else {
-            break;
-        }
-    }
-    (paired_error, paired_result)
-}
-
-#[cfg(test)]
-pub(super) fn show_entry(
-    ui: &mut Ui,
-    before: &[AgentChatEntry],
-    entry: &mut AgentChatEntry,
-    after: &[AgentChatEntry],
-    palette: &AgentChatBubblePalette,
-    scope: &CancellationScope,
-    navigation: &mut Option<PortalTabOpen>,
-) -> Option<AgentChatTranscriptAction> {
-    let available = ui.available_width().max(1.0);
-    let tool_width = (available * 0.88).min(880.0).max(available.min(280.0));
-    if let Some(review) = &mut entry.pipeline_review {
-        let (paired_error, paired_result) = following_tool_outcome(after);
-        return show_aligned_bubble(ui, Align::Min, tool_width, palette.tool, |ui| {
-            let action = review.show_with_heading_color(
-                ui,
-                &entry.text,
-                entry.token_rate,
-                palette.tool.label,
-                paired_error,
-                paired_result,
-                scope,
-                navigation,
-            );
-            if let Some(logs) = &mut entry.tool_logs {
-                logs.show(ui);
-            }
-            action
-        })
-        .1;
-    }
-    if let Some(result) = &entry.tool_result {
-        let preceding_command = preceding_tool_command(before);
-        show_aligned_bubble(ui, Align::Min, tool_width, palette.tool, |ui| {
-            result.show(ui, preceding_command, scope, navigation);
-        });
-        return None;
-    }
-    let preceding_command = (entry.label == "Tool")
-        .then(|| preceding_tool_command(before))
-        .flatten();
-    let paired_error = (entry.label == "Tool command")
-        .then(|| following_tool_outcome(after).0)
-        .flatten();
-    show_message_with_pairing(
-        ui,
-        entry.label,
-        &entry.text,
-        entry.model_text.as_deref(),
-        None,
-        entry.diagnostic.as_ref(),
-        entry.tool_logs.as_mut(),
-        &entry.thumbnails,
-        entry.estimated_text_tokens,
-        entry.token_rate,
-        preceding_command,
-        paired_error,
-        palette,
-        false,
-    );
-    None
 }
 
 #[allow(

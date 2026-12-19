@@ -127,33 +127,6 @@ impl ShellStageCommand {
             .ok_or_else(|| eyre!("Child plan unavailable"))
     }
 
-    pub(crate) fn streams_rows(&self) -> bool {
-        match self {
-            Self::Foreign(call) => call.streaming,
-            Self::Registered(leaf) => leaf.streams_rows(),
-            Self::Shell(..) => match self.shell_command() {
-                Some(ShellCommand::Mod(_)) => true,
-                Some(ShellCommand::Job(args)) => {
-                    matches!(&args.command, crate::job_command::JobSubcommand::Watch(_))
-                }
-                Some(ShellCommand::Notebook(args)) => {
-                    matches!(&args.command, crate::NotebookCommand::Event(_))
-                }
-                Some(ShellCommand::Agent(args)) => match &args.command {
-                    crate::AgentCommand::Chat(chat) => {
-                        matches!(&chat.command,crate::agent_chat::AgentChatCommand::Event(event) if matches!(&event.command,crate::agent_chat::AgentChatEventCommand::Watch(_)))
-                    }
-                    crate::AgentCommand::Window(window) => matches!(
-                        &window.command,
-                        crate::agent_window_cli::AgentWindowCommand::Event(_)
-                    ),
-                    _ => false,
-                },
-                _ => false,
-            },
-        }
-    }
-
     pub(crate) fn stream_query(&self) -> Option<crate::job_query::JobQuery<'_>> {
         match self.shell_command()? {
             ShellCommand::Job(args) => Some(args.query()),

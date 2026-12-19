@@ -1,144 +1,123 @@
-use super::agent_chat_deferred_permit_stage::AgentChatDeferredPermitStage;
-use super::agent_chat_output_sharing_choice::AgentChatOutputSharingChoice;
-use super::agent_chat_pipeline_permission::AgentChatPipelinePermission;
-use super::agent_chat_pipeline_review::AgentChatPipelineReview;
-use super::agent_chat_pipeline_review_action::AgentChatPipelineReviewAction as Action;
-use super::agent_chat_review::AgentChatReview;
-use super::agent_chat_review_decision::AgentChatReviewDecision;
-use super::agent_chat_transcript_action::AgentChatTranscriptAction;
+use super::agent_chat_rule_refinement::AgentChatRuleRefinement;
+use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
+use super::durable_chat::background;
+use super::durable_chat::typed_result;
+use super::durable_grant_promotion::DurableGrantPromotion;
 use super::durable_page::DurablePage;
+use super::review_stage_details::show_stage_details;
 use crate::review_response_draft_editor::ReviewResponseDraftEditor as Editor;
 use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::ExecutionOrigin::User;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
+use cloud_terrastodon_execution::OutputDisclosureChoice;
 use cloud_terrastodon_ollama_types::OllamaMessage;
 use cloud_terrastodon_ollama_types::OllamaMessageRole;
 use cloud_terrastodon_shell::AgentApprovalRule as Rule;
 use cloud_terrastodon_shell::AgentApprovalTarget;
+use cloud_terrastodon_shell::CommandProfile;
 use cloud_terrastodon_shell::ReviewSubmission;
 use cloud_terrastodon_shell::ShellRuleExpression;
-use cloud_terrastodon_shell::agent_chat::*;
+use cloud_terrastodon_shell::agent_chat::ChatChange;
+use cloud_terrastodon_shell::agent_chat::ChatDelivery;
+use cloud_terrastodon_shell::agent_chat::ChatGate;
+use cloud_terrastodon_shell::agent_chat::ChatMessage;
+use cloud_terrastodon_shell::agent_chat::ChatOutcome;
+use cloud_terrastodon_shell::agent_chat::ChatReviewChoice;
+use cloud_terrastodon_shell::agent_chat::ChatSnapshot;
+use cloud_terrastodon_shell::agent_chat::ChatState;
+use cloud_terrastodon_shell::agent_chat::ChatToolCall;
+use cloud_terrastodon_shell::agent_chat::QueuedMessage;
+use eframe::egui::Id;
+use eframe::egui::Label;
+use eframe::egui::RichText;
+use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
 use eyre::Result;
-use tokio::sync::mpsc;
+use eyre::eyre;
+use jiff::Timestamp;
 
 pub(super) enum DurableReview {
-    Execution(
-        Vec<(usize, OperationAuthorizationDecisionRequest, Editor)>,
-        bool,
-        Rule,
-        Box<AgentChatPipelineReview>,
-        mpsc::UnboundedReceiver<Action>,
-    ),
-    Disclosure(Box<AgentChatReview>),
-}
-
-fn decision<T>(
-    choice: AgentChatReviewDecision<T>,
-    approve: impl FnOnce(T) -> ChatReviewChoice,
-) -> ChatReviewChoice {
-    match choice {
-        AgentChatReviewDecision::Approve(value) => approve(value),
-        AgentChatReviewDecision::DenyAndContinue { reason } => ChatReviewChoice::Deny {
-            reason,
-            stop: false,
-        },
-        AgentChatReviewDecision::DenyAndStop { reason } => {
-            ChatReviewChoice::Deny { reason, stop: true }
-        }
-    }
+    Execution {
+        editors: Vec<(usize, OperationAuthorizationDecisionRequest, Editor)>,
+        force: bool,
+        output: Rule,
+    },
+    Disclosure {
+        share: bool,
+        reason: String,
+        stop: bool,
+        forced: bool,
+        deferred: Vec<(usize, DurableGrantPromotion)>,
+    },
 }
 
 impl DurableReview {
     fn new(app: &DurablePage<'_>, chat: &ChatSnapshot, call: &ChatToolCall) -> Result<Self> {
-        let scope_context = chat.review_scope(call.id);
         let policy = chat.apply_policy(
             app.agent_chat
-                .rules
-                .clone()
-                .ok_or_else(|| eyre::eyre!("Waiting for chat policy"))?,
+                .ready_rules()
+                .cloned()
+                .ok_or_else(|| eyre!("Waiting for chat policy"))?,
         )?;
-        let offer_scoped_permits = !policy.settings.force_approval;
+        let force = policy.settings.force_approval;
+        let output = policy.rule(&AgentApprovalTarget::ToolResult);
         if matches!(chat.status.state, ChatState::AwaitingDisclosure { .. }) {
-            let mut deferred_stages = vec![];
-            if let Some(ChatReviewChoice::Run { deferred, .. }) = &call.review {
+            let mut promotions = Vec::new();
+            if !force && let Some(ChatReviewChoice::Run { deferred, .. }) = &call.review {
                 for &index in deferred {
-                    let Some(stage) = call.stages.get(index) else {
-                        eyre::bail!("deferred stage {index} is missing");
-                    };
-                    deferred_stages.push(AgentChatDeferredPermitStage::new(
-                        stage.restored().stage,
-                        index,
-                    ));
+                    let stage = call
+                        .stages
+                        .get(index)
+                        .ok_or_else(|| eyre!("Missing deferred stage {index}"))?;
+                    if stage.review.stage.will_execute && !stage.review.stage.needs_pipeline_input {
+                        promotions.push((index, DurableGrantPromotion::default()));
+                    }
                 }
             }
-            return Ok(Self::Disclosure(Box::new(AgentChatReview {
-                title: if matches!(call.outcome, ChatOutcome::Rejected(_)) {
-                    "Share the rejection with the model?"
-                } else {
-                    "Share tool result with the model?"
-                },
-                summary: String::new(),
-                notes: if policy.settings.force_approval {
-                    vec![
-                        "Forced review applies to sharing results and errors, even when a command could not run.",
-                    ]
-                } else if matches!(call.outcome, ChatOutcome::Rejected(_)) {
-                    vec![
-                        "This decision only shares the diagnostic. It does not authorize execution.",
-                    ]
-                } else {
-                    vec![]
-                },
-                tool_result_index: None,
-                awaiting_output_disclosure: true,
-                deferred_stages,
-                offer_scoped_permits,
-                scope_context,
-                response: Default::default(),
-            })));
+            return Ok(Self::Disclosure {
+                share: output != Rule::Deny,
+                reason: String::new(),
+                stop: false,
+                forced: force,
+                deferred: promotions,
+            });
         }
+
         let mut editors = Vec::new();
+        let shell = policy.rule(&AgentApprovalTarget::ShellTool);
+        let scope = chat.review_scope(call.id);
         for (index, item) in call
             .stages
             .iter()
             .enumerate()
             .skip(call.binding.as_ref().map_or(0, |b| b.index))
         {
-            let item = item.restored();
-            if item.stage.will_execute
-                && !item.stage.needs_pipeline_input
-                && (item.evaluation.effective_rule == Rule::Ask
-                    || policy.rule(&AgentApprovalTarget::ShellTool) == Rule::Ask)
-                && item.evaluation.effective_rule != Rule::Deny
+            let rule = item.review.evaluation.effective_rule;
+            if item.review.stage.will_execute
+                && !item.review.stage.needs_pipeline_input
+                && (rule == Rule::Ask || shell == Rule::Ask)
+                && rule != Rule::Deny
             {
                 let request = item
+                    .restored()
                     .stage
-                    .to_decision_request(ExecutionOrigin::Agent, scope_context.clone());
-                let editor = Editor::new(&request)?;
+                    .to_decision_request(ExecutionOrigin::Agent, scope.clone());
+                let mut editor = Editor::new(&request)?;
+                if output == Rule::Deny || request.has_hidden_inputs() {
+                    editor.restrict_disclosure();
+                } else if output == Rule::Ask {
+                    editor.permit.output_disclosure = OutputDisclosureChoice::ReviewOutputFirst;
+                }
                 editors.push((index, request, editor));
             }
         }
-        let (tx, rx) = mpsc::unbounded_channel();
-        let mut pipeline = AgentChatPipelineReview::new(
-            call.stages.iter().map(|stage| stage.restored()).collect(),
-            Some(tx),
-            scope_context,
-            offer_scoped_permits,
-            policy.rule(&AgentApprovalTarget::ToolResult),
-        );
-        if let Some(bound) = &call.binding {
-            pipeline.mark_completed_prefix(bound.index);
-        }
-        Ok(Self::Execution(
+        Ok(Self::Execution {
             editors,
-            !offer_scoped_permits,
-            policy.rule(&AgentApprovalTarget::ToolResult),
-            Box::new(pipeline),
-            rx,
-        ))
+            force,
+            output,
+        })
     }
 
     /// An editor for future agent calls. It never sends a decision to the
@@ -170,8 +149,12 @@ impl DurableReview {
                         if let Some(reason) = &restored.evaluation.decision_reason {
                             ui.label(reason);
                         }
-                        let Ok(fields) = ShellRuleExpression::denial_arguments(&req) else {
-                            return;
+                        let fields = match ShellRuleExpression::denial_arguments(&req) {
+                            Ok(fields) => fields,
+                            Err(error) => {
+                                ui.colored_label(ui.visuals().error_fg_color, format!("{error:#}"));
+                                return;
+                            }
                         };
                         if !fields.is_empty() {
                             ui.horizontal_wrapped(|ui| {
@@ -189,7 +172,7 @@ impl DurableReview {
                             ) {
                                 Ok(rule) => Some(rule),
                                 Err(e) => {
-                                    ui.label(e.to_string());
+                                    ui.colored_label(ui.visuals().error_fg_color, format!("{e:#}"));
                                     return;
                                 }
                             }
@@ -202,12 +185,12 @@ impl DurableReview {
                             let store = app.rules.clone();
                             let chat_id = chat.status.chat_id;
                             let proposal = proposal.clone();
-                            super::durable_chat::background(ui, chat_id, move |ctx| {
+                            background(ui, chat_id, move |ctx| {
                                 let policy = store.chats().snapshot(chat_id)?.policy(&store)?;
                                 let log = OperationAuthorizationDecisionLog::open_shared(
                                     store.decision_log_path(),
                                 )?;
-                                let now = jiff::Timestamp::now();
+                                let now = Timestamp::now();
                                 let describe = |policy| -> Result<String> {
                                     let e = restored
                                         .stage
@@ -238,22 +221,18 @@ impl DurableReview {
                                 && ui.button("Save for future agent calls").clicked()
                             {
                                 let store = app.rules.clone();
-                                super::durable_chat::background(
-                                    ui,
-                                    chat.status.chat_id,
-                                    move |ctx| {
-                                        let mut batch = ReviewSubmission::notebook();
-                                        batch.save_rule(rule)?;
-                                        batch.submit(
-                                            &OperationAuthorizationDecisionLog::open_shared(
-                                                store.decision_log_path(),
-                                            )?,
-                                            Some(&store),
-                                        )?;
-                                        ctx.data_mut(|d| d.remove::<String>(report));
-                                        Ok(())
-                                    },
-                                );
+                                background(ui, chat.status.chat_id, move |ctx| {
+                                    let mut batch = ReviewSubmission::notebook();
+                                    batch.save_rule(rule)?;
+                                    batch.submit(
+                                        &OperationAuthorizationDecisionLog::open_shared(
+                                            store.decision_log_path(),
+                                        )?,
+                                        Some(&store),
+                                    )?;
+                                    ctx.data_mut(|d| d.remove::<String>(report));
+                                    Ok(())
+                                });
                             }
                         }
                     });
@@ -261,6 +240,38 @@ impl DurableReview {
                 }
             });
         });
+    }
+
+    fn refine(
+        app: &mut DurablePage<'_>,
+        ui: &Ui,
+        chat: &ChatSnapshot,
+        request: AgentChatRuleRefinement,
+    ) -> Result<()> {
+        let store = app.rules.chats();
+        let scope = app.scope;
+        let prompt = request.initial_message(scope)?;
+        let model = chat.status.model.clone();
+        let system = chat.system_prompt.clone();
+        let id = chat.status.chat_id;
+        background(ui, id, move |ctx| {
+            let thread = store.create(model, "Refine permissions".into(), system, User)?;
+            store.append(
+                thread.chat_id,
+                None,
+                User,
+                ChatChange::Enqueued(QueuedMessage {
+                    delivery: ChatDelivery::Queue,
+                    message: ChatMessage::new(
+                        User,
+                        OllamaMessage::new(OllamaMessageRole::User, prompt),
+                    ),
+                }),
+            )?;
+            ctx.data_mut(|d| d.insert_temp(Id::new(("refined", id)), thread.chat_id));
+            Ok(())
+        });
+        Ok(())
     }
 
     pub(super) fn show(
@@ -276,215 +287,198 @@ impl DurableReview {
             return Ok(false);
         }
         Self::preview_rules(ui, app, chat, call);
-        let mut review = match app.agent_chat.pending_reviews.remove(&id) {
-            Some((rev, editor)) if rev == revision => editor,
+        let key = (app.tab, id);
+        let generation = app.agent_chat.rules_generation;
+        let mut review = match app.agent_chat.pending_reviews.remove(&key) {
+            Some((rev, rules, editor)) if rev == revision && rules == generation => editor,
             _ => Self::new(app, chat, call)?,
         };
-        let rules = app.rules;
-        let store = rules.chats();
-        let mut permissions = vec![];
         let mut submission = ReviewSubmission::chat(id, call.id, revision, CallerPrincipal::Human);
-        let mut refinement = None;
-        let mut navigation = None;
-        let scope = app.scope;
-        let choice = match &mut review {
-            Self::Execution(editors, force, output, pipeline, rx) => {
-                let expression = call.expression()?;
-                let advanced = ui
-                    .collapsing("Advanced pipeline permissions", |ui| {
-                        if let Some(AgentChatTranscriptAction::Refine(request)) = pipeline
-                            .show_with_heading_color(
-                                ui,
-                                &expression,
-                                None,
-                                ui.visuals().strong_text_color(),
-                                None,
-                                None,
-                                scope,
-                                &mut navigation,
-                            )
-                        {
-                            refinement = Some(request);
-                        }
-                        rx.try_recv().ok().map(|action| match action {
-                            Action::Retry => ChatReviewChoice::Retry,
-                            Action::Decide(reply) => decision(reply, |approval| {
-                                let mut granted: Vec<usize> = approval
-                                    .permissions
-                                    .iter()
-                                    .map(|(index, _)| *index)
-                                    .collect();
-                                for (index, request, _) in editors.iter() {
-                                    if !granted.contains(index)
-                                        && let Ok(cloud_terrastodon_execution::ReviewResponseDraft::Permit(draft)) =
-                                            cloud_terrastodon_execution::ReviewResponseDraft::allow_once(request)
-                                        && let Ok(permit) = draft.into_permit_details(request, jiff::Timestamp::now())
-                                    {
-                                        granted.push(*index);
-                                        permissions.push((
-                                            *index,
-                                            AgentChatPipelinePermission::RecordPermit(Box::new(permit)),
-                                        ));
-                                    }
-                                }
-                                permissions.extend(approval.permissions);
-                                ChatReviewChoice::Run {
-                                    granted,
-                                    sharing: match approval.output_sharing {
-                                        Some(AgentChatOutputSharingChoice::ShareAutomatically) => {
-                                            Rule::Allow
-                                        }
-                                        Some(AgentChatOutputSharingChoice::ReviewBeforeSharing) => {
-                                            Rule::Ask
-                                        }
-                                        None => Rule::Deny,
-                                    },
-                                    deferred: approval.deferred_stages,
-                                }
-                            }),
-                        })
-                    })
-                    .body_returned
-                    .flatten();
-                ui.monospace(expression);
-                let mut valid = !editors.is_empty();
-                for (index, request, editor) in editors.iter_mut() {
-                    ui.push_id((call.id, *index), |ui| {
-                        ui.strong(&request.operation);
-                        valid &= editor.show(ui, request, *force);
-                    });
-                }
-                let submit = Editor::submit(ui, valid);
-                if advanced.is_some() {
-                    advanced
-                } else if ui.button("Retry").clicked() {
-                    Some(ChatReviewChoice::Retry)
-                } else if submit {
-                    for (index, request, editor) in editors.iter() {
-                        submission.answer(
-                            *index,
-                            request,
-                            editor.draft(),
-                            vec![],
-                            editor.saved_denial(request)?,
-                        )?;
-                    }
-                    Some(submission.choice(*output)?)
-                } else {
-                    None
-                }
-            }
-            Self::Disclosure(editor) => {
-                let output = match &call.outcome {
-                    ChatOutcome::Succeeded(s)
-                    | ChatOutcome::Rejected(s)
-                    | ChatOutcome::Failed(s) => s.as_str(),
-                    _ => "",
-                };
-                let typed = super::durable_chat::typed_result(app, chat, call)?;
-                let choice = if let Some(result) = typed {
-                    editor.tool_result_index = Some(result.index);
-                    editor.show(ui, Some(&result), scope, &mut navigation, &mut refinement)
-                } else {
-                    editor.show_persisted(ui, output, scope, &mut refinement)
-                };
-                choice.map(|reply| {
-                    permissions.extend(reply.promoted_permissions);
-                    decision(reply.decision, |()| ChatReviewChoice::Share)
-                })
-            }
-        };
-        if let Some(request) = refinement {
-            Self::refine(app, ui, chat, request)?;
-        }
-        if let Some(open) = navigation {
-            app.navigation = Some(open);
-        }
-        let Some(choice) = choice else {
-            app.agent_chat
-                .pending_reviews
-                .insert(id, (revision, review));
+        let choice = review.response(app, ui, chat, call, &mut submission);
+        // Preserve the draft through validation and publication failures. The next
+        // journal revision retires it after a successful write.
+        app.agent_chat
+            .pending_reviews
+            .insert(key, (revision, generation, review));
+        let Some(choice) = choice? else {
             return Ok(false);
         };
-        for (index, permission) in permissions {
-            Self::promote(&mut submission, chat, call, index, permission)?;
-        }
         let call = call.id;
-        let rules = rules.clone();
-        let resume = chat.driver.is_none() && !chat.status.paused;
-        super::durable_chat::background(ui, id, move |ctx| {
-            store.submit_review(id, call, revision, choice, || {
-                submission.submit(
-                    &OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?,
-                    Some(&rules),
-                )
-            })?;
-            if resume {
-                ctx.data_mut(|d| {
-                    d.insert_temp(
-                        eframe::egui::Id::new(("chat-projection", id)).with("resume"),
-                        false,
+        let rules = app.rules.clone();
+        background(ui, id, move |ctx| {
+            let updated = rules
+                .chats()
+                .submit_review(id, call, revision, choice, || {
+                    submission.submit(
+                        &OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?,
+                        Some(&rules),
                     )
+                })?;
+            if updated.driver.is_none()
+                && !updated.status.paused
+                && !updated.status.state.terminal()
+            {
+                ctx.data_mut(|d| {
+                    d.insert_temp(Id::new(("chat-projection", id)).with("resume"), false)
                 });
             }
             Ok(())
         });
-        Ok(false)
+        Ok(true)
     }
 
-    fn promote(
-        submission: &mut ReviewSubmission,
+    fn response(
+        &mut self,
+        app: &mut DurablePage<'_>,
+        ui: &mut Ui,
         chat: &ChatSnapshot,
         call: &ChatToolCall,
-        index: usize,
-        permission: AgentChatPipelinePermission,
-    ) -> Result<()> {
-        let stage = call
-            .stages
-            .get(index)
-            .ok_or_else(|| eyre::eyre!("Unknown review stage"))?
-            .restored()
-            .stage;
-        match permission {
-            AgentChatPipelinePermission::SaveRule(rule) => submission.save_rule(rule),
-            AgentChatPipelinePermission::RecordPermit(permit) => submission.grant(
-                index,
-                &stage.to_decision_request(ExecutionOrigin::Agent, chat.review_scope(call.id)),
-                *permit,
-                vec![],
-            ),
+        submission: &mut ReviewSubmission,
+    ) -> Result<Option<ChatReviewChoice>> {
+        match self {
+            Self::Execution {
+                editors,
+                force,
+                output,
+            } => {
+                ui.monospace(call.expression()?);
+                let mut valid = !editors.is_empty();
+                for (index, request, editor) in editors.iter_mut() {
+                    let stage = &call.stages[*index];
+                    let once = *force
+                        || DurableGrantPromotion::requires_confirmation(&stage.review.stage)?;
+                    ui.push_id((call.id, *index), |ui| -> Result<()> {
+                        ui.strong(&request.operation);
+                        show_stage_details(ui, stage);
+                        valid &= editor.show(ui, request, once);
+                        if let Some(refinement) =
+                            AgentChatRuleRefinement::button(ui, &stage.review.stage)
+                        {
+                            Self::refine(app, ui, chat, refinement)?;
+                        }
+                        Ok(())
+                    })
+                    .inner?;
+                }
+                let submit = Editor::submit(ui, valid);
+                if ui
+                    .button("Retry")
+                    .on_hover_text("Re-evaluate the pipeline using current rules")
+                    .clicked()
+                {
+                    return Ok(Some(ChatReviewChoice::Retry));
+                }
+                if !submit {
+                    return Ok(None);
+                }
+                for (index, request, editor) in editors.iter() {
+                    submission.answer(
+                        *index,
+                        request,
+                        editor.draft(),
+                        vec![],
+                        editor.saved_denial(request)?,
+                    )?;
+                }
+                let mut choice = submission.choice(*output)?;
+                // A stage that keeps output hidden takes precedence over any
+                // other stage's request to revisit a grant after disclosure.
+                if let ChatReviewChoice::Run {
+                    sharing: Rule::Ask,
+                    deferred,
+                    ..
+                } = &mut choice
+                {
+                    deferred.extend(
+                        editors.iter().filter_map(|(index, _, editor)| {
+                            editor.defer_promotion.then_some(*index)
+                        }),
+                    );
+                }
+                Ok(Some(choice))
+            }
+            Self::Disclosure {
+                share,
+                reason,
+                stop,
+                forced,
+                deferred,
+            } => {
+                let rejection = matches!(call.outcome, ChatOutcome::Rejected(_));
+                ui.strong(if rejection {
+                    "Share the rejection with the model?"
+                } else {
+                    "Share tool result with the model?"
+                });
+                if *forced {
+                    ui.weak("Forced review applies to sharing results and errors, even when a command could not run.");
+                } else if rejection {
+                    ui.weak("This decision only shares the diagnostic. It does not authorize execution.");
+                }
+                let available = if let Some(result) = typed_result(app, chat, call)? {
+                    result.show_preview(ui, None, app.scope, false, &mut app.navigation);
+                    result.status == AgentChatToolResultStatus::AwaitingApproval
+                } else if let Some(output) = call.local_text() {
+                    ScrollArea::vertical()
+                        .id_salt("persisted-output")
+                        .max_height(220.)
+                        .show(ui, |ui| {
+                            ui.add(Label::new(RichText::new(output).monospace()).wrap());
+                        });
+                    true
+                } else {
+                    ui.weak("The result is unavailable for review.");
+                    false
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_enabled_ui(available, |ui| {
+                        ui.selectable_value(share, true, "Share output");
+                    });
+                    ui.selectable_value(share, false, "Withhold");
+                });
+                if !*share {
+                    ui.label("Reason");
+                    ui.text_edit_multiline(reason);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(stop, false, "Continue");
+                        ui.selectable_value(stop, true, "Stop");
+                    });
+                }
+                let promote = *share || !*stop;
+                let mut valid = !*share || available;
+                if promote && !deferred.is_empty() {
+                    ui.weak("Future calls (applied on submit)");
+                    for (index, promotion) in deferred.iter_mut() {
+                        ui.push_id(("deferred-stage", *index), |ui| -> Result<()> {
+                            let stage = &call.stages[*index].review.stage;
+                            ui.monospace(&stage.invocation);
+                            valid &= promotion.show(ui, chat, call, *index)?;
+                            if let Some(request) = AgentChatRuleRefinement::button(ui, stage) {
+                                Self::refine(app, ui, chat, request)?;
+                            }
+                            Ok(())
+                        })
+                        .inner?;
+                    }
+                }
+                if !Editor::submit(ui, valid) {
+                    return Ok(None);
+                }
+                if promote {
+                    for (index, promotion) in deferred {
+                        promotion.append(submission, *index)?;
+                    }
+                }
+                Ok(Some(if *share {
+                    ChatReviewChoice::Share
+                } else {
+                    ChatReviewChoice::Deny {
+                        reason: (!reason.trim().is_empty()).then(|| reason.trim().to_owned()),
+                        stop: *stop,
+                    }
+                }))
+            }
         }
-    }
-    fn refine(
-        app: &mut DurablePage<'_>,
-        ui: &Ui,
-        chat: &ChatSnapshot,
-        request: super::agent_chat_rule_refinement::AgentChatRuleRefinement,
-    ) -> Result<()> {
-        let store = app.rules.chats();
-        let scope = app.scope;
-        let prompt = request.initial_message(scope)?;
-        let model = chat.status.model.clone();
-        let system = chat.system_prompt.clone();
-        let id = chat.status.chat_id;
-        super::durable_chat::background(ui, id, move |ctx| {
-            let thread = store.create(model, "Refine permissions".into(), system, User)?;
-            store.append(
-                thread.chat_id,
-                None,
-                User,
-                ChatChange::Enqueued(QueuedMessage {
-                    delivery: ChatDelivery::Queue,
-                    message: ChatMessage::new(
-                        User,
-                        OllamaMessage::new(OllamaMessageRole::User, prompt),
-                    ),
-                }),
-            )?;
-            ctx.data_mut(|d| d.insert_temp(eframe::egui::Id::new(("refined", id)), thread.chat_id));
-            Ok(())
-        });
-        Ok(())
     }
 
     pub(super) fn completed(
@@ -495,100 +489,45 @@ impl DurableReview {
         error: Option<&str>,
     ) -> Result<()> {
         Self::preview_rules(ui, app, chat, call);
-        let mut pipeline = match app.agent_chat.completed_reviews.remove(&call.id) {
-            Some(view) => view,
-            None => AgentChatPipelineReview::recorded(
-                call,
-                chat.review_scope(call.id),
-                app.agent_chat
-                    .rules
-                    .as_ref()
-                    .is_some_and(|policy| !policy.settings.force_approval)
-                    && cloud_terrastodon_shell::CommandProfile::resolve_built_in(&chat.profile)?
-                        .is_some_and(|p| !p.force_ask),
-            ),
-        };
-        let promotion = eframe::egui::Id::new(("promotion", call.id));
-        type Saved = (usize, Result<AgentChatPipelinePermission, String>);
-        if let Some((index, result)) =
-            ui.data_mut(|d| d.remove_temp::<Option<Saved>>(promotion).flatten())
-        {
-            match result {
-                Ok(permission) => pipeline.apply_stage_promotion(index, permission),
-                Err(e) => pipeline.record_stage_error(
-                    index,
-                    teamy_tracing::DiagnosticReport::new(eyre::eyre!(e)),
-                ),
-            }
-        }
-        let result = super::durable_chat::typed_result(app, chat, call)?;
-        let expression = call.expression()?;
-        let palette =
-            super::agent_chat_bubble_palette::AgentChatBubblePalette::for_visuals(ui.visuals());
-        let (_, action) = super::agent_chat_transcript::show_aligned_bubble(
+        let offer = call.execution == ChatGate::Approved
+            && app
+                .agent_chat
+                .ready_rules()
+                .is_some_and(|policy| !policy.settings.force_approval)
+            && CommandProfile::resolve_built_in(&chat.profile)?.is_some_and(|p| !p.force_ask);
+        let result = typed_result(app, chat, call)?;
+        let mut refinement = None;
+        let card = app
+            .agent_chat
+            .completed_reviews
+            .entry((app.tab, call.id))
+            .or_default();
+        card.show(
             ui,
-            eframe::egui::Align::Min,
-            ui.available_width().min(880.),
-            palette.tool,
-            |ui| {
-                let action = pipeline.show_with_heading_color(
-                    ui,
-                    &expression,
-                    None,
-                    palette.tool.label,
-                    error,
-                    result.as_ref(),
-                    app.scope,
-                    &mut app.navigation,
-                );
-                if let Some(logs) = app.agent_chat.live.logs.get_mut(&call.id) {
-                    logs.show(ui);
+            call,
+            error,
+            result.as_ref(),
+            app.scope,
+            &mut app.navigation,
+            app.agent_chat.live.logs.get_mut(&call.id),
+            |ui, index, promotion| {
+                let record = &call.stages[index].review;
+                if offer
+                    && record.stage.will_execute
+                    && !record.stage.needs_pipeline_input
+                    && record.evaluation.effective_rule == Rule::Ask
+                {
+                    promotion.show_completed(ui, app.rules, chat, call, index)?;
+                    if let Some(request) = AgentChatRuleRefinement::button(ui, &record.stage) {
+                        refinement = Some(request);
+                    }
                 }
-                ui.collapsing("Tool details", |ui| {
-                    ui.label(format!(
-                        "{} · execution {} · sharing {} · {}",
-                        call.id,
-                        super::durable_chat::gate(&call.execution),
-                        super::durable_chat::gate(&call.disclosure),
-                        humantime::format_duration(std::time::Duration::from_millis(
-                            call.execution_millis
-                        ))
-                    ));
-                    let mut detail = String::new();
-                    pipeline.write_transcript(&mut detail);
-                    ui.monospace(detail);
-                });
-                action
+                Ok(())
             },
-        );
-        match action {
-            Some(AgentChatTranscriptAction::Refine(request)) => {
-                Self::refine(app, ui, chat, request)?
-            }
-            Some(AgentChatTranscriptAction::Promote {
-                stage_index,
-                permission,
-            }) => {
-                let rules = app.rules.clone();
-                let mut submission = ReviewSubmission::notebook();
-                Self::promote(&mut submission, chat, call, stage_index, permission.clone())?;
-                super::durable_chat::background(ui, chat.status.chat_id, move |ctx| {
-                    let result = submission
-                        .submit(
-                            &OperationAuthorizationDecisionLog::open_shared(
-                                rules.decision_log_path(),
-                            )?,
-                            Some(&rules),
-                        )
-                        .map(|()| permission)
-                        .map_err(|e| format!("{e:#}"));
-                    ctx.data_mut(|d| d.insert_temp(promotion, Some((stage_index, result))));
-                    Ok(())
-                });
-            }
-            None => {}
+        )?;
+        if let Some(request) = refinement {
+            Self::refine(app, ui, chat, request)?;
         }
-        app.agent_chat.completed_reviews.insert(call.id, pipeline);
         Ok(())
     }
 }

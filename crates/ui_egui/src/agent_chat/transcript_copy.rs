@@ -1,3 +1,5 @@
+use super::agent_chat_message_body::plain_message_text;
+use super::agent_chat_tool_result::AgentChatToolResult;
 use super::durable_page::DurablePage;
 use cloud_terrastodon_shell::agent_chat::ChatMessageId;
 use cloud_terrastodon_shell::agent_chat::ChatSnapshot;
@@ -6,6 +8,7 @@ use eframe::egui::Ui;
 use eframe::egui::{self};
 use eyre::Result;
 use std::collections::HashSet;
+use teamy_cancellation::CancellationScope;
 
 #[derive(Clone, Default)]
 pub(super) struct TranscriptCopy {
@@ -15,6 +18,26 @@ pub(super) struct TranscriptCopy {
 }
 
 impl TranscriptCopy {
+    /// Explicit local copy actions never change the model-visible transcript.
+    pub(super) fn tool_command(
+        ui: &Ui,
+        command: &str,
+        result: Option<&AgentChatToolResult>,
+        local_text: Option<&str>,
+        scope: &CancellationScope,
+    ) -> Result<()> {
+        let mut text = command.to_owned();
+        if let Some(result) = result {
+            text.push_str("\n\n");
+            text.push_str(&result.render_for_copy(scope)?);
+        } else if let Some(output) = local_text {
+            text.push_str("\n\n");
+            text.push_str(&plain_message_text(output));
+        }
+        ui.ctx().copy_text(text);
+        Ok(())
+    }
+
     fn key(chat: &ChatSnapshot, history: bool) -> egui::Id {
         egui::Id::new(("transcript-selection", chat.status.chat_id, history))
     }

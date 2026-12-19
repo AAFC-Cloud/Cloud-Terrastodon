@@ -4,62 +4,40 @@ mod agent_chat_bubble_palette;
 mod agent_chat_bubble_style;
 mod agent_chat_command_view_mode;
 mod agent_chat_composer;
-mod agent_chat_deferred_permit_stage;
-mod agent_chat_deferred_stage_grant_draft;
-mod agent_chat_deny_draft;
-mod agent_chat_deny_follow_up;
-#[cfg(test)]
-mod agent_chat_entry;
-mod agent_chat_execution_timeout_choice;
 mod agent_chat_message_body;
 mod agent_chat_model_catalogue;
 mod agent_chat_model_load;
 mod agent_chat_model_status;
 mod agent_chat_output_buffer;
-mod agent_chat_output_sharing_choice;
-mod agent_chat_permit_argument_match_choice;
-mod agent_chat_permit_call_budget_choice;
-mod agent_chat_permit_draft;
 #[path = "agent_chat.rs"]
 mod agent_chat_state;
 mod chat_update;
 mod chat_updates;
 mod durable_chat;
 pub(crate) use durable_chat::load_inventory;
-mod agent_chat_permit_duration_choice;
-mod agent_chat_permit_scope_choice;
-mod agent_chat_pipeline_approval;
-mod agent_chat_pipeline_permission;
-mod agent_chat_pipeline_response_draft;
-mod agent_chat_pipeline_review;
-mod agent_chat_pipeline_review_action;
-mod agent_chat_pipeline_stage;
 mod agent_chat_prompt_ui;
+mod durable_grant_promotion;
 mod durable_page;
 #[cfg(test)]
 mod durable_page_tests;
 mod durable_review;
-mod permit_argument_constraint;
+#[cfg(test)]
+mod durable_review_tests;
+mod durable_tool_call_card;
+mod review_stage_details;
 mod transcript_copy;
 mod window_chat_host;
 
 mod agent_chat_result_preview_format;
-mod agent_chat_review;
-mod agent_chat_review_decision;
-mod agent_chat_review_reply;
-mod agent_chat_review_response_draft;
 mod agent_chat_rule_refinement;
 mod agent_chat_rule_reviews;
 mod agent_chat_shell_rule_draft;
-mod agent_chat_stage_grant_draft;
-mod agent_chat_stage_promotion_draft;
 mod agent_chat_terminal_style;
 mod agent_chat_token_rate;
 mod agent_chat_tool_logs;
 mod agent_chat_tool_result;
 mod agent_chat_tool_result_status;
 mod agent_chat_transcript;
-mod agent_chat_transcript_action;
 mod agent_chat_ui;
 #[cfg(test)]
 mod agent_chat_ui_tests;

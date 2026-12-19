@@ -63,7 +63,13 @@ impl ModEventWatchArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(ModEventWatchArgs);
-cloud_terrastodon_registry::register_agent_command!(ModEventWatchArgs,ask_by_default:true,effects=[Read]);
+cloud_terrastodon_registry::register_agent_command!(
+    ModEventWatchArgs,
+    ask_by_default: true,
+    effects = [Read],
+    streams_rows = true,
+    page_eligible = false,
+);
 
 #[cfg(test)]
 mod tests {

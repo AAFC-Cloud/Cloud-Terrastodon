@@ -1,16 +1,20 @@
 use super::agent_chat_attachment::AgentChatAttachment;
+use super::agent_chat_bubble_palette::AgentChatBubblePalette;
 use super::agent_chat_composer::AgentChatComposer;
 use super::agent_chat_composer::show_composer;
 use super::agent_chat_composer::show_composer_panel;
-use super::agent_chat_entry::AgentChatEntry;
 use super::agent_chat_token_rate::AgentChatTokenRate;
 use super::agent_chat_tool_logs::AgentChatToolLogs;
 use super::agent_chat_tool_result::AgentChatToolResult;
 use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
+use super::agent_chat_transcript::show_aligned_bubble;
+use super::agent_chat_transcript::show_message_with_pairing;
 use super::agent_chat_ui::show_agent_chat_header_bar;
+use super::estimate_text_tokens::estimate_text_tokens;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_ollama_types::OllamaImage;
 use cloud_terrastodon_shell::AgentApprovalPolicy;
+use eframe::egui::Align;
 use eframe::egui::Color32;
 use eframe::egui::ColorImage;
 use eframe::egui::Context;
@@ -31,9 +35,11 @@ use eframe::egui::Stroke;
 use eframe::egui::TextEdit;
 use eframe::egui::TextureOptions;
 use eframe::egui::TouchPhase;
+use eframe::egui::Ui;
 use eframe::egui::Vec2;
 use eframe::egui::ViewportId;
 use eframe::egui::ViewportInfo;
+use eframe::egui::emath::Rot2;
 use std::time::Duration;
 use teamy_cancellation::CancellationToken;
 use teamy_tracing::DiagnosticReport;
@@ -42,6 +48,145 @@ use teamy_tracing::capture::LogLevel;
 use teamy_tracing::capture::LogRecord;
 use teamy_tracing::capture::LogSpan;
 use teamy_tracing::capture::LogValue;
+
+/// Fixture for isolated transcript layout tests.
+struct TranscriptBubble {
+    label: &'static str,
+    text: String,
+    /// Exact text sent to Ollama for this entry when it differs from or confirms
+    /// the visible local text. `None` on `"Tool"` means a local-only notice.
+    model_text: Option<String>,
+    estimated_text_tokens: Option<u64>,
+    token_rate: Option<AgentChatTokenRate>,
+    diagnostic: Option<DiagnosticReport>,
+    tool_logs: Option<AgentChatToolLogs>,
+    tool_result: Option<AgentChatToolResult>,
+}
+
+impl TranscriptBubble {
+    fn new(label: &'static str, text: impl Into<String>) -> Self {
+        Self {
+            label,
+            text: text.into(),
+            model_text: None,
+            estimated_text_tokens: None,
+            token_rate: None,
+            diagnostic: None,
+            tool_logs: None,
+            tool_result: None,
+        }
+    }
+
+    fn assistant(text: impl Into<String>) -> Self {
+        Self::assistant_with_rate(text, None)
+    }
+
+    fn assistant_with_rate(
+        text: impl Into<String>,
+        token_rate: Option<AgentChatTokenRate>,
+    ) -> Self {
+        let text = text.into();
+        let estimated_text_tokens = Some(estimate_text_tokens(&text));
+        Self {
+            estimated_text_tokens,
+            token_rate,
+            ..Self::new("Assistant", text)
+        }
+    }
+
+    fn tool_command(command: String) -> Self {
+        Self::tool_command_with_rate_and_logs(command, None, None)
+    }
+
+    fn tool_command_with_rate(command: String, token_rate: Option<AgentChatTokenRate>) -> Self {
+        Self::tool_command_with_rate_and_logs(command, token_rate, None)
+    }
+
+    fn tool_command_with_rate_and_logs(
+        command: String,
+        token_rate: Option<AgentChatTokenRate>,
+        tool_logs: Option<AgentChatToolLogs>,
+    ) -> Self {
+        let estimated_text_tokens = Some(estimate_text_tokens(&command));
+        Self {
+            estimated_text_tokens,
+            token_rate,
+            tool_logs,
+            ..Self::new("Tool command", command)
+        }
+    }
+
+    fn tool_result(result: AgentChatToolResult) -> Self {
+        Self {
+            tool_result: Some(result),
+            ..Self::new("Tool result", "")
+        }
+    }
+}
+
+fn preceding_tool_command(before: &[TranscriptBubble]) -> Option<&str> {
+    for entry in before.iter().rev() {
+        if entry.label == "Tool command" {
+            return Some(entry.text.as_str());
+        }
+        if !matches!(entry.label, "Tool" | "Tool result") {
+            return None;
+        }
+    }
+    None
+}
+
+fn draw_bubbles(
+    ui: &mut Ui,
+    entries: &mut [TranscriptBubble],
+    palette: &AgentChatBubblePalette,
+    spacing: f32,
+) {
+    CancellationToken::new()
+        .with_scope(|scope| {
+            for index in 0..entries.len() {
+                let (before, rest) = entries.split_at_mut(index);
+                let (entry, after) = rest.split_first_mut().unwrap();
+                ui.push_id(index, |ui| {
+                    if let Some(result) = &entry.tool_result {
+                        let available = ui.available_width().max(1.0);
+                        let width = (available * 0.88).min(880.0).max(available.min(280.0));
+                        show_aligned_bubble(ui, Align::Min, width, palette.tool, |ui| {
+                            result.show(ui, preceding_tool_command(before), &scope, &mut None);
+                        });
+                        return;
+                    }
+                    let command = (entry.label == "Tool")
+                        .then(|| preceding_tool_command(before))
+                        .flatten();
+                    let error = after
+                        .first()
+                        .filter(|item| entry.label == "Tool command" && item.label == "Tool");
+                    show_message_with_pairing(
+                        ui,
+                        entry.label,
+                        &entry.text,
+                        entry.model_text.as_deref(),
+                        None,
+                        entry.diagnostic.as_ref(),
+                        entry.tool_logs.as_mut(),
+                        &[],
+                        entry.estimated_text_tokens,
+                        entry.token_rate,
+                        command,
+                        error.map(|e| e.text.as_str()),
+                        palette,
+                        false,
+                    );
+                });
+                if spacing > 0.0 {
+                    ui.add_space(spacing);
+                }
+            }
+            eyre::Ok(())
+        })
+        .unwrap();
+}
 
 #[test]
 fn composer_preserves_shift_enter_and_sends_on_enter() {
@@ -350,8 +495,6 @@ fn image_paste_is_routed_once_when_winit_forwards_only_the_key_release() {
 
 #[test]
 fn transcript_renders_centered_system_prompt_and_messenger_bubbles() -> eyre::Result<()> {
-    use super::agent_chat_bubble_palette::AgentChatBubblePalette;
-    use super::agent_chat_transcript::show_entry;
     use super::agent_chat_transcript::show_system_prompt_bubble;
     use eframe::egui::Color32;
     use eframe::egui::PointerButton;
@@ -367,12 +510,12 @@ fn transcript_renders_centered_system_prompt_and_messenger_bubbles() -> eyre::Re
         AgentChatBubblePalette::from_user_accent(Color32::from_rgb(0, 120, 212), &Visuals::light());
     let system_prompt = "Line one of the system prompt.\nLine two of the system prompt.\nLine three hidden until expanded.";
     let mut entries = vec![
-        AgentChatEntry::new("You", "Hello there"),
-        AgentChatEntry::new("Assistant", "Hi! Checking your resources."),
-        AgentChatEntry::tool_command("az rg list".to_owned()),
+        TranscriptBubble::new("You", "Hello there"),
+        TranscriptBubble::new("Assistant", "Hi! Checking your resources."),
+        TranscriptBubble::tool_command("az rg list".to_owned()),
     ];
 
-    let draw = |entries: &mut [AgentChatEntry], events| {
+    let draw = |entries: &mut [TranscriptBubble], events| {
         let mut output = context.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0))),
@@ -384,17 +527,7 @@ fn transcript_renders_centered_system_prompt_and_messenger_bubbles() -> eyre::Re
                     show_system_prompt_bubble(ui, system_prompt, &palette);
                 });
                 ui.add_space(12.0);
-                let _ = CancellationToken::new().with_scope(|scope| {
-                    for index in 0..entries.len() {
-                        let (before, rest) = entries.split_at_mut(index);
-                        let (entry, after) = rest.split_first_mut().unwrap();
-                        ui.push_id(index, |ui| {
-                            show_entry(ui, before, entry, after, &palette, &scope, &mut None);
-                        });
-                        ui.add_space(12.0);
-                    }
-                    eyre::Ok(())
-                });
+                draw_bubbles(ui, entries, &palette, 12.0);
             },
         );
         output.textures_delta.clear();
@@ -486,8 +619,6 @@ fn transcript_renders_centered_system_prompt_and_messenger_bubbles() -> eyre::Re
 
 #[test]
 fn failed_tool_command_and_tool_error_offer_one_click_combined_copy() -> eyre::Result<()> {
-    use super::agent_chat_bubble_palette::AgentChatBubblePalette;
-    use super::agent_chat_transcript::show_entry;
     use eframe::egui::Color32;
     use eframe::egui::OutputCommand;
     use eframe::egui::PointerButton;
@@ -504,11 +635,11 @@ fn failed_tool_command_and_tool_error_offer_one_click_combined_copy() -> eyre::R
     let command = "azure dev-ops project list --organization synthetic";
     let error = "Command failed\nExecuting shell stage 1\nsynthetic error";
     let mut entries = vec![
-        AgentChatEntry::tool_command(command.to_owned()),
-        AgentChatEntry::new("Tool", error),
+        TranscriptBubble::tool_command(command.to_owned()),
+        TranscriptBubble::new("Tool", error),
     ];
 
-    let draw = |entries: &mut [AgentChatEntry], events| {
+    let draw = |entries: &mut [TranscriptBubble], events| {
         let mut output = context.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 500.0))),
@@ -516,17 +647,7 @@ fn failed_tool_command_and_tool_error_offer_one_click_combined_copy() -> eyre::R
                 ..Default::default()
             },
             |ui| {
-                let _ = CancellationToken::new().with_scope(|scope| {
-                    for index in 0..entries.len() {
-                        let (before, rest) = entries.split_at_mut(index);
-                        let (entry, after) = rest.split_first_mut().unwrap();
-                        ui.push_id(index, |ui| {
-                            show_entry(ui, before, entry, after, &palette, &scope, &mut None);
-                        });
-                        ui.add_space(12.0);
-                    }
-                    eyre::Ok(())
-                });
+                draw_bubbles(ui, entries, &palette, 12.0);
             },
         );
         output.textures_delta.clear();
@@ -599,8 +720,6 @@ fn failed_tool_command_and_tool_error_offer_one_click_combined_copy() -> eyre::R
 
 #[test]
 fn assistant_and_tool_command_entries_display_token_counts() -> eyre::Result<()> {
-    use super::agent_chat_bubble_palette::AgentChatBubblePalette;
-    use super::agent_chat_transcript::show_entry;
     use eframe::egui::Color32;
     use eframe::egui::Pos2;
     use eframe::egui::Rect;
@@ -613,8 +732,10 @@ fn assistant_and_tool_command_entries_display_token_counts() -> eyre::Result<()>
     let palette =
         AgentChatBubblePalette::from_user_accent(Color32::from_rgb(0, 120, 212), &Visuals::light());
     let mut entries = [
-        AgentChatEntry::tool_command("az rg list --account personal --tenant personal".to_owned()),
-        AgentChatEntry::assistant("Found two resource groups in your subscription.".to_owned()),
+        TranscriptBubble::tool_command(
+            "az rg list --account personal --tenant personal".to_owned(),
+        ),
+        TranscriptBubble::assistant("Found two resource groups in your subscription.".to_owned()),
     ];
     let mut output = context.run_ui(
         RawInput {
@@ -622,16 +743,7 @@ fn assistant_and_tool_command_entries_display_token_counts() -> eyre::Result<()>
             ..Default::default()
         },
         |ui| {
-            let _ = CancellationToken::new().with_scope(|scope| {
-                for index in 0..entries.len() {
-                    let (before, rest) = entries.split_at_mut(index);
-                    let (entry, after) = rest.split_first_mut().unwrap();
-                    ui.push_id(index, |ui| {
-                        show_entry(ui, before, entry, after, &palette, &scope, &mut None);
-                    });
-                }
-                eyre::Ok(())
-            });
+            draw_bubbles(ui, &mut entries, &palette, 0.0);
         },
     );
     output.textures_delta.clear();
@@ -774,8 +886,6 @@ fn composer_tracks_first_input_timestamp_and_clears_when_draft_empties() {
 
 #[test]
 fn user_assistant_and_tool_entries_display_tokens_per_second() -> eyre::Result<()> {
-    use super::agent_chat_bubble_palette::AgentChatBubblePalette;
-    use super::agent_chat_transcript::show_entry;
     use eframe::egui::Color32;
     use eframe::egui::Pos2;
     use eframe::egui::Rect;
@@ -789,23 +899,23 @@ fn user_assistant_and_tool_entries_display_tokens_per_second() -> eyre::Result<(
     let palette =
         AgentChatBubblePalette::from_user_accent(Color32::from_rgb(0, 120, 212), &Visuals::light());
 
-    let mut user_entry = AgentChatEntry::new("You", "List my resource groups please.");
+    let mut user_entry = TranscriptBubble::new("You", "List my resource groups please.");
     user_entry.estimated_text_tokens = Some(8);
     user_entry.token_rate = AgentChatTokenRate::from_estimated(8, Duration::from_secs(4));
 
-    let mut tool_error = AgentChatEntry::new("Tool", "Command rejected: unknown flag");
+    let mut tool_error = TranscriptBubble::new("Tool", "Command rejected: unknown flag");
     tool_error.model_text = Some("Command rejected: unknown flag".to_owned());
     tool_error.estimated_text_tokens = Some(8);
     tool_error.token_rate = AgentChatTokenRate::from_estimated(8, Duration::from_millis(500));
 
     let mut entries = [
         user_entry,
-        AgentChatEntry::tool_command_with_rate(
+        TranscriptBubble::tool_command_with_rate(
             "az rg list --account personal --tenant personal".to_owned(),
             AgentChatTokenRate::from_ollama_eval(45, Duration::from_secs(1)),
         ),
         tool_error,
-        AgentChatEntry::tool_result(AgentChatToolResult {
+        TranscriptBubble::tool_result(AgentChatToolResult {
             index: 0,
             output: CliOutput::facet("ok".to_owned()),
             status: AgentChatToolResultStatus::Shared,
@@ -813,7 +923,7 @@ fn user_assistant_and_tool_entries_display_tokens_per_second() -> eyre::Result<(
             estimated_response_tokens: Some(12),
             execution_duration: Some(Duration::from_millis(250)),
         }),
-        AgentChatEntry::assistant_with_rate(
+        TranscriptBubble::assistant_with_rate(
             "Found two resource groups in your subscription.".to_owned(),
             AgentChatTokenRate::from_ollama_eval(192, Duration::from_secs(5)),
         ),
@@ -825,16 +935,7 @@ fn user_assistant_and_tool_entries_display_tokens_per_second() -> eyre::Result<(
             ..Default::default()
         },
         |ui| {
-            let _ = CancellationToken::new().with_scope(|scope| {
-                for index in 0..entries.len() {
-                    let (before, rest) = entries.split_at_mut(index);
-                    let (entry, after) = rest.split_first_mut().unwrap();
-                    ui.push_id(index, |ui| {
-                        show_entry(ui, before, entry, after, &palette, &scope, &mut None);
-                    });
-                }
-                eyre::Ok(())
-            });
+            draw_bubbles(ui, &mut entries, &palette, 0.0);
         },
     );
     output.textures_delta.clear();
@@ -872,7 +973,6 @@ fn user_assistant_and_tool_entries_display_tokens_per_second() -> eyre::Result<(
 
 #[test]
 fn right_aligned_user_message_does_not_expand_resizable_panel_width() {
-    use super::agent_chat_bubble_palette::AgentChatBubblePalette;
     use super::agent_chat_transcript::show_message;
     use super::agent_chat_transcript::show_system_prompt_bubble;
     use eframe::egui::Color32;
@@ -951,18 +1051,22 @@ fn right_aligned_user_message_does_not_expand_resizable_panel_width() {
 
 #[test]
 fn tool_command_header_actions_and_view_modes_do_not_overlap_across_widths() -> eyre::Result<()> {
-    use super::agent_chat_pipeline_review::AgentChatPipelineReview;
-    use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
-    use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
-    use cloud_terrastodon_shell::AgentApprovalRule;
+    use super::durable_tool_call_card::DurableToolCallCard;
+    use cloud_terrastodon_azure::ArbitraryJson;
+    use cloud_terrastodon_ollama_types::OllamaToolCall;
+    use cloud_terrastodon_ollama_types::OllamaToolCallFunction;
     use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
+    use cloud_terrastodon_shell::agent_chat::ChatCallId;
+    use cloud_terrastodon_shell::agent_chat::ChatGate;
+    use cloud_terrastodon_shell::agent_chat::ChatOutcome;
+    use cloud_terrastodon_shell::agent_chat::ChatReviewStage;
+    use cloud_terrastodon_shell::agent_chat::ChatToolCall;
+    use eframe::egui::OutputCommand;
     use eframe::egui::Visuals;
-    use std::time::Duration;
+    use eframe::egui::accesskit::Action;
+    use eframe::egui::accesskit::ActionRequest;
+    use eframe::egui::accesskit::TreeId;
 
-    let command = "az resource-group list --account personal --tenant personal";
-    let stages = command
-        .parse::<CloudTerrastodonShellExpression>()?
-        .approval_evaluations(&AgentApprovalPolicy::default())?;
     let paired_result = AgentChatToolResult {
         index: 0,
         status: AgentChatToolResultStatus::Shared,
@@ -971,44 +1075,108 @@ fn tool_command_header_actions_and_view_modes_do_not_overlap_across_widths() -> 
         execution_duration: None,
         output: CliOutput::facet("ok".to_owned()),
     };
-    let rate = AgentChatTokenRate::from_ollama_eval(45, Duration::from_secs(1));
-    let mut review = AgentChatPipelineReview::new(
-        stages,
-        None,
-        OperationAuthorizationScopeContext::default(),
-        true,
-        AgentApprovalRule::Allow,
-    );
-
     for width in [240.0_f32, 320.0, 420.0, 490.0, 640.0, 820.0] {
+        let command = if width == 820.0 {
+            "account login azure 11111111-1111-4111-8111-111111111111 --source azure-cli --reauthenticate"
+        } else {
+            "account list | select id"
+        };
+        let call = ChatToolCall {
+            id: ChatCallId::default(),
+            proposal: OllamaToolCall {
+                id: None,
+                kind: None,
+                function: OllamaToolCallFunction {
+                    index: 0,
+                    name: "shell_execute".into(),
+                    arguments: [("command".into(), ArbitraryJson::from_text(command))].into(),
+                },
+            },
+            turn_started_at_revision: None,
+            stages: command
+                .parse::<CloudTerrastodonShellExpression>()?
+                .approval_evaluations(&AgentApprovalPolicy::default())?
+                .into_iter()
+                .map(ChatReviewStage::from)
+                .collect(),
+            execution: ChatGate::Approved,
+            disclosure: ChatGate::Allowed,
+            review: None,
+            binding: None,
+            dispatched_at: None,
+            execution_millis: 1,
+            outcome: ChatOutcome::Succeeded("saved output".into()),
+            withheld_budget: None,
+            max_share_tokens: None,
+            model_reply: None,
+        };
+        let mut card = DurableToolCallCard::default();
         let context = Context::default();
         context.set_visuals(Visuals::light());
-        let mut output = context.run_ui(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 900.0))),
-                ..Default::default()
-            },
-            |ui| {
-                ui.set_width(width);
-                let _ = CancellationToken::new().with_scope(|scope| {
-                    let mut navigation = None;
-                    review.show_with_heading_color(
-                        ui,
-                        command,
-                        rate,
-                        Color32::WHITE,
-                        None,
-                        Some(&paired_result),
-                        &scope,
-                        &mut navigation,
-                    );
-                    eyre::Ok(())
-                });
-            },
-        );
-        output.textures_delta.clear();
+        context.enable_accesskit();
+        let mut draw = |events, live: bool| {
+            let mut output = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 900.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(width);
+                    CancellationToken::new()
+                        .with_scope(|scope| {
+                            card.show(
+                                ui,
+                                &call,
+                                None,
+                                live.then_some(&paired_result),
+                                &scope,
+                                &mut None,
+                                None,
+                                |_, _, _| Ok(()),
+                            )
+                        })
+                        .unwrap();
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let output = draw(vec![], true);
         let rects = text_shape_rects(&output);
         assert_no_text_overlap(&rects, &format!("tool command header at width {width}"));
+        let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+        let click = |label: &str| {
+            let target_node = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(label) || n.value() == Some(label))
+                .unwrap_or_else(|| panic!("Missing control {label} at {width}"))
+                .0;
+            Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node,
+                data: None,
+            })
+        };
+        for (button, live, expected) in [
+            ("Copy command", true, command.to_owned()),
+            ("Copy with output", true, format!("{command}\n\n\"ok\"")),
+            (
+                "Copy with output",
+                false,
+                format!("{command}\n\nsaved output"),
+            ),
+        ] {
+            let copied = draw(vec![click(button)], live);
+            assert!(
+                copied.platform_output.commands.iter().any(
+                    |action| matches!(action, OutputCommand::CopyText(text) if text == &expected)
+                ),
+                "{button} did not copy {expected:?} at width {width}"
+            );
+        }
 
         if width == 820.0 {
             let header =
@@ -1040,6 +1208,26 @@ fn tool_command_header_actions_and_view_modes_do_not_overlap_across_widths() -> 
                     "view toggles should share one row: {views:?}"
                 );
             }
+            for (mode, snippet) in [
+                ("Tree", "reauthenticate"),
+                ("Facet Pretty", "reauthenticate: true"),
+                ("JSON", "\"reauthenticate\": true"),
+                ("CLI", "--reauthenticate"),
+            ] {
+                draw(vec![click(mode)], true).drop_without_applying_deltas();
+                let settled = text_shape_rects(&draw(vec![], true));
+                if mode == "Tree" {
+                    assert!(find_text_rect(&settled, "AccountLoginAzureArgs").is_some());
+                    assert!(find_text_rect(&settled, "+").is_some());
+                }
+                assert!(
+                    settled.iter().any(|(text, _)| text.contains(snippet)),
+                    "Missing {snippet:?} after switching to {mode}: {settled:?}"
+                );
+            }
+        } else {
+            assert!(find_text_rect(&rects, "$ account list").is_some());
+            assert!(find_text_rect(&rects, "| select id").is_some());
         }
     }
     Ok(())
@@ -1047,8 +1235,6 @@ fn tool_command_header_actions_and_view_modes_do_not_overlap_across_widths() -> 
 
 #[test]
 fn bubble_header_actions_do_not_overlap_at_narrow_widths() -> eyre::Result<()> {
-    use super::agent_chat_bubble_palette::AgentChatBubblePalette;
-    use super::agent_chat_transcript::show_entry;
     use super::agent_chat_transcript::show_message;
     use super::agent_chat_transcript::show_system_prompt_bubble;
     use eframe::egui::Visuals;
@@ -1116,24 +1302,15 @@ fn bubble_header_actions_do_not_overlap_at_narrow_widths() -> eyre::Result<()> {
         assert!(find_text_rect(&rects, "Plain text").is_some());
 
         let mut entries = [
-            AgentChatEntry::tool_command("az rg list --account personal".to_owned()),
+            TranscriptBubble::tool_command("az rg list --account personal".to_owned()),
             {
-                let mut entry = AgentChatEntry::new("Tool", "Command failed: synthetic");
+                let mut entry = TranscriptBubble::new("Tool", "Command failed: synthetic");
                 entry.model_text = Some("Command failed: synthetic (shortened)".to_owned());
                 entry
             },
         ];
         let tool = draw(vec![], &mut |ui| {
-            let _ = CancellationToken::new().with_scope(|scope| {
-                for index in 0..entries.len() {
-                    let (before, rest) = entries.split_at_mut(index);
-                    let (entry, after) = rest.split_first_mut().unwrap();
-                    ui.push_id(index, |ui| {
-                        show_entry(ui, before, entry, after, &palette, &scope, &mut None);
-                    });
-                }
-                eyre::Ok(())
-            });
+            draw_bubbles(ui, &mut entries, &palette, 0.0);
         });
         let rects = text_shape_rects(&tool);
         assert_no_text_overlap(&rects, &format!("tool message at width {width}"));
@@ -1147,9 +1324,20 @@ fn text_shape_rects(output: &FullOutput) -> Vec<(String, Rect)> {
     fn walk(shape: &Shape, out: &mut Vec<(String, Rect)>) {
         match shape {
             Shape::Text(text) => {
-                let rect = text.visual_bounding_rect();
-                if !text.galley.text().is_empty() && rect.is_finite() && rect.is_positive() {
-                    out.push((text.galley.text().to_owned(), rect));
+                // In horizontal_wrapped the first row can start beside another
+                // label and later rows at the left margin. A whole-galley box
+                // includes the empty space above those continuation rows.
+                let rotation = Rot2::from_angle(text.angle);
+                for row in &text.galley.rows {
+                    let offset = text.pos.to_vec2() + rotation * row.pos.to_vec2();
+                    let rect = row
+                        .visuals
+                        .mesh_bounds
+                        .rotate_bb(rotation)
+                        .translate(offset);
+                    if rect.is_finite() && rect.is_positive() {
+                        out.push((text.galley.text().to_owned(), rect));
+                    }
                 }
             }
             Shape::Vec(children) => {
@@ -1474,8 +1662,6 @@ fn composer_panel_caps_very_long_draft_and_shrinks_back_when_cleared() {
 
 #[test]
 fn tool_error_after_scrolling_keeps_the_azure_denial_visible() {
-    use super::agent_chat_bubble_palette::AgentChatBubblePalette;
-    use super::agent_chat_transcript::show_entry;
     use eframe::egui::ScrollArea;
     use eframe::egui::Visuals;
 
@@ -1488,29 +1674,20 @@ fn tool_error_after_scrolling_keeps_the_azure_denial_visible() {
             .wrap_err("Preparing shell stage 1 (`azure resource-group list`)")
             .wrap_err("Command could not be prepared"),
     );
-    let mut tool = AgentChatEntry::new("Tool", format!("{report}"));
+    let mut tool = TranscriptBubble::new("Tool", format!("{report}"));
     tool.model_text = Some(cause.into());
     tool.diagnostic = Some(report);
-    let mut entries = [AgentChatEntry::tool_command(command.to_owned()), tool];
-    let draw = |entries: &mut [AgentChatEntry]| {
+    let mut entries = [TranscriptBubble::tool_command(command.to_owned()), tool];
+    let draw = |entries: &mut [TranscriptBubble]| {
         context.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1328.0, 450.0))),
                 ..Default::default()
             },
             |ui| {
-                let _ = CancellationToken::new().with_scope(|scope| {
-                    ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
-                        ui.add_space(800.0);
-                        for index in 0..entries.len() {
-                            let (before, rest) = entries.split_at_mut(index);
-                            let (entry, after) = rest.split_first_mut().unwrap();
-                            ui.push_id(index, |ui| {
-                                show_entry(ui, before, entry, after, &palette, &scope, &mut None);
-                            });
-                        }
-                    });
-                    eyre::Ok(())
+                ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
+                    ui.add_space(800.0);
+                    draw_bubbles(ui, entries, &palette, 0.0);
                 });
             },
         )
@@ -1535,8 +1712,6 @@ fn tool_error_after_scrolling_keeps_the_azure_denial_visible() {
 
 #[test]
 fn tool_error_renders_diagnostic_report_view_and_tool_command_shows_captured_logs() {
-    use super::agent_chat_bubble_palette::AgentChatBubblePalette;
-    use super::agent_chat_transcript::show_entry;
     use eframe::egui::Visuals;
     use std::sync::Arc;
     use std::time::SystemTime;
@@ -1562,7 +1737,7 @@ fn tool_error_renders_diagnostic_report_view_and_tool_command_shows_captured_log
         line: None,
     });
 
-    let mut command_entry = AgentChatEntry::tool_command_with_rate_and_logs(
+    let mut command_entry = TranscriptBubble::tool_command_with_rate_and_logs(
         "azure dev-ops build definition list".to_owned(),
         None,
         Some(AgentChatToolLogs::new(run_id, 0)),
@@ -1577,7 +1752,7 @@ fn tool_error_renders_diagnostic_report_view_and_tool_command_shows_captured_log
         eyre::eyre!("missing field `is_hosted` in type `AzureDevOpsAgentPoolReference`")
             .wrap_err("Deserializing REST response"),
     );
-    let mut error_entry = AgentChatEntry::new("Tool", format!("Command failed\n\n{report}"));
+    let mut error_entry = TranscriptBubble::new("Tool", format!("Command failed\n\n{report}"));
     error_entry.diagnostic = Some(report);
 
     let mut entries = [command_entry, error_entry];
@@ -1587,14 +1762,7 @@ fn tool_error_renders_diagnostic_report_view_and_tool_command_shows_captured_log
             ..Default::default()
         },
         |ui| {
-            let _ = CancellationToken::new().with_scope(|scope| {
-                for index in 0..entries.len() {
-                    let (before, rest) = entries.split_at_mut(index);
-                    let (entry, after) = rest.split_first_mut().unwrap();
-                    let _ = show_entry(ui, before, entry, after, &palette, &scope, &mut None);
-                }
-                eyre::Ok(())
-            });
+            draw_bubbles(ui, &mut entries, &palette, 0.0);
         },
     );
     output.textures_delta.clear();
@@ -1622,184 +1790,60 @@ fn tool_error_renders_diagnostic_report_view_and_tool_command_shows_captured_log
     );
 }
 
-#[test]
-fn pending_approval_response_builder_has_no_overlap_or_width_growth() -> eyre::Result<()> {
-    use super::agent_chat_bubble_palette::AgentChatBubblePalette;
-    use super::agent_chat_pipeline_review::AgentChatPipelineReview;
-    use super::agent_chat_transcript::show_entry;
-    use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
-    use cloud_terrastodon_shell::AgentApprovalRule;
-    use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
-    use eframe::egui::Event;
-    use eframe::egui::Visuals;
-    use eframe::egui::accesskit::Action;
-    use eframe::egui::accesskit::ActionRequest;
-    use eframe::egui::accesskit::TreeId;
-    use tokio::sync::mpsc;
-
-    let command = "az resource-group list --account personal --tenant personal";
-    let scope_context = OperationAuthorizationScopeContext::default()
-        .with_thread_id("thread-layout")
-        .with_turn_id("turn-1")
-        .with_tool_call_id("call-1");
-    let palette =
-        AgentChatBubblePalette::from_user_accent(Color32::from_rgb(0, 120, 212), &Visuals::light());
+#[tokio::test]
+async fn pending_approval_response_builder_has_no_overlap_or_width_growth() -> eyre::Result<()> {
+    use super::durable_review_tests::ReviewPage;
+    use super::durable_review_tests::pending_chat;
+    use cloud_terrastodon_shell::AgentApprovalStore;
+    use cloud_terrastodon_shell::agent_chat::ChatGate;
+    use cloud_terrastodon_shell::agent_chat::ChatReviewChoice;
 
     for width in [300.0_f32, 420.0, 640.0, 820.0] {
-        let stages = command
-            .parse::<CloudTerrastodonShellExpression>()?
-            .approval_evaluations(&AgentApprovalPolicy::default())?;
-        let (actions, _rx) = mpsc::unbounded_channel();
-        let review = AgentChatPipelineReview::new(
-            stages,
-            Some(actions),
-            scope_context.clone(),
-            true,
-            AgentApprovalRule::Allow,
-        );
-        let mut entry = AgentChatEntry::tool_command(command.to_owned());
-        entry.pipeline_review = Some(review);
-
-        let context = Context::default();
-        context.set_visuals(Visuals::light());
-        context.enable_accesskit();
-
-        let draw = |entry: &mut AgentChatEntry, events: Vec<Event>| {
-            let mut max_right = 0.0_f32;
-            let mut output = context.run_ui(
-                RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 900.0))),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    ui.set_width(width);
-                    let _ = CancellationToken::new().with_scope(|scope| {
-                        let _ = show_entry(ui, &[], entry, &[], &palette, &scope, &mut None);
-                        max_right = ui.min_rect().right();
-                        eyre::Ok(())
-                    });
-                },
-            );
-            output.textures_delta.clear();
-            (output, max_right)
-        };
-
-        // Switch Grant -> Scoped permit (richest Permit variant) and verify zero text overlap.
-        let (first, _) = draw(&mut entry, Vec::new());
-        assert_no_text_overlap(
-            &text_shape_rects(&first),
-            &format!("pending Permit Once at width {width}"),
-        );
-        let tree = first.platform_output.accesskit_update.unwrap();
-        let (grant_id, _) = tree
-            .nodes
-            .iter()
-            .find(|(_, node)| node.value() == Some("Once"))
-            .expect("Grant selector should render");
-        let (opened, _) = draw(
-            &mut entry,
-            vec![Event::AccessKitActionRequest(ActionRequest {
-                action: Action::Click,
-                target_tree: TreeId::ROOT,
-                target_node: *grant_id,
-                data: None,
-            })],
-        );
-        let opened_tree = opened.platform_output.accesskit_update.unwrap();
-        let (scoped_id, _) = opened_tree
-            .nodes
-            .iter()
-            .find(|(_, node)| node.label() == Some("Scoped permit"))
-            .expect("Scoped permit option should render");
-        let _ = draw(
-            &mut entry,
-            vec![Event::AccessKitActionRequest(ActionRequest {
-                action: Action::Click,
-                target_tree: TreeId::ROOT,
-                target_node: *scoped_id,
-                data: None,
-            })],
-        );
-
-        let (settled, baseline_right) = draw(&mut entry, Vec::new());
-        let settled_rects = text_shape_rects(&settled);
-        assert_no_text_overlap(
-            &settled_rects,
-            &format!("pending Permit Scoped permit at width {width}"),
-        );
-        let row_labels = [
-            "Decision",
-            "Grant",
-            "Scope",
-            "Arguments",
-            "Valid for",
-            "Timeout",
-            "Call budget",
-            "After running",
-        ];
-        let mut previous_y = f32::NEG_INFINITY;
-        for label in row_labels {
-            let rect = find_text_rect(&settled_rects, label)
-                .unwrap_or_else(|| panic!("expected row label {label:?} at width {width}"));
-            assert!(
-                rect.top() > previous_y,
-                "row label {label:?} ({rect:?}) should sit below previous row ({previous_y}) at width {width}"
-            );
-            previous_y = rect.top();
+        let dir = tempfile::tempdir()?;
+        let rules = AgentApprovalStore::new(dir.path().into());
+        let chat = pending_chat(
+            &rules,
+            "az resource-group list --account personal --tenant personal",
+        )?;
+        let mut page = ReviewPage::new(&rules, width)?;
+        let (first, _) = page.frame(&chat, None);
+        assert_no_text_overlap(&text_shape_rects(&first), &format!("One call at {width}"));
+        for (choice, labels) in [
+            (
+                "This chat",
+                &["Limit uses", "Grant timespan", "Execution timeout", "Note"][..],
+            ),
+            ("Deny", &["Reason", "Stop"][..]),
+        ] {
+            page.click(&chat, choice);
+            let (settled, baseline) = page.frame(&chat, None);
+            let rects = text_shape_rects(&settled);
+            assert_no_text_overlap(&rects, &format!("{choice} at width {width}"));
+            let mut previous_y = f32::NEG_INFINITY;
+            for label in labels {
+                let rect = find_text_rect(&rects, label)
+                    .unwrap_or_else(|| panic!("Missing {label} at width {width}"));
+                assert!(rect.top() > previous_y, "{label} overlapped a previous row");
+                previous_y = rect.top();
+            }
+            for _ in 0..8 {
+                let (_, right) = page.frame(&chat, None);
+                assert!(
+                    (right - baseline).abs() < 0.5,
+                    "{choice} width drifted at {width}"
+                );
+            }
         }
-        for frame_index in 0..8 {
-            let (_, right) = draw(&mut entry, Vec::new());
-            assert!(
-                (right - baseline_right).abs() < 0.5,
-                "width drifted on frame {frame_index} at pane width {width}: {baseline_right} -> {right}"
-            );
-        }
-
-        // Switch Decision -> Deny and verify zero text overlap and stable width.
-        let (before_deny, _) = draw(&mut entry, Vec::new());
-        let tree = before_deny.platform_output.accesskit_update.unwrap();
-        let (decision_id, _) = tree
-            .nodes
-            .iter()
-            .find(|(_, node)| node.value() == Some("Permit"))
-            .expect("Decision selector should render");
-        let (opened_decision, _) = draw(
-            &mut entry,
-            vec![Event::AccessKitActionRequest(ActionRequest {
-                action: Action::Click,
-                target_tree: TreeId::ROOT,
-                target_node: *decision_id,
-                data: None,
-            })],
-        );
-        let decision_tree = opened_decision.platform_output.accesskit_update.unwrap();
-        let (deny_id, _) = decision_tree
-            .nodes
-            .iter()
-            .find(|(_, node)| node.label() == Some("Deny"))
-            .expect("Deny option should render");
-        let _ = draw(
-            &mut entry,
-            vec![Event::AccessKitActionRequest(ActionRequest {
-                action: Action::Click,
-                target_tree: TreeId::ROOT,
-                target_node: *deny_id,
-                data: None,
-            })],
-        );
-        let (deny_frame, deny_right) = draw(&mut entry, Vec::new());
-        assert_no_text_overlap(
-            &text_shape_rects(&deny_frame),
-            &format!("pending Deny at width {width}"),
-        );
-        for frame_index in 0..8 {
-            let (_, right) = draw(&mut entry, Vec::new());
-            assert!(
-                (right - deny_right).abs() < 0.5,
-                "Deny width drifted on frame {frame_index} at pane width {width}: {deny_right} -> {right}"
-            );
-        }
+        page.click(&chat, "Stop");
+        let (denial, _) = page.frame(&chat, None);
+        assert!(find_text_rect(&text_shape_rects(&denial), "Limit uses").is_none());
+        let denied = page.submit(&chat).await?;
+        let call = denied.call(chat.calls[0].id)?;
+        assert_eq!(call.execution, ChatGate::Denied);
+        assert!(matches!(
+            call.review,
+            Some(ChatReviewChoice::Deny { stop: true, .. })
+        ));
     }
     Ok(())
 }

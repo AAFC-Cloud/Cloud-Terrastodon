@@ -1,5 +1,7 @@
 use crate::AgentShellStage;
+use crate::CloudTerrastodonShellContext;
 use crate::CloudTerrastodonShellExpression;
+use crate::ShellContextKind;
 use crate::TablePresentation;
 use crate::shell_token::ShellToken;
 use crate::shell_token_stream::ShellTokenStream;
@@ -45,27 +47,31 @@ impl OperationAddress {
         )?;
         // Foreign transforms need the same active provider check as sources.
         let mut snapshot = None;
+        // Page execution has a workspace but cannot satisfy a terminal prompt.
+        let page_context = CloudTerrastodonShellContext::new([ShellContextKind::ShellWorkspace]);
         for stage in &stages {
-            if stage.built_in()?.is_none() {
+            let command = stage.built_in()?;
+            if command.is_none() {
                 let active = match &snapshot {
                     Some(active) => active,
                     None => snapshot.insert(crate::mod_store()?.snapshot()?),
                 };
                 stage.require_active(active)?;
             }
+            // Built-in commands declare page eligibility explicitly so finite
+            // row-streaming inventory queries remain usable as pages while
+            // interactive runs and unbounded watches opt out. Foreign CTMP
+            // providers use their resolved stream and effect contract.
+            let page_eligible = match command {
+                Some(command) => command.registration.page_eligible,
+                None => !stage.streams_rows,
+            };
             ensure!(
-                stage.is_read_only()?
-                    && !matches!(
-                        stage.command.as_str(),
-                        "ollama run"
-                            | "tts speak"
-                            | "tts say"
-                            | "transcriber listen"
-                            | "transcriber microphone"
-                    ),
+                page_eligible && stage.is_read_only()?,
                 "{} cannot run in a page. Use an ActionCell or Notebook",
                 stage.command
             );
+            stage.require_context(&page_context)?;
         }
         let stage = stages
             .into_iter()
@@ -227,15 +233,40 @@ cloud_terrastodon_registry::register_thing!(OperationAddress);
 fn page_pipeline() -> Result<()> {
     let a = "ct echo hello | count".parse::<OperationAddress>()?;
     assert_eq!(a, a.to_string().parse()?);
-    for s in [
-        "agent prompt set hello",
-        "ollama run",
-        "tts speak",
-        "tts say",
-        "transcriber listen",
-        "transcriber microphone",
+    let error = "agent prompt set hello"
+        .parse::<OperationAddress>()
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("agent prompt set cannot run in a page"));
+    Ok(())
+}
+
+#[test]
+fn pages_allow_finite_inventory_streams_and_reject_watches_and_terminal_commands() -> Result<()> {
+    // Finite row-streaming inventory queries stay eligible as Omnibar pages.
+    "ct az rg list | count"
+        .parse::<OperationAddress>()?
+        .resolve()?;
+    for (pipeline, diagnostic) in [
+        ("job watch example", "job watch cannot run in a page"),
+        ("mod event watch", "mod event watch cannot run in a page"),
+        ("agent window list", "requires interactive-terminal"),
     ] {
-        assert!(s.parse::<OperationAddress>().is_err());
+        // Each pipeline resolves and passes ordinary read-only admission.
+        pipeline
+            .parse::<CloudTerrastodonShellExpression>()?
+            .review_read_only()?;
+        let address = OperationAddress {
+            pipeline: Some(pipeline.into()),
+            source: Vec::new(),
+            table: TablePresentation::default(),
+        };
+        let Err(error) = address.resolve() else {
+            panic!("accepted {pipeline} as a page");
+        };
+        assert!(
+            format!("{error:#}").contains(diagnostic),
+            "{pipeline}: {error:#}"
+        );
     }
     Ok(())
 }

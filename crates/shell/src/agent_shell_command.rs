@@ -338,6 +338,7 @@ impl AgentShellCommand {
             presented_arguments: None,
             args_snapshot,
             will_execute: true,
+            streams_rows: self.registration.streams_rows,
             invocation_plan,
             notes: Vec::new(),
             resolved_scope: None,

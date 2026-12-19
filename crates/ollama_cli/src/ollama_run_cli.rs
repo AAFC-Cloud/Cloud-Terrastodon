@@ -200,6 +200,8 @@ cloud_terrastodon_app::register_cli_leaf!(
         requests: &[],
         output_shape: Some(String::SHAPE),
         read_only_usage: None,
+        // A model turn must be requested explicitly, including with a bound prompt.
+        page_eligible: false,
     },
 );
 

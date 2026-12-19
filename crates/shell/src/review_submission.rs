@@ -149,7 +149,7 @@ impl ReviewSubmission {
         Ok(())
     }
 
-    /// Review a scoped grant from the advanced or historical stage editor.
+    /// Attach a grant to the reviewed stage, including promotions after execution.
     pub fn grant(
         &mut self,
         index: usize,

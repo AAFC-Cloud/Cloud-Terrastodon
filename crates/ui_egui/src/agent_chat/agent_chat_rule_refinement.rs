@@ -1,5 +1,8 @@
 use cloud_terrastodon_shell::AgentRuleTestArgs;
+use cloud_terrastodon_shell::AgentShellStage;
 use cloud_terrastodon_shell::HelpCommand;
+use eframe::egui::Button;
+use eframe::egui::Ui;
 use eyre::Result;
 use eyre::WrapErr;
 use teamy_cancellation::CancellationScope;
@@ -11,6 +14,15 @@ pub(super) struct AgentChatRuleRefinement {
 }
 
 impl AgentChatRuleRefinement {
+    pub(super) fn button(ui: &mut Ui, stage: &AgentShellStage) -> Option<Self> {
+        ui.add(Button::new("Refine permissions in new chat").frame_when_inactive(false))
+            .clicked()
+            .then(|| Self {
+                command: stage.command.clone(),
+                invocation: stage.invocation.clone(),
+            })
+    }
+
     pub(super) fn initial_message(&self, scope: &CancellationScope) -> Result<String> {
         let test_command = AgentRuleTestArgs::test_expression_command(&self.invocation);
         let help = HelpCommand {

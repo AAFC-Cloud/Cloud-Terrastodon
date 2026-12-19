@@ -18,11 +18,15 @@ pub(crate) struct ShellPipelineStage {
 impl ShellPipelineStage {
     pub(crate) fn parsed(
         args: ShellStageCommand,
-        approval: Option<AgentShellStage>,
+        mut approval: Option<AgentShellStage>,
         position: usize,
         command_path: String,
         global_args: ShellStageGlobalArgs,
     ) -> Self {
+        // A custom CLI leaf may also stream for a particular set of arguments.
+        if let (ShellStageCommand::Registered(leaf), Some(stage)) = (&args, &mut approval) {
+            stage.streams_rows |= leaf.streams_rows();
+        }
         Self {
             args,
             approval,

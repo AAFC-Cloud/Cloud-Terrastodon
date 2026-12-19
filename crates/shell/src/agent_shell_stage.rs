@@ -67,6 +67,9 @@ pub struct AgentShellStage {
     pub args_snapshot: Option<ShellCommandArgsSnapshot>,
     /// Type inspection can use a stage's output shape without invoking it.
     pub will_execute: bool,
+    /// Live registration metadata, never trusted from a persisted review.
+    #[facet(skip, default)]
+    pub(crate) streams_rows: bool,
     #[facet(skip, opaque, default)]
     pub(crate) invocation_plan: Option<InvocationPlan>,
     pub notes: Vec<String>,

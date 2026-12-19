@@ -50,6 +50,8 @@ cloud_terrastodon_registry::register_agent_command!(
     AgentWindowEventWatchArgs,
     ask_by_default: false,
     effects = [Read],
+    streams_rows = true,
+    page_eligible = false,
 );
 crate::register_shell_command_context!(
     AgentWindowEventWatchArgs,

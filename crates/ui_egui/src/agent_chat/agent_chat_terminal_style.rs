@@ -2,7 +2,6 @@ use crate::terminal_text_style::TerminalTextStyle;
 use eframe::egui::Frame;
 use eframe::egui::Label;
 use eframe::egui::RichText;
-use eframe::egui::TextStyle;
 use eframe::egui::Ui;
 use teamy_tracing::gui::escape_display;
 
@@ -14,10 +13,6 @@ impl AgentChatTerminalStyle {
 
     pub(super) fn show_command(ui: &mut Ui, command: &str) {
         Self::show_command_line(ui, &format!("$ {command}"));
-    }
-
-    pub(super) fn command_line_height(ui: &Ui) -> f32 {
-        ui.text_style_height(&TextStyle::Monospace) + 2.0 * f32::from(Self::COMMAND_PADDING)
     }
 
     pub(super) fn show_command_line(ui: &mut Ui, command: &str) {

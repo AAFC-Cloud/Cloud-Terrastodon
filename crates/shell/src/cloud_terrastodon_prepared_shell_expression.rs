@@ -372,7 +372,7 @@ impl CloudTerrastodonPreparedShellExpression {
             }
             let stream_output = matches!(&self.execution,
                 ShellExecutionPlan::Pipeline { commands, following, .. }
-                if following.is_empty() && commands.iter().any(|c| c.command().streams_rows())
+                if following.is_empty() && commands.iter().any(|c| c.review().streams_rows)
             );
             if self.is_background() || stream_output && crate::shell_stream::has_handler() {
                 ensure!(
@@ -465,7 +465,7 @@ impl CloudTerrastodonPreparedShellExpression {
             // keeps raw provider rows out of the final display and lets first
             // release a continuous capture before it completes.
             let head = 0;
-            if commands.first().is_some_and(|c| c.command().streams_rows())
+            if commands.first().is_some_and(|c| c.review().streams_rows)
                 && commands[head + 1..].iter().any(|c| {
                     !matches!(
                         c.shell_command(),

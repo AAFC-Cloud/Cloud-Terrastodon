@@ -685,7 +685,7 @@ mod tests {
         use cloud_terrastodon_shell::PortalTabUiPatch;
         let ctx = eframe::egui::Context::default();
         let mut tabs = PortalTabs::default();
-        let address = "ct az resource-group list | table".parse::<OperationAddress>()?;
+        let address = "ct az subscription list | table".parse::<OperationAddress>()?;
         let target = PortalTabTarget::Operation {
             owner: "test".into(),
             address: Box::new(address.clone()),
@@ -727,7 +727,7 @@ mod tests {
         let ctx = eframe::egui::Context::default();
         ctx.enable_accesskit();
         let mut tabs = PortalTabs::default();
-        let address = "ct az resource-group list | table".parse::<OperationAddress>()?;
+        let address = "ct az subscription list | table".parse::<OperationAddress>()?;
         let target = |name: &str| PortalTabTarget::Operation {
             owner: name.into(),
             address: Box::new(address.clone()),
@@ -934,7 +934,7 @@ mod tests {
 
     #[test]
     fn operation_page_address_round_trip() -> Result<()> {
-        let text = "ct az resource-group list --account primary --tenant 00000000-0000-0000-0000-000000000002 | table --filter location=canadacentral --sort name --descending --reveal b";
+        let text = "ct az subscription list --account primary --tenant 00000000-0000-0000-0000-000000000002 | table --filter location=canadacentral --sort name --descending --reveal b";
         let address = text.parse::<OperationAddress>()?;
         assert_eq!(address, address.to_string().parse()?);
         let mut tabs = PortalTabs::default();

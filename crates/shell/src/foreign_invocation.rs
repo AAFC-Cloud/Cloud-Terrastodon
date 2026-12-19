@@ -309,6 +309,7 @@ impl ForeignInvocation {
             let mut notes = vec![format!("Provider {} · {key}", build.manifest.provider)];
             notes.extend(defaults);
             notes.extend(global_args.notes());
+            let streaming = matches!(contract.output, Output::Stream(_));
             let approval = AgentShellStage {
                 attempt_id: None,
                 run_as: None,
@@ -328,6 +329,7 @@ impl ForeignInvocation {
                 presented_arguments: None,
                 args_snapshot: None,
                 will_execute: true,
+                streams_rows: streaming,
                 invocation_plan: Some(plan.clone()),
                 notes,
                 resolved_scope: None,
@@ -340,7 +342,7 @@ impl ForeignInvocation {
                     lineage: Default::default(),
                     pipeline_json: None,
                     command: command.clone(),
-                    streaming: matches!(contract.output, Output::Stream(_)),
+                    streaming,
                     pipeline_text,
                     key,
                     plan,

@@ -216,7 +216,7 @@ impl AuthPreflightArgs {
             resource.rights = std::mem::take(&mut resource.required_rights);
             return PreflightInput::producer(resource);
         }
-        if command.streams_rows() {
+        if stage.streams_rows {
             return PreflightInput::producer(ResourceDescriptor {
                 kind: ResourceKind::LiveStreamHandle,
                 id: stage.operation_name.clone(),

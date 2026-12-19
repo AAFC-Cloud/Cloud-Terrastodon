@@ -89,7 +89,7 @@ impl AgentChatToolResult {
         summary
     }
 
-    pub(super) fn render_for_copy(&self, scope: &CancellationScope) -> String {
+    pub(super) fn render_for_copy(&self, scope: &CancellationScope) -> Result<String> {
         let format = if matches!(
             self.output.presentation(),
             Some(OutputPresentation::Terminal(OutputFormat::Text))
@@ -98,10 +98,10 @@ impl AgentChatToolResult {
         } else {
             OutputFormat::Json
         };
-        match self.output.render(Some(format), false, scope) {
-            Ok(Some(rendered)) if format == OutputFormat::Json => rendered,
-            Ok(Some(rendered)) => plain_message_text(&rendered),
-            _ => self.summary(),
+        match self.output.render(Some(format), false, scope)? {
+            Some(rendered) if format == OutputFormat::Json => Ok(rendered),
+            Some(rendered) => Ok(plain_message_text(&rendered)),
+            None => Err(eyre::eyre!("This tool result has no output to copy")),
         }
     }
 

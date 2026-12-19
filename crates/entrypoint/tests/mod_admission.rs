@@ -12,6 +12,7 @@ use cloud_terrastodon_mods::Change;
 use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
 use cloud_terrastodon_shell::CommandProfile;
 use cloud_terrastodon_shell::CommandProfilePolicy;
+use cloud_terrastodon_shell::OperationAddress;
 use cloud_terrastodon_shell::ShellRuleEngine;
 use cloud_terrastodon_shell::ShellVariables;
 use cloud_terrastodon_shell::mod_store;
@@ -95,7 +96,6 @@ async fn live_notebook() -> Result<()> {
         edits.extend([Change::Permit(key(id)), Change::Activate(key(id))]);
     }
     store.change(&edits)?;
-    use cloud_terrastodon_shell::OperationAddress;
     let destinations = OperationAddress::destinations(&store.snapshot()?);
     let (id, _, _, address) = &destinations[0];
     assert_eq!(*id, format!("{}/readings", key("rain-gauge")));
@@ -103,6 +103,13 @@ async fn live_notebook() -> Result<()> {
     "ct az resource-group list | table --filter location=canadacentral --sort name --descending"
         .parse::<OperationAddress>()?
         .resolve()?;
+    for source in ["tts say hello", "transcriber microphone transcribe words"] {
+        let error = source.parse::<OperationAddress>().unwrap_err();
+        assert!(
+            format!("{error:#}").contains("cannot run in a page"),
+            "{error:#}"
+        );
+    }
     CancellationToken::new()
         .with_async_scope(async |scope| {
             let executor = CloudTerrastodonExecutor::new(
@@ -224,6 +231,19 @@ async fn exact_management_grants() -> Result<()> {
     assert!(format!("{error:#}").contains("shell mod is disabled"));
     for id in ["shell", "cloud-terrastodon", "ollama"] {
         store.change(&[Change::Permit(key(id)), Change::Activate(key(id))])?;
+    }
+    for source in [
+        "ollama run demo --prompt hello",
+        "echo hello | ollama run demo",
+    ] {
+        source
+            .parse::<CloudTerrastodonShellExpression>()?
+            .review_read_only()?;
+        let error = source.parse::<OperationAddress>().unwrap_err();
+        assert!(
+            format!("{error:#}").contains("ollama run cannot run in a page"),
+            "{error:#}"
+        );
     }
     CancellationToken::new()
         .with_async_scope(async |scope| {

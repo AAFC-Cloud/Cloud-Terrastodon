@@ -13,6 +13,11 @@ pub struct AgentCommandRegistration {
     pub shape: &'static Shape,
     /// CLI output schema when it can be determined before binding arguments.
     pub output_shape: Option<&'static Shape>,
+    /// Whether this command publishes rows before completion. Row templates
+    /// need this contract even before their arguments have been bound.
+    pub streams_rows: bool,
+    /// Can a finite, read-only invocation be used in a refreshable page?
+    pub page_eligible: bool,
     /// Whether this command asks for approval in the absence of a user override.
     pub ask_by_default: bool,
     /// The effects possible before the command's arguments are known.
@@ -32,6 +37,8 @@ impl AgentCommandRegistration {
         Self {
             shape: T::SHAPE,
             output_shape,
+            streams_rows: false,
+            page_eligible: true,
             ask_by_default,
             effects: AgentCommandEffects::Declared {
                 local_effects,
@@ -44,6 +51,18 @@ impl AgentCommandRegistration {
     #[doc(hidden)]
     pub const fn with_read_only_usage(mut self, usage: Option<&'static str>) -> Self {
         self.read_only_usage = usage;
+        self
+    }
+
+    #[doc(hidden)]
+    pub const fn with_row_streaming(mut self, streams_rows: bool) -> Self {
+        self.streams_rows = streams_rows;
+        self
+    }
+
+    #[doc(hidden)]
+    pub const fn with_page_eligibility(mut self, eligible: bool) -> Self {
+        self.page_eligible = eligible;
         self
     }
 
@@ -67,30 +86,47 @@ pub static AGENT_COMMAND_REGISTRATIONS: [AgentCommandRegistration];
 
 /// Register a supported CLI leaf for agent command review. Declare local
 /// effects explicitly. Link each service request to its own registration.
+/// Declare row streams and any additional page restrictions here so that
+/// a command's aliases and row templates share the same contract.
 #[macro_export]
 macro_rules! register_agent_command {
-    ($command:ty, ask_by_default: $ask_by_default:expr, requests = [$($request:ty),+ $(,)?] $(, output_shape = $output_shape:expr)? $(, read_only_usage = $usage:expr)? $(,)?) => {
+    (
+        $command:ty,
+        ask_by_default: $ask_by_default:expr,
+        requests = [$($request:ty),+ $(,)?]
+        $($metadata:tt)*
+    ) => {
         $crate::register_agent_command!(
-            $command, ask_by_default: $ask_by_default,
-            effects = [], requests = [$($request),+] $(, output_shape = $output_shape)? $(, read_only_usage = $usage)?
+            $command,
+            ask_by_default: $ask_by_default,
+            effects = [],
+            requests = [$($request),+]
+            $($metadata)*
         );
     };
-    ($command:ty, ask_by_default: $ask_by_default:expr, effects = [$($effect:ident),* $(,)?] $(,)?) => {
-        $crate::register_agent_command!(
-            $command, ask_by_default: $ask_by_default,
-            effects = [$($effect),*], requests = []
-        );
-    };
-    ($command:ty, ask_by_default: $ask_by_default:expr, effects = [$($effect:ident),* $(,)?], requests = [$($request:ty),* $(,)?] $(, output_shape = $output_shape:expr)? $(, read_only_usage = $usage:expr)? $(,)?) => {
+    (
+        $command:ty,
+        ask_by_default: $ask_by_default:expr,
+        effects = [$($effect:ident),* $(,)?]
+        $(, requests = [$($request:ty),* $(,)?])?
+        $(, output_shape = $output_shape:expr)?
+        $(, read_only_usage = $usage:expr)?
+        $(, streams_rows = $streams:expr)?
+        $(, page_eligible = $eligible:expr)?
+        $(,)?
+    ) => {
         const _: () = {
             #[$crate::distributed_slice($crate::AGENT_COMMAND_REGISTRATIONS)]
             static REGISTERED_AGENT_COMMAND: $crate::AgentCommandRegistration =
                 $crate::AgentCommandRegistration::of::<$command>(
                     $ask_by_default,
                     &[$($crate::Effect::$effect),*],
-                    &[$(<$request>::REGISTERED_EXECUTABLE_REQUEST.descriptor()),*],
+                    &[$($(<$request>::REGISTERED_EXECUTABLE_REQUEST.descriptor()),*)?],
                     $crate::register_agent_command!(@output_shape $($output_shape)?),
-                ).with_read_only_usage($crate::register_agent_command!(@option $($usage)?));
+                )
+                .with_read_only_usage($crate::register_agent_command!(@option $($usage)?))
+                $(.with_row_streaming($streams))?
+                $(.with_page_eligibility($eligible))?;
         };
     };
     (@output_shape) => { None };
