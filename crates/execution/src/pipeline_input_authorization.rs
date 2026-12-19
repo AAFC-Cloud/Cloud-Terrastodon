@@ -1,7 +1,9 @@
-use crate::{ResourceDescriptor, ValueProvenance};
+use crate::ResourceDescriptor;
+use crate::ValueProvenance;
 use facet::Facet;
 use facet_value::Value;
-use sha2::{Digest, Sha256};
+use sha2::Digest;
+use sha2::Sha256;
 
 /// Canonical pipeline input and lineage used in addition to command arguments.
 #[derive(Debug, Clone, PartialEq, Eq, Facet)]
@@ -25,7 +27,10 @@ impl PipelineInputAuthorization {
     pub fn compute_value_digest(value: &Value) -> String {
         match facet_json::to_string(value) {
             Ok(json) => format!("sha256:{:x}", Sha256::digest(json.as_bytes())),
-            Err(_) => String::new(),
+            Err(error) => {
+                tracing::warn!(%error, "Cannot compute pipeline input digest");
+                String::new()
+            }
         }
     }
     pub(crate) fn digest(&self) -> Option<String> {

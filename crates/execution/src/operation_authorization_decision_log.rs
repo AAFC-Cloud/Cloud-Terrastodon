@@ -74,22 +74,9 @@ pub(crate) async fn admit_stack(
                 },
             )
             .await?;
-        let mut pending = pending.into_iter();
-        if let Some((log, id, mut confirmation)) = pending.next() {
-            for (other, selection, confirmed) in pending {
-                if !Arc::ptr_eq(&log.state, &other.state) || selection != id {
-                    return Err(crate::InvocationDenied::new(
-                        "Cannot atomically spend independent grant selections".to_owned(),
-                    ));
-                }
-                confirmation |= confirmed;
-            }
-            log.resolve_at(request, Timestamp::now(), true, confirmation, Some(id))
-                .map_err(|e| {
-                    crate::InvocationDenied::new(format!("Permit charge failed: {e:#}"))
-                })?;
-        }
-        Ok(())
+        OperationAuthorizationDecisionLog::spend_stack(request, &pending).map_err(|error| {
+            crate::InvocationDenied::new(format!("Permit charge failed: {error:#}"))
+        })
     })
     .await
 }
@@ -107,19 +94,72 @@ pub struct OperationAuthorizationDecisionLog {
 }
 
 impl OperationAuthorizationDecisionLog {
+    fn spend_stack(
+        request: &OperationAuthorizationDecisionRequest,
+        pending: &[(Self, Vec<Uuid>, bool)],
+    ) -> Result<()> {
+        let mut logs = pending.iter().map(|(log, _, _)| log).collect::<Vec<_>>();
+        logs.sort_unstable_by_key(|log| Arc::as_ptr(&log.state));
+        logs.dedup_by(|a, b| Arc::ptr_eq(&a.state, &b.state));
+        let jobs = pending
+            .iter()
+            .filter_map(|(log, _, _)| log.job.as_ref())
+            .collect::<Vec<_>>();
+        let mut locked = Vec::new();
+        for log in logs {
+            let mut state = log.lock_state()?;
+            let file = log.reload(&mut state)?;
+            locked.push((log, state, file, Vec::new()));
+        }
+        let now = Timestamp::now();
+        for (log, state, _, union) in &mut locked {
+            for (other, expected, confirmation) in pending {
+                if !Arc::ptr_eq(&log.state, &other.state) {
+                    continue;
+                }
+                let mut selected = Vec::new();
+                let decision =
+                    log.evaluate_locked(state, request, now, *confirmation, &mut selected)?;
+                eyre::ensure!(
+                    matches!(decision, OperationAuthorizationDecision::Permit(_))
+                        && selected
+                            .iter()
+                            .map(|p| p.permit_id)
+                            .eq(expected.iter().copied()),
+                    "Grant changed during admission"
+                );
+                union.extend(selected);
+            }
+        }
+        // Keep all guards through publication so no dispatcher observes a partial spend.
+        for (log, state, file, selected) in &mut locked {
+            log.charge(
+                request,
+                now,
+                state,
+                file.as_mut(),
+                std::mem::take(selected),
+                &jobs,
+            )?;
+        }
+        Ok(())
+    }
+
     /// Share transient grants and their usage counters across reviews in this
     /// process. Each open also incorporates decisions appended by other hosts.
     /// Plain open remains an independent view of just the persistent entries.
     pub fn open_shared(path: PathBuf) -> Result<Self> {
         use std::collections::HashMap;
         use std::sync::LazyLock;
-        static SESSIONS: LazyLock<Mutex<HashMap<PathBuf, OperationAuthorizationDecisionLog>>> =
-            LazyLock::new(Default::default);
+        use std::sync::Weak;
+        static SESSIONS: LazyLock<
+            Mutex<HashMap<PathBuf, Weak<Mutex<OperationAuthorizationDecisionLogState>>>>,
+        > = LazyLock::new(Default::default);
         let path = std::path::absolute(path)?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let key = if path.exists() {
+        let key = if path.try_exists()? {
             path.canonicalize()?
         } else {
             path.parent()
@@ -136,15 +176,30 @@ impl OperationAuthorizationDecisionLog {
                 .ok_or_else(|| eyre!("Non-Unicode log path"))?
                 .to_lowercase(),
         );
-        let mut logs = SESSIONS
-            .lock()
-            .map_err(|_| eyre!("Decision log sessions unavailable"))?;
-        let Some(log) = logs.get(&key).cloned() else {
-            let log = Self::open(path.clone())?;
-            logs.insert(key, log.clone());
-            return Ok(log);
+        let sessions = || {
+            SESSIONS
+                .lock()
+                .map_err(|error| eyre!("Decision log sessions unavailable: {error}"))
         };
-        drop(logs);
+        let existing = sessions()?.get(&key).and_then(Weak::upgrade);
+        let state = if let Some(state) = existing {
+            state
+        } else {
+            let fresh = Self::open(path.clone())?;
+            let mut logs = sessions()?;
+            logs.retain(|_, state| state.strong_count() > 0);
+            if let Some(state) = logs.get(&key).and_then(Weak::upgrade) {
+                state
+            } else {
+                logs.insert(key, Arc::downgrade(&fresh.state));
+                return Ok(fresh);
+            }
+        };
+        let log = Self {
+            state,
+            path: Some(path),
+            job: None,
+        };
         log.reload(&mut *log.lock_state()?)?;
         Ok(log)
     }
@@ -244,6 +299,10 @@ impl OperationAuthorizationDecisionLog {
         reviewer: &CallerPrincipal,
         authority: &[ResourceCapabilityGrant],
     ) -> Result<()> {
+        eyre::ensure!(
+            matches!(reviewer, CallerPrincipal::Human),
+            "Supervisor reviews require authenticated scope"
+        );
         self.record_decision(Self::prepare_response(
             request, response, reviewer, authority,
         )?)
@@ -283,7 +342,7 @@ impl OperationAuthorizationDecisionLog {
         let records = records.into_iter().collect::<Vec<_>>();
         let mut state = self.lock_state()?;
         let file = self.reload(&mut state)?;
-        if state.review_transactions.contains(&transaction_id) {
+        if state.review_batch_transactions.contains(&transaction_id) {
             return Ok(());
         }
         let mut parent_uses = vec![];
@@ -295,7 +354,11 @@ impl OperationAuthorizationDecisionLog {
                     && let OperationAuthorizationDecisionResponse::Permit(child) = &mut response
                 {
                     eyre::ensure!(
-                        child.scope == crate::OperationAuthorizationScope::one_call(&request)?
+                        child.matches_identity(&request)
+                            && Some(&child.approved_subspace_snapshot)
+                                == request.subspace_snapshot.as_ref()
+                            && child.scope
+                                == crate::OperationAuthorizationScope::one_call(&request)?
                             && child.max_uses == Some(1)
                             && matches!(
                                 child.argument_match,
@@ -305,6 +368,10 @@ impl OperationAuthorizationDecisionLog {
                             ),
                         "Delegation requires an exact single call"
                     );
+                    child.delegatable = false;
+                    for grant in &mut child.resource_grants {
+                        grant.delegatable = false;
+                    }
                     let mut parent_request = request.clone();
                     parent_request.origin = reviewer.origin();
                     parent_request.caller = Some(reviewer.clone());
@@ -575,12 +642,14 @@ impl OperationAuthorizationDecisionLog {
     /// callers can cheaply detect whether cached views derived from this log are
     /// stale. Returns `0` if the log lock is poisoned.
     pub fn revision(&self) -> u64 {
-        self.lock_state()
-            .and_then(|mut state| {
-                self.reload(&mut state)?;
-                Ok(state.entries.len() as u64)
-            })
-            .unwrap_or_default()
+        let mut state = self.state.lock().unwrap_or_else(|error| {
+            tracing::warn!(%error, "Recovering decision log revision");
+            error.into_inner()
+        });
+        if let Err(error) = self.reload(&mut state) {
+            tracing::warn!(%error, "Returning last known decision log revision");
+        }
+        state.revision
     }
 
     /// Return the earliest expiration instant among active permits that apply to
@@ -646,7 +715,7 @@ impl OperationAuthorizationDecisionLog {
         request: &OperationAuthorizationDecisionRequest,
         now: Timestamp,
     ) -> Result<OperationAuthorizationDecision> {
-        self.resolve_at(request, now, false, false, None)
+        self.resolve_at(request, now, false, false)
     }
 
     /// Return all active (unrevoked, unexpired, non-exhausted) permits whose
@@ -831,7 +900,7 @@ impl OperationAuthorizationDecisionLog {
         request: &OperationAuthorizationDecisionRequest,
         now: Timestamp,
     ) -> Result<OperationAuthorizationDecision> {
-        self.resolve_at(request, now, true, false, None)
+        self.resolve_at(request, now, true, false)
     }
 
     /// Always-ask profiles can use a fresh single-call confirmation issued
@@ -842,7 +911,7 @@ impl OperationAuthorizationDecisionLog {
         now: Timestamp,
         consume: bool,
     ) -> Result<OperationAuthorizationDecision> {
-        self.resolve_at(request, now, consume, true, None)
+        self.resolve_at(request, now, consume, true)
     }
 
     fn resolve_at(
@@ -851,90 +920,105 @@ impl OperationAuthorizationDecisionLog {
         now: Timestamp,
         consume: bool,
         confirmation_only: bool,
-        expected: Option<Vec<Uuid>>,
     ) -> Result<OperationAuthorizationDecision> {
         let mut state = self.lock_state()?;
-        let file = self.reload(&mut state)?;
+        let mut file = self.reload(&mut state)?;
         let mut selected = Vec::new();
         let decision =
             self.evaluate_locked(&state, request, now, confirmation_only, &mut selected)?;
         let ids = selected.iter().map(|p| p.permit_id).collect::<Vec<_>>();
-        if let Some(id) = &expected {
-            eyre::ensure!(
-                matches!(&decision,OperationAuthorizationDecision::Permit(_) if &ids==id),
-                "Grant changed during admission"
-            );
-        }
         if !consume {
             return Ok(decision);
         }
         if matches!(decision, OperationAuthorizationDecision::Permit(_)) {
-            if expected.is_none()
-                && PENDING
-                    .try_with(|(key, uses)| {
-                        if *key != std::ptr::from_ref(request).addr() {
-                            return false;
-                        }
-                        uses.borrow_mut()
-                            .push((self.clone(), ids, confirmation_only));
-                        true
-                    })
-                    .unwrap_or(false)
+            if PENDING
+                .try_with(|(key, uses)| {
+                    if *key != std::ptr::from_ref(request).addr() {
+                        return false;
+                    }
+                    uses.borrow_mut()
+                        .push((self.clone(), ids, confirmation_only));
+                    true
+                })
+                .unwrap_or(false)
             {
                 return Ok(decision);
             }
-            let mut unique = std::collections::HashSet::new();
-            selected.retain(|permit| {
-                unique.insert(permit.permit_id) && !self.already_charged(request, permit.permit_id)
-            });
-            let persistent: Vec<_> = selected
-                .iter()
-                .filter(|p| p.is_persistent())
-                .map(|p| p.permit_id)
-                .collect();
-            if !persistent.is_empty() {
-                let entry = if let [permit_id] = persistent.as_slice() {
-                    OperationAuthorizationDecisionLogEntry::PermitUsed {
-                        permit_id: *permit_id,
-                        operation: request.operation.clone(),
-                        used_at: now,
-                    }
-                } else {
-                    OperationAuthorizationDecisionLogEntry::PermitsUsed {
-                        permit_ids: persistent,
-                        operation: request.operation.clone(),
-                        used_at: now,
-                    }
-                };
-                Self::append_entry_locked(file, &mut state, entry, true)?;
-            }
-            for permit in selected {
-                if !permit.is_persistent() {
-                    state.apply_entry(OperationAuthorizationDecisionLogEntry::PermitUsed {
-                        permit_id: permit.permit_id,
-                        operation: request.operation.clone(),
-                        used_at: now,
-                    });
+            self.charge(
+                request,
+                now,
+                &mut state,
+                file.as_mut(),
+                selected,
+                &self.job.iter().collect::<Vec<_>>(),
+            )?;
+        }
+        Ok(decision)
+    }
+
+    fn charge(
+        &self,
+        request: &OperationAuthorizationDecisionRequest,
+        now: Timestamp,
+        state: &mut OperationAuthorizationDecisionLogState,
+        file: Option<&mut File>,
+        mut selected: Vec<OperationAuthorizationPermitDetails>,
+        scopes: &[&Arc<CancellationScope>],
+    ) -> Result<()> {
+        let mut unique = std::collections::HashSet::new();
+        selected.retain(|permit| {
+            unique.insert(permit.permit_id) && !self.already_charged(request, permit.permit_id)
+        });
+        let persistent: Vec<_> = selected
+            .iter()
+            .filter(|p| p.is_persistent())
+            .map(|p| p.permit_id)
+            .collect();
+        if !persistent.is_empty() {
+            let entry = if let [permit_id] = persistent.as_slice() {
+                OperationAuthorizationDecisionLogEntry::PermitUsed {
+                    permit_id: *permit_id,
+                    operation: request.operation.clone(),
+                    used_at: now,
                 }
-                let _ = CHARGED.try_with(|(key, charges)| {
-                    if std::ptr::from_ref(request).addr() != *key {
-                        return;
-                    }
-                    charges
-                        .borrow_mut()
-                        .push((self.state.clone(), permit.permit_id));
+            } else {
+                OperationAuthorizationDecisionLogEntry::PermitsUsed {
+                    permit_ids: persistent,
+                    operation: request.operation.clone(),
+                    used_at: now,
+                }
+            };
+            if let Some(file) = file {
+                Self::write_entry(file, state, &entry)?;
+            }
+            state.apply_entry(entry);
+        }
+        for permit in selected {
+            if !permit.is_persistent() {
+                state.apply_entry(OperationAuthorizationDecisionLogEntry::PermitUsed {
+                    permit_id: permit.permit_id,
+                    operation: request.operation.clone(),
+                    used_at: now,
                 });
-                if let Some(job) = &self.job {
-                    let jobs = state.running.entry(permit.permit_id).or_default();
-                    jobs.retain(|job| job.strong_count() > 0);
-                    let weak = Arc::downgrade(job);
-                    if !jobs.iter().any(|active| active.ptr_eq(&weak)) {
-                        jobs.push(weak);
-                    }
+            }
+            let _ = CHARGED.try_with(|(key, charges)| {
+                if std::ptr::from_ref(request).addr() != *key {
+                    return;
+                }
+                charges
+                    .borrow_mut()
+                    .push((self.state.clone(), permit.permit_id));
+            });
+            for job in scopes {
+                let jobs = state.running.entry(permit.permit_id).or_default();
+                jobs.retain(|job| job.strong_count() > 0);
+                let weak = Arc::downgrade(job);
+                if !jobs.iter().any(|active| active.ptr_eq(&weak)) {
+                    jobs.push(weak);
                 }
             }
         }
-        Ok(decision)
+        Ok(())
     }
 
     fn already_charged(&self, request: &OperationAuthorizationDecisionRequest, id: Uuid) -> bool {
@@ -972,8 +1056,15 @@ impl OperationAuthorizationDecisionLog {
             }
         }
 
-        if request.parent_permit.is_some() && request.referenced_resources().next().is_none() {
-            return Ok(OperationAuthorizationDecision::Abstain);
+        if let Some(parent) = &request.parent_permit {
+            eyre::ensure!(
+                !state.revoked_permits.contains(&parent.permit_id) && !parent.is_expired_at(now)?,
+                "Inactive parent permit {}",
+                parent.permit_id
+            );
+            if request.referenced_resources().next().is_none() {
+                return Ok(OperationAuthorizationDecision::Abstain);
+            }
         }
 
         let mut missing = request.unowned_resources().collect::<Vec<_>>();
@@ -1126,9 +1217,9 @@ impl OperationAuthorizationDecisionLog {
     }
 
     fn lock_state(&self) -> Result<MutexGuard<'_, OperationAuthorizationDecisionLogState>> {
-        self.state
-            .lock()
-            .map_err(|_| eyre!("operation authorization decision log lock was poisoned"))
+        self.state.lock().map_err(|error| {
+            eyre!("operation authorization decision log lock was poisoned: {error}")
+        })
     }
 
     fn last_granted_at_locked(
@@ -1157,13 +1248,22 @@ impl OperationAuthorizationDecisionLog {
         persist: bool,
     ) -> Result<()> {
         if persist && let Some(file) = file.as_mut() {
-            let mut encoded = facet_json::to_string(&entry)?;
-            encoded.push('\n');
-            file.write_all(encoded.as_bytes())?;
-            file.sync_data()?;
-            state.disk_offset += encoded.len() as u64;
+            Self::write_entry(file, state, &entry)?;
         }
         state.apply_entry(entry);
+        Ok(())
+    }
+
+    fn write_entry(
+        file: &mut File,
+        state: &mut OperationAuthorizationDecisionLogState,
+        entry: &OperationAuthorizationDecisionLogEntry,
+    ) -> Result<()> {
+        let mut encoded = facet_json::to_string(entry)?;
+        encoded.push('\n');
+        file.write_all(encoded.as_bytes())?;
+        file.sync_data()?;
+        state.disk_offset += encoded.len() as u64;
         Ok(())
     }
 }
@@ -1246,7 +1346,9 @@ mod tests {
     }
     #[tokio::test]
     async fn invalid_permits_cannot_mask_denials_or_authorize_agents() -> Result<()> {
-        use crate::{CloudTerrastodonExecutor, ExecutionFuture, TestAuthenticationProvider};
+        use crate::CloudTerrastodonExecutor;
+        use crate::ExecutionFuture;
+        use crate::TestAuthenticationProvider;
         use cloud_terrastodon_cache::WorkCache;
         use std::sync::Arc;
         struct Fixed(OperationAuthorizationDecision);
@@ -1381,9 +1483,18 @@ mod tests {
             log.record_reviewed_decision(&request, review(elevated), &b, &authority)
                 .is_err()
         );
-        log.record_reviewed_decision(&request, review(grant.clone()), &b, &authority)?;
         assert!(
-            matches!(log.inspect_at(&request,now)?,OperationAuthorizationDecision::Permit(p) if p.granted_by==Some(b.clone()))
+            log.record_reviewed_decision(&request, review(grant.clone()), &b, &authority)
+                .is_err()
+        );
+        log.record_reviewed_decision(
+            &request,
+            review(grant.clone()),
+            &CallerPrincipal::Human,
+            &authority,
+        )?;
+        assert!(
+            matches!(log.inspect_at(&request,now)?,OperationAuthorizationDecision::Permit(p) if p.granted_by == Some(CallerPrincipal::Human))
         );
         request.pipeline_input = Some(PipelineInputAuthorization {
             shape: "file".into(),
@@ -1592,6 +1703,226 @@ mod tests {
             })
             .await
     }
+    #[test]
+    fn scoped_delegation_requires_exact_identity_and_consumes_parent_once() -> Result<()> {
+        use crate::CallerPrincipal;
+        let log = OperationAuthorizationDecisionLog::in_memory();
+        let op = "delegated";
+        let reviewer = CallerPrincipal::AgentChat {
+            chat_id: "supervisor".into(),
+        };
+        let mut request = sample_request(op, Some(read_snapshot(op)), Default::default());
+        request.scope_context.attempt_id = Some(Uuid::new_v4());
+        request.caller = Some(CallerPrincipal::AgentChat {
+            chat_id: "worker".into(),
+        });
+        let mut parent = sample_permit(
+            op,
+            Timestamp::now(),
+            OperationAuthorizationScope::Thread("supervisor".into()),
+            read_snapshot(op),
+        );
+        parent.delegatable = true;
+        let parent_id = parent.permit_id;
+        log.record_decision(OperationAuthorizationDecisionResponse::permit(parent))?;
+        let scope = OperationAuthorizationScopeContext::default().with_thread_id("supervisor");
+        let tx = Uuid::new_v4();
+        let mut child = sample_permit(
+            op,
+            Timestamp::now(),
+            OperationAuthorizationScope::one_call(&request)?,
+            read_snapshot(op),
+        );
+        child.delegatable = true;
+        child.review_tx_id = Some(tx);
+        child.max_uses = Some(1);
+        child.argument_match = OperationAuthorizationArgumentMatch::StructurallyEquivalent(
+            request.canonical_arguments.clone().unwrap(),
+        );
+        let submit = |permit| {
+            log.record_review_with_scope(
+                tx,
+                &reviewer,
+                [(
+                    request.clone(),
+                    OperationAuthorizationDecisionResponse::permit(permit),
+                    vec![],
+                )],
+                Some(&scope),
+            )
+        };
+        let mut wrong = child.clone();
+        wrong.approved_subspace_snapshot = read_snapshot("other");
+        assert!(submit(wrong).is_err());
+        let mut wrong = child.clone();
+        wrong.argument_match = OperationAuthorizationArgumentMatch::StructurallyEquivalent(
+            CanonicalOperationArguments {
+                value: value!({"resource":"other"}),
+            },
+        );
+        assert!(submit(wrong).is_err());
+        assert_eq!(log.usage_count(parent_id)?, 0);
+        let revision = log.revision();
+        submit(child.clone())?;
+        submit(child.clone())?;
+        assert!(log.revision() > revision);
+        assert_eq!(log.usage_count(parent_id)?, 1);
+        let OperationAuthorizationDecision::Permit(granted) =
+            log.inspect_at(&request, Timestamp::now())?
+        else {
+            panic!("missing delegated grant");
+        };
+        assert_eq!(granted.permit_id, child.permit_id);
+        assert!(!granted.delegatable);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stack_spends_saved_and_confirmation_and_retains_job() -> Result<()> {
+        use crate::CallerPrincipal;
+        for shared in [true, false] {
+            let token = teamy_cancellation::CancellationToken::new();
+            let result = token
+                .with_async_scope(async |scope| {
+                    let saved = OperationAuthorizationDecisionLog::in_memory();
+                    let confirmations = if shared {
+                        saved.clone()
+                    } else {
+                        OperationAuthorizationDecisionLog::in_memory()
+                    };
+                    let job = confirmations.for_job(&scope);
+                    let op = "confirmed";
+                    let mut request =
+                        sample_request(op, Some(read_snapshot(op)), Default::default());
+                    request.scope_context.attempt_id = Some(Uuid::new_v4());
+                    let now = Timestamp::now();
+                    let mut confirmation = sample_permit(
+                        op,
+                        now,
+                        OperationAuthorizationScope::one_call(&request)?,
+                        read_snapshot(op),
+                    );
+                    confirmation.max_uses = Some(1);
+                    let once = confirmation.permit_id;
+                    confirmations.record_reviewed_decision(
+                        &request,
+                        OperationAuthorizationDecisionResponse::permit(confirmation),
+                        &CallerPrincipal::Human,
+                        &[],
+                    )?;
+                    let permit = sample_permit(
+                        op,
+                        now,
+                        OperationAuthorizationScope::Session(ExecutionOrigin::Agent),
+                        read_snapshot(op),
+                    );
+                    let id = permit.permit_id;
+                    saved.record_decision(OperationAuthorizationDecisionResponse::permit(
+                        permit.clone(),
+                    ))?;
+                    super::admit_stack(&request, async {
+                        assert!(matches!(
+                            saved.evaluate_at(&request, now).unwrap(),
+                            OperationAuthorizationDecision::Permit(_)
+                        ));
+                        assert!(matches!(
+                            job.cell_confirmation_at(&request, now, true).unwrap(),
+                            OperationAuthorizationDecision::Permit(_)
+                        ));
+                        Ok(())
+                    })
+                    .await?;
+                    assert_eq!(saved.usage_count(id)?, 1);
+                    assert_eq!(confirmations.usage_count(once)?, 1);
+                    request.parent_permit = Some(Box::new(permit));
+                    assert!(matches!(
+                        saved.inspect_at(&request, now)?,
+                        OperationAuthorizationDecision::Abstain
+                    ));
+                    saved.revoke_with_cancellation(id, now, None, true)?;
+                    assert!(saved.inspect_at(&request, now).is_err());
+                    assert!(scope.is_cancelled());
+                    eyre::Ok(())
+                })
+                .await;
+            if let Err(error) = result {
+                assert!(
+                    error
+                        .downcast_ref::<teamy_cancellation::CancellationError>()
+                        .is_some(),
+                    "{error:#}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn notebook_authority_cannot_be_restored_by_context_changes() -> Result<()> {
+        use crate::CallerPrincipal;
+        use crate::CloudTerrastodonExecutor;
+        use crate::TestAuthenticationProvider;
+        use cloud_terrastodon_cache::WorkCache;
+        use std::sync::Arc;
+        teamy_cancellation::CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let context = OperationAuthorizationScopeContext::default()
+                    .with_notebook_id("nb")
+                    .with_cell_id("cell");
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(TestAuthenticationProvider::offline("cell")?),
+                    scope,
+                )
+                .with_scope_context(context.clone());
+                assert!(matches!(
+                    executor.caller(),
+                    CallerPrincipal::NotebookCell { .. }
+                ));
+                assert_eq!(
+                    executor
+                        .clone()
+                        .with_caller(CallerPrincipal::Human)
+                        .caller(),
+                    executor.caller()
+                );
+                assert_eq!(
+                    executor.with_scope_context(Default::default()).caller(),
+                    executor.caller()
+                );
+                let mut request =
+                    sample_request("read", Some(read_snapshot("read")), context.clone());
+                request.origin = ExecutionOrigin::User;
+                request.caller = Some(executor.caller().clone());
+                let (admitted, _) = executor.admit_stage(request.clone()).await?;
+                assert!(admitted.admitted_stage().is_some());
+                assert!(admitted.with_read_only_policy().admitted_stage().is_none());
+                assert!(
+                    admitted
+                        .with_scope_context(context.clone())
+                        .admitted_stage()
+                        .is_none()
+                );
+                let chat = CallerPrincipal::from_scope(
+                    ExecutionOrigin::User,
+                    &context.with_thread_id("c1"),
+                );
+                for scope in [
+                    OperationAuthorizationScope::GlobalForOrigin(ExecutionOrigin::User),
+                    OperationAuthorizationScope::AllNotebooks(ExecutionOrigin::User),
+                ] {
+                    let permit =
+                        sample_permit("read", Timestamp::now(), scope, read_snapshot("read"));
+                    assert!(permit.matches_identity(&request));
+                    let mut launched = request.clone();
+                    launched.caller = Some(chat.clone());
+                    assert!(!permit.matches_identity(&launched));
+                }
+                eyre::Ok(())
+            })
+            .await
+    }
+
     #[test]
     fn retry_after_review_publication_failure_is_idempotent() -> Result<()> {
         let dir = tempdir()?;

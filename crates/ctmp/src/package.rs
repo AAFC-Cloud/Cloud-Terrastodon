@@ -4,6 +4,8 @@ use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
 use object::LittleEndian;
+use object::read::ReadCache;
+use object::read::ReadRef;
 use object::read::pe::PeFile64;
 use sha2::Digest;
 use sha2::Sha256;
@@ -40,6 +42,15 @@ fn hash_file(path: &Path, mut progress: impl FnMut(u64)) -> Result<String> {
 impl Manifest {
     /// Read PE section bytes directly. A candidate never enters the OS loader.
     pub fn inspect(image: &[u8]) -> Result<Self> {
+        Self::inspect_image(image)
+    }
+
+    /// Fetch the PE headers and resource section on demand.
+    pub fn inspect_file(path: &Path) -> Result<Self> {
+        Self::inspect_image(&ReadCache::new(fs::File::open(path)?))
+    }
+
+    fn inspect_image<'a>(image: impl ReadRef<'a>) -> Result<Self> {
         let file = PeFile64::parse(image)?;
         let sections = file.section_table();
         let resources = file
@@ -138,7 +149,7 @@ impl Manifest {
             }
         }
         ensure!(
-            Self::inspect(&fs::read(path)?)? == *self,
+            Self::inspect_file(path)? == *self,
             "embedded contract differs from export"
         );
         Ok(())

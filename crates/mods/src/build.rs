@@ -1,7 +1,7 @@
 use crate::AddProgress;
 use crate::Origin;
 use cloud_terrastodon_ctmp::Manifest;
-use cloud_terrastodon_ctmp::digest;
+use cloud_terrastodon_ctmp::file_digest;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
@@ -29,17 +29,16 @@ impl Build {
         let mut progress = AddProgress::new(phase);
         report(&progress);
         let path = path.canonicalize()?;
-        let image = fs::read(&path)?;
-        let manifest = Manifest::inspect(&image)?;
+        let manifest = Manifest::inspect_file(&path)?;
         let parent = path.parent().ok_or_else(|| eyre!("missing parent"))?;
         progress.include(&path)?;
         for name in manifest.dependencies.keys() {
             progress.include(&parent.join(name))?;
         }
-        let digest = digest(&image);
+        let digest = file_digest(&path)?;
         progress.update(
             &path.file_name().unwrap_or_default().to_string_lossy(),
-            image.len() as u64,
+            fs::metadata(&path)?.len(),
             true,
         );
         report(&progress);

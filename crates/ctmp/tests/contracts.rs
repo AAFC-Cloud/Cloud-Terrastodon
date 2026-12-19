@@ -9,19 +9,19 @@ use std::collections::BTreeMap;
 
 mod original {
     use facet::Facet;
-    #[derive(Facet)]
+    #[derive(Facet, PartialEq)]
     #[facet(transparent)]
     pub struct ClipId(pub String);
 }
 
 mod moved {
     use facet::Facet;
-    #[derive(Facet)]
+    #[derive(Facet, PartialEq)]
     #[facet(transparent)]
     pub struct ClipId(pub String);
 }
 
-#[derive(Facet)]
+#[derive(Facet, PartialEq)]
 struct Clip {
     #[facet(rename = "id")]
     identifier: original::ClipId,
@@ -63,7 +63,10 @@ fn nested_fields_and_shared_ids_are_stable_across_source_moves() -> Result<()> {
     let types = &manifest.mods[0].things;
     assert_eq!(
         types["audio::Clip"],
-        Thing::Record(BTreeMap::from([("id".into(), "audio::ClipId".into())]))
+        Thing::Record(BTreeMap::from([
+            ("id".into(), "audio::ClipId".into()),
+            ("key".into(), "core::String".into())
+        ]))
     );
     assert!(types.contains_key("audio::ClipId"));
     let bytes = manifest.encode()?;
@@ -111,17 +114,146 @@ fn reads_a_copy_of_the_test_executable_as_bytes() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn single_call_preserves_unit_text_and_provider_errors() -> Result<()> {
-    for response in [
-        Ok(None),
-        Ok(Some(String::new())),
-        Ok(Some("hello\nworld".to_owned())),
-        Err("provider failed".to_owned()),
-    ] {
-        let frame = facet_json::to_string(&response)?;
-        let parsed: Result<Option<String>, String> = facet_json::from_str(&frame)?;
-        assert_eq!(parsed, response);
+#[derive(Facet, PartialEq)]
+#[facet(proxy = String)]
+struct Title(String);
+
+impl TryFrom<String> for Title {
+    type Error = &'static str;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.is_empty() {
+            return Err("empty title");
+        }
+        Ok(Self(value))
     }
+}
+impl From<&Title> for String {
+    fn from(value: &Title) -> Self {
+        value.0.clone()
+    }
+}
+
+#[derive(Facet, PartialEq)]
+struct Track(Title, u32);
+
+#[derive(Facet, PartialEq)]
+#[facet(tag = "kind")]
+#[repr(u8)]
+enum Source {
+    Web { url: url::Url },
+}
+
+#[derive(Facet, PartialEq)]
+#[facet(untagged)]
+#[repr(u8)]
+enum Position {
+    Frame(u32),
+    Label(String),
+}
+
+#[derive(Facet, PartialEq)]
+struct Recording {
+    #[facet(flatten)]
+    clip: Clip,
+    track: Track,
+    time: jiff::Timestamp,
+    idempotency: uuid::Uuid,
+    path: std::path::PathBuf,
+    elapsed: std::time::Duration,
+    source: Source,
+    position: Position,
+}
+
+#[test]
+fn validates_provider_json_against_exported_graph() -> Result<()> {
+    use cloud_terrastodon_ctmp::validate_ctmp_payload;
+    let mut graph = TypeGraph::new("audio");
+    let id = graph.export(Recording::SHAPE)?;
+    let descriptor = ModDescriptor {
+        id: "audio".into(),
+        commands: vec![],
+        things: graph.finish(),
+    };
+    let value = Recording {
+        clip: Clip {
+            identifier: original::ClipId("demo".into()),
+            key: "private".into(),
+            transient: true,
+        },
+        track: Track(Title::try_from(String::from("intro")).unwrap(), 7),
+        time: jiff::Timestamp::UNIX_EPOCH,
+        idempotency: uuid::Uuid::nil(),
+        path: "sample.wav".into(),
+        elapsed: std::time::Duration::from_millis(300),
+        source: Source::Web {
+            url: "https://example.org/".parse()?,
+        },
+        position: Position::Frame(23),
+    };
+    let json = facet_json::to_string(&value)?;
+    validate_ctmp_payload(&descriptor, &id, &json)?;
+    for invalid in [
+        json.replace("\"demo\"", "false"),
+        json.replace("https://example.org/", "relative"),
+        json.replace("00000000-", "bad-"),
+        json.replace("\"intro\"", "false"),
+        json.replace("1970-", "bad-"),
+    ] {
+        assert!(
+            validate_ctmp_payload(&descriptor, &id, &invalid).is_err(),
+            "{invalid}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn sensitive_positionals_cannot_be_bound_to_pipeline_text() -> Result<()> {
+    use cloud_terrastodon_ctmp::CTMP_VOX_TRANSPORT;
+    #[derive(Facet)]
+    struct Credentials {
+        #[facet(figue::positional, sensitive)]
+        password: String,
+    }
+    let mut descriptor = ModDescriptor::from_cli::<Credentials>("login", &[])?;
+    let command = &mut descriptor.commands[0];
+    command.transport = Some(CTMP_VOX_TRANSPORT.into());
+    command.pipeline_text = Some("password".into());
+    let mut manifest = fixture()?;
+    manifest.mods.push(descriptor);
+    assert!(manifest.validate().is_err());
+    manifest.mods.last_mut().unwrap().commands[0].pipeline_text = None;
+    manifest.validate()
+}
+
+#[test]
+fn page_labels_count_unicode_scalars_and_accept_family_icons() -> Result<()> {
+    use cloud_terrastodon_ctmp::Command;
+    use cloud_terrastodon_ctmp::Contract;
+    use cloud_terrastodon_ctmp::Navigation;
+    use cloud_terrastodon_ctmp::Output;
+    use cloud_terrastodon_registry::Effect;
+    let mut manifest = fixture()?;
+    let mut page = Command::new("browse", &[]);
+    page.contract = Some(Contract {
+        input: "audio::Clip".into(),
+        output: Output::Value("audio::Clip".into()),
+        effects: vec![Effect::Read],
+    });
+    page.navigation = Some(Navigation {
+        id: "library".into(),
+        label: "音".repeat(120),
+        icon: "👨‍👩‍👧‍👦".into(),
+        arguments: vec![],
+    });
+    manifest.mods[0].commands.push(page);
+    manifest.validate()?;
+    manifest.mods[0].commands[0]
+        .navigation
+        .as_mut()
+        .unwrap()
+        .label
+        .push('楽');
+    assert!(manifest.validate().is_err());
     Ok(())
 }

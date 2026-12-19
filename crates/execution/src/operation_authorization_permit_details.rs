@@ -120,12 +120,16 @@ impl OperationAuthorizationPermitDetails {
     /// Return whether this permit matches the request's operation name, principal,
     /// ambient scope context, and canonicalized arguments.
     pub fn matches_identity(&self, request: &OperationAuthorizationDecisionRequest) -> bool {
+        let caller = request.effective_caller();
         self.operation == request.operation
+            && !(caller.chat_id().is_some()
+                && self.scope.principal() == Some(crate::ExecutionOrigin::User)
+                && !matches!(self.scope, OperationAuthorizationScope::Attempt { .. }))
             && !matches!(&self.scope, OperationAuthorizationScope::Attempt { caller, .. }
                 if caller != &request.effective_caller() || self.max_uses != Some(1))
             && self
                 .scope
-                .matches_for_origin(request.origin, &request.scope_context)
+                .matches_for_caller(&caller, &request.scope_context)
             && self.argument_match.matches(request)
             && self
                 .pipeline_match

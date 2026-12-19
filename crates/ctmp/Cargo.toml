@@ -10,6 +10,9 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+jiff.workspace = true
+url.workspace = true
+uuid.workspace = true
 cloud_terrastodon_registry.workspace = true
 eyre.workspace = true
 facet.workspace = true

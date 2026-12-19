@@ -10,14 +10,12 @@ use crate::InvocationDenied;
 use crate::InvocationPlan;
 use crate::LiveHandleRegistry;
 use crate::OperationAuthentication;
-
 use crate::OperationAuthorizationDecision;
 use crate::OperationAuthorizationDecisionRequest;
 use crate::OperationAuthorizationPermitDetails;
 use crate::OperationAuthorizationPolicy;
 use crate::OperationAuthorizationScopeContext;
 use crate::OperationAuthorizationStalePermit;
-
 use crate::ReadOnlyAuthorizationPolicy;
 use crate::RequestExecution;
 use crate::approved_invocation::ApprovedInvocation;
@@ -384,11 +382,17 @@ impl CloudTerrastodonExecutor {
 
     /// Bind the command's origin at its dispatch boundary.
     pub fn with_origin(&self, origin: ExecutionOrigin) -> Self {
-        if !self.caller.is_human() || self.explicit_caller && origin == self.origin {
-            return self.clone();
+        let caller = CallerPrincipal::from_scope(origin, &self.scope_context);
+        if !self.caller.can_transition_to(&caller) || self.explicit_caller && origin == self.origin
+        {
+            return Self {
+                stage_admitted: false,
+                ..self.clone()
+            };
         }
         Self {
-            caller: CallerPrincipal::from_scope(origin, &self.scope_context),
+            stage_admitted: false,
+            caller,
             explicit_caller: false,
             origin,
             ..self.clone()
@@ -413,7 +417,7 @@ impl CloudTerrastodonExecutor {
     }
     pub fn with_caller(mut self, caller: CallerPrincipal) -> Self {
         self.stage_admitted = false;
-        if !self.caller.is_human() && caller != self.caller {
+        if !self.caller.can_transition_to(&caller) {
             return self;
         }
         self.origin = caller.origin();
@@ -439,7 +443,8 @@ impl CloudTerrastodonExecutor {
             }
         }
         Self {
-            caller: if self.explicit_caller || !self.caller.is_human() {
+            stage_admitted: false,
+            caller: if self.explicit_caller || !matches!(self.caller, CallerPrincipal::Human) {
                 self.caller.clone()
             } else {
                 CallerPrincipal::from_scope(self.origin, &scope_context)
@@ -463,6 +468,7 @@ impl CloudTerrastodonExecutor {
         let mut authorization_policies = self.authorization_policies.clone();
         authorization_policies.push(policy);
         Self {
+            stage_admitted: false,
             authorization_policies,
             ..self.clone()
         }
@@ -495,16 +501,16 @@ impl CloudTerrastodonExecutor {
         E: From<CancellationError>,
     {
         let (token, work) = self.cancellable_child_scope(factory);
-        let timer_token = token.clone();
-        let timer = tokio::spawn(async move {
-            tokio::time::sleep(timeout).await;
-            timer_token.request_cancel(format!(
-                "operation `{operation}` exceeded authorized execution timeout of {timeout:?}"
-            ));
-        });
-        let result = work.await;
-        timer.abort();
-        result
+        tokio::pin!(work);
+        tokio::select! {
+            result = &mut work => result,
+            () = tokio::time::sleep(timeout) => {
+                token.request_cancel(format!(
+                    "operation `{operation}` exceeded authorized execution timeout of {timeout:?}"
+                ));
+                work.await
+            }
+        }
     }
 
     /// Bound `factory` by a stage-requested `--stop-after-duration` wired into a child
@@ -543,14 +549,14 @@ impl CloudTerrastodonExecutor {
             ),
         };
         let (token, work) = self.cancellable_child_scope(factory);
-        let timer_token = token.clone();
-        let timer = tokio::spawn(async move {
-            tokio::time::sleep(effective).await;
-            timer_token.request_cancel(reason);
-        });
-        let result = work.await;
-        timer.abort();
-        result
+        tokio::pin!(work);
+        tokio::select! {
+            result = &mut work => result,
+            () = tokio::time::sleep(effective) => {
+                token.request_cancel(reason);
+                work.await
+            }
+        }
     }
 
     /// Carry the parsed stage's input metadata into typed operation dispatch.
@@ -784,6 +790,7 @@ impl CloudTerrastodonExecutor {
             ));
         }
         Ok(Self {
+            stage_admitted: false,
             approved_invocation: Some(ApprovedInvocation::HostRoot(Arc::new(plan))),
             ..self.clone()
         })
@@ -895,7 +902,16 @@ impl CloudTerrastodonExecutor {
         // and narrow each parent permit to its matched approved child subtree so
         // grandchildren remain bounded by the original snapshot.
         let mut narrowed_parent_permits = Vec::with_capacity(self.active_permits.len());
+        let now = Timestamp::now();
         for parent_permit in &self.active_permits {
+            if parent_permit.is_expired_at(now).map_err(|error| {
+                InvocationDenied::new(format!("Invalid parent expiry: {error:#}"))
+            })? {
+                return Err(InvocationDenied::new(format!(
+                    "Expired parent permit {}",
+                    parent_permit.permit_id
+                )));
+            }
             let matched_child = parent_permit
                 .approved_subspace_snapshot
                 .resolve_admitted_child(&operation, snapshot.as_ref())
@@ -955,6 +971,7 @@ impl CloudTerrastodonExecutor {
     /// The window owner keeps an unscoped executor for leaving demo mode.
     pub fn with_account_scope(&self, scope: CloudTerrastodonAccountScope) -> Self {
         Self {
+            stage_admitted: false,
             account_scope: Some(Arc::new(scope)),
             ..self.clone()
         }
@@ -981,6 +998,7 @@ impl CloudTerrastodonExecutor {
             "credential infrastructure cannot replace its authentication provider"
         );
         Ok(Self {
+            stage_admitted: false,
             authentication,
             ..self.clone()
         })
@@ -2099,6 +2117,14 @@ mod account_scope_tests {
                     .await
                     .expect_err("tighter host permit cap must clamp looser stage timeout");
                 let clamped_text = format!("{clamped:#}");
+                Arc::make_mut(&mut permitted_executor.active_permits[0]).grant_timespan =
+                    Some(jiff::Span::new());
+                let denied = permitted_executor
+                    .admit_invocation_with_metadata("child".into(), vec![], None, None, None)
+                    .await
+                    .err()
+                    .unwrap();
+                assert!(denied.to_string().contains("Expired parent permit"));
                 assert!(
                     clamped_text.contains("clamped from --stop-after-duration 30s"),
                     "expected host-cap clamping diagnostic, got: {clamped_text}"

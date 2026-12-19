@@ -33,23 +33,38 @@ pub struct Cli {
 static APPLICATION_CLI: ShellCliSource = ShellCliSource::of::<Cli>().with_native_help(native_help);
 
 fn native_help(path: &str) -> Option<String> {
-    let executable = std::env::current_exe().ok()?;
+    match try_native_help(path) {
+        Ok(help) => help,
+        Err(error) => {
+            tracing::warn!(%error, path, "Native help unavailable");
+            None
+        }
+    }
+}
+
+fn try_native_help(path: &str) -> eyre::Result<Option<String>> {
+    let executable = std::env::current_exe()?;
     let app = cloud_terrastodon_app::App::new(
-        executable.file_name()?.to_string_lossy().into_owned(),
-        crate::version::full_version().ok()?.to_string(),
+        executable
+            .file_name()
+            .ok_or_else(|| eyre::eyre!("Missing executable name"))?
+            .to_string_lossy()
+            .into_owned(),
+        crate::version::full_version()?.to_string(),
     )
     .implementation_github(
         "AAFC-Cloud/Cloud-Terrastodon",
-        crate::git_revision::git_revision().ok()?.to_string(),
+        crate::git_revision::git_revision()?.to_string(),
     );
-    match app
-        .parse_registered_from::<Cli>(path.split_whitespace().chain(["--help"]))
-        .ok()?
-        .into_result()
-    {
-        Err(figue::DriverError::Help { text, .. }) => Some(text),
-        _ => None,
-    }
+    Ok(
+        match app
+            .parse_registered_from::<Cli>(path.split_whitespace().chain(["--help"]))?
+            .into_result()
+        {
+            Err(figue::DriverError::Help { text, .. }) => Some(text),
+            _ => None,
+        },
+    )
 }
 
 impl cloud_terrastodon_app::ApplicationCli for Cli {

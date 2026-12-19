@@ -7,13 +7,26 @@ use std::collections::BTreeMap;
 #[repr(u8)]
 pub enum Thing {
     Scalar(String),
+    Tuple(Vec<String>),
+    Tagged {
+        tag: String,
+        content: Option<String>,
+        variants: BTreeMap<String, BTreeMap<String, String>>,
+    },
+    Untagged(BTreeMap<String, BTreeMap<String, String>>),
     Record(BTreeMap<String, String>),
     Enum(BTreeMap<String, BTreeMap<String, String>>),
     List(String),
     Optional(String),
     Pointer(String),
-    Map { key: String, value: String },
-    Result { ok: String, error: String },
+    Map {
+        key: String,
+        value: String,
+    },
+    Result {
+        ok: String,
+        error: String,
+    },
     Opaque,
 }
 
@@ -23,10 +36,13 @@ impl Thing {
             Self::Scalar(_) | Self::Opaque => Vec::new(),
             Self::List(item) | Self::Optional(item) | Self::Pointer(item) => vec![item],
             Self::Record(fields) => fields.values().collect(),
-            Self::Enum(variants) => variants
-                .values()
-                .flat_map(|fields| fields.values())
-                .collect(),
+            Self::Tuple(items) => items.iter().collect(),
+            Self::Tagged { variants, .. } | Self::Untagged(variants) | Self::Enum(variants) => {
+                variants
+                    .values()
+                    .flat_map(|fields| fields.values())
+                    .collect()
+            }
             Self::Map { key, value } => vec![key, value],
             Self::Result { ok, error } => vec![ok, error],
         }

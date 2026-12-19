@@ -105,7 +105,7 @@ impl Command {
                         counted: arg.kind().is_counted(),
                         has_default: arg.default().is_some(),
                         shell_default: None,
-                        sensitive: false,
+                        sensitive: parent.is_some_and(|shape| Self::sensitive(shape, arg.name())),
                         description: arg.docs().summary().map(str::to_owned),
                         details: arg.docs().details().map(str::to_owned),
                     }
@@ -147,6 +147,19 @@ impl Command {
             );
         }
         Ok(())
+    }
+
+    fn sensitive(shape: &'static Shape, name: &str) -> bool {
+        let Type::User(UserType::Struct(record)) = shape.ty else {
+            return false;
+        };
+        record.fields.iter().any(|field| {
+            if field.is_flattened() {
+                Self::sensitive(field.shape(), name)
+            } else {
+                field.is_sensitive() && (field.name == name || field.effective_name() == name)
+            }
+        })
     }
 
     fn payload(parent: &'static Shape, field: &str, name: &str) -> Option<&'static Shape> {

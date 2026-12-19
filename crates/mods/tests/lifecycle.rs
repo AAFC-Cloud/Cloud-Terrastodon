@@ -268,3 +268,19 @@ fn remove_only_absent_builtins_and_report_copy_progress() -> Result<()> {
     assert!(copies.iter().any(|p| p.files == 0 && p.bytes > 0));
     Ok(())
 }
+
+#[test]
+fn executable_overlay_is_covered_by_streamed_integrity_check() -> Result<()> {
+    use std::io::Write;
+    let directory = tempfile::tempdir()?;
+    let executable = directory.path().join("provider.exe");
+    let build = provider(&executable, "weather")?;
+    build.verify("")?;
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&executable)?
+        .write_all(b"modified overlay")?;
+    assert_eq!(Manifest::inspect_file(&executable)?, build.manifest);
+    assert!(build.verify("").is_err());
+    Ok(())
+}

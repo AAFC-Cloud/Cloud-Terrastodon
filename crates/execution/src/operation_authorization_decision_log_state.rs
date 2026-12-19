@@ -11,6 +11,8 @@ use uuid::Uuid;
 /// [`crate::OperationAuthorizationDecisionLog`].
 #[derive(Debug, Default)]
 pub(crate) struct OperationAuthorizationDecisionLogState {
+    pub revision: u64,
+    pub review_batch_transactions: HashSet<Uuid>,
     pub review_transactions: HashSet<Uuid>,
     pub disk_offset: u64,
     pub entries: Vec<OperationAuthorizationDecisionLogEntry>,
@@ -30,7 +32,7 @@ impl OperationAuthorizationDecisionLogState {
                 responses,
                 parent_uses,
             } => {
-                if !self.review_transactions.insert(*transaction_id) {
+                if !self.review_batch_transactions.insert(*transaction_id) {
                     return;
                 }
                 for id in parent_uses {
@@ -51,6 +53,7 @@ impl OperationAuthorizationDecisionLogState {
                         _ => {}
                     }
                 }
+                self.revision = self.revision.saturating_add(1);
                 return;
             }
             OperationAuthorizationDecisionLogEntry::PermitsUsed {
@@ -65,6 +68,7 @@ impl OperationAuthorizationDecisionLogState {
                         used_at: *used_at,
                     });
                 }
+                self.revision = self.revision.saturating_add(1);
                 return;
             }
             OperationAuthorizationDecisionLogEntry::CallDenied(_) => {}
@@ -92,6 +96,7 @@ impl OperationAuthorizationDecisionLogState {
                 self.revoked_permits.insert(*permit_id);
             }
         }
+        self.revision = self.revision.saturating_add(1);
         self.entries.push(entry);
     }
 

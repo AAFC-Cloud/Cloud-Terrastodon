@@ -7,6 +7,8 @@ use cloud_terrastodon_ctmp::CtmpControlMessage as Control;
 use cloud_terrastodon_ctmp::CtmpStreamEvent as Event;
 use cloud_terrastodon_ctmp::ModDescriptor;
 use cloud_terrastodon_ctmp::Output;
+use cloud_terrastodon_ctmp::PLAYBACK_INTERRUPTION_TYPE_ID;
+use cloud_terrastodon_ctmp::PLAYBACK_STATE_TYPE_ID;
 use cloud_terrastodon_ctmp::validate_ctmp_payload;
 use cloud_terrastodon_ctmp_vox::CtmpClient;
 use cloud_terrastodon_ctmp_vox::StreamLink;
@@ -228,6 +230,37 @@ impl ProviderSession {
         handles.push(Arc::downgrade(handle));
         Ok(())
     }
+    fn playback_handle(
+        summary: Option<&str>,
+        executor: &CloudTerrastodonExecutor,
+        lineage: &ValueProvenance,
+        commands: mpsc::Sender<Control>,
+        events: mpsc::Receiver<Event>,
+    ) -> Option<Arc<LivePlaybackHandle>> {
+        (summary == Some(PLAYBACK_INTERRUPTION_TYPE_ID))
+            .then(|| LivePlaybackHandle::register(executor, lineage.clone(), commands, events))
+    }
+
+    async fn state_update(
+        descriptor: &ModDescriptor,
+        type_name: String,
+        payload_json: String,
+        updates: Option<&mpsc::Sender<Event>>,
+    ) -> Result<Value> {
+        let state = validate_ctmp_payload(descriptor, &type_name, &payload_json)?;
+        if type_name == PLAYBACK_STATE_TYPE_ID
+            && let Some(updates) = updates
+        {
+            updates
+                .send(Event::StateUpdate {
+                    type_name,
+                    payload_json,
+                })
+                .await?;
+        }
+        Ok(state)
+    }
+
     pub(super) async fn call(
         &self,
         executor: &CloudTerrastodonExecutor,
@@ -261,14 +294,16 @@ impl ProviderSession {
         // Opt in through the manifest's summary contract, independent of provider name.
         let (play_tx, mut play_rx) = mpsc::channel(1);
         let (updates, play_events) = mpsc::channel(8);
-        let playback = if node.summary_type.as_deref() == Some("PlaybackInterruption") {
-            let lease =
-                LivePlaybackHandle::register(executor, lineage.clone(), play_tx, play_events);
+        let playback = Self::playback_handle(
+            node.summary_type.as_deref(),
+            executor,
+            lineage,
+            play_tx,
+            play_events,
+        );
+        if let Some(lease) = &playback {
             self.attach(executor, &(lease.clone() as Arc<dyn LiveHandle>))?;
-            Some(lease)
-        } else {
-            None
-        };
+        }
         let invoke = client.invoke(request, events, control);
         tokio::pin!(invoke);
         let mut acknowledged = false;
@@ -285,11 +320,17 @@ impl ProviderSession {
                 _ = executor.cancellation().cancelled(), if !cancelling => {
                     cancelling = true;
                     drain = Some(tokio::time::Instant::now()+LivePlaybackHandle::DRAIN);
-                    if let Some(lease) = &playback{lease.revoke()}else{
+                    if let Some(lease) = &playback {
+                        lease.revoke();
+                    } else {
                         tokio::time::timeout(LivePlaybackHandle::DRAIN, tx.send(Control::Cancel { reason: None })).await?.map_err(|e| eyre!("{e:?}"))?;
                     }
                 }
-                _ = async{if let Some(end) = drain{tokio::time::sleep_until(end).await}}, if drain.is_some() => return Err(eyre!("provider cancellation timed out")),
+                _ = async {
+                    if let Some(end) = drain {
+                        tokio::time::sleep_until(end).await;
+                    }
+                }, if drain.is_some() => return Err(eyre!("provider cancellation timed out")),
                 Some(cancel) = play_rx.recv(), if playback.is_some() && !ended => {
                     cancelling = true;
                     drain.get_or_insert_with(||tokio::time::Instant::now()+LivePlaybackHandle::DRAIN);
@@ -328,15 +369,19 @@ impl ProviderSession {
                                 };
                                 crate::shell_stream::emit(vec![row])?;
                             }
-                            if results.len()==StreamHistory::<Value>::DEFAULT_MAX_RETAINED_ITEMS{results.pop_front();}
+                            if results.len() == StreamHistory::<Value>::DEFAULT_MAX_RETAINED_ITEMS {
+                                results.pop_front();
+                            }
                             results.push_back(value);
                         }
                         Event::StateUpdate { type_name, payload_json } => {
-                            let state = validate_ctmp_payload(d, &type_name, &payload_json)?;
+                            let state = Self::state_update(
+                                d,
+                                type_name,
+                                payload_json,
+                                playback.as_ref().map(|_| &updates),
+                            ).await?;
                             crate::shell_stream::observe(lineage);
-                            if playback.is_some() && type_name=="PlaybackState"{
-                                updates.send(Event::StateUpdate{type_name, payload_json}).await?;
-                            }
                             crate::shell_stream::provider_state(state, lineage);
                         }
                         Event::Progress { items, bytes } => crate::shell_stream::progress(items, bytes),
@@ -357,7 +402,9 @@ impl ProviderSession {
                             ensure!(!cancelled || cancelling,"unexpected provider cancellation");
                             if let Some(lease) = &playback{
                                 updates.send(terminal).await?;
-                                if cancelled{lease.interrupt(LivePlaybackHandle::DRAIN).await?;}
+                                if cancelled {
+                                    lease.interrupt(LivePlaybackHandle::DRAIN).await?;
+                                }
                             }
                             ended = true;
                         }
@@ -373,4 +420,176 @@ impl ProviderSession {
 pub(super) fn error_row(message: String) -> Result<Value> {
     let row = Result::<(), _>::Err(message);
     Ok(facet_json::from_str(&facet_json::to_string(&row)?)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PlaybackInterruption;
+    use crate::PlaybackProgress;
+    use crate::PlaybackState;
+    use cloud_terrastodon_cache::WorkCache;
+    use cloud_terrastodon_ctmp::Command as CtmpCommand;
+    use cloud_terrastodon_ctmp::Contract;
+    use cloud_terrastodon_ctmp::TypeGraph;
+    use cloud_terrastodon_ctmp_vox::CtmpService;
+    use cloud_terrastodon_ctmp_vox::CtmpServiceDispatcher;
+    use cloud_terrastodon_ctmp_vox::Rx;
+    use cloud_terrastodon_ctmp_vox::Tx;
+    use cloud_terrastodon_ctmp_vox::acceptor_on;
+    use cloud_terrastodon_ctmp_vox::memory_link_pair;
+    use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+    use facet::Facet;
+
+    #[derive(Clone)]
+    struct Player(ModDescriptor);
+
+    impl CtmpService for Player {
+        async fn describe(&self) -> String {
+            facet_json::to_string(&self.0).unwrap()
+        }
+        async fn invoke(
+            &self,
+            request: CtmpCallRequest,
+            events: Tx<Event>,
+            control: Rx<Control>,
+        ) -> bool {
+            cloud_terrastodon_ctmp_vox::dispatch(
+                &self.0,
+                request,
+                events,
+                control,
+                async |_, tx, mut commands| {
+                    tx.send(Event::StateUpdate {
+                        type_name: PLAYBACK_STATE_TYPE_ID.into(),
+                        payload_json: facet_json::to_string(&PlaybackState::Playing)?,
+                    })
+                    .await?;
+                    assert!(matches!(
+                        commands.recv().await,
+                        Some(Control::Cancel { .. })
+                    ));
+                    Ok(Some(facet_json::to_string(&PlaybackInterruption {
+                        progress: PlaybackProgress::Unknown,
+                        elapsed: Duration::from_secs(1),
+                        spoken_prefix: Some("heard".into()),
+                        remaining_text: None,
+                        disclosure: Default::default(),
+                    })?))
+                },
+            )
+            .await
+        }
+    }
+
+    #[tokio::test]
+    async fn qualified_playback_survives_vox_and_interrupts_after_playing() -> Result<()> {
+        let mut graph = TypeGraph::new("speaker");
+        graph.bind_playback::<PlaybackInterruption, PlaybackState>()?;
+        graph.export(PlaybackState::SHAPE)?;
+        let mut command = CtmpCommand::new("play", &[]);
+        command.summary_type = Some(graph.export(PlaybackInterruption::SHAPE)?);
+        let input = graph.export(bool::SHAPE)?;
+        command.contract = Some(Contract {
+            input: input.clone(),
+            output: Output::Stream(input),
+            effects: vec![],
+        });
+        let player = Player(ModDescriptor {
+            id: "speaker".into(),
+            commands: vec![command],
+            things: graph.finish(),
+        });
+        let (client, server) = memory_link_pair(16);
+        let serve = async move {
+            let connection = acceptor_on(server)
+                .on_lane(CtmpServiceDispatcher::new(player))
+                .establish_connection()
+                .await
+                .unwrap();
+            connection.closed().await;
+        };
+        let exercise = CancellationToken::new().with_async_scope(async move |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            let client = initiator_on(client)
+                .establish::<CtmpClient>()
+                .await
+                .unwrap();
+            let descriptor: ModDescriptor =
+                facet_json::from_str(&client.describe().await.unwrap())?;
+            let request = CtmpCallRequest {
+                command_path: vec!["play".into()],
+                arguments_json: "true".into(),
+                pipeline_input_json: None,
+                streaming: true,
+            };
+            let node = request.validate(&descriptor)?;
+            let (commands, mut control) = mpsc::channel(1);
+            let (updates, states) = mpsc::channel(2);
+            let lease = ProviderSession::playback_handle(
+                node.summary_type.as_deref(),
+                &executor,
+                &ValueProvenance::new(),
+                commands,
+                states,
+            )
+            .unwrap();
+            let (events, mut rx) = channel();
+            let (tx, stop) = channel();
+            let receive = async {
+                while let Some(frame) = rx.recv().await.unwrap() {
+                    let mut event = None;
+                    frame.map(|value| event = Some(value));
+                    match event.unwrap() {
+                        Event::StateUpdate {
+                            type_name,
+                            payload_json,
+                        } => {
+                            ProviderSession::state_update(
+                                &descriptor,
+                                type_name,
+                                payload_json,
+                                Some(&updates),
+                            )
+                            .await?;
+                            lease.revoke();
+                            tx.send(control.recv().await.unwrap()).await.unwrap();
+                        }
+                        terminal @ Event::Cancelled { .. } => {
+                            if let Event::Cancelled {
+                                summary_json: Some(json),
+                            } = &terminal
+                            {
+                                validate_ctmp_payload(
+                                    &descriptor,
+                                    PLAYBACK_INTERRUPTION_TYPE_ID,
+                                    json,
+                                )?;
+                            }
+                            updates.send(terminal).await?;
+                            let report = lease.interrupt(LivePlaybackHandle::DRAIN).await?;
+                            assert_eq!(report.spoken_prefix.as_deref(), Some("heard"));
+                            return eyre::Ok(());
+                        }
+                        other => panic!("unexpected event {other:?}"),
+                    }
+                }
+                Err(eyre!("missing interruption"))
+            };
+            let (response, received) = tokio::join!(client.invoke(request, events, stop), receive);
+            assert!(response.unwrap());
+            received
+        });
+        tokio::time::timeout(LivePlaybackHandle::DRAIN, async {
+            tokio::select! {
+                result = exercise => result,
+                () = serve => Err(eyre!("unexpected disconnect")),
+            }
+        })
+        .await?
+    }
 }

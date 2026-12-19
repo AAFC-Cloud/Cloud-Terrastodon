@@ -64,6 +64,16 @@ impl Store {
         })
     }
 
+    // Writers publish by atomic replacement. Discovery can read one complete
+    // generation without locking, then merge into the latest one under lock.
+    fn read_catalogue(&self) -> Result<Catalogue> {
+        match fs::read_to_string(self.directory.join("catalogue.json")) {
+            Ok(contents) => facet_json::from_str(&contents).wrap_err("invalid mod catalogue"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Catalogue::default()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     fn transaction(&self, edit: impl FnOnce(&mut Catalogue) -> Result<()>) -> Result<Snapshot> {
         fs::create_dir_all(&self.directory)?;
         let lock = fs::File::options()
@@ -74,17 +84,15 @@ impl Store {
             .open(self.directory.join("catalogue.lock"))?;
         lock.lock()?;
         let path = self.directory.join("catalogue.json");
-        let mut catalogue = match fs::read_to_string(&path) {
-            Ok(contents) => {
-                facet_json::from_str::<Catalogue>(&contents).wrap_err("invalid mod catalogue")?
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Catalogue::default(),
-            Err(e) => return Err(e.into()),
-        };
+        let mut catalogue = self.read_catalogue()?;
         let before = catalogue.clone();
         catalogue.prune_unregistered();
         catalogue.remember(self.host.clone());
         edit(&mut catalogue)?;
+        self.verified
+            .lock()
+            .map_err(|error| eyre!("inventory cache unavailable: {error}"))?
+            .retain(|key, _| catalogue.builds.contains_key(key));
         let changed = catalogue != before;
         let snapshot = self.observe(catalogue)?;
         if changed {
@@ -129,7 +137,7 @@ impl Store {
             let mut cache = self
                 .verified
                 .lock()
-                .map_err(|_| eyre!("inventory cache unavailable"))?;
+                .map_err(|error| eyre!("inventory cache unavailable: {error}"))?;
             if !cache
                 .get(&build.digest)
                 .is_some_and(|(manifest, files)| manifest == &build.manifest && files == &stamps)
@@ -185,7 +193,7 @@ impl Store {
             }
             self.verified
                 .lock()
-                .map_err(|_| eyre!("inventory cache unavailable"))?
+                .map_err(|error| eyre!("inventory cache unavailable: {error}"))?
                 .insert(build.digest.clone(), (build.manifest.clone(), stamps));
             report(&AddProgress::new("Updating catalogue"));
             catalogue.remember(build);
@@ -284,27 +292,49 @@ impl Store {
     }
 
     pub fn discover_in(&self, search: Vec<PathBuf>) -> Result<Snapshot> {
-        self.transaction(|catalogue| {
-            let mut sources = BTreeSet::new();
-            for build in catalogue.builds.values() {
-                let source = match &build.origin {
-                    Origin::BuiltIn => continue,
-                    Origin::InPlace(path) | Origin::Managed { source: path, .. } => path,
-                };
-                sources.insert(source.clone());
-                if let Some(name) = source.file_name() {
-                    sources.extend(
-                        search
-                            .iter()
-                            .filter(|p| p.is_absolute())
-                            .map(|dir| dir.join(name)),
-                    );
+        let mut catalogue = self.read_catalogue()?;
+        catalogue.prune_unregistered();
+        let mut sources = BTreeSet::new();
+        for build in catalogue.builds.values() {
+            let source = match &build.origin {
+                Origin::BuiltIn => continue,
+                Origin::InPlace(path) | Origin::Managed { source: path, .. } => path,
+            };
+            sources.insert(source.clone());
+            if let Some(name) = source.file_name() {
+                sources.extend(
+                    search
+                        .iter()
+                        .filter(|p| p.is_absolute())
+                        .map(|dir| dir.join(name)),
+                );
+            }
+        }
+        let mut inspected = Vec::new();
+        for source in sources {
+            match Build::inspect(&source) {
+                Ok(build) => match Self::stamps(&build) {
+                    Ok(Some(stamps)) => inspected.push((build, stamps)),
+                    Ok(None) => {
+                        tracing::warn!(path = %source.display(), "Missing candidate executable")
+                    }
+                    Err(error) => {
+                        tracing::warn!(path = %source.display(), %error, "Candidate changed during inspection")
+                    }
+                },
+                Err(error) => {
+                    tracing::warn!(path = %source.display(), %error, "Skipping invalid mod candidate")
                 }
             }
-            for source in sources {
-                if let Ok(build) = Build::inspect(&source)
-                    && !catalogue.builds.contains_key(&build.digest)
-                {
+        }
+        self.transaction(|catalogue| {
+            let mut cache = self
+                .verified
+                .lock()
+                .map_err(|error| eyre!("inventory cache unavailable: {error}"))?;
+            for (build, stamps) in inspected {
+                if !catalogue.builds.contains_key(&build.digest) {
+                    cache.insert(build.digest.clone(), (build.manifest.clone(), stamps));
                     catalogue.remember(build);
                 }
             }

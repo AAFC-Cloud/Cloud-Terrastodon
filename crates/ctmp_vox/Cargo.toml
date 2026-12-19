@@ -9,6 +9,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+tracing.workspace = true
 cloud_terrastodon_ctmp.workspace = true
 eyre.workspace = true
 facet.workspace = true

@@ -104,6 +104,7 @@ impl<T: Operation> ExecutableRequest for T {
 
     fn invocation_plan(&self) -> Option<InvocationPlan> {
         operation_snapshot(self)
+            .inspect_err(|error| tracing::warn!(%error, "Unable to construct invocation plan"))
             .ok()
             .map(InvocationPlan::from_snapshot)
     }

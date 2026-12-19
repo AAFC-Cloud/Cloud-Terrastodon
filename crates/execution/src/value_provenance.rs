@@ -119,7 +119,11 @@ impl ValueProvenance {
         }
         Self {
             resources,
-            sources: self.sources,
+            sources: self
+                .lineage()
+                .flat_map(|value| value.sources.iter().cloned())
+                .collect(),
+            predicate_tainted: self.lineage().any(|value| value.predicate_tainted),
             ..Self::new()
         }
         .with_source(ProvenanceSource::Declassified {
@@ -135,8 +139,17 @@ fn enclosing_policy_survives_join() -> eyre::Result<()> {
     let mut parent = ValueProvenance::new();
     parent.fields.insert(
         FieldProvenancePath::parse("a.b")?,
-        ValueProvenance::new().mark_hidden(),
+        ValueProvenance::new()
+            .mark_hidden()
+            .mark_predicate_tainted()
+            .with_source(ProvenanceSource::Declassified {
+                authority: "first".into(),
+            }),
     );
+    let released = parent.clone().declassified("second");
+    assert!(released.predicate_tainted);
+    assert_eq!(released.sources.len(), 2);
+    assert!(!released.has_hidden_content());
     let mut child = ValueProvenance::new().mark_predicate_tainted();
     let path = FieldProvenancePath::parse("a.b.c")?;
     child.fields.insert(path.clone(), ValueProvenance::new());

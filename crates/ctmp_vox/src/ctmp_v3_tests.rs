@@ -1,12 +1,23 @@
-use crate::{CtmpClient, CtmpService, CtmpServiceDispatcher, Rx, Tx, dispatch};
-use cloud_terrastodon_ctmp::{
-    Command, Contract, CtmpCallRequest, CtmpControlMessage as Control, CtmpStreamEvent as Event,
-    ModDescriptor, Output, Thing,
-};
+use crate::CtmpClient;
+use crate::CtmpService;
+use crate::CtmpServiceDispatcher;
+use crate::Rx;
+use crate::Tx;
+use crate::dispatch;
+use cloud_terrastodon_ctmp::Command;
+use cloud_terrastodon_ctmp::Contract;
+use cloud_terrastodon_ctmp::CtmpCallRequest;
+use cloud_terrastodon_ctmp::CtmpControlMessage as Control;
+use cloud_terrastodon_ctmp::CtmpStreamEvent as Event;
+use cloud_terrastodon_ctmp::ModDescriptor;
+use cloud_terrastodon_ctmp::Output;
+use cloud_terrastodon_ctmp::Thing;
 use eyre::Result;
 use std::time::Duration;
 #[derive(Clone)]
-struct Fixture;
+struct Fixture {
+    drop_commands: bool,
+}
 impl CtmpService for Fixture {
     async fn describe(&self) -> String {
         "verified".into()
@@ -31,6 +42,11 @@ impl CtmpService for Fixture {
             things: [("core::bool".into(), Thing::Scalar("bool".into()))].into(),
         };
         dispatch(&d, request, events, control, async |_, tx, mut controls| {
+            if self.drop_commands {
+                drop(controls);
+                tx.send(Event::Item(Ok("true".into()))).await?;
+                return std::future::pending().await;
+            }
             tx.send(Event::Item(Ok("true".into()))).await?;
             assert_eq!(controls.recv().await, Some(Control::Pause));
             assert!(
@@ -49,10 +65,19 @@ impl CtmpService for Fixture {
 }
 #[tokio::test]
 async fn drains_on_cancel() -> Result<()> {
+    exercise_cancel(false).await
+}
+
+#[tokio::test]
+async fn cancels_producer_without_control_receiver() -> Result<()> {
+    exercise_cancel(true).await
+}
+
+async fn exercise_cancel(drop_commands: bool) -> Result<()> {
     let (client, server) = vox::memory_link_pair(16);
     let server = tokio::spawn(async move {
         let conn = vox::acceptor_on(server)
-            .on_lane(CtmpServiceDispatcher::new(Fixture))
+            .on_lane(CtmpServiceDispatcher::new(Fixture { drop_commands }))
             .establish_connection()
             .await
             .unwrap();
@@ -81,7 +106,9 @@ async fn drains_on_cancel() -> Result<()> {
                 match value.unwrap() {
                     Event::Item(Ok(rows)) => {
                         seen.push(rows);
-                        if seen.len() == 1 {
+                        if drop_commands {
+                            cancel.send(Control::Cancel { reason: None }).await.unwrap();
+                        } else if seen.len() == 1 {
                             cancel.send(Control::Pause).await.unwrap();
                             cancel
                                 .send(Control::Command {
@@ -102,7 +129,11 @@ async fn drains_on_cancel() -> Result<()> {
         };
         let (result, items) = tokio::join!(call, read);
         assert!(result.unwrap());
-        assert_eq!(items, vec!["true", "false"]);
+        if drop_commands {
+            assert_eq!(items, vec!["true"]);
+        } else {
+            assert_eq!(items, vec!["true", "false"]);
+        }
     })
     .await?;
     server.abort();

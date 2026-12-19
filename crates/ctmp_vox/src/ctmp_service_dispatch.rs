@@ -1,9 +1,14 @@
-use cloud_terrastodon_ctmp::{
-    CtmpCallRequest, CtmpControlMessage as Control, CtmpStreamEvent as Event, ModDescriptor,
-};
+use cloud_terrastodon_ctmp::CtmpCallRequest;
+use cloud_terrastodon_ctmp::CtmpControlMessage as Control;
+use cloud_terrastodon_ctmp::CtmpStreamEvent as Event;
+use cloud_terrastodon_ctmp::ModDescriptor;
 use eyre::Result;
-use tokio::sync::mpsc::{Receiver, Sender, channel};
-use vox::{Rx, Tx};
+use tokio::sync::mpsc::Receiver;
+use tokio::sync::mpsc::Sender;
+use tokio::sync::mpsc::channel;
+use tokio::sync::mpsc::error::TrySendError;
+use vox::Rx;
+use vox::Tx;
 /// Run a bounded producer. Dropping its future cancels work on disconnect.
 /// Pause gates delivery and forwards the signal to the producer.
 pub async fn dispatch<F: Future<Output = Result<Option<String>>> + Send>(
@@ -19,8 +24,8 @@ pub async fn dispatch<F: Future<Output = Result<Option<String>>> + Send>(
     };
     let (tx, mut rx) = channel(16);
     let (control, commands) = channel(16);
-    let work = run(request, tx, commands);
-    tokio::pin!(work);
+    let mut work = Box::pin(run(request, tx, commands));
+    let mut pending = None;
     let mut paused = false;
     let mut cancelled = false;
     let mut done = None;
@@ -35,17 +40,35 @@ pub async fn dispatch<F: Future<Output = Result<Option<String>>> + Send>(
         }
         tokio::select! {
             result = &mut work, if done.is_none() => done = Some(result),
-            packet = controls.recv(), if !cancelled => {
-                let mut message = None;
-                if let Ok(Some(frame)) = packet {
-                    frame.map(|v| message = Some(v));
-                } else {
-                    // The caller dropped its channel. Stop work even if a producer
-                    // is paused or waiting indefinitely for its next item.
-                    return false;
+            permit = control.reserve(), if pending.is_some() && done.is_none() => {
+                match permit {
+                    Ok(permit) => {
+                        if let Some(message) = pending.take() {
+                            permit.send(message);
+                        }
+                    }
+                    Err(_) if cancelled => break Event::Cancelled { summary_json: None },
+                    Err(error) => break Event::Failed(format!("Producer control closed: {error}")),
                 }
-                let Some(message) = message else { return false };
-                if let Err(e) = message.validate_for(descriptor,command) {
+            }
+            packet = controls.recv(), if pending.is_none() || cancelled || done.is_some() => {
+                let frame = match packet {
+                    Ok(Some(frame)) => frame,
+                    Ok(None) => return false,
+                    Err(error) => {
+                        tracing::warn!(?error, "Vox control receive failed");
+                        break Event::Failed(format!("Vox control receive failed: {error:?}"));
+                    }
+                };
+                if cancelled {
+                    continue;
+                }
+                let mut message = None;
+                frame.map(|value| message = Some(value));
+                let Some(message) = message else {
+                    break Event::Failed("Empty control frame".into());
+                };
+                if let Err(e) = message.validate_for(descriptor, command) {
                     break Event::Failed(e.to_string());
                 }
                 match &message {
@@ -57,8 +80,17 @@ pub async fn dispatch<F: Future<Output = Result<Option<String>>> + Send>(
                     }
                     Control::Command { .. } => {}
                 }
-                if done.is_none() && control.try_send(message).is_err() {
-                    break Event::Failed("producer control unavailable".into());
+                if done.is_none() {
+                    match control.try_send(message) {
+                        Ok(()) => {}
+                        Err(TrySendError::Full(message)) => pending = Some(message),
+                        Err(TrySendError::Closed(_)) if cancelled => {
+                            break Event::Cancelled { summary_json: None };
+                        }
+                        Err(TrySendError::Closed(_)) => {
+                            break Event::Failed("Producer control closed".into());
+                        }
+                    }
                 }
             }
             item = rx.recv(), if open && !paused => match item {
@@ -70,5 +102,6 @@ pub async fn dispatch<F: Future<Output = Result<Option<String>>> + Send>(
             }
         }
     };
+    drop(work);
     events.send(terminal).await.is_ok()
 }

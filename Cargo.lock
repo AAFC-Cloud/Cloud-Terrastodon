@@ -1382,6 +1382,7 @@ version = "0.38.0"
 dependencies = [
  "cloud_terrastodon_registry",
  "eyre",
+ "jiff",
  "object 0.32.2",
  "sha2 0.10.9",
  "teamy-cancellation",
@@ -1390,6 +1391,8 @@ dependencies = [
  "teamy-facet-value",
  "teamy-figue",
  "tempfile",
+ "url",
+ "uuid",
  "windows-sys 0.61.2",
 ]
 
@@ -1407,6 +1410,7 @@ dependencies = [
  "teamy-vox",
  "teamy-vox-stream",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -1683,6 +1687,7 @@ dependencies = [
  "teamy-facet-json",
  "tempfile",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

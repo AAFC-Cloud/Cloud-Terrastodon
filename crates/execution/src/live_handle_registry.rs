@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::Weak;
 type Entry = (Weak<dyn LiveHandle>, ResourceDescriptor);
-/// Weak leases. Retain tombstones so re-registration cannot revive old grants.
+/// Weak leases. Retain live tombstones so re-registration cannot revive old grants.
 #[derive(Default)]
 pub struct LiveHandleRegistry {
     entries: Mutex<BTreeMap<LiveHandleId, Entry>>,
@@ -21,6 +21,7 @@ impl LiveHandleRegistry {
         let mut descriptor = handle.descriptor();
         descriptor.live_handle_id = Some(id);
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        entries.retain(|_, (weak, _)| weak.strong_count() != 0);
         let (weak, stored) = entries
             .entry(id)
             .or_insert_with(|| (Arc::downgrade(handle), descriptor.clone()));
@@ -39,7 +40,11 @@ impl LiveHandleRegistry {
         }
     }
     fn entry(&self, id: LiveHandleId) -> Option<Entry> {
-        self.entries.lock().ok()?.get(&id).cloned()
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+            .cloned()
     }
     pub fn lookup(&self, id: LiveHandleId) -> Option<ResourceDescriptor> {
         let (weak, d) = self.entry(id)?;
@@ -88,9 +93,7 @@ impl LiveHandleRegistry {
     }
     pub(crate) fn revoke(&self, id: LiveHandleId) -> bool {
         let handle = {
-            let Ok(mut entries) = self.entries.lock() else {
-                return false;
-            };
+            let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             let Some((weak, d)) = entries.get_mut(&id) else {
                 return false;
             };

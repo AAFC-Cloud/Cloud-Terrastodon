@@ -45,6 +45,31 @@ impl CallerPrincipal {
         }
     }
 
+    /// A local cell can opt into agent restrictions without regaining host authority.
+    pub fn can_transition_to(&self, target: &Self) -> bool {
+        self == target
+            || matches!(self, Self::Human)
+            || matches!(
+                self,
+                Self::NotebookCell {
+                    origin: ExecutionOrigin::User,
+                    chat_id: None,
+                    ..
+                }
+            ) && match target {
+                Self::AnonymousAgent | Self::AgentChat { .. } => true,
+                Self::NotebookCell {
+                    origin: ExecutionOrigin::Agent,
+                    notebook_id,
+                    cell_id,
+                    ..
+                } => {
+                    matches!(self, Self::NotebookCell { notebook_id: n, cell_id: c, .. } if n == notebook_id && c == cell_id)
+                }
+                _ => false,
+            }
+    }
+
     pub fn is_human(&self) -> bool {
         // A locally launched user cell can opt into agent restrictions. Only
         // Human itself may authorize reviews or edit policy.

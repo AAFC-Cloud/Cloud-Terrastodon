@@ -1,7 +1,15 @@
-use crate::{ModDescriptor, Thing};
-use eyre::{Result, bail, ensure, eyre};
+use crate::ModDescriptor;
+use crate::Thing;
+use eyre::Result;
+use eyre::bail;
+use eyre::ensure;
+use eyre::eyre;
+use facet_value::VObject;
 use facet_value::Value;
+use jiff::Timestamp;
 use std::collections::BTreeMap;
+use url::Url;
+use uuid::Uuid;
 
 /// Validate the actual JSON representation, without executing provider codecs.
 pub fn validate_ctmp_payload(d: &ModDescriptor, id: &str, json: &str) -> Result<Value> {
@@ -22,7 +30,16 @@ fn scalar(name: &str, v: &Value) -> bool {
     }
     match name {
         "bool" => v.is_bool(),
-        "String" | "str" => v.is_string(),
+        "Timestamp" => v
+            .as_string()
+            .is_some_and(|s| s.as_str().parse::<Timestamp>().is_ok()),
+        "Uuid" => v
+            .as_string()
+            .is_some_and(|s| Uuid::parse_str(s.as_str()).is_ok()),
+        "Url" => v
+            .as_string()
+            .is_some_and(|s| Url::parse(s.as_str()).is_ok()),
+        "String" | "str" | "PathBuf" => v.is_string(),
         "char" => v.as_string().is_some_and(|s| s.chars().count() == 1),
         "()" => v.is_null(),
         "ArbitraryJson" => true,
@@ -68,6 +85,41 @@ fn record(
     }
     Ok(())
 }
+fn variant_payload(
+    d: &ModDescriptor,
+    fields: &BTreeMap<String, String>,
+    payload: &Value,
+    next: usize,
+) -> Result<()> {
+    if fields.is_empty() {
+        ensure!(payload.is_null(), "expected unit variant");
+        return Ok(());
+    }
+    if fields.len() == 1
+        && let Some(t) = fields.get("0")
+    {
+        check(d, t, payload, next)?;
+    } else if fields.contains_key("0") {
+        let a = payload
+            .as_array()
+            .filter(|a| a.len() == fields.len())
+            .ok_or_else(|| eyre!("wrong tuple arity"))?;
+        for (i, x) in a.iter().enumerate() {
+            check(
+                d,
+                fields
+                    .get(&i.to_string())
+                    .ok_or_else(|| eyre!("invalid tuple"))?,
+                x,
+                next,
+            )?;
+        }
+    } else {
+        record(d, fields, payload, next)?;
+    }
+    Ok(())
+}
+
 fn check(d: &ModDescriptor, id: &str, v: &Value, depth: usize) -> Result<()> {
     ensure!(depth < 96, "CTMP nesting limit at {id}");
     let next = depth + 1;
@@ -96,13 +148,66 @@ fn check(d: &ModDescriptor, id: &str, v: &Value, depth: usize) -> Result<()> {
                 let Some(Thing::Scalar(name)) = d.things.get(key) else {
                     bail!("unsupported map key");
                 };
-                if !matches!(name.as_str(), "String" | "str") {
+                if matches!(
+                    name.as_str(),
+                    "String" | "str" | "PathBuf" | "Timestamp" | "Uuid" | "Url" | "char"
+                ) {
+                    ensure!(scalar(name, &Value::from(k.as_str())), "invalid map key");
+                } else {
                     ensure!(
                         scalar(name, &facet_json::from_str(k.as_str())?),
                         "invalid map key"
                     );
                 }
                 check(d, value, item, next)?;
+            }
+        }
+        Thing::Tuple(types) => {
+            let items = v
+                .as_array()
+                .filter(|a| a.len() == types.len())
+                .ok_or_else(|| eyre!("wrong tuple arity for {id}"))?;
+            for (ty, item) in types.iter().zip(items.iter()) {
+                check(d, ty, item, next)?;
+            }
+        }
+        Thing::Untagged(variants) => ensure!(
+            variants
+                .values()
+                .any(|fields| variant_payload(d, fields, v, next).is_ok()),
+            "no matching variant of {id}"
+        ),
+        Thing::Tagged {
+            tag,
+            content,
+            variants,
+        } => {
+            let object = v
+                .as_object()
+                .ok_or_else(|| eyre!("expected tagged object"))?;
+            let fields = object
+                .get(tag)
+                .and_then(Value::as_string)
+                .and_then(|name| variants.get(name.as_str()))
+                .ok_or_else(|| eyre!("invalid tag {tag} for {id}"))?;
+            if fields.is_empty() {
+                ensure!(object.len() == 1, "unexpected unit payload");
+            } else if let Some(key) = content {
+                ensure!(object.len() == 2, "unexpected tagged fields");
+                variant_payload(
+                    d,
+                    fields,
+                    object.get(key).ok_or_else(|| eyre!("missing {key}"))?,
+                    next,
+                )?;
+            } else {
+                let mut payload = VObject::new();
+                for (key, value) in object.iter() {
+                    if key.as_str() != tag {
+                        payload.insert(key.as_str(), value.clone());
+                    }
+                }
+                variant_payload(d, fields, &Value::from(payload), next)?;
             }
         }
         Thing::Record(fields) => record(d, fields, v, next)?,
@@ -133,28 +238,7 @@ fn check(d: &ModDescriptor, id: &str, v: &Value, depth: usize) -> Result<()> {
                         .get(tag.as_str())
                         .ok_or_else(|| eyre!("unknown variant {tag}"))?;
                     ensure!(!fields.is_empty(), "expected unit variant");
-                    if fields.len() == 1
-                        && let Some(t) = fields.get("0")
-                    {
-                        check(d, t, payload, next)?;
-                    } else if fields.contains_key("0") {
-                        let a = payload
-                            .as_array()
-                            .filter(|a| a.len() == fields.len())
-                            .ok_or_else(|| eyre!("wrong tuple arity"))?;
-                        for (i, x) in a.iter().enumerate() {
-                            check(
-                                d,
-                                fields
-                                    .get(&i.to_string())
-                                    .ok_or_else(|| eyre!("invalid tuple"))?,
-                                x,
-                                next,
-                            )?;
-                        }
-                    } else {
-                        record(d, fields, payload, next)?;
-                    }
+                    variant_payload(d, fields, payload, next)?;
                 }
                 _ => return Err(eyre!("invalid variant")),
             }

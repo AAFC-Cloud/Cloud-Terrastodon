@@ -9,8 +9,9 @@ mod navigation;
 mod output;
 mod package;
 mod shell_context_kind;
-mod stdio_call;
-pub use stdio_call::StdioCall;
+pub const CTMP_VOX_TRANSPORT: &str = "ctmp-vox-v3";
+pub const PLAYBACK_INTERRUPTION_TYPE_ID: &str = "ctmp::PlaybackInterruption";
+pub const PLAYBACK_STATE_TYPE_ID: &str = "ctmp::PlaybackState";
 mod thing;
 mod type_graph;
 

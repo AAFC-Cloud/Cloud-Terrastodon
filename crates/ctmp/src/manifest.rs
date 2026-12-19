@@ -148,7 +148,7 @@ fn validate_commands(
         }
         if let Some(field) = &command.pipeline_text {
             ensure!(
-                command.transport.as_deref() == Some(crate::StdioCall::TRANSPORT)
+                command.transport.as_deref() == Some(crate::CTMP_VOX_TRANSPORT)
                     && command.arguments.iter().any(|a| a.name == *field
                         && a.value_type == "String"
                         && a.required
@@ -181,9 +181,9 @@ fn validate_commands(
             );
             ensure!(
                 !page.label.trim().is_empty()
-                    && page.label.len() <= 120
+                    && page.label.chars().count() <= 120
                     && !page.label.contains(char::is_control)
-                    && page.icon.chars().count() <= 4
+                    && page.icon.chars().count() <= 16
                     && !page.icon.contains(char::is_control),
                 "invalid page label or icon"
             );

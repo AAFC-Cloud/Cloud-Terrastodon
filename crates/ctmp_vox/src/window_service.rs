@@ -21,8 +21,14 @@ impl WindowControl for WindowService {
             return WindowReply::Error("Window authentication failed".into());
         }
         let (reply, response) = oneshot::channel();
-        if self.queue.try_send((action, reply)).is_err() {
-            return WindowReply::Error("Window busy or closed".into());
+        match self.queue.try_send((action, reply)) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                return WindowReply::Error("Window busy".into());
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                return WindowReply::Error("Window closed".into());
+            }
         }
         (self.repaint)();
         match tokio::time::timeout(Duration::from_secs(12), response).await {

@@ -2,9 +2,15 @@ mod ctmp_service;
 mod ctmp_service_dispatch;
 #[cfg(test)]
 mod ctmp_v3_tests;
-pub use ctmp_service::{CtmpService, CtmpServiceClient as CtmpClient, CtmpServiceDispatcher};
+pub use ctmp_service::CtmpService;
+pub use ctmp_service::CtmpServiceClient as CtmpClient;
+pub use ctmp_service::CtmpServiceDispatcher;
 pub use ctmp_service_dispatch::dispatch;
-pub use vox::{Rx, Tx, acceptor_on, channel, initiator_on};
+pub use vox::Rx;
+pub use vox::Tx;
+pub use vox::acceptor_on;
+pub use vox::channel;
+pub use vox::initiator_on;
 pub use vox_stream::StreamLink;
 mod status;
 pub use status::Status;
@@ -23,7 +29,8 @@ pub use window_reply::WindowReply;
 pub use window_service::WindowRequest;
 pub use window_service::WindowService;
 
-#[vox::service]
-pub trait WindowControl {
-    async fn request(&self, token: String, action: WindowAction) -> WindowReply;
-}
+mod window_control;
+pub use vox::memory_link_pair;
+pub use window_control::WindowControl;
+pub use window_control::WindowControlClient;
+pub use window_control::WindowControlDispatcher;

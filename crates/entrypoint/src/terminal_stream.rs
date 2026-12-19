@@ -22,36 +22,27 @@ pub(crate) async fn invoke(
     format: Option<OutputFormat>,
     cancellation: &CancellationScope,
 ) -> Result<CliOutput> {
-    let (send, mut handles) = mpsc::unbounded_channel();
+    let (send, handles) = mpsc::unbounded_channel();
     let producer = with_stream_handler(
         move |value| {
-            let _ = send.send(value);
+            let subscription = value.subscribe().map(|cursor| {
+                (
+                    cursor,
+                    stream_is_result(&value),
+                    value.handle().default_format(),
+                )
+            });
+            if let Err(error) = send.send(subscription) {
+                tracing::warn!(%error, "Terminal stream consumer stopped");
+                if let Ok((cursor, _, _)) = error.0 {
+                    cursor.history().cancel();
+                }
+            }
         },
         invocation,
     );
-    let consumer = async {
-        let Some(stream) = handles.recv().await else {
-            return Ok(None);
-        };
-        let mut cursor = stream.subscribe()?;
-        let mut out = std::io::stdout();
-        let format = format
-            .filter(|f| *f != OutputFormat::Auto)
-            .or(stream.handle().default_format());
-        let status = write_stream(
-            &mut cursor,
-            stream_is_result(&stream),
-            format,
-            out.is_terminal(),
-            &mut out,
-            cancellation,
-        )
-        .await;
-        if status.is_err() {
-            cursor.history().cancel();
-        }
-        status.map(Some)
-    };
+    let mut out = std::io::stdout();
+    let consumer = consume_streams(handles, format, out.is_terminal(), &mut out, cancellation);
     let (output, streamed) = tokio::join!(cloud_terrastodon_shell::one_shot(producer), consumer);
     let Some(errors) = streamed? else {
         return output.map(defer_result_errors);
@@ -60,6 +51,35 @@ pub(crate) async fn invoke(
     output?.into_result()?;
     ensure!(errors == 0, "Stream contained {errors} error result(s)");
     Ok(CliOutput::none())
+}
+
+type Subscription = Result<(StreamCursor<Value>, bool, Option<OutputFormat>)>;
+
+async fn consume_streams(
+    mut handles: mpsc::UnboundedReceiver<Subscription>,
+    format: Option<OutputFormat>,
+    terminal: bool,
+    out: &mut impl Write,
+    cancellation: &CancellationScope,
+) -> Result<Option<usize>> {
+    let mut errors = None;
+    while let Some(subscription) = handles.recv().await {
+        let (mut cursor, result_items, default) = subscription?;
+        let status = write_stream(
+            &mut cursor,
+            result_items,
+            format.filter(|f| *f != OutputFormat::Auto).or(default),
+            terminal,
+            out,
+            cancellation,
+        )
+        .await;
+        if status.is_err() {
+            cursor.history().cancel();
+        }
+        *errors.get_or_insert(0) += status?;
+    }
+    Ok(errors)
 }
 
 /// Apply the same terminal policy to a finite typed result. Never search
@@ -106,7 +126,12 @@ async fn write_stream(
     if document {
         writer.write_all(b"[")?;
     }
-    while let Some(row) = cursor.next().await {
+    loop {
+        let row = tokio::select! {
+            _ = cancellation.cancelled() => return Err(eyre!("Terminal stream cancelled")),
+            row = cursor.next() => row,
+        };
+        let Some(row) = row else { break };
         cancellation.bail_if_cancelled()?;
         if result_items
             && row
@@ -147,6 +172,41 @@ mod tests {
     use cloud_terrastodon_execution::StreamHistory;
     use facet_value::VObject;
     use teamy_cancellation::CancellationToken;
+
+    #[tokio::test]
+    async fn drains_two_subscriptions_and_cancels_quiet_tail() -> Result<()> {
+        let token = CancellationToken::new();
+        let mut bytes = Vec::new();
+        let result = token
+            .with_async_scope(async |scope| {
+                let (tx, rx) = mpsc::unbounded_channel();
+                for number in [1_u32, 2] {
+                    let (producer, history) = StreamHistory::open(CancellationToken::new());
+                    producer.append(vec![Value::from(number)])?;
+                    producer.finish(StreamEnd::Completed);
+                    tx.send(Ok((history.subscribe(), false, None))).unwrap();
+                }
+                let (_producer, quiet) = StreamHistory::open(CancellationToken::new());
+                tx.send(Ok((quiet.subscribe(), false, None))).unwrap();
+                drop(tx);
+                let work = consume_streams(rx, None, false, &mut bytes, &scope);
+                tokio::pin!(work);
+                assert!(futures::poll!(work.as_mut()).is_pending());
+                token.request_cancel("quiet stream");
+                assert!(futures::poll!(work.as_mut()).is_ready());
+                eyre::Ok(())
+            })
+            .await;
+        if let Err(error) = result {
+            assert!(
+                error
+                    .downcast_ref::<teamy_cancellation::CancellationError>()
+                    .is_some()
+            );
+        }
+        assert_eq!(bytes, b"1\n2\n");
+        Ok(())
+    }
 
     #[tokio::test]
     async fn one_shot_rejects_background_before_publishing() -> Result<()> {
