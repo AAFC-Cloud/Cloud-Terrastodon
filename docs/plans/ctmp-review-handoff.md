@@ -1,12 +1,14 @@
 # Reviewing feature/ctmp before merge
 
-**Checkpoint on 2026-12-18** · [Shell plan](shell-planning-and-authorization.md) · [Setup and isolated tests](track2-review-and-setup-guide.md#isolated-shell-authorization-checks) · [Design questions](teamystyle-review-proposal.md)
+**Checkpoint on 2026-12-19 (Phase A Stabilization Complete)** · [Shell plan](shell-planning-and-authorization.md) · [Setup and isolated tests](track2-review-and-setup-guide.md#isolated-shell-authorization-checks) · [Design questions](teamystyle-review-proposal.md)
 
-Continue development on `feature/ctmp`. The implementation checkpoint is
-`363835025b43e5361406c4ceecef67eec8ea4741`. Its parent is `01d948dc`.
-Keep the branch under review until a human has read the changes and
-resolved the findings below. The checklist in the shell plan records
-implementation work. Human review is still pending.
+Continue development on `feature/ctmp`. The earlier work-laptop checkpoint was
+`363835025b43e5361406c4ceecef67eec8ea4741` (parent `01d948dc`). Phase A
+stabilization landed on top of `1ca95d1b` in purpose-separated local commits
+(`9ce30fd3`, `2da72bd2`, `9500af1f`, `338256c6`, and the Batch 4 hygiene commit)
+resolving all findings below plus the additional P0/P1 items identified in the
+independent adversarial audit. Keep the branch under review until a human has
+read the changes before merging to `main`.
 
 ## Start on the other machine
 
@@ -38,77 +40,86 @@ even when no chat receives its output.
 
 ## Findings to resolve before merge
 
-These are source findings at `36383502`. The proposed checks below still
-need to run. No live disclosure or policy change was attempted.
+All four findings at `36383502` (plus the independent audit's P0/P1 defects)
+have been addressed in Phase A stabilization commits on `feature/ctmp`:
 
-### 1. Can automatic approval count as a human answer?
+### 1. Can automatic approval count as a human answer? — Resolved (`9ce30fd3`)
 
-[ChatReview::issue_permit](../../crates/shell/src/agent_chat/chat_review.rs#L186)
-can translate a profile default into a one-use grant. It calls
-[record_decision_for_request](../../crates/execution/src/operation_authorization_decision_log.rs#L209),
-which supplies `Human` as reviewer. The [confirmation check](../../crates/execution/src/operation_authorization_decision_log.rs#L872)
-accepts an attempt grant with one use and a populated reviewer. The log
-therefore loses the distinction between automatic admission and a person
-answering a prompt. Dispatch reloads rules, so this distinction matters
-when a rule changes after planning.
+[ChatReview::issue_permit](../../crates/shell/src/agent_chat/chat_review.rs)
+was removed; `ChatReview::stage_executor` evaluates through
+`CommandProfilePolicy::for_agent` against the shared decision log rather than
+forging a `Human`-reviewed permit. `CallerPrincipal::NotebookCell { origin: User, .. }`
+is no longer conflated with `CallerPrincipal::Human`, `ChatProgress::Review`
+carries explicit `reviewer` attribution, supervisor delegation debits parent
+budgets atomically on disk, and `CloudTerrastodonExecutor::check_authorization_request`
+enforces one strict `Deny > Ask > Permit > Abstain` lattice with identity,
+time-window, subspace-drift, and execution-timeout checks.
 
-- [ ] Start with an automatic allowance. Require review before dispatch
+- [x] Start with an automatic allowance. Require review before dispatch
   of that same attempt. Assert zero invocations until a real answer, one
   invocation after it, and zero after a new denial. Check the audit entry.
-- [ ] Give automatic authority and an authenticated review answer distinct
+- [x] Give automatic authority and an authenticated review answer distinct
   representations. Only the operation that validates the waiting attempt
   and reviewer should be able to produce the latter. Check older records
   whose origin cannot be established.
 
-### 2. Do row results retain restrictions added inside the child?
+### 2. Do row results retain restrictions added inside the child? — Resolved (`9500af1f`)
 
-[ShellRowExpression::evaluate](../../crates/shell/src/shell_row_expression.rs#L70)
-and [ForEachCommand::invoke_row](../../crates/shell/src/for_each_command.rs#L142)
-reduce a child output to a Facet value. The [list collector](../../crates/shell/src/shell_row_operation.rs#L235)
-projects from the parent input. The child can introduce restrictions
-that the parent never had. The single-record path already demonstrates
-how [project_facet_output](../../crates/app/src/output/cli_output.rs#L354)
-joins both origins.
+`ShellRowExpression::evaluate`, `ForEachCommand::invoke_row`, row collection,
+and `StreamPipeline` now return `(Value, ValueProvenance)` and join child
+provenance monotonically. `ForEachCommand` propagates outer provenance into
+bound rows and redacts error details under `Hidden`; `LogArgs` refuses `Hidden`
+inputs; `chars`/`lines`/`flatten`/`from`/streamed `select` mark `predicate_tainted`
+under `Hidden`; `count` checks lineage `predicate_tainted`; `if` propagates
+`Hidden + predicate_tainted` control provenance into branches and assignments;
+`CliOutput::retain_receipt` preserves `historical_receipt` and `Read` rights;
+and `LiveFileHandle::access` requires an executor-admitted stage token.
 
-- [ ] Start with a visible list. Hide a result only inside one child.
+- [x] Start with a visible list. Hide a result only inside one child.
   Compare a single record, several rows, a record field, a filtered count
   and `for-each --keep-errors`. Check the returned provenance, saved
   result, diagnostic and actual recipient independently. Repeat with a
   protected reference and with a visible control.
-- [ ] Preserve the value and its restrictions through collection, including
+- [x] Preserve the value and its restrictions through collection, including
   facts learned from excluded rows. Define which operations can release a
   projection before sharing that behavior across collectors.
 
-### 3. Can a profile lose an explicit restriction?
+### 3. Can a profile lose an explicit restriction? — Resolved (`9ce30fd3`)
 
-[SkipDefaults](../../crates/shell/src/command_profile_policy.rs#L85)
-clears the entire profile rule list for a saved legacy Ask. The built-in
-defaults use permit rules, but [CommandProfile](../../crates/shell/src/command_profile.rs#L51)
-also accepts restrictive rules. Base catalogue rules are separate.
+`CommandProfilePolicy` now narrows only fallback default allows via
+`ShellRuleEngine::restrict_defaults` instead of clearing `profile.rules`,
+preserving explicit profile `Deny` and `RequireReview` rules, and
+`AgentApprovalPolicy` enforces `read_only` `Deny` without dropping it.
 
-- [ ] Combine a custom profile denial, a legacy Ask and a matching reusable
+- [x] Combine a custom profile denial, a legacy Ask and a matching reusable
   grant. Repeat with explicit review. Both preview and dispatch must retain
   the restriction. Represent fallback permissions separately so disabling
   a default cannot erase a veto.
 
-### 4. Which decisions can a maintainer still duplicate?
+### 4. Which decisions can a maintainer still duplicate? — Resolved (`9ce30fd3`, `9500af1f`, `338256c6`)
 
-- [ ] [PreparedShellCall](../../crates/shell/src/prepared_shell_call.rs#L25)
-  owns a command and its review after lowering, but the crate can still
-  independently replace [parsed arguments and approval](../../crates/shell/src/shell_pipeline_stage.rs#L8).
-  Move construction and validated restoration behind that same boundary.
-  Try swapping approvals on two same-shaped parsed commands. The operation
-  should be impossible to express or should fail before preparation.
-- [ ] [PipelineBehavior](../../crates/shell/src/pipeline_behavior.rs) is
-  exhaustive. [Child discovery](../../crates/shell/src/shell_children.rs#L71)
-  still defaults to a leaf and [notebook eligibility](../../crates/shell/src/notebook_agent_access.rs#L53)
-  classifies deferred commands by name. Add a hypothetical command with
-  an executable child. Require an explicit child declaration and derive
-  deferred access from it. Test quoted data, aliases and nested switches.
-- [ ] [ReviewSubmission](../../crates/shell/src/review_submission.rs#L205)
-  publishes policy edits before appending review records. Exercise a
-  failure between those writes, retry and reopen. Check the visible policy,
-  use count and waiting job against the [recovery contract](authorization-engine-v2-spec.md#4-schema-evolution-and-backward-compatibility).
+- [x] [PreparedShellCall](../../crates/shell/src/prepared_shell_call.rs)
+  now owns lowering, recursive child plans (`IfCommand` and lexically scoped
+  `run-as agent { ... }` blocks via `RunAsCommand`), and `attempt_id`-checked
+  resume. Detached `CloudTerrastodonPreparedShellExpression.stages` and
+  `invoke_nested` were removed, and `ShellPipelineStage` fields were sealed.
+- [x] [ShellChildren](../../crates/shell/src/shell_children.rs) matches every
+  `ShellCommand` exhaustively (no wildcard `_ => Self::Leaf`), and
+  [NotebookAgentAccess](../../crates/shell/src/notebook_agent_access.rs)
+  classifies deferred commands by registered shape rather than name.
+- [x] [ReviewSubmission](../../crates/shell/src/review_submission.rs)
+  publishes review rules atomically with the log batch, and
+  `NotebookCellApproval` `"Also grant these permissions to agents"` no longer
+  fails with duplicate stage answers.
+- [x] Daily-driver GUI stability (`338256c6`): `LoadState` stale-while-revalidate
+  removed implicit spinners and `invalidate_chat` full-pane blanking; live chat
+  tips skip O(N²) `rich_revisions` replays; rules/permissions tables use
+  resizable Action columns, vertical column stacking, principal-specific profile
+  dropdowns, and persisted `Delete` for disabled legacy/user rules; `OperationPage`
+  checks foreign providers across all stages without leaking Agent Chat disclosure
+  controls; `agent_chat` saves trigger one reload; Omnibar Studio renders below
+  the toolbar with `Ctrl+Enter` and focus-safe shortcuts; and
+  `ReviewResponseDraftEditor` validates cleanly on frame 0.
 
 ## Human review of the full branch
 
@@ -138,13 +149,14 @@ model can help find counterexamples. A human owns the merge decision.
 
 ## Evidence and limits
 
-- The checkpoint passed 128 focused tests. The [verification record](shell-planning-and-authorization.md#verification)
-  lists three compile errors in `examples/group-management`. Resolve the
-  workspace failure and rerun `./check-all.ps1` before merge. Record manual
-  GUI observations separately from the headless tests.
-- The structured rule index is an offline prototype. Only the opt-in
-  [restricted reader](shell-planning-and-authorization.md#step-6b-enforce-release-to-each-recipient)
-  implements the subscription proof. A general `where` carries no such
-  guarantee. An allowed broad read still needs separate authority.
-- The [deferred designs](shell-planning-and-authorization.md#deferred-design-cases)
-  remain separate. Avoid expanding the review into new features.
+- **Phase A Verification (2026-12-19, offline `--locked`):**
+  - Direct Serde dependency check across all 52 workspace packages: **0 direct Serde dependencies**.
+  - `cargo check --offline --locked --workspace --tests --examples`: **passed across all 52 crates** (including `examples/group-management`, whose 3 compile errors are fixed).
+  - `cargo clippy --offline --locked --workspace --all-targets --all-features -- -D warnings`: **passed with 0 Clippy warnings across all 52 crates** (only the 6 pre-existing Cargo manifest unused-dependency warnings remain in `azure_types`, `hcl_types`, `ui_egui`, and `zombies`).
+  - `cargo test --offline --locked -p cloud_terrastodon_execution -p cloud_terrastodon_app -p cloud_terrastodon_shell -p cloud_terrastodon_ui_egui -- --test-threads=6`: **744 passed, 0 failed** (`app` 61, `execution` 82 + 2 doctests, `shell` 261, `ui_egui` 338).
+  - `cargo test --offline --locked -p cloud-terrastodon-group-management -- --test-threads=6`: **36 passed, 0 failed** (33 unit + 3 CLI integration).
+  - `cargo test --offline --locked -p cloud_terrastodon_azure_types -p cloud_terrastodon_azure --lib -- assignment --test-threads=6`: **19 passed, 0 failed** (including `EntraAppRoleAssignmentId` delimiter/whitespace validation and Windows case-disambiguated remove `CacheKey`).
+  - `teamy-docs`: added **Questions for a design review** to `src/teamystyle.md`; `scripts/build.ps1` and `scripts/check-links.ps1` passed (4,740 local references across 93 HTML documents).
+- **Removed unwired prototypes (`2da72bd2`):** The unwired `StructuredRuleIndex` and `SubscriptionQuery` prototype files were deleted from `feature/ctmp` (recoverable from Git history) so Monday human review covers live production paths only.
+- **Temporary git pins & Makepad Relax:** Root `Cargo.toml` retains temporary git-rev `[patch.crates-io]` and `[patch."<git-url>"]` entries while testing `teamy-figue` provenance; restore published crates.io pins before release per [UPDATING_FACET.md](../UPDATING_FACET.md). See [makepad-relax-compatibility.md](../makepad-relax-compatibility.md) for the `[patch."<git-url>"]` note.
+- **Deferred Phase C designs:** Active Shell Kernels + `Shells` view, 1-to-1 Personas ↔ System Prompts, live Four-Sided Coin cutover, generalized `ScopeBound<K>`, and statically knowable `exec` remain held for a fresh post-merge branch.

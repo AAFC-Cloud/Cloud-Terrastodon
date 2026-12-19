@@ -28,7 +28,7 @@ use url::Url;
 
 /// [Grant an app role through the resource service principal](https://learn.microsoft.com/graph/api/serviceprincipal-post-approleassignedto?view=graph-rest-1.0).
 /// The client receives this application permission in the selected tenant.
-#[derive(Arbitrary, Facet)]
+#[derive(Debug, Arbitrary, Facet)]
 pub struct EntraServicePrincipalAppRoleAssignmentAddRequest {
     pub authentication: AzureBearerAuthenticationSelection,
     pub service_principal_id: EntraServicePrincipalObjectId,
@@ -111,14 +111,24 @@ impl Operation for EntraServicePrincipalAppRoleAssignmentAddRequest {
                                 |assignment: EntraAppRoleAssignment, response| {
                                     eyre::ensure!(
                                         response.status == StatusCode::CREATED,
-                                        "Expected 201 Created when granting an app role"
+                                        "Expected 201 Created when granting app role {} on resource {} to service principal {}, got {}",
+                                        self.app_role_id,
+                                        self.resource_id,
+                                        self.service_principal_id,
+                                        response.status
                                     );
                                     eyre::ensure!(
                                         assignment.principal_id.as_ref()
                                             == self.service_principal_id.as_ref()
                                             && assignment.resource_id == self.resource_id
                                             && assignment.app_role_id == self.app_role_id,
-                                        "Graph returned a different app role assignment"
+                                        "Graph returned a different app role assignment (principal {}, resource {}, app role {}) than requested (principal {}, resource {}, app role {})",
+                                        assignment.principal_id,
+                                        assignment.resource_id,
+                                        assignment.app_role_id,
+                                        self.service_principal_id,
+                                        self.resource_id,
+                                        self.app_role_id
                                     );
                                     Ok((assignment, ()))
                                 },

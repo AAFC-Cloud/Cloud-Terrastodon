@@ -28,7 +28,7 @@ use url::Url;
 /// [Revoke one outbound application permission](https://learn.microsoft.com/graph/api/serviceprincipal-delete-approleassignments?view=graph-rest-1.0).
 /// Use the client relationship so Graph scopes deletion to the specified
 /// client even if the supplied assignment belongs to a different principal.
-#[derive(Arbitrary, Facet)]
+#[derive(Debug, Arbitrary, Facet)]
 pub struct EntraServicePrincipalAppRoleAssignmentRemoveRequest {
     pub authentication: AzureBearerAuthenticationSelection,
     pub service_principal_id: EntraServicePrincipalObjectId,
@@ -39,6 +39,14 @@ impl InvalidatesOwnCacheKey for EntraServicePrincipalAppRoleAssignmentRemoveRequ
 
 impl HasCacheKey for EntraServicePrincipalAppRoleAssignmentRemoveRequest {
     fn cache_key(&self) -> eyre::Result<CacheKey> {
+        // Graph assignment IDs are opaque and case-sensitive; include a digest
+        // suffix so IDs differing only in case cannot collide on Windows.
+        let digest = blake3::hash(self.assignment_id.as_str().as_bytes()).to_hex();
+        let assignment_segment = format!(
+            "{}-{}",
+            sanitize_windows_path_component(self.assignment_id.as_str()),
+            &digest.as_str()[..16]
+        );
         Ok(CacheKey {
             scope: CacheScope::try_from_relative_path(PathBuf::from_iter([
                 "ms",
@@ -48,7 +56,7 @@ impl HasCacheKey for EntraServicePrincipalAppRoleAssignmentRemoveRequest {
                 &self.authentication.tenant_id.to_string(),
                 &self.service_principal_id.to_string(),
                 "app-role-assignments",
-                &sanitize_windows_path_component(self.assignment_id.as_str()),
+                &assignment_segment,
             ]))?,
             valid_for: Duration::ZERO,
         })
@@ -107,7 +115,10 @@ impl Operation for EntraServicePrincipalAppRoleAssignmentRemoveRequest {
                                     response.error_for_status()?;
                                     eyre::ensure!(
                                         response.status == StatusCode::NO_CONTENT,
-                                        "Expected 204 No Content when revoking an app role"
+                                        "Expected 204 No Content when revoking app role assignment {} on service principal {}, got {}",
+                                        self.assignment_id.as_str(),
+                                        self.service_principal_id,
+                                        response.status
                                     );
                                     Ok(self.assignment_id)
                                 },
@@ -143,3 +154,40 @@ cloud_terrastodon_registry::register_arbitrary!(
 cloud_terrastodon_registry::register_operation!(
     EntraServicePrincipalAppRoleAssignmentRemoveRequest
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cloud_terrastodon_auth_types::AzureBearerAuthSource;
+
+    #[test]
+    fn cache_key_disambiguates_case_sensitive_assignment_ids() -> eyre::Result<()> {
+        let auth = AzureBearerAuthenticationSelection {
+            account_id: "00000000-0000-0000-0000-000000000000".parse()?,
+            auth_source: AzureBearerAuthSource::AzureCli,
+            tenant_id: "00000000-0000-0000-0000-000000000000".parse()?,
+        };
+        let sp: EntraServicePrincipalObjectId = "00000000-0000-0000-0000-000000000000".parse()?;
+        let upper = EntraServicePrincipalAppRoleAssignmentRemoveRequest {
+            authentication: auth,
+            service_principal_id: sp,
+            assignment_id: "Aa-_91+Z=".parse()?,
+        }
+        .cache_key()?;
+        let lower = EntraServicePrincipalAppRoleAssignmentRemoveRequest {
+            authentication: auth,
+            service_principal_id: sp,
+            assignment_id: "aa-_91+z=".parse()?,
+        }
+        .cache_key()?;
+        let lower_case = |scope: &CacheScope| {
+            scope
+                .components()
+                .iter()
+                .map(|c| c.to_ascii_lowercase())
+                .collect::<Vec<_>>()
+        };
+        assert_ne!(lower_case(&upper.scope), lower_case(&lower.scope));
+        Ok(())
+    }
+}

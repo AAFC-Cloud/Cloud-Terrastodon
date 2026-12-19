@@ -73,6 +73,7 @@ mod tests {
                         },
                     )],
                     defaults: Vec::new(),
+                    bmc_helix_sessions: Vec::new(),
                 };
                 std::fs::write(
                     directory.path().join("accounts.json"),

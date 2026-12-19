@@ -1162,27 +1162,17 @@ cargo test --offline --locked -p cloud_terrastodon_execution `
     --test operation_authorization_tests
 ```
 
-**Workspace exception.** With `CARGO_NET_OFFLINE=true`, `./check-all.ps1`
-passed its Serde dependency check and stopped during workspace compilation
-in the unchanged `examples/group-management` crate. The script did not
-reach formatting or Clippy.
-
-| File under `examples/group-management/src` | Compiler diagnostic |
-| --- | --- |
-| `domain/observed_principal.rs:43` | The match omits `EntraDirectoryObject::Application`. |
-| `planning/desire_document_achievement_plan/try_new.rs:238` | The match omits `EntraDirectoryObjectType::Application`. |
-| `tenant_preflight.rs:67` | The test catalogue initializer lacks `bmc_helix_sessions`. |
-
-Both commands below passed with only that example excluded. Cargo emitted
-six existing unused-dependency warnings in the manifests for `azure_types`,
-`hcl_types`, `ui_egui` and `zombies`. No manifest or lockfile changed.
+**Phase A stabilization update (2026-12-19).** The three `examples/group-management`
+compile errors listed above are now resolved, and the unwired `StructuredRuleIndex`
+and `SubscriptionQuery` prototypes were removed in `2da72bd2` (recoverable from Git
+history for Phase C). Both full workspace commands now pass without excluding
+`cloud-terrastodon-group-management` (0 Clippy warnings across all 52 crates; the
+six pre-existing manifest unused-dependency warnings remain unchanged):
 
 ```powershell
-cargo check --offline --locked --workspace --tests --examples `
-    --exclude cloud-terrastodon-group-management
-cargo clippy --offline --locked --workspace `
-    --exclude cloud-terrastodon-group-management --all-targets --all-features -- -D warnings
+cargo check --offline --locked --workspace --tests --examples
+cargo clippy --offline --locked --workspace --all-targets --all-features -- -D warnings
 ```
 
-Nightly rustfmt with `--edition 2024 --config skip_children=true --check`
-passed on the 131 modified or new Rust files. `git diff --check` passed.
+See [ctmp-review-handoff.md](ctmp-review-handoff.md#evidence-and-limits) for the
+full Phase A stabilization commit log and test counts.

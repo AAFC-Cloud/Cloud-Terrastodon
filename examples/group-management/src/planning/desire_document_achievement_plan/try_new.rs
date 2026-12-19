@@ -244,7 +244,9 @@ fn principal_eligibility_blocker(
         EntraDirectoryObjectType::User
         | EntraDirectoryObjectType::Group
         | EntraDirectoryObjectType::ServicePrincipal => None,
-        EntraDirectoryObjectType::Device | EntraDirectoryObjectType::OrganizationalContact => {
+        EntraDirectoryObjectType::Device
+        | EntraDirectoryObjectType::OrganizationalContact
+        | EntraDirectoryObjectType::Application => {
             Some(GroupPlanBlocker::UnsupportedPrincipalKind {
                 relationship,
                 principal_id: principal.id,

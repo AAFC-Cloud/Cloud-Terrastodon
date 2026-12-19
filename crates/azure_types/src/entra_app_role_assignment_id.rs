@@ -5,8 +5,10 @@ use uuid::Uuid;
 
 /// Opaque Microsoft Graph [appRoleAssignment ID](https://learn.microsoft.com/graph/api/resources/approleassignment?view=graph-rest-1.0#properties).
 ///
-/// The SDK requires a nonblank URL segment that cannot resolve to a parent or
-/// current directory. Graph does not prescribe a UUID format for these IDs.
+/// The SDK requires a nonblank URL segment with no leading or trailing
+/// whitespace, path/query/fragment delimiters, or control characters that
+/// cannot resolve to a parent or current directory. Graph does not prescribe a
+/// UUID format for these IDs.
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Arbitrary, Facet)]
 #[facet(proxy = String)]
 pub struct EntraAppRoleAssignmentId(
@@ -15,6 +17,7 @@ pub struct EntraAppRoleAssignmentId(
 );
 
 impl EntraAppRoleAssignmentId {
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -26,9 +29,11 @@ impl FromStr for EntraAppRoleAssignmentId {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         eyre::ensure!(
             !value.trim().is_empty()
+                && value.trim() == value
                 && !matches!(value, "." | "..")
-                && !value.chars().any(char::is_control),
-            "Expected a nonblank app role assignment ID suitable for a URL segment"
+                && !value.chars().any(char::is_control)
+                && !value.contains(['/', '\\', '?', '#']),
+            "Expected a nonblank app role assignment ID without surrounding whitespace, control characters, or URL path delimiters"
         );
         Ok(Self(value.to_owned()))
     }
@@ -45,7 +50,9 @@ mod tests {
 
     #[test]
     fn assignment_ids_preserve_opaque_values_and_reject_ambiguous_segments() {
-        for invalid in ["", "  ", ".", "..", "abc\n"] {
+        for invalid in [
+            "", "  ", " abc", "abc ", ".", "..", "abc\n", "a/b", "a\\b", "a?b", "a#b",
+        ] {
             assert!(invalid.parse::<EntraAppRoleAssignmentId>().is_err());
         }
         let opaque = "Aa-_91+Z=";

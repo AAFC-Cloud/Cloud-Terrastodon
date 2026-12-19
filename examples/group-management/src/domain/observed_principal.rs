@@ -66,6 +66,12 @@ impl From<&EntraDirectoryObject> for ObservedPrincipal {
                 display_name: contact.display_name.clone(),
                 user_principal_name: None,
             },
+            EntraDirectoryObject::Application(application) => Self {
+                id: EntraPrincipalId::new(*application.id.as_ref()),
+                kind: EntraDirectoryObjectType::Application,
+                display_name: application.display_name.clone(),
+                user_principal_name: None,
+            },
         }
     }
 }
