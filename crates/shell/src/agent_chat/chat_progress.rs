@@ -49,6 +49,8 @@ pub enum ChatProgress {
         call: ChatCallId,
         revision: u64,
         choice: ChatReviewChoice,
+        #[facet(default)]
+        reviewer: Option<cloud_terrastodon_execution::CallerPrincipal>,
     },
     Decision {
         call: ChatCallId,

@@ -234,6 +234,10 @@ impl AgentApprovalPolicy {
             .as_ref()
             .is_ok_and(|e| AgentRuleCatalog::baseline_valid(e.rules()))
             || fallback_rule == AgentApprovalRule::Deny
+            || ((self.settings.read_only
+                || self.chat_profile.as_ref()
+                    == Some(&crate::CommandProfileId::built_in_read_only()))
+                && !stage.subspace_snapshot().is_read_only())
         {
             return Ok(AgentCommandRuleEvaluation {
                 fallback_rule,
@@ -326,8 +330,7 @@ impl AgentApprovalPolicy {
             }
         };
 
-        // Let the normal dispatch path issue a single-use permit bound to
-        // these arguments and this action tree. The profile isn't a saved rule.
+        // A profile default is evaluated again at dispatch.
         let (configured_rule, decision_reason) = if configured_rule == AgentApprovalRule::Ask
             && stale_permit.is_none()
             && profile_reason.is_some()
@@ -487,6 +490,19 @@ mod tests {
                 .effective_rule,
             AgentApprovalRule::Allow
         );
+        let write = write.single_stage()?;
+        policy.set(&write.command.parse()?, AgentApprovalRule::Allow);
+        for read_only in [false, true] {
+            policy.settings.read_only = read_only;
+            policy.chat_profile = (!read_only).then(crate::CommandProfileId::built_in_read_only);
+            assert_eq!(
+                write
+                    .evaluate_with_log(&policy, &Default::default(), None, before)?
+                    .evaluation
+                    .effective_rule,
+                AgentApprovalRule::Deny
+            );
+        }
         policy.set(&stage.command.parse()?, AgentApprovalRule::Deny);
         assert_eq!(evaluate(&policy, before)?, AgentApprovalRule::Deny);
         Ok(())
@@ -558,6 +574,7 @@ mod tests {
                 resource_grants: Vec::new(),
                 granted_by: None,
                 review_tx_id: None,
+                delegatable: false,
                 permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
                 operation: stage.operation_name.clone(),
                 granted_at: Timestamp::now(),

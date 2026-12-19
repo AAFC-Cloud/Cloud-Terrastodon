@@ -8,9 +8,9 @@ use cloud_terrastodon_execution::OperationAuthorizationDecision;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
-use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
 use cloud_terrastodon_execution::OperationAuthorizationScope;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
+use cloud_terrastodon_execution::{PermitResponseDraft, ReviewResponseDraft};
 use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_registry::RegisteredOperation;
 use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
@@ -18,6 +18,7 @@ use cloud_terrastodon_shell::AgentShellCommand;
 use cloud_terrastodon_shell::CloudTerrastodonShellContext;
 use cloud_terrastodon_shell::CommandProfile;
 use cloud_terrastodon_shell::NotebookId;
+use cloud_terrastodon_shell::ReviewSubmission;
 use eyre::Result;
 use jiff::Timestamp;
 use std::cmp::Ordering;
@@ -281,14 +282,26 @@ impl NotebookPermissionsRow {
         decision_log: &OperationAuthorizationDecisionLog,
         notebook_id: NotebookId,
     ) -> Result<()> {
-        let permit = OperationAuthorizationPermitDetails {
-            pipeline_match: None,
-            resource_grants: Vec::new(),
-            granted_by: Some(CallerPrincipal::Human),
-            review_tx_id: None,
-            permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
+        let scope_context =
+            OperationAuthorizationScopeContext::default().with_notebook_id(notebook_id.to_string());
+        let request = OperationAuthorizationDecisionRequest {
+            caller: Some(CallerPrincipal::from_scope(self.principal, &scope_context)),
+            argument_provenance: Default::default(),
+            pipeline_input: None,
+            resources: vec![],
             operation: self.operation.clone(),
-            granted_at: Timestamp::now(),
+            argument_shapes: vec![],
+            canonical_arguments: None,
+            presented_arguments: None,
+            subspace_snapshot: Some(self.subspace_snapshot.clone()),
+            origin: self.principal,
+            scope_context,
+            parent_permit: None,
+        };
+        let permit = PermitResponseDraft {
+            pipeline_match: None,
+            resource_grants: vec![],
+            output_disclosure: Default::default(),
             grant_timespan: None,
             execution_timeout: None,
             max_uses: None,
@@ -297,15 +310,22 @@ impl NotebookPermissionsRow {
                 origin: self.principal,
             },
             argument_match: OperationAuthorizationArgumentMatch::AnyArguments,
-            approved_subspace_snapshot: self.subspace_snapshot.clone(),
-            rule_id: None,
+
             note: Some(format!(
                 "Granted in Notebook Permissions blade for {} ({})",
                 self.principal.label(),
                 self.command_name
             )),
         };
-        decision_log.record_decision(OperationAuthorizationDecisionResponse::permit(permit))
+        let mut submission = ReviewSubmission::notebook();
+        submission.answer(
+            0,
+            &request,
+            ReviewResponseDraft::Permit(permit),
+            vec![],
+            None,
+        )?;
+        submission.submit(decision_log, None)
     }
 
     /// Compare two rows under `sort`.

@@ -45,6 +45,9 @@ impl CommandProfilePolicy {
         policy: &AgentApprovalPolicy,
         decision_log: OperationAuthorizationDecisionLog,
     ) -> Result<Self> {
+        let mut profile = profile;
+        profile.deny_writes |= policy.settings.read_only;
+        profile.force_ask |= policy.settings.force_approval;
         let mut result = Self::new(profile, policy.shell_rules().to_vec(), decision_log);
         result.command_gates = policy.command_gates()?;
         Ok(result)
@@ -67,6 +70,7 @@ impl CommandProfilePolicy {
                 ));
             }
             let mut restricted;
+            let mut defaults = true;
             let profile = if request.effective_caller().is_human() {
                 &self.profile
             } else {
@@ -83,10 +87,8 @@ impl CommandProfilePolicy {
                         &restricted
                     }
                     Some(AgentCommandGate::SkipDefaults) => {
-                        restricted = self.profile.clone();
-                        restricted.read_only_subspaces_permitted = false;
-                        restricted.rules.clear();
-                        &restricted
+                        defaults = false;
+                        &self.profile
                     }
                     None => &self.profile,
                 }
@@ -94,13 +96,14 @@ impl CommandProfilePolicy {
             CancellationToken::new()
                 .with_async_scope(async |cancellation| {
                     profile
-                        .evaluate_at(
+                        .evaluate_with_defaults(
                             request,
                             &self.base_rules,
                             Some(&self.decision_log),
                             consume,
                             Timestamp::now(),
                             &cancellation,
+                            defaults,
                         )
                         .await
                 })
@@ -127,4 +130,49 @@ impl OperationAuthorizationPolicy for CommandProfilePolicy {
     ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
         self.decide(request, true)
     }
+}
+#[tokio::test]
+async fn saved_ask_keeps_profile_restrictions_over_standing_grants() -> Result<()> {
+    use crate::{AgentApprovalRule, AgentApprovalStore, CloudTerrastodonShellExpression};
+    use cloud_terrastodon_execution::{
+        ExecutionOrigin, OperationAuthorizationDecision as D,
+        OperationAuthorizationDecisionResponse, OperationAuthorizationScope, ReviewResponseDraft,
+    };
+    let dir = tempfile::tempdir()?;
+    let store = AgentApprovalStore::new(dir.path().into());
+    store.set(&"echo".parse()?, AgentApprovalRule::Ask)?;
+    let stage = "echo hello"
+        .parse::<CloudTerrastodonShellExpression>()?
+        .review_read_only()?
+        .remove(0);
+    let request = stage.to_decision_request(
+        ExecutionOrigin::Agent,
+        cloud_terrastodon_execution::OperationAuthorizationScopeContext::default()
+            .with_thread_id("thread-1")
+            .with_tool_call_id("call-1"),
+    );
+    let log = OperationAuthorizationDecisionLog::in_memory();
+    let ReviewResponseDraft::Permit(mut draft) = ReviewResponseDraft::allow_once(&request)? else {
+        panic!()
+    };
+    draft.scope = OperationAuthorizationScope::Global;
+    let permit = draft.into_permit_details(&request, Timestamp::now())?;
+    let id = permit.permit_id;
+    log.record_decision(OperationAuthorizationDecisionResponse::permit(permit))?;
+    for (rule, deny) in [("deny --reason blocked", true), ("require-review", false)] {
+        let mut profile = CommandProfile::read_only_core()?;
+        profile.rules.push(ShellRuleEntry {
+            id: "custom".parse()?,
+            expression: rule.parse()?,
+        });
+        let policy = CommandProfilePolicy::for_agent(profile, &store.load()?, log.clone())?;
+        for d in [
+            policy.preview(&request).await?,
+            policy.evaluate(&request).await?,
+        ] {
+            assert!(matches!((deny, d), (true, D::Deny(_)) | (false, D::Ask(_))));
+        }
+    }
+    assert_eq!(log.usage_count(id)?, 0);
+    Ok(())
 }

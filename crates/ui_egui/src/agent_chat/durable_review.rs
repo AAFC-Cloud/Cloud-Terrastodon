@@ -309,11 +309,24 @@ impl DurableReview {
                         rx.try_recv().ok().map(|action| match action {
                             Action::Retry => ChatReviewChoice::Retry,
                             Action::Decide(reply) => decision(reply, |approval| {
-                                let granted = approval
+                                let mut granted: Vec<usize> = approval
                                     .permissions
                                     .iter()
                                     .map(|(index, _)| *index)
                                     .collect();
+                                for (index, request, _) in editors.iter() {
+                                    if !granted.contains(index)
+                                        && let Ok(cloud_terrastodon_execution::ReviewResponseDraft::Permit(draft)) =
+                                            cloud_terrastodon_execution::ReviewResponseDraft::allow_once(request)
+                                        && let Ok(permit) = draft.into_permit_details(request, jiff::Timestamp::now())
+                                    {
+                                        granted.push(*index);
+                                        permissions.push((
+                                            *index,
+                                            AgentChatPipelinePermission::RecordPermit(Box::new(permit)),
+                                        ));
+                                    }
+                                }
                                 permissions.extend(approval.permissions);
                                 ChatReviewChoice::Run {
                                     granted,

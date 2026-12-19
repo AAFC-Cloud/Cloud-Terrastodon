@@ -288,6 +288,7 @@ fn permit_for_op(
         resource_grants: Vec::new(),
         granted_by: None,
         review_tx_id: None,
+        delegatable: false,
         permit_id: Uuid::new_v4(),
         operation: canonical_operation_name(CompositeParentOp::OPERATION_SHAPE),
         granted_at: Timestamp::now(),
@@ -540,6 +541,7 @@ async fn expired_permit_and_post_upgrade_subspace_drift_fail_closed_with_diagnos
                 resource_grants: Vec::new(),
                 granted_by: None,
                 review_tx_id: None,
+                delegatable: false,
                 permit_id: Uuid::new_v4(),
                 operation: canonical_operation_name(CompositeParentOp::OPERATION_SHAPE),
                 granted_at: Timestamp::now()
@@ -583,6 +585,7 @@ async fn expired_permit_and_post_upgrade_subspace_drift_fail_closed_with_diagnos
                 resource_grants: Vec::new(),
                 granted_by: None,
                 review_tx_id: None,
+                delegatable: false,
                 permit_id: Uuid::new_v4(),
                 operation: canonical_operation_name(CompositeParentOp::OPERATION_SHAPE),
                 granted_at: Timestamp::now(),

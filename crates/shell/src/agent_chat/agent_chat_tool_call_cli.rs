@@ -73,20 +73,9 @@ impl AgentChatToolCallArgs {
                     .call(a.call)?
                     .clone(),
             )),
-            AgentChatToolCallCommand::Approve(a) => Ok(CliOutput::facet(
-                store
-                    .append(
-                        a.chat_id,
-                        None,
-                        origin,
-                        ChatChange::Progress(ChatProgress::Decision {
-                            call: a.call,
-                            revision: a.revision,
-                            allow: true,
-                        }),
-                    )?
-                    .status,
-            )),
+            AgentChatToolCallCommand::Approve(_) => {
+                eyre::bail!("Use review respond --decision permit with an authenticated reviewer");
+            }
             AgentChatToolCallCommand::Deny(a) => Ok(CliOutput::facet(
                 store
                     .append(

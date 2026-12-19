@@ -74,15 +74,14 @@ impl PermitCommand {
         if let Some(dir) = &self.read_under {
             absolute(dir)?;
         }
-        if let Some(timespan) = &self.timespan {
-            Self::parse_timespan(timespan)?;
-        }
+        ensure!(
+            self.timespan.is_none() && self.max_uses.is_none(),
+            "Stateless rules cannot enforce --timespan or --max-uses. Use review respond for persisted grants."
+        );
         if let Some(timeout) = &self.timeout {
             Self::parse_timeout(timeout)?;
         }
-        if let Some(max_uses) = self.max_uses {
-            ensure!(max_uses > 0, "permit --max-uses must be at least 1");
-        }
+
         Ok(())
     }
 
@@ -201,6 +200,7 @@ impl PermitCommand {
             resource_grants,
             granted_by: None,
             review_tx_id: None,
+            delegatable: false,
             permit_id: Uuid::new_v4(),
             operation: context.request.operation.clone(),
             granted_at: context.now,
@@ -287,7 +287,6 @@ mod tests {
     use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
     use eyre::Result;
     use facet_value::value;
-    use jiff::Span;
     use jiff::Timestamp;
     use jiff::ToSpan;
     use std::time::Duration;
@@ -371,6 +370,22 @@ mod tests {
         );
         assert!(
             PermitCommand {
+                timespan: Some("8h".to_owned()),
+                ..PermitCommand::default()
+            }
+            .validate_flags()
+            .is_err()
+        );
+        assert!(
+            PermitCommand {
+                max_uses: Some(3),
+                ..PermitCommand::default()
+            }
+            .validate_flags()
+            .is_err()
+        );
+        assert!(
+            PermitCommand {
                 timeout: Some("0s".to_owned()),
                 ..PermitCommand::default()
             }
@@ -394,9 +409,9 @@ mod tests {
         let command = PermitCommand {
             read_under: None,
             chat_access: false,
-            timespan: Some("8h".to_owned()),
+            timespan: None,
             timeout: Some("30s".to_owned()),
-            max_uses: Some(3),
+            max_uses: None,
             scope: Some(RuleDecisionScopeArg::Thread),
             any_args: false,
             equivalent_args: false,
@@ -412,12 +427,9 @@ mod tests {
         };
         assert_eq!(details.operation, "example::Operation");
         assert_eq!(details.granted_at, now);
-        assert_eq!(
-            details.grant_timespan.map(Span::fieldwise),
-            Some(8.hours().fieldwise())
-        );
+        assert!(details.grant_timespan.is_none());
         assert_eq!(details.execution_timeout, Some(Duration::from_secs(30)));
-        assert_eq!(details.max_uses, Some(3));
+        assert_eq!(details.max_uses, None);
         assert_eq!(
             details.scope,
             OperationAuthorizationScope::Thread("thread-1".to_owned())

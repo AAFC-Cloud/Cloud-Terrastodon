@@ -46,7 +46,17 @@ impl CallerPrincipal {
     }
 
     pub fn is_human(&self) -> bool {
-        self.origin() == ExecutionOrigin::User
+        // A locally launched user cell can opt into agent restrictions. Only
+        // Human itself may authorize reviews or edit policy.
+        matches!(
+            self,
+            Self::Human
+                | Self::NotebookCell {
+                    origin: ExecutionOrigin::User,
+                    chat_id: None,
+                    ..
+                }
+        )
     }
 
     pub fn origin(&self) -> ExecutionOrigin {

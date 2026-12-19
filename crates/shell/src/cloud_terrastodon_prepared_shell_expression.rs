@@ -590,6 +590,7 @@ impl CloudTerrastodonPreparedShellExpression {
                         lineage.with_source(ProvenanceSource::Projection { path: path.clone() });
                 }
                 lineage = behavior.provenance(lineage);
+                let mut timeout = None;
                 if matches!(
                     consumption,
                     Some(StreamConsumption::Queue | StreamConsumption::Drain)
@@ -634,7 +635,8 @@ impl CloudTerrastodonPreparedShellExpression {
                         StreamSubscription::admit(source, dispatch, &request).await?;
                     pending = Some(StreamPipeline::for_consumer(pending.take(), subscription));
                 } else if !command.admits_operation_at_dispatch() {
-                    crate::pipeline_authorization::admit_direct(dispatch, &request).await?;
+                    timeout =
+                        crate::pipeline_authorization::admit_direct(dispatch, &request).await?;
                 }
                 if let PipelineBehavior::Forward(action) = behavior {
                     input = action.apply(input, lineage, &mut variables, pending.as_mut())?;
@@ -650,17 +652,26 @@ impl CloudTerrastodonPreparedShellExpression {
                 if let Some(value) = input.take() {
                     input = Some(value.with_provenance(lineage.clone()));
                 }
-                let output = Self::invoke_stage_with_global_args(
-                    &dispatch,
-                    &stage.command,
-                    &stage.global_args,
-                    command,
-                    input,
-                    tool_results.as_ref(),
-                    rule_store,
-                    &mut variables,
-                )
-                .await
+                let invoke = async |child: CloudTerrastodonExecutor| {
+                    Self::invoke_stage_with_global_args(
+                        &child,
+                        &stage.command,
+                        &stage.global_args,
+                        command,
+                        input,
+                        tool_results.as_ref(),
+                        rule_store,
+                        &mut variables,
+                    )
+                    .await
+                };
+                let output = if let Some(limit) = timeout {
+                    dispatch
+                        .with_execution_timeout(limit, stage.command.clone(), invoke)
+                        .await
+                } else {
+                    invoke(dispatch).await
+                }
                 .wrap_err_with(|| {
                     format!("Executing shell stage {} (`{}`)", index + 1, stage.command)
                 });

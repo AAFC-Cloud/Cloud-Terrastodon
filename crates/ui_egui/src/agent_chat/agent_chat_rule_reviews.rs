@@ -171,7 +171,7 @@ pub(super) fn show_shell_rule_authoring(
                     .desired_rows(3)
                     .desired_width(f32::INFINITY)
                     .hint_text(
-                        r#"if { $request.operation | is '"..."' } { permit --timespan PT8H --equivalent-args }"#,
+                        r#"if { $request.operation | is '"..."' } { permit --timeout 30s --equivalent-args }"#,
                     ),
             );
             let validation = if draft.expression.trim().is_empty() {

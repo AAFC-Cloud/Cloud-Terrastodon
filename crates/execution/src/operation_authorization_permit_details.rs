@@ -28,6 +28,9 @@ pub struct OperationAuthorizationPermitDetails {
     pub granted_by: Option<CallerPrincipal>,
     #[facet(default)]
     pub review_tx_id: Option<Uuid>,
+    /// Explicit authority to delegate this operation, including operations without resources.
+    #[facet(default)]
+    pub delegatable: bool,
     pub permit_id: Uuid,
     pub operation: String,
     pub granted_at: Timestamp,
@@ -52,6 +55,7 @@ impl PartialEq for OperationAuthorizationPermitDetails {
             && self.resource_grants == other.resource_grants
             && self.granted_by == other.granted_by
             && self.review_tx_id == other.review_tx_id
+            && self.delegatable == other.delegatable
             && self.permit_id == other.permit_id
             && self.operation == other.operation
             && self.granted_at == other.granted_at

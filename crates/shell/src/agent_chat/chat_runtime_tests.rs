@@ -12,6 +12,56 @@ use eyre::Result;
 use std::sync::Arc;
 use teamy_cancellation::CancellationToken;
 
+fn approve_pending_once(
+    store: &ChatStore,
+    rules: &AgentApprovalStore,
+    id: AgentChatThreadId,
+    call: ChatCallId,
+    revision: u64,
+    deferred: Vec<usize>,
+    sharing: crate::AgentApprovalRule,
+) -> Result<()> {
+    use cloud_terrastodon_execution::CallerPrincipal;
+    use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
+    use cloud_terrastodon_execution::ReviewResponseDraft;
+    let chat = store.snapshot(id)?;
+    let record = chat.call(call)?;
+    let scope = chat.review_scope(call);
+    let mut submission = crate::ReviewSubmission::chat(id, call, revision, CallerPrincipal::Human);
+    for (index, stage) in record
+        .stages
+        .iter()
+        .enumerate()
+        .skip(record.binding.as_ref().map_or(0, |b| b.index))
+    {
+        let stage = stage.restored().stage;
+        if !stage.will_execute || stage.needs_pipeline_input {
+            continue;
+        }
+        let req = stage.to_decision_request(Agent, scope.clone());
+        submission.answer(
+            index,
+            &req,
+            ReviewResponseDraft::allow_once(&req)?,
+            vec![],
+            None,
+        )?;
+    }
+    let mut choice = submission.choice(sharing)?;
+    if let ChatReviewChoice::Run {
+        deferred: ref mut target,
+        ..
+    } = choice
+    {
+        *target = deferred;
+    }
+    let log = OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?;
+    store.submit_review(id, call, revision, choice, || {
+        submission.submit(&log, Some(rules))
+    })?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn context_meter_preserves_active_and_native_windows() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -150,6 +200,7 @@ fn rejection_and_denial_reasons_stay_out_of_agent_history() -> Result<()> {
                 reason: Some("private text".into()),
                 stop: false,
             },
+            reviewer: None,
         },
     ] {
         event.change = ChatChange::Progress(progress);
@@ -332,17 +383,30 @@ async fn chat_parity_concrete_input_review_survives_reopen_without_replaying_the
             else {
                 panic!("{:?}", store.snapshot(id)?.calls)
             };
-            let decide = |revision, allow| {
-                store.append(
-                    id,
-                    None,
-                    User,
-                    ChatChange::Progress(ChatProgress::Decision {
+            let decide = |revision, allow| -> Result<ChatSnapshot> {
+                if allow {
+                    approve_pending_once(
+                        &store,
+                        &rules,
+                        id,
                         call,
                         revision,
-                        allow,
-                    }),
-                )
+                        vec![],
+                        crate::AgentApprovalRule::Allow,
+                    )?;
+                    store.snapshot(id)
+                } else {
+                    store.append(
+                        id,
+                        None,
+                        User,
+                        ChatChange::Progress(ChatProgress::Decision {
+                            call,
+                            revision,
+                            allow,
+                        }),
+                    )
+                }
             };
             decide(revision, true)?;
             store
@@ -743,18 +807,21 @@ async fn shell_text_slicing_keeps_large_results_local_when_sharing_is_limited() 
             for _ in 0..8 {
                 match store.snapshot(id)?.status.state {
                     ChatState::AwaitingInference { .. } => break,
-                    ChatState::AwaitingApproval { revision, .. }
-                    | ChatState::AwaitingDisclosure { revision, .. } => {
-                        store.append(
+                    ChatState::AwaitingApproval { revision, .. } => {
+                        approve_pending_once(
+                            &store,
+                            &rules,
                             id,
-                            None,
-                            User,
-                            ChatChange::Progress(ChatProgress::Decision {
-                                call,
-                                revision,
-                                allow: true,
-                            }),
+                            call,
+                            revision,
+                            vec![],
+                            crate::AgentApprovalRule::Allow,
                         )?;
+                    }
+                    ChatState::AwaitingDisclosure { revision, .. } => {
+                        store.submit_review(id, call, revision, ChatReviewChoice::Share, || {
+                            Ok(())
+                        })?;
                     }
                     _ => {
                         store
@@ -975,7 +1042,8 @@ fn durable_review_replays_only_complete_batches_and_rejects_stale_or_agent_decis
         advance(P::Review {
             call: ids[0],
             revision: rev,
-            choice: run.clone()
+            choice: run.clone(),
+            reviewer: None,
         })
         .is_err()
     );
@@ -1172,16 +1240,14 @@ async fn chat_parity_forced_approval_reviews_the_tool_command_and_result_separat
             else {
                 panic!()
             };
-            store.submit_review(
+            approve_pending_once(
+                &store,
+                &rules,
                 id,
                 call,
                 revision,
-                ChatReviewChoice::Run {
-                    granted: vec![],
-                    deferred: vec![0],
-                    sharing: crate::AgentApprovalRule::Allow,
-                },
-                || Ok(()),
+                vec![0],
+                crate::AgentApprovalRule::Allow,
             )?;
             // A notebook driving this chat already has a policy against the same log.
             let log = cloud_terrastodon_execution::OperationAuthorizationDecisionLog::open_shared(

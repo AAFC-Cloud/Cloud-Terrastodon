@@ -188,6 +188,7 @@ mod tests {
                 resource_grants: Vec::new(),
                 granted_by: None,
                 review_tx_id: None,
+                delegatable: false,
                 permit_id,
                 operation: operation.clone(),
                 granted_at: now,

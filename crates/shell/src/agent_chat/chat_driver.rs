@@ -219,6 +219,7 @@ impl ChatStore {
             executor.scope_context().thread_id.as_deref() != Some(id.to_string().as_str()),
             "A tool cannot drive its own chat"
         );
+        let driver = executor;
         let executor = &executor
             .with_scope_context(
                 executor
@@ -369,10 +370,10 @@ impl ChatStore {
                     let call = chat.call(cid)?;
                     let refreshed;
                     let executor = if let Some(host) = host {
-                        refreshed = host.refresh(executor).await?;
+                        refreshed = host.refresh(driver).await?;
                         &refreshed
                     } else {
-                        executor
+                        driver
                     };
                     let review = ChatReview::new(executor, rules, &chat, call)?;
                     match review.prepare(results).await {
@@ -408,7 +409,7 @@ impl ChatStore {
                                     ChatGate::Allowed
                                 })
                             }
-                            Ok(true) if call.execution != ChatGate::Approved => {
+Ok(true) if call.execution!=ChatGate::Approved || stages.iter().enumerate().skip(call.binding.as_ref().map_or(0,|b|b.index)).any(|(index,item)|item.stage.will_execute && !item.stage.needs_pipeline_input && item.evaluation.effective_rule==crate::AgentApprovalRule::Ask && !matches!(&call.review,Some(ChatReviewChoice::Run{granted,..}) if granted.contains(&index)))=>{
                                 P::Rejected("Permission changed during review".into())
                             }
                             Ok(_) => {

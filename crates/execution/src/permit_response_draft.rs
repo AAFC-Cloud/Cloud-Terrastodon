@@ -64,10 +64,17 @@ impl PermitResponseDraft {
         if self.max_uses == Some(0) {
             errors.push("Usage limit must be positive".into());
         }
-        if matches!(self.scope, OperationAuthorizationScope::Attempt { .. })
-            && self.max_uses != Some(1)
+        if self
+            .grant_timespan
+            .is_some_and(|s| s.is_negative() || s.is_zero())
         {
-            errors.push("An attempt needs exactly one use".into());
+            errors.push("Grant timespan must be positive".into());
+        }
+        if self.execution_timeout == Some(Duration::ZERO) {
+            errors.push("Execution timeout must be positive".into());
+        }
+        if self.argument_match.is_empty_selection() {
+            errors.push("Select at least one argument field".into());
         }
         if matches!(
             self.scope,
@@ -78,8 +85,8 @@ impl PermitResponseDraft {
             if self.grant_timespan.is_some() {
                 errors.push("Single invocation cannot have a grant timespan".into());
             }
-            if self.max_uses.is_some_and(|n| n > 1) {
-                errors.push("Single invocation cannot allow multiple uses".into());
+            if self.max_uses != Some(1) {
+                errors.push("Single invocation needs exactly one use".into());
             }
         }
         if errors.is_empty() {
@@ -124,6 +131,7 @@ impl PermitResponseDraft {
             rule_id: None,
             granted_by: None,
             review_tx_id: None,
+            delegatable: false,
         })
     }
 }

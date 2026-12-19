@@ -176,6 +176,12 @@ impl ReviewRespondArgs {
                 }
             }
             "permit" => {
+                let human = matches!(reviewer, CallerPrincipal::Human);
+                submission.authorize_delegation(executor, self.delegatable)?;
+                ensure!(
+                    human || !matches!(chat.status.state, ChatState::AwaitingDisclosure { .. }),
+                    "Only a human may release output"
+                );
                 ensure!(
                     self.reason.is_none() && self.continuation.is_none(),
                     "Denial flags cannot accompany permission"
@@ -186,11 +192,6 @@ impl ReviewRespondArgs {
                     ensure!(output != Rule::Deny, "Output sharing denied");
                     ChatReviewChoice::Share
                 } else {
-                    let parents = log.active_permits_for_origin_and_scope(
-                        reviewer.origin(),
-                        executor.scope_context(),
-                        now,
-                    )?;
                     for (index, stage) in call
                         .stages
                         .iter()
@@ -227,7 +228,7 @@ impl ReviewRespondArgs {
                         let once =
                             matches!(draft.scope, Scope::ToolCall(_) | Scope::Attempt { .. });
                         ensure!(
-                            once || (!policy.settings.force_approval && reviewer.is_human()),
+                            once || (!policy.settings.force_approval && human),
                             "Only single-call review is authorized"
                         );
                         draft.max_uses = self.max_uses.or(once.then_some(1));
@@ -239,33 +240,80 @@ impl ReviewRespondArgs {
                         draft.note = self.note.clone();
                         match self.argument_match.as_deref() {
                             None | Some("structurally-equivalent" | "exact") => {}
-                            Some("fields") if reviewer.is_human() && !once => {
+                            Some("fields") if human && !once => {
                                 draft.argument_match =
                                     Arguments::selected_fields(&req, &self.match_argument)?;
                             }
-                            Some("any" | "any-arguments") if reviewer.is_human() => {
+                            Some("any" | "any-arguments") if human => {
                                 draft.argument_match = Arguments::AnyArguments
                             }
                             _ => {
                                 bail!("Unsupported argument match");
                             }
                         }
+                        ensure!(
+                            human
+                                || self.output_disclosure != Some(Output::ShareAutomatically)
+                                || (draft.output_disclosure == Output::ShareAutomatically
+                                    && output == Rule::Allow),
+                            "Only a human may release hidden output"
+                        );
                         draft.output_disclosure =
                             self.output_disclosure.unwrap_or(draft.output_disclosure);
                         for grant in &mut draft.resource_grants {
                             grant.delegatable = self.delegatable;
                         }
-                        let mut parent_request = req.clone();
-                        parent_request.scope_context = executor.scope_context().clone();
-                        parent_request.caller = Some(reviewer.clone());
-                        let authority: Vec<_> = parents
-                            .iter()
-                            .filter(|(p, _)| {
-                                p.matches_identity(&parent_request)
-                                    && p.covers_snapshot(&stage.stage.subspace_snapshot()).is_ok()
-                            })
-                            .flat_map(|(p, _)| p.resource_grants.iter().cloned())
-                            .collect();
+                        let mut authority = vec![];
+                        if !human {
+                            use cloud_terrastodon_execution::OperationAuthorizationDecision as Decision;
+                            let mut parent = req.clone();
+                            parent.scope_context = executor.scope_context().clone();
+                            parent.caller = Some(reviewer.clone());
+                            parent.origin = reviewer.origin();
+                            ensure!(
+                                policy.configured_rule(&AgentApprovalTarget::Command(
+                                    stage.stage.command.clone()
+                                )) != Rule::Deny
+                                    && policy.configured_rule(&AgentApprovalTarget::ShellTool)
+                                        != Rule::Deny,
+                                "Supervisor command denied"
+                            );
+                            ensure!(
+                                !policy.settings.read_only
+                                    || stage.stage.subspace_snapshot().is_read_only(),
+                                "Supervisor is read-only"
+                            );
+                            if let CallerPrincipal::AgentChat { chat_id } = &reviewer
+                                && let Ok(supervisor_id) = chat_id.parse::<AgentChatThreadId>()
+                                && let Ok(supervisor_chat) = store.snapshot(supervisor_id)
+                            {
+                                let supervisor_profile = crate::CommandProfile::resolve_built_in(
+                                    &supervisor_chat.profile,
+                                )?
+                                .ok_or_else(|| eyre::eyre!("Unknown supervisor command profile"))?;
+                                ensure!(
+                                    !supervisor_profile.deny_writes
+                                        || stage.stage.subspace_snapshot().is_read_only(),
+                                    "Supervisor profile `{}` denies writes",
+                                    supervisor_profile.id
+                                );
+                            }
+                            let engine = policy.shell_rule_engine()?;
+                            let decision = futures::executor::block_on(engine.evaluate_rules(
+                                &parent,
+                                now,
+                                executor.cancellation(),
+                            ))?;
+                            ensure!(
+                                !matches!(decision, Decision::Deny(_) | Decision::Ask(_)),
+                                "Supervisor restricted by rule"
+                            );
+                            let Decision::Permit(parent) = log.inspect_at(&parent, now)? else {
+                                bail!("Missing active supervisor grant");
+                            };
+                            ensure!(parent.delegatable, "Supervisor grant cannot be delegated");
+                            authority = parent.resource_grants;
+                        }
                         submission.answer(
                             index,
                             &req,
@@ -281,10 +329,14 @@ impl ReviewRespondArgs {
                 bail!("Expected permit or deny");
             }
         };
-        let updated =
-            store.submit_review(self.chat_id, self.call_id, self.revision, choice, || {
-                submission.submit(&log, Some(rules))
-            })?;
+        let updated = store.submit_review_as(
+            self.chat_id,
+            self.call_id,
+            self.revision,
+            choice,
+            reviewer,
+            || submission.submit(&log, Some(rules)),
+        )?;
         Ok(CliOutput::facet(updated.status))
     }
 }

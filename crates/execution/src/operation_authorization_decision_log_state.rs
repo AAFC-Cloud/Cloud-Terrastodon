@@ -28,9 +28,13 @@ impl OperationAuthorizationDecisionLogState {
             OperationAuthorizationDecisionLogEntry::ReviewSubmitted {
                 transaction_id,
                 responses,
+                parent_uses,
             } => {
                 if !self.review_transactions.insert(*transaction_id) {
                     return;
+                }
+                for id in parent_uses {
+                    *self.permit_uses.entry(*id).or_default() += 1;
                 }
                 let denied = responses
                     .iter()

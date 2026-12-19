@@ -237,8 +237,34 @@ impl ChatSnapshot {
                     call: c,
                     revision: r,
                     choice,
+                    reviewer,
                 },
-            ) if event.actor == ExecutionOrigin::User && call == *c && revision == *r => {
+            ) if call == *c
+                && revision == *r
+                && ((event.actor == ExecutionOrigin::User
+                    && matches!(
+                        reviewer,
+                        None | Some(cloud_terrastodon_execution::CallerPrincipal::Human)
+                    ))
+                    || (event.actor == ExecutionOrigin::Agent
+                        && matches!(self.status.state, S::AwaitingApproval { .. })
+                        && matches!(
+                            choice,
+                            ChatReviewChoice::Deny { .. } | ChatReviewChoice::Run { .. }
+                        )
+                        && !matches!(
+                            choice,
+                            ChatReviewChoice::Run { granted, .. } if granted.is_empty()
+                        )
+                        && reviewer.as_ref().is_some_and(|supervisor| {
+                            !matches!(
+                                supervisor,
+                                cloud_terrastodon_execution::CallerPrincipal::Human
+                                    | cloud_terrastodon_execution::CallerPrincipal::AnonymousAgent
+                            ) && supervisor.chat_id()
+                                != Some(self.status.chat_id.to_string().as_str())
+                        }))) =>
+            {
                 let execution = matches!(self.status.state, S::AwaitingApproval { .. });
                 let record = self.active_mut(call)?;
                 match choice {

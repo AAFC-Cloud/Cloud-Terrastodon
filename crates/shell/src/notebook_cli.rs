@@ -209,7 +209,15 @@ mod tests {
                     OperationAuthorizationScopeContext::default()
                         .with_notebook_id(created.id.to_string()),
                 );
-                let agent_executor = user_executor.with_origin(ExecutionOrigin::Agent);
+                let agent_log =
+                    cloud_terrastodon_execution::OperationAuthorizationDecisionLog::in_memory();
+                let agent_executor = user_executor
+                    .with_origin(ExecutionOrigin::Agent)
+                    .with_authorization_policy(Arc::new(crate::CommandProfilePolicy::for_agent(
+                        crate::CommandProfile::read_only_core()?,
+                        &rule_store.load()?,
+                        agent_log.clone(),
+                    )?));
 
                 // Human adds a code cell (defaults to Private) and executes it via `notebook cell run`.
                 let mut vars = ShellVariables::default();
@@ -349,7 +357,33 @@ mod tests {
                     .get::<NotebookCellShowView>()?;
                 assert!(shared.output_summary.as_ref().is_some_and(|s| s.succeeded));
 
-                // Agent can curate and remove cells (appending events without destroying history).
+                // Agent can curate and remove cells once granted notebook write permission
+                // (appending events without destroying history).
+                let remove_stage = "notebook cell remove 0"
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .review_stages(None)?
+                    .remove(0);
+                let remove_req = remove_stage.decision_for_executor(&agent_executor);
+                let remove_draft = cloud_terrastodon_execution::PermitResponseDraft {
+                    pipeline_match: None,
+                    resource_grants: vec![],
+                    output_disclosure: Default::default(),
+                    grant_timespan: None,
+                    execution_timeout: None,
+                    max_uses: Some(1),
+                    scope: cloud_terrastodon_execution::OperationAuthorizationScope::Notebook {
+                        notebook_id: created.id.to_string(),
+                        origin: ExecutionOrigin::Agent,
+                    },
+                    argument_match:
+                        cloud_terrastodon_execution::OperationAuthorizationArgumentMatch::AnyArguments,
+                    note: Some("Allow notebook cell remove in test".to_owned()),
+                };
+                agent_log.record_decision(
+                    cloud_terrastodon_execution::OperationAuthorizationDecisionResponse::permit(
+                        remove_draft.into_permit_details(&remove_req, jiff::Timestamp::now())?,
+                    ),
+                )?;
                 let removed = "notebook cell remove 0"
                     .parse::<CloudTerrastodonShellExpression>()?
                     .prepare_with_tool_results(&agent_executor, &tool_results)

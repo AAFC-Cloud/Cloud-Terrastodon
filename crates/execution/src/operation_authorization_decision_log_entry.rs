@@ -11,6 +11,9 @@ pub enum OperationAuthorizationDecisionLogEntry {
     /// One atomic, replayable review. Denials are evidence, never standing rules.
     ReviewSubmitted {
         transaction_id: Uuid,
+        /// Charged atomically with publication of the child grants.
+        #[facet(default)]
+        parent_uses: Vec<Uuid>,
         responses: Vec<OperationAuthorizationDecisionResponse>,
     },
     /// All resource grants needed for one admitted occurrence.

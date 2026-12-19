@@ -161,6 +161,7 @@ impl AgentChatPermitDraft {
             resource_grants: request.reviewed_file_grants(),
             granted_by: None,
             review_tx_id: None,
+            delegatable: false,
             permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
             operation: request.operation.clone(),
             granted_at: now,

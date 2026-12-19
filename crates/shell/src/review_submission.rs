@@ -30,7 +30,9 @@ pub struct ReviewSubmission {
     records: Vec<(Request, Response, Vec<ResourceCapabilityGrant>)>,
     denial: Option<(OperationAuthorizationDenyDetails, DenyContinuationMode)>,
     edits: Vec<ShellRuleExpression>,
-    granted: Vec<usize>,
+    granted: Vec<(usize, cloud_terrastodon_execution::ExecutionOrigin)>,
+    supervisor_scope: Option<cloud_terrastodon_execution::OperationAuthorizationScopeContext>,
+    delegatable: bool,
     sharing: Rule,
     chat: Option<(AgentChatThreadId, ChatCallId, u64)>,
 }
@@ -63,6 +65,8 @@ impl ReviewSubmission {
             denial: None,
             edits: vec![],
             granted: vec![],
+            supervisor_scope: None,
+            delegatable: false,
             sharing: Rule::Allow,
             chat: None,
         }
@@ -77,7 +81,19 @@ impl ReviewSubmission {
             ..Self::notebook()
         }
     }
-
+    pub(crate) fn authorize_delegation(
+        &mut self,
+        executor: &cloud_terrastodon_execution::CloudTerrastodonExecutor,
+        delegatable: bool,
+    ) -> Result<()> {
+        ensure!(
+            executor.caller() == &self.reviewer,
+            "Reviewer identity changed"
+        );
+        self.supervisor_scope = Some(executor.scope_context().clone());
+        self.delegatable = delegatable;
+        Ok(())
+    }
     pub fn answer(
         &mut self,
         index: usize,
@@ -87,7 +103,7 @@ impl ReviewSubmission {
         edit: Option<ShellRuleExpression>,
     ) -> Result<()> {
         ensure!(
-            edit.is_none() || self.reviewer.is_human(),
+            edit.is_none() || matches!(self.reviewer, CallerPrincipal::Human),
             "No authority to edit policy"
         );
         let now = Timestamp::now();
@@ -141,6 +157,7 @@ impl ReviewSubmission {
         mut permit: cloud_terrastodon_execution::OperationAuthorizationPermitDetails,
         authority: Vec<ResourceCapabilityGrant>,
     ) -> Result<()> {
+        permit.delegatable |= self.delegatable;
         validate_review_authority(
             &self.reviewer,
             &request.effective_caller(),
@@ -152,7 +169,10 @@ impl ReviewSubmission {
             permit.matches_identity(request),
             "Permit does not cover the reviewed request"
         );
-        ensure!(!self.granted.contains(&index), "Duplicate answer for stage");
+        ensure!(
+            !self.granted.contains(&(index, request.origin)),
+            "Duplicate answer for stage"
+        );
         if let Some(snapshot) = &request.subspace_snapshot {
             permit
                 .covers_snapshot(snapshot)
@@ -166,14 +186,17 @@ impl ReviewSubmission {
                 index,
             )
         });
-        self.granted.push(index);
+        self.granted.push((index, request.origin));
         self.records
             .push((request.clone(), Response::permit(permit), authority));
         Ok(())
     }
 
     pub fn save_rule(&mut self, expression: ShellRuleExpression) -> Result<()> {
-        ensure!(self.reviewer.is_human(), "No authority to edit policy");
+        ensure!(
+            matches!(self.reviewer, CallerPrincipal::Human),
+            "No authority to edit policy"
+        );
         self.edits.push(expression);
         Ok(())
     }
@@ -191,7 +214,7 @@ impl ReviewSubmission {
         }
         ensure!(!self.granted.is_empty(), "No reviewable stage");
         Ok(ChatReviewChoice::Run {
-            granted: self.granted.clone(),
+            granted: self.granted.iter().map(|(index, _)| *index).collect(),
             sharing: if output == Rule::Deny {
                 Rule::Deny
             } else {
@@ -203,12 +226,21 @@ impl ReviewSubmission {
 
     /// Only the host publishes the resulting continuation, after this succeeds.
     pub fn submit(self, log: &Log, rules: Option<&AgentApprovalStore>) -> Result<()> {
-        if !self.edits.is_empty() {
-            rules
-                .ok_or_else(|| eyre::eyre!("Missing agent rule store"))?
-                .enable_shell_rules(self.edits)?;
+        let journal = || {
+            log.record_review_with_scope(
+                self.transaction,
+                &self.reviewer,
+                self.records,
+                self.supervisor_scope.as_ref(),
+            )
+        };
+        if self.edits.is_empty() {
+            return journal();
         }
-        log.record_review_batch(self.transaction, &self.reviewer, self.records)
+        rules
+            .ok_or_else(|| eyre::eyre!("Missing agent rule store"))?
+            .publish_review_rules(self.edits, journal)?;
+        Ok(())
     }
 }
 
@@ -230,6 +262,36 @@ mod tests {
         Ok(request)
     }
 
+    #[test]
+    fn rejects_invalid_budgets_and_unbounded_single_invocations() -> Result<()> {
+        let ReviewResponseDraft::Permit(mut draft) = ReviewResponseDraft::allow_once(&request()?)?
+        else {
+            panic!()
+        };
+        draft.scope = Scope::Global;
+        for span in ["-PT1H", "PT0S"] {
+            draft.grant_timespan = Some(span.parse()?);
+            assert!(draft.validate().is_err());
+        }
+        draft.grant_timespan = None;
+        draft.execution_timeout = Some(std::time::Duration::ZERO);
+        assert!(draft.validate().is_err());
+        draft.execution_timeout = None;
+        draft.max_uses = None;
+        for scope in [
+            Scope::ToolCall("t".into()),
+            Scope::CellRun {
+                notebook_id: "n".into(),
+                cell_id: "c".into(),
+                run_id: "r".into(),
+                origin: ExecutionOrigin::User,
+            },
+        ] {
+            draft.scope = scope;
+            assert!(draft.validate().is_err());
+        }
+        Ok(())
+    }
     #[test]
     fn nested_fields_mean_the_same_in_the_editor_and_the_evaluator() -> Result<()> {
         use cloud_terrastodon_execution::CanonicalOperationArguments;

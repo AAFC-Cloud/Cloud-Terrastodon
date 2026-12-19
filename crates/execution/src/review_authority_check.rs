@@ -7,7 +7,7 @@ pub fn validate_review_authority(
     requested_grants: &[ResourceCapabilityGrant],
     reviewer_delegatable_grants: &[ResourceCapabilityGrant],
 ) -> Result<(), String> {
-    if reviewer.is_human() {
+    if matches!(reviewer, CallerPrincipal::Human) {
         return Ok(());
     }
     if matches!(reviewer, CallerPrincipal::AnonymousAgent) {
@@ -58,6 +58,13 @@ mod tests {
             chat_id: Some("chat-1".into()),
         };
         assert!(validate_review_authority(&agent, &launched_cell, &[], &[]).is_err());
+        let user_cell = CallerPrincipal::NotebookCell {
+            notebook_id: "nb".into(),
+            cell_id: "cell".into(),
+            origin: ExecutionOrigin::User,
+            chat_id: Some("chat-1".into()),
+        };
+        assert!(validate_review_authority(&user_cell, &agent, &[], &[]).is_err());
         assert!(
             validate_review_authority(&CallerPrincipal::AnonymousAgent, &agent, &[], &[]).is_err()
         );

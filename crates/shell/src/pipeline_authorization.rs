@@ -24,18 +24,11 @@ use facet::Facet;
 pub(crate) async fn admit_direct(
     executor: &CloudTerrastodonExecutor,
     request: &OperationAuthorizationDecisionRequest,
-) -> Result<()> {
-    if request.operation == canonical_operation_name(DiscloseCommand::SHAPE)
+) -> Result<Option<std::time::Duration>> {
+    let explicit = request.operation == canonical_operation_name(DiscloseCommand::SHAPE)
         || (executor.origin() == ExecutionOrigin::Agent
-            && request.operation == canonical_operation_name(ReviewRespondArgs::SHAPE))
-    {
-        executor.admit_explicit(request).await?;
-    } else if executor.has_authorization_policies()
-        || request.referenced_resources().next().is_some()
-    {
-        executor.evaluate_authorization_request(request).await?;
-    }
-    Ok(())
+            && request.operation == canonical_operation_name(ReviewRespondArgs::SHAPE));
+    Ok(executor.admit_shell_request(request, explicit).await?)
 }
 
 /// A branch can materialize rows while retaining the producer's access
@@ -232,6 +225,7 @@ mod tests {
                         resource_grants: vec![],
                         granted_by: None,
                         review_tx_id: None,
+                        delegatable: false,
                         permit_id: if disclose {
                             permit_id
                         } else {

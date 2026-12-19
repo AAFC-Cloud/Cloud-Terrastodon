@@ -43,6 +43,19 @@ pub enum OperationAuthorizationArgumentMatch {
 }
 
 impl OperationAuthorizationArgumentMatch {
+    pub(crate) fn is_empty_selection(&self) -> bool {
+        match self {
+            Self::Fields(fields) => fields.is_empty(),
+            Self::ExceptFields { fields, .. }
+            | Self::CallerRelative {
+                caller_bound_fields: fields,
+                ..
+            } => fields.is_empty(),
+            Self::StringField { field, .. } => field.trim().is_empty(),
+            Self::Redacted { matcher, .. } => matcher.is_empty_selection(),
+            _ => false,
+        }
+    }
     /// Pin the selected, present fields to their typed values. A path through a
     /// missing key cannot turn an empty selection into an unrestricted permit.
     pub fn selected_fields(

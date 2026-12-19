@@ -112,7 +112,7 @@ impl NotebookCellApproval {
         }
         if self.stages.iter().all(|(_, _, d)| {
             d.as_ref().is_ok_and(|e| {
-                e.is_permit && !matches!(e.permit.scope, Scope::CellRun { .. } | Scope::ToolCall(_))
+                e.is_permit && matches!(e.permit.scope, Scope::Notebook { .. } | Scope::Cell { .. })
             })
         }) && self
             .stages
@@ -180,4 +180,36 @@ impl NotebookCellApproval {
             None => NotebookReviewOutcome::Granted,
         })
     }
+}
+#[test]
+fn mirrored_notebook_permission_covers_both_origins() -> Result<()> {
+    use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
+    let context = OperationAuthorizationScopeContext::default()
+        .with_notebook_id("book")
+        .with_cell_id("cell")
+        .with_new_cell_run("digest".into());
+    let stages = "echo hello"
+        .parse::<CloudTerrastodonShellExpression>()?
+        .review_read_only()?;
+    let mut dialog =
+        NotebookCellApproval::new(stages, &CallerPrincipal::Human, false, None, context, false);
+    let editor = dialog.stages[0].2.as_mut().unwrap();
+    editor.is_permit = true;
+    editor.permit.scope = Scope::Notebook {
+        notebook_id: "book".into(),
+        origin: ExecutionOrigin::User,
+    };
+    dialog.also_grant_agent = true;
+    let log = OperationAuthorizationDecisionLog::in_memory();
+    dialog.submit(&log)?;
+    for origin in [ExecutionOrigin::User, ExecutionOrigin::Agent] {
+        let mut request = dialog.stages[0].0.clone();
+        request.origin = origin;
+        request.caller = None;
+        assert!(matches!(
+            log.inspect_at(&request, jiff::Timestamp::now())?,
+            cloud_terrastodon_execution::OperationAuthorizationDecision::Permit(_)
+        ));
+    }
+    Ok(())
 }

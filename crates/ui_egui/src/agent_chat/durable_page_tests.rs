@@ -307,17 +307,53 @@ mods:None,
                 for _ in 0..8 {
                     match store.snapshot(id)?.status.state {
                         ChatState::AwaitingInference { .. } => break,
-                        ChatState::AwaitingApproval { call, revision }
-                        | ChatState::AwaitingDisclosure { call, revision } => {
-                            store.append(
+                        ChatState::AwaitingApproval { call, revision } => {
+                            let chat = store.snapshot(id)?;
+                            let record = chat.call(call)?;
+                            let scope = chat.review_scope(call);
+                            let mut submission = cloud_terrastodon_shell::ReviewSubmission::chat(
                                 id,
-                                None,
-                                User,
-                                ChatChange::Progress(ChatProgress::Decision {
-                                    call,
-                                    revision,
-                                    allow: true,
-                                }),
+                                call,
+                                revision,
+                                cloud_terrastodon_execution::CallerPrincipal::Human,
+                            );
+                            for (index, stage) in record
+                                .stages
+                                .iter()
+                                .enumerate()
+                                .skip(record.binding.as_ref().map_or(0, |b| b.index))
+                            {
+                                let stage = stage.restored().stage;
+                                if !stage.will_execute || stage.needs_pipeline_input {
+                                    continue;
+                                }
+                                let req = stage.to_decision_request(Agent, scope.clone());
+                                submission.answer(
+                                    index,
+                                    &req,
+                                    cloud_terrastodon_execution::ReviewResponseDraft::allow_once(
+                                        &req,
+                                    )?,
+                                    vec![],
+                                    None,
+                                )?;
+                            }
+                            let choice = submission
+                                .choice(cloud_terrastodon_shell::AgentApprovalRule::Allow)?;
+                            let log = cloud_terrastodon_execution::OperationAuthorizationDecisionLog::open_shared(
+                                rules.decision_log_path(),
+                            )?;
+                            store.submit_review(id, call, revision, choice, || {
+                                submission.submit(&log, Some(&rules))
+                            })?;
+                        }
+                        ChatState::AwaitingDisclosure { call, revision } => {
+                            store.submit_review(
+                                id,
+                                call,
+                                revision,
+                                cloud_terrastodon_shell::agent_chat::ChatReviewChoice::Share,
+                                || Ok(()),
                             )?;
                         }
                         _ => {

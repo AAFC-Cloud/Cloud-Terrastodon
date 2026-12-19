@@ -41,12 +41,20 @@ impl<'a> ChatReview<'a> {
         let scope = chat
             .review_scope(call.id)
             .with_surface(ExpressionSurface::AgentChat);
-        let mut executor = executor
-            .clone()
-            .with_caller(CallerPrincipal::AgentChat {
-                chat_id: thread.to_string(),
-            })
-            .with_scope_context(scope);
+        let mut executor =
+            executor
+                .with_scope_context(scope.clone())
+                .with_caller(CallerPrincipal::AgentChat {
+                    chat_id: thread.to_string(),
+                });
+        ensure!(
+            executor.caller()
+                == &CallerPrincipal::AgentChat {
+                    chat_id: thread.to_string()
+                }
+                && executor.scope_context() == &scope,
+            "Cannot assume a different chat identity"
+        );
         if policy.settings.read_only {
             executor = executor.with_read_only_policy();
         }
@@ -183,47 +191,7 @@ impl<'a> ChatReview<'a> {
         }
         Ok(ask)
     }
-    fn issue_permit(&self, item: &AgentShellStageEvaluation) -> Result<()> {
-        if item.evaluation.effective_rule == Rule::Allow
-            && (!item.evaluation.matched_rule_ids.is_empty()
-                || (item.evaluation.matched_permit.is_some()
-                    && item.evaluation.matched_permit_uses.is_some()))
-        {
-            return Ok(());
-        }
-        let stage = &item.stage;
-        let permit = OperationAuthorizationPermitDetails {
-            pipeline_match: None,
-            resource_grants: stage
-                .decision_for_executor(&self.executor)
-                .reviewed_file_grants(),
-            granted_by: None,
-            review_tx_id: None,
-            permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
-            operation: stage.operation_name.clone(),
-            granted_at: Timestamp::now(),
-            grant_timespan: None,
-            execution_timeout: None,
-            max_uses: Some(1),
-            scope: OperationAuthorizationScope::one_call(
-                &stage.decision_for_executor(&self.executor),
-            )?,
-            argument_match: OperationAuthorizationArgumentMatch::StructurallyEquivalent(
-                stage
-                    .canonical_arguments
-                    .clone()
-                    .ok_or_else(|| eyre!("Missing canonical arguments for {}", stage.command))?,
-            ),
-            approved_subspace_snapshot: stage.subspace_snapshot(),
-            rule_id: None,
-            note: Some(format!("Approved {}", self.call.id)),
-        };
-        self.log.record_decision_for_request(
-            &stage.decision_for_executor(&self.executor),
-            OperationAuthorizationDecisionResponse::permit(permit),
-        )?;
-        Ok(())
-    }
+
     pub async fn execute(
         &self,
         prepared: CloudTerrastodonPreparedShellExpression,
@@ -239,14 +207,11 @@ impl<'a> ChatReview<'a> {
         {
             ensure!(
                 item.evaluation.effective_rule == Rule::Allow
-                    || self.call.execution == ChatGate::Approved,
-                "Execution requires approval"
+                    || (item.evaluation.effective_rule == Rule::Ask
+                        && matches!(&self.call.review,Some(ChatReviewChoice::Run{granted,..}) if granted.contains(&index))),
+                "Execution requires approval for stage {}",
+                index + 1
             );
-            // Dispatch must honor the selected limits, even if the grant has since expired.
-            if !matches!(&self.call.review,Some(ChatReviewChoice::Run{granted,..}) if granted.contains(&index))
-            {
-                self.issue_permit(item)?;
-            }
         }
         let output = if let Some(sign_in) = prepared.agent_account_sign_in() {
             let stage = &stages[0].stage;
@@ -350,19 +315,56 @@ impl ShellInvocationApproval for ChatReview<'_> {
                 }
                 Rule::Allow => {}
             }
-            self.issue_permit(&evaluation)
+            Ok(())
         })
     }
     fn stage_executor(
         &self,
-        _: &AgentShellStage,
+        stage: &AgentShellStage,
         executor: &CloudTerrastodonExecutor,
     ) -> Result<CloudTerrastodonExecutor> {
-        let engine = self
+        use crate::CommandProfile;
+        use crate::CommandProfilePolicy;
+        use crate::ShellRuleEntry;
+        use crate::ShellRuleExpression;
+        let policy = self
             .rules
-            .load()?
-            .shell_rule_engine()?
-            .with_decision_log(self.log.for_job(executor.cancellation()));
+            .chats()
+            .snapshot(self.thread)?
+            .policy(self.rules)?;
+        ensure!(
+            policy.rule(&AgentApprovalTarget::ShellTool) != Rule::Deny,
+            "Shell tool is denied"
+        );
+        let id = policy
+            .chat_profile
+            .as_ref()
+            .ok_or_else(|| eyre!("Missing chat profile"))?;
+        let mut profile =
+            CommandProfile::resolve_built_in(id)?.ok_or_else(|| eyre!("Unknown chat profile"))?;
+        if id.as_str() == crate::CommandProfileId::BUILT_IN_MANUAL
+            && policy.reads_until.is_some_and(|end| Timestamp::now() < end)
+            && stage.subspace_snapshot().has_effects()
+        {
+            profile.read_only_subspaces_permitted = true;
+        }
+        if policy.configured_rule(&AgentApprovalTarget::Command(stage.command.clone()))
+            == Rule::Allow
+        {
+            profile.rules.push(ShellRuleEntry {
+                id: "chat-command-default".parse()?,
+                expression: ShellRuleExpression::for_operation_decision(
+                    &stage.operation_name,
+                    None,
+                    Rule::Allow,
+                )?,
+            });
+        }
+        let engine = CommandProfilePolicy::for_agent(
+            profile,
+            &policy,
+            self.log.for_job(executor.cancellation()),
+        )?;
         Ok(executor.with_authorization_policy(Arc::new(engine)))
     }
 }

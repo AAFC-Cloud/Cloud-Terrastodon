@@ -10,13 +10,14 @@ use crate::InvocationDenied;
 use crate::InvocationPlan;
 use crate::LiveHandleRegistry;
 use crate::OperationAuthentication;
-use crate::OperationAuthorizationAskDetails;
+
 use crate::OperationAuthorizationDecision;
 use crate::OperationAuthorizationDecisionRequest;
 use crate::OperationAuthorizationPermitDetails;
 use crate::OperationAuthorizationPolicy;
 use crate::OperationAuthorizationScopeContext;
 use crate::OperationAuthorizationStalePermit;
+
 use crate::ReadOnlyAuthorizationPolicy;
 use crate::RequestExecution;
 use crate::approved_invocation::ApprovedInvocation;
@@ -427,10 +428,12 @@ impl CloudTerrastodonExecutor {
         &self,
         mut scope_context: OperationAuthorizationScopeContext,
     ) -> Self {
-        if !self.caller.is_human() && scope_context.thread_id.as_deref() != self.caller.chat_id() {
-            scope_context.thread_id = self.caller.chat_id().map(str::to_owned);
-            scope_context.turn_id = None;
-            scope_context.tool_call_id = None;
+        if !self.caller.is_human() {
+            let requested_surface = scope_context.surface;
+            scope_context = self.scope_context.clone();
+            if scope_context.surface.is_none() {
+                scope_context.surface = requested_surface;
+            }
         }
         Self {
             caller: if self.explicit_caller || !self.caller.is_human() {
@@ -564,10 +567,11 @@ impl CloudTerrastodonExecutor {
         request: &OperationAuthorizationDecisionRequest,
         require_permit: bool,
     ) -> Result<Result<(), String>, InvocationDenied> {
-        self.check_authorization_request(request, require_permit, |policy, request| {
+        self.check_authorization_request(request, require_permit, false, &[], |policy, request| {
             policy.preview(request)
         })
         .await
+        .map(|answer| answer.map(|_| ()))
     }
     /// A disclosure needs a positive permit, even if all installed policies abstain.
     pub async fn admit_disclosure(
@@ -581,18 +585,24 @@ impl CloudTerrastodonExecutor {
         &self,
         request: &OperationAuthorizationDecisionRequest,
     ) -> Result<(), InvocationDenied> {
-        self.check_authorization_request(request, true, |policy, request| policy.evaluate(request))
-            .await?
-            .map_err(InvocationDenied::new)
+        self.check_authorization_request(request, true, false, &[], |policy, request| {
+            policy.evaluate(request)
+        })
+        .await?
+        .map(|_| ())
+        .map_err(InvocationDenied::new)
     }
     /// Check the proposal before resolving identity selectors. Never spend a use.
     pub async fn inspect_authorization_request(
         &self,
         request: &OperationAuthorizationDecisionRequest,
     ) -> Result<(), InvocationDenied> {
-        self.check_authorization_request(request, false, |policy, request| policy.inspect(request))
-            .await?
-            .map_err(InvocationDenied::new)
+        self.check_authorization_request(request, false, true, &[], |policy, request| {
+            policy.inspect(request)
+        })
+        .await?
+        .map(|_| ())
+        .map_err(InvocationDenied::new)
     }
 
     /// Admit a shell command that has no separate operation dispatch.
@@ -600,40 +610,40 @@ impl CloudTerrastodonExecutor {
         &self,
         decision_request: &OperationAuthorizationDecisionRequest,
     ) -> Result<(), InvocationDenied> {
-        self.check_authorization_request(decision_request, false, |policy, request| {
-            policy.evaluate(request)
-        })
-        .await?
-        .map_err(InvocationDenied::new)
+        self.admit_shell_request(decision_request, false)
+            .await
+            .map(|_| ())
+    }
+    /// Return the tightest deadline for the shell dispatch that owns this admission.
+    pub async fn admit_shell_request(
+        &self,
+        request: &OperationAuthorizationDecisionRequest,
+        require_permit: bool,
+    ) -> Result<Option<Duration>, InvocationDenied> {
+        let permits = self
+            .check_authorization_request(request, require_permit, false, &[], |p, r| p.evaluate(r))
+            .await?
+            .map_err(InvocationDenied::new)?;
+        Ok(permits.iter().filter_map(|p| p.execution_timeout).min())
     }
 
     async fn check_authorization_request(
         &self,
         decision_request: &OperationAuthorizationDecisionRequest,
         require_permit: bool,
+        inspect_only: bool,
+        inherited_permits: &[Arc<OperationAuthorizationPermitDetails>],
         decide: for<'a> fn(
             &'a dyn OperationAuthorizationPolicy,
             &'a OperationAuthorizationDecisionRequest,
         ) -> ExecutionFuture<'a, OperationAuthorizationDecision>,
-    ) -> Result<Result<(), String>, InvocationDenied> {
+    ) -> Result<Result<Vec<Arc<OperationAuthorizationPermitDetails>>, String>, InvocationDenied>
+    {
         self.check_leases(decision_request)?;
-        let needs_command = decision_request.referenced_resources().next().is_some();
-        let mut permitted = false;
-        let mut grants = Vec::new();
-        if self.authorization_policies.is_empty()
-            && (!needs_command
-                || (self.caller.is_human()
-                    && decision_request.unowned_resources().next().is_none()))
-        {
-            return Ok(if require_permit {
-                Err("Explicit authorization required".into())
-            } else {
-                Ok(())
-            });
-        }
-        let now = Timestamp::now();
-        let mut pending_asks: Vec<OperationAuthorizationAskDetails> = Vec::new();
+        let has_unowned_resources = decision_request.unowned_resources().next().is_some();
+        let mut permits: Vec<Arc<OperationAuthorizationPermitDetails>> = Vec::new();
         let mut ask_reason = None;
+        let mut denial = None;
         let result =
             crate::operation_authorization_decision_log::admit_stack(decision_request, async {
                 for policy in &self.authorization_policies {
@@ -649,26 +659,37 @@ impl CloudTerrastodonExecutor {
                     match decision {
                         OperationAuthorizationDecision::Abstain => {}
                         OperationAuthorizationDecision::Deny(deny) => {
-                            return Err(InvocationDenied::new(deny.format_diagnostic()));
+                            denial.get_or_insert_with(|| deny.format_diagnostic());
                         }
                         OperationAuthorizationDecision::Ask(ask) => {
-                            pending_asks.push(ask);
+                            ask_reason.get_or_insert_with(|| {
+                                ask.format_diagnostic(&decision_request.operation)
+                            });
                         }
                         OperationAuthorizationDecision::Permit(permit) => {
-                            permitted = true;
-                            grants.extend(permit.resource_grants.iter().cloned());
-                            if permit.is_expired_at(now).map_err(|error| {
-                                InvocationDenied::new(format!(
-                                    "Failed to verify permit expiration for `{}`: {error:#}",
-                                    decision_request.operation
-                                ))
-                            })? {
-                                return Err(InvocationDenied::new(format!(
-                                    "Authorization permit `{}` for `{}` has expired",
-                                    permit.permit_id, decision_request.operation
-                                )));
-                            }
-                            if let Some(actual) = decision_request.subspace_snapshot.as_ref()
+                            let now = Timestamp::now();
+                            if !permit.matches_identity(decision_request) {
+                                denial.get_or_insert_with(|| {
+                                    format!(
+                                        "Authorization permit does not match caller, operation or arguments for {}",
+                                        decision_request.operation
+                                    )
+                                });
+                            } else if now < permit.granted_at
+                                || permit.is_expired_at(now).map_err(|error| {
+                                    InvocationDenied::new(format!(
+                                        "Failed to verify permit expiration for `{}`: {error:#}",
+                                        decision_request.operation
+                                    ))
+                                })?
+                            {
+                                ask_reason.get_or_insert_with(|| {
+                                    format!(
+                                        "Authorization permit `{}` for `{}` has expired or is not yet active",
+                                        permit.permit_id, decision_request.operation
+                                    )
+                                });
+                            } else if let Some(actual) = &decision_request.subspace_snapshot
                                 && let Err(drift) = permit.covers_snapshot(actual)
                             {
                                 let stale = OperationAuthorizationStalePermit {
@@ -676,31 +697,43 @@ impl CloudTerrastodonExecutor {
                                     granted_at: permit.granted_at,
                                     drift_diagnostic: drift,
                                 };
-                                return Err(InvocationDenied::new(stale.format_notice()));
+                                ask_reason.get_or_insert_with(|| stale.format_notice());
+                            } else {
+                                permits.push(Arc::from(permit));
                             }
                         }
                     }
                 }
-                if let Some(OperationAuthorizationDecision::Ask(ask)) =
-                    decision_request.resource_ask(&grants)
-                {
-                    pending_asks.push(ask);
-                }
-                if needs_command && !permitted && pending_asks.is_empty() {
-                    return Err(InvocationDenied::new(format!(
-                        "Authorization required for {}",
-                        decision_request.operation
-                    )));
+                if let Some(reason) = denial.take() {
+                    ask_reason = None;
+                    return Err(InvocationDenied::new(reason));
                 }
                 self.check_leases(decision_request)?;
-                ask_reason = pending_asks
-                    .into_iter()
-                    .next()
-                    .map(|ask| ask.format_diagnostic(&decision_request.operation))
-                    .or_else(|| {
-                        (require_permit && !permitted)
-                            .then(|| "Explicit authorization required".to_string())
-                    });
+                if !inspect_only {
+                    let grants: Vec<_> = inherited_permits
+                        .iter()
+                        .chain(permits.iter())
+                        .flat_map(|p| p.resource_grants.iter().cloned())
+                        .collect();
+                    if let Some(OperationAuthorizationDecision::Ask(ask)) =
+                        decision_request.resource_ask(&grants)
+                    {
+                        ask_reason.get_or_insert_with(|| {
+                            ask.format_diagnostic(&decision_request.operation)
+                        });
+                    }
+                    let has_command_permit = !permits.is_empty() || !inherited_permits.is_empty();
+                    if !has_command_permit
+                        && (require_permit || !self.caller.is_human() || has_unowned_resources)
+                    {
+                        ask_reason.get_or_insert_with(|| {
+                            format!(
+                                "Explicit authorization required for {}",
+                                decision_request.operation
+                            )
+                        });
+                    }
+                }
                 if let Some(reason) = &ask_reason {
                     return Err(InvocationDenied::new(reason.clone()));
                 }
@@ -709,7 +742,7 @@ impl CloudTerrastodonExecutor {
             .await;
         match ask_reason {
             Some(reason) => Ok(Err(reason)),
-            None => result.map(Ok),
+            None => result.map(|()| Ok(permits)),
         }
     }
 
@@ -739,7 +772,8 @@ impl CloudTerrastodonExecutor {
     }
 
     pub(crate) fn requires_invocation_admission(&self) -> bool {
-        self.approved_invocation.is_some()
+        !self.caller.is_human()
+            || self.approved_invocation.is_some()
             || self.stage_request.is_some()
             || !self.active_permits.is_empty()
             || !self.authorization_policies.is_empty()
@@ -808,13 +842,11 @@ impl CloudTerrastodonExecutor {
         {
             return Err(InvocationDenied::new(d.format_diagnostic()));
         }
-        let needs_command = decision_request.referenced_resources().next().is_some();
-        if needs_command
-            && (decision_request.origin != self.origin
-                || decision_request.effective_caller() != self.caller)
+        if decision_request.origin != self.origin
+            || decision_request.effective_caller() != self.caller
         {
             return Err(InvocationDenied::new(
-                "Resource request caller does not match executor".to_owned(),
+                "Request caller does not match executor".to_owned(),
             ));
         }
         Ok(())
@@ -868,127 +900,47 @@ impl CloudTerrastodonExecutor {
             narrowed_parent_permits.push(Arc::new(narrowed));
         }
 
-        let mut execution_timeout: Option<Duration> = None;
-        let mut newly_granted_permits: Vec<Arc<OperationAuthorizationPermitDetails>> = Vec::new();
-
-        if !self.authorization_policies.is_empty()
-            || self.stage_request.is_some()
-            || canonicalized
+        let stage = self.stage_request.take();
+        let mut scope_context = self.scope_context.clone();
+        scope_context.attempt_id = stage.as_ref().and_then(|s| s.scope_context.attempt_id);
+        let decision_request = OperationAuthorizationDecisionRequest {
+            caller: Some(self.caller.clone()),
+            argument_provenance: stage
                 .as_ref()
-                .is_some_and(|a| !a.resources.is_empty())
-        {
-            let stage = self.stage_request.take();
-            let mut scope_context = self.scope_context.clone();
-            scope_context.attempt_id = stage.as_ref().and_then(|s| s.scope_context.attempt_id);
-            let decision_request = OperationAuthorizationDecisionRequest {
-                caller: Some(self.caller.clone()),
-                argument_provenance: stage
-                    .as_ref()
-                    .map(|s| s.argument_provenance.clone())
-                    .unwrap_or_default(),
-                resources: stage
-                    .iter()
-                    .flat_map(|s| s.resources.iter())
-                    .chain(canonicalized.iter().flat_map(|args| args.resources.iter()))
-                    .cloned()
-                    .collect(),
-                pipeline_input: stage.and_then(|s| s.pipeline_input.clone()),
-                operation: operation.clone(),
-                argument_shapes,
-                canonical_arguments: canonicalized.as_ref().map(|args| args.canonical.clone()),
-                presented_arguments: canonicalized.as_ref().map(|args| args.presented.clone()),
-                subspace_snapshot: snapshot.clone(),
-                origin: self.origin,
-                scope_context,
-                parent_permit: self
-                    .active_permits
-                    .first()
-                    .map(|permit| Box::new((**permit).clone())),
-            };
+                .map(|s| s.argument_provenance.clone())
+                .unwrap_or_default(),
+            resources: stage
+                .iter()
+                .flat_map(|s| s.resources.iter())
+                .chain(canonicalized.iter().flat_map(|args| args.resources.iter()))
+                .cloned()
+                .collect(),
+            pipeline_input: stage.and_then(|s| s.pipeline_input.clone()),
+            operation: operation.clone(),
+            argument_shapes,
+            canonical_arguments: canonicalized.as_ref().map(|args| args.canonical.clone()),
+            presented_arguments: canonicalized.as_ref().map(|args| args.presented.clone()),
+            subspace_snapshot: snapshot.clone(),
+            origin: self.origin,
+            scope_context,
+            parent_permit: self
+                .active_permits
+                .first()
+                .map(|permit| Box::new((**permit).clone())),
+        };
 
-            self.check_leases(&decision_request)?;
-            if self.authorization_policies.is_empty()
-                && !self.caller.is_human()
-                && decision_request.referenced_resources().next().is_some()
-            {
-                return Err(InvocationDenied::new(
-                    "Resource use requires authorization".to_owned(),
-                ));
-            }
-            let now = Timestamp::now();
-            let mut pending_asks: Vec<OperationAuthorizationAskDetails> = Vec::new();
-
-            crate::operation_authorization_decision_log::admit_stack(&decision_request, async {
-                for policy in &self.authorization_policies {
-                    let decision = policy.evaluate(&decision_request).await.map_err(|error| {
-                        InvocationDenied::new(format!(
-                            "Authorization policy evaluation failed for `{operation}`: {error:#}"
-                        ))
-                    })?;
-                    match decision {
-                        OperationAuthorizationDecision::Abstain => {}
-                        OperationAuthorizationDecision::Deny(deny) => {
-                            return Err(InvocationDenied::new(deny.format_diagnostic()));
-                        }
-                        OperationAuthorizationDecision::Ask(ask) => {
-                            pending_asks.push(ask);
-                        }
-                        OperationAuthorizationDecision::Permit(permit) => {
-                            if !permit.matches_identity(&decision_request) {
-                                return Err(InvocationDenied::new(format!(
-                                    "Authorization permit does not match caller, operation or arguments for {operation}"
-                                )));
-                            }
-                            if permit.is_expired_at(now).map_err(|error| {
-                                InvocationDenied::new(format!(
-                                    "Failed to verify permit expiration for `{operation}`: {error:#}"
-                                ))
-                            })? {
-                                return Err(InvocationDenied::new(format!(
-                                    "Authorization permit `{}` for `{operation}` has expired",
-                                    permit.permit_id
-                                )));
-                            }
-                            if let Some(actual) = snapshot.as_ref() {
-                                if let Err(drift) = permit.covers_snapshot(actual) {
-                                    let stale = OperationAuthorizationStalePermit {
-                                        permit_id: permit.permit_id,
-                                        granted_at: permit.granted_at,
-                                        drift_diagnostic: drift,
-                                    };
-                                    return Err(InvocationDenied::new(stale.format_notice()));
-                                }
-                            } else if permit.operation != operation {
-                                return Err(InvocationDenied::new(format!(
-                                    "Authorization permit for `{}` cannot authorize `{operation}`",
-                                    permit.operation
-                                )));
-                            }
-                            if let Some(timeout) = permit.execution_timeout {
-                                execution_timeout = Some(match execution_timeout {
-                                    Some(current) => current.min(timeout),
-                                    None => timeout,
-                                });
-                            }
-                            newly_granted_permits.push(Arc::from(permit));
-                        }
-                    }
-                }
-
-                let grants: Vec<_> = newly_granted_permits.iter().flat_map(|p| p.resource_grants.iter().cloned()).collect();
-                if let Some(OperationAuthorizationDecision::Ask(ask)) = decision_request.resource_ask(&grants) {
-                    pending_asks.push(ask);
-                }
-                self.check_leases(&decision_request)?;
-                if let Some(ask) = pending_asks.into_iter().next() {
-                    return Err(InvocationDenied::new(ask.format_diagnostic(&operation)));
-                }
-                Ok(())
-            })
-            .await?;
-        }
-
-        narrowed_parent_permits.extend(newly_granted_permits);
+        let permits = self
+            .check_authorization_request(
+                &decision_request,
+                false,
+                false,
+                &narrowed_parent_permits,
+                |p, r| p.evaluate(r),
+            )
+            .await?
+            .map_err(InvocationDenied::new)?;
+        let execution_timeout = permits.iter().filter_map(|p| p.execution_timeout).min();
+        narrowed_parent_permits.extend(permits);
         self.active_permits = narrowed_parent_permits;
         Ok((self, execution_timeout))
     }
@@ -2109,6 +2061,7 @@ mod account_scope_tests {
                         resource_grants: Vec::new(),
                         granted_by: None,
                         review_tx_id: None,
+                        delegatable: false,
                         permit_id: Uuid::new_v4(),
                         operation: "azure resource-group list".to_owned(),
                         scope: OperationAuthorizationScope::Turn(Uuid::new_v4().to_string()),

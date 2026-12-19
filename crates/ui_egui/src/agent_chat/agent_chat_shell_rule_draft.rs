@@ -12,7 +12,9 @@ pub(super) struct AgentChatShellRuleDraft {
 
 impl AgentChatShellRuleDraft {
     /// Statically validate the draft rule ID (if supplied) and `ct` shell expression.
-    pub(super) fn validate(&self) -> Result<(Option<AgentRuleId>, ShellRuleExpression, Option<String>)> {
+    pub(super) fn validate(
+        &self,
+    ) -> Result<(Option<AgentRuleId>, ShellRuleExpression, Option<String>)> {
         let id = if self.id.trim().is_empty() {
             None
         } else {
@@ -21,8 +23,8 @@ impl AgentChatShellRuleDraft {
             Some(parsed)
         };
         let expression: ShellRuleExpression = self.expression.parse()?;
-        let description = (!self.description.trim().is_empty())
-            .then(|| self.description.trim().to_owned());
+        let description =
+            (!self.description.trim().is_empty()).then(|| self.description.trim().to_owned());
         Ok((id, expression, description))
     }
 
@@ -51,12 +53,12 @@ mod tests {
         assert!(draft.validate().is_err());
 
         draft.expression =
-            r#"if { $request.operation | is '"cloud_terrastodon_shell::echo_command::EchoCommand"' } { permit --timespan PT8H --any-args }"#
+            r#"if { $request.operation | is '"cloud_terrastodon_shell::echo_command::EchoCommand"' } { permit --timeout 30s --any-args }"#
                 .to_owned();
         draft.description = "Allow echo for 8 hours".to_owned();
         let (id, expression, description) = draft.validate().expect("valid shell rule draft");
         assert_eq!(id.unwrap().as_str(), "allow-echo");
-        assert!(expression.as_str().contains("permit --timespan PT8H"));
+        assert!(expression.as_str().contains("permit --timeout 30s"));
         assert_eq!(description.as_deref(), Some("Allow echo for 8 hours"));
     }
 }

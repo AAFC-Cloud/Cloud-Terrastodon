@@ -32,6 +32,7 @@ pub struct ShellRuleEngine {
     rules: Vec<ShellRuleEntry>,
     decision_log: Option<OperationAuthorizationDecisionLog>,
     ask_on_abstain: bool,
+    permit_limit: Option<usize>,
 }
 
 impl ShellRuleEngine {
@@ -50,9 +51,13 @@ impl ShellRuleEngine {
             rules,
             decision_log: None,
             ask_on_abstain: false,
+            permit_limit: None,
         }
     }
-
+    /// Rules after this boundary can still veto or require confirmation.
+    pub(crate) fn restrict_defaults(&mut self, limit: usize) {
+        self.permit_limit = Some(limit);
+    }
     /// Construct a rule engine preloaded with the shipped `built-in:` `ct` shell rules.
     pub fn with_shipped_built_ins() -> Result<Self> {
         let entries = ShellRuleExpression::shipped_built_ins()?
@@ -230,11 +235,12 @@ impl ShellRuleEngine {
         // chat grant from a generic command permit. Denials still short-circuit.
         let mut chat_access = false;
         let baseline = |e: &&ShellRuleEntry| e.id.as_str() == ShellRuleExpression::CHAT_SCOPE_ID;
-        for entry in self
+        for (index, entry) in self
             .rules
             .iter()
-            .filter(|e| !baseline(e))
-            .chain(self.rules.iter().filter(baseline))
+            .enumerate()
+            .filter(|(_, e)| !baseline(e))
+            .chain(self.rules.iter().enumerate().filter(|(_, e)| baseline(e)))
         {
             cancellation.bail_if_cancelled()?;
             let rule_context = RuleEvaluationContext::new(
@@ -255,8 +261,16 @@ impl ShellRuleEngine {
                 .await
                 .wrap_err_with(|| format!("evaluating authorization rule `{}`", entry.id))?;
 
-            chat_access |= rule_context.has_chat_access();
             let contribution = rule_context.decision()?;
+            if self.permit_limit.is_some_and(|limit| index >= limit)
+                && matches!(
+                    contribution,
+                    Some(OperationAuthorizationDecision::Permit(_))
+                )
+            {
+                continue;
+            }
+            chat_access |= rule_context.has_chat_access();
             let _ = EXPLANATION.try_with(|trace| {
                 let action = match &contribution {
                     Some(OperationAuthorizationDecision::Permit(_)) => "permit",
@@ -397,7 +411,12 @@ mod tests {
                     )
                     .is_err()
                 );
-                log.record_decision_for_request(&second, Response::permit(grant))?;
+                log.record_reviewed_decision(
+                    &second,
+                    Response::permit(grant),
+                    &CallerPrincipal::Human,
+                    &[],
+                )?;
                 for rules in [
                     [deny, permit, ask],
                     [permit, ask, deny],

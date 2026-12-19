@@ -2591,15 +2591,20 @@ mod tests {
         }
 
         CancellationToken::new().with_async_scope(async |scope| {
+            let directory = tempfile::tempdir()?;
+            let store = AgentApprovalStore::new(directory.path().join("approvals"));
             let executor = CloudTerrastodonExecutor::new(WorkCache::temporary()?, Arc::new(AnonymousAuthenticationProvider), scope)
-                .with_origin(ExecutionOrigin::Agent);
+                .with_origin(ExecutionOrigin::Agent)
+                .with_authorization_policy(Arc::new(crate::CommandProfilePolicy::for_agent(
+                    crate::CommandProfile::read_only_core()?,
+                    &store.load()?,
+                    cloud_terrastodon_execution::OperationAuthorizationDecisionLog::in_memory(),
+                )?));
             let source = "echo https://dev.azure.com/example/Example/_apis/wit/workitems/42 | from string as AzureDevOpsWorkItemUrl | select org_id | azdo org show --require-tenant";
             let expression: CloudTerrastodonShellExpression = source.parse()?;
             let prepared = expression.prepare_read_only(&executor, None).await?;
             assert!(prepared.stages()[3].needs_pipeline_input);
             assert!(!prepared.needs_work_cache());
-            let directory = tempfile::tempdir()?;
-            let store = AgentApprovalStore::new(directory.path().join("approvals"));
             let Err(error) = prepared.invoke_with_agent_review(&executor, &store, None, &DenyOrganization).await else { panic!("denied pipeline was invoked"); };
             assert!(format!("{error:#}").contains("declined at concrete organization review"));
 
@@ -2976,7 +2981,7 @@ mod tests {
         let rule_two: ShellRuleExpression = concat!(
             r#"if { $request.origin | is '"agent"' } { "#,
             r#"if { $request.operation | is '"cloud_terrastodon_shell::echo_command::EchoCommand"' } { "#,
-            r#"permit --scope thread --timespan PT1H --max-uses 2 --message "allowed by rule-two" "#,
+r#"permit --scope thread --message "allowed by rule-two" "#,
             r#"} "#,
             r#"}"#,
         )
@@ -3003,7 +3008,7 @@ mod tests {
                     bail!("expected permit from rule-two, got {decision:?}");
                 };
                 assert_eq!(permit.rule_id.as_deref(), Some("rule-two"));
-                assert_eq!(permit.max_uses, Some(2));
+                assert_eq!(permit.max_uses, None);
                 assert_eq!(permit.note.as_deref(), Some("allowed by rule-two"));
 
                 // Verify local variables from rule-one never leak into a subsequent rule.

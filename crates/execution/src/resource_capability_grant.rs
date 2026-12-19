@@ -27,16 +27,10 @@ impl ResourceCapabilityGrant {
                 .live_handle_id
                 .is_none_or(|id| Some(id) == r.live_handle_id)
             && self.generation.is_none_or(|g| g == r.generation)
-            && if r.required_rights.is_empty() {
-                r.rights.is_empty()
-                    || r.rights
-                        .iter()
-                        .any(|right| self.allowed_rights.contains(right))
-            } else {
-                r.required_rights
-                    .iter()
-                    .all(|right| self.allowed_rights.contains(right))
-            }
+            && !r.required_rights.is_empty()
+            && r.required_rights
+                .iter()
+                .all(|right| self.allowed_rights.contains(right))
     }
 }
 

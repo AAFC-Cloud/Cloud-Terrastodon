@@ -104,6 +104,149 @@ async fn drive_to_boundary(
     Err(eyre::eyre!("chat did not reach a review or terminal state"))
 }
 
+fn approve_pending_once(
+    store: &ChatStore,
+    rules: &AgentApprovalStore,
+    id: AgentChatThreadId,
+    call: ChatCallId,
+    revision: u64,
+    deferred: Vec<usize>,
+    sharing: AgentApprovalRule,
+) -> Result<()> {
+    use cloud_terrastodon_execution::CallerPrincipal;
+    use cloud_terrastodon_execution::ReviewResponseDraft;
+    let chat = store.snapshot(id)?;
+    let record = chat.call(call)?;
+    let scope = chat.review_scope(call);
+    let mut submission = crate::ReviewSubmission::chat(id, call, revision, CallerPrincipal::Human);
+    for (index, stage) in record
+        .stages
+        .iter()
+        .enumerate()
+        .skip(record.binding.as_ref().map_or(0, |b| b.index))
+    {
+        let stage = stage.restored().stage;
+        if !stage.will_execute || stage.needs_pipeline_input {
+            continue;
+        }
+        let req = stage.to_decision_request(Agent, scope.clone());
+        submission.answer(
+            index,
+            &req,
+            ReviewResponseDraft::allow_once(&req)?,
+            vec![],
+            None,
+        )?;
+    }
+    let mut choice = submission.choice(sharing)?;
+    if let ChatReviewChoice::Run {
+        deferred: ref mut target,
+        ..
+    } = choice
+    {
+        *target = deferred;
+    }
+    let log = OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?;
+    store.submit_review(id, call, revision, choice, || {
+        submission.submit(&log, Some(rules))
+    })?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_rechecks_automatic_stages_without_fabricating_answers() -> Result<()> {
+    use super::chat_review::ChatReview;
+    use cloud_terrastodon_execution::{CallerPrincipal, ReviewResponseDraft};
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            for revoke in [false, true] {
+                let dir = tempfile::tempdir()?;
+                let rules = AgentApprovalStore::new(dir.path().into());
+                let store = rules.chats();
+                let id = create_chat(&store, "Dispatch")?;
+                let source = if revoke {
+                    "echo first; echo second"
+                } else {
+                    "echo second"
+                };
+                let cid = propose_commands(&store, id, &[source])?[0];
+                let chat = store.snapshot(id)?;
+                let mut call = chat.call(cid)?.clone();
+                let results = store.session(id)?;
+                let log =
+                    OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?;
+                rules.set(
+                    &"echo".parse()?,
+                    if revoke {
+                        AgentApprovalRule::Ask
+                    } else {
+                        AgentApprovalRule::Allow
+                    },
+                )?;
+                let review = ChatReview::new(&executor, &rules, &chat, &call)?;
+                let (_, planned) = review.prepare(&results).await?;
+                let last = planned
+                    .last()
+                    .unwrap()
+                    .stage
+                    .decision_for_executor(&review.executor);
+                let mut standing = None;
+                if revoke {
+                    assert_eq!(planned.len(), 2);
+                    let ReviewResponseDraft::Permit(mut draft) =
+                        ReviewResponseDraft::allow_once(&last)?
+                    else {
+                        panic!()
+                    };
+                    draft.scope = OperationAuthorizationScope::Thread(id.to_string());
+                    let permit = draft.into_permit_details(&last, jiff::Timestamp::now())?;
+                    standing = Some(permit.permit_id);
+                    log.record_decision(OperationAuthorizationDecisionResponse::permit(permit))?;
+                    let first = planned[0].stage.decision_for_executor(&review.executor);
+                    let mut answer =
+                        crate::ReviewSubmission::chat(id, cid, 1, CallerPrincipal::Human);
+                    answer.answer(
+                        0,
+                        &first,
+                        ReviewResponseDraft::allow_once(&first)?,
+                        vec![],
+                        None,
+                    )?;
+                    call.review = Some(answer.choice(AgentApprovalRule::Allow)?);
+                    answer.submit(&log, None)?;
+                    call.execution = ChatGate::Approved;
+                }
+                call.stages = planned.into_iter().map(Into::into).collect();
+                let review = ChatReview::new(&executor, &rules, &chat, &call)?;
+                let (prepared, stages) = review.prepare(&results).await?;
+                assert_eq!(
+                    stages.last().unwrap().evaluation.effective_rule,
+                    AgentApprovalRule::Allow
+                );
+                if let Some(id) = standing {
+                    log.revoke_permit(id, jiff::Timestamp::now(), None)?;
+                } else {
+                    rules.enable_shell_rules(vec!["require-review".parse()?])?;
+                }
+                let before = log.history_for_operation(&last.operation)?;
+                assert!(
+                    review
+                        .execute(prepared, &stages, &results, None)
+                        .await
+                        .is_err()
+                );
+                assert_eq!(log.history_for_operation(&last.operation)?, before);
+            }
+            eyre::Ok(())
+        })
+        .await
+}
+
 #[tokio::test]
 async fn an_invalid_projection_returns_field_names_before_pipeline_approval() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -353,7 +496,7 @@ async fn a_permit_saved_in_chat_applies_to_the_next_tool_call() -> Result<()> {
                 pipeline_match: None,
                 resource_grants: Vec::new(),
                 granted_by: None,
-                review_tx_id: None,
+                review_tx_id: None,delegatable:false,
                 permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
                 operation: stage.stage.operation_name.clone(),
                 granted_at: jiff::Timestamp::now(),
@@ -413,6 +556,7 @@ async fn thread_scoped_permit_applies_within_budget_and_stops_after_revocation()
                 resource_grants: Vec::new(),
                 granted_by: None,
                 review_tx_id: None,
+                delegatable: false,
                 permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
                 operation: stage.stage.operation_name.clone(),
                 granted_at: jiff::Timestamp::now(),
@@ -480,6 +624,7 @@ async fn a_revoked_thread_permit_stops_covering_the_next_call() -> Result<()> {
         resource_grants: Vec::new(),
         granted_by: None,
         review_tx_id: None,
+        delegatable: false,
         permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
         operation: stage.operation_name.clone(),
         granted_at: jiff::Timestamp::now(),
@@ -555,11 +700,15 @@ async fn deferred_permit_decision_pauses_after_results_and_covers_subsequent_cal
             let ChatState::AwaitingApproval { revision, .. } = snapshot.status.state else {
                 panic!("expected the command review, got {:?}", snapshot.status.state)
             };
-            store.submit_review(id, calls[0], revision, ChatReviewChoice::Run {
-                granted: vec![],
-                sharing: AgentApprovalRule::Allow,
-                deferred: vec![0],
-            }, || Ok(()))?;
+            approve_pending_once(
+                &store,
+                &rules,
+                id,
+                calls[0],
+                revision,
+                vec![0],
+                AgentApprovalRule::Allow,
+            )?;
             let snapshot = drive_to_boundary(&store, id, &rules, &executor, &results).await?;
             let ChatState::AwaitingDisclosure { revision, .. } = snapshot.status.state else {
                 panic!(
@@ -576,7 +725,7 @@ async fn deferred_permit_decision_pauses_after_results_and_covers_subsequent_cal
                 pipeline_match: None,
                 resource_grants: Vec::new(),
                 granted_by: None,
-                review_tx_id: None,
+                review_tx_id: None,delegatable:false,
                 permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
                 operation: stage.stage.operation_name.clone(),
                 granted_at: jiff::Timestamp::now(),
@@ -664,6 +813,16 @@ async fn optional_deny_reasons_reach_model_and_stopped_notice() -> Result<()> {
             let call = propose_commands(&store, id, &["echo hello"])?[0];
             let results = store.session(id)?;
             let waiting = drive_to_boundary(&store, id, &rules, &executor, &results).await?;
+            let log = OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?;
+            assert!(
+                log.history_for_operation(
+                    &waiting.call(call)?.stages[0]
+                        .restored()
+                        .stage
+                        .operation_name
+                )?
+                .is_empty()
+            );
             let ChatState::AwaitingDisclosure { revision, .. } = waiting.status.state else {
                 panic!("expected output review, got {:?}", waiting.status.state)
             };
@@ -752,16 +911,14 @@ async fn deferred_permit_review_deny_and_continue_withholds_result_with_reason()
                     snapshot.status.state
                 )
             };
-            store.submit_review(
+            approve_pending_once(
+                &store,
+                &rules,
                 id,
                 call,
                 revision,
-                ChatReviewChoice::Run {
-                    granted: vec![],
-                    sharing: AgentApprovalRule::Allow,
-                    deferred: vec![0],
-                },
-                || Ok(()),
+                vec![0],
+                AgentApprovalRule::Allow,
             )?;
             let snapshot = drive_to_boundary(&store, id, &rules, &executor, &results).await?;
             let ChatState::AwaitingDisclosure { revision, .. } = snapshot.status.state else {
@@ -1023,6 +1180,7 @@ async fn max_tokens_ceiling_asks_then_runs_under_an_any_arguments_permit() -> Re
                         resource_grants: Vec::new(),
                         granted_by: None,
                         review_tx_id: None,
+                        delegatable: false,
                         permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
                         operation: stage.stage.operation_name.clone(),
                         granted_at: jiff::Timestamp::now(),
@@ -1152,16 +1310,14 @@ async fn refinement_requires_approval_to_save_a_scoped_rule() -> Result<()> {
                 )
             };
             assert_eq!(rules.load()?.rule_records().len(), records_before);
-            store.submit_review(
+            approve_pending_once(
+                &store,
+                &rules,
                 id,
                 call,
                 revision,
-                ChatReviewChoice::Run {
-                    granted: vec![],
-                    sharing: AgentApprovalRule::Allow,
-                    deferred: vec![],
-                },
-                || Ok(()),
+                vec![],
+                AgentApprovalRule::Allow,
             )?;
             let snapshot = drive_to_boundary(&store, id, &rules, &executor, &results).await?;
             let record = snapshot.call(call)?;
@@ -1245,7 +1401,7 @@ async fn review_respond_authenticates_and_bounds_supervisors() -> Result<()> {
                 let agent = |chat_id: String| {
                     executor
                         .clone()
-                        .with_caller(CallerPrincipal::AgentChat { chat_id })
+.with_scope_context(cloud_terrastodon_execution::OperationAuthorizationScopeContext::default().with_thread_id(chat_id.clone())).with_caller(CallerPrincipal::AgentChat{chat_id})
                 };
                 assert!(args().invoke(&agent(id.to_string()), &rules).is_err());
                 let reviewer = if supervisor {
@@ -1253,7 +1409,16 @@ async fn review_respond_authenticates_and_bounds_supervisors() -> Result<()> {
                 } else {
                     executor.clone()
                 };
-                if supervisor {
+let mut debit=None;
+if supervisor{
+assert!(args().invoke(&reviewer,&rules).is_err());
+let request=waiting.call(call)?.stages[0].restored().stage.to_decision_request(Agent,waiting.review_scope(call));
+let cloud_terrastodon_execution::ReviewResponseDraft::Permit(draft)=cloud_terrastodon_execution::ReviewResponseDraft::allow_once(&request)? else {panic!()};
+let mut parent=draft.into_permit_details(&request,jiff::Timestamp::now())?;
+parent.scope=OperationAuthorizationScope::Thread("supervisor".into());
+parent.delegatable=true;
+debit=Some(parent.permit_id);
+OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?.record_decision(OperationAuthorizationDecisionResponse::permit(parent))?;
                     let mut escalation = args();
                     escalation.scope = Some(crate::RuleDecisionScopeArg::Global);
                     assert!(escalation.invoke(&reviewer, &rules).is_err());
@@ -1295,9 +1460,9 @@ async fn review_respond_authenticates_and_bounds_supervisors() -> Result<()> {
                             .revision();
                     let interrupted = store.submit_review(id, call, revision, choice, || {
                         OperationAuthorizationDecisionLog::open(rules.decision_log_path())?
-                            .record_decision_for_request(
+.record_reviewed_decision(
                                 &request,
-                                OperationAuthorizationDecisionResponse::permit(permit),
+OperationAuthorizationDecisionResponse::permit(permit),&CallerPrincipal::Human,&[],
                             )?;
                         Err(eyre::eyre!("Interrupted before chat append"))
                     });
@@ -1315,6 +1480,23 @@ async fn review_respond_authenticates_and_bounds_supervisors() -> Result<()> {
                     );
                 } else {
                     args().invoke(&reviewer, &rules)?;
+}
+                if let Some(parent) = debit {
+                    let log =
+                        OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?;
+                    assert_eq!(log.usage_count(parent)?, 1);
+                    let reloaded =
+                        OperationAuthorizationDecisionLog::open(rules.decision_log_path())?;
+                    assert_eq!(reloaded.usage_count(parent)?, 1);
+                    assert_eq!(store.history(id)?.last().unwrap().actor, Agent);
+                    let request = waiting.call(call)?.stages[0]
+                        .restored()
+                        .stage
+                        .to_decision_request(Agent, reviewer.scope_context().clone());
+                    assert!(matches!(
+                        log.inspect_at(&request, jiff::Timestamp::now())?,
+                        cloud_terrastodon_execution::OperationAuthorizationDecision::Ask(_)
+                    ));
                 }
                 if save {
                     let next = create_chat(&store, "Matching call")?;

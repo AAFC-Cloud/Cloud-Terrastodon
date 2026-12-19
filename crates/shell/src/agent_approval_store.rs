@@ -341,7 +341,16 @@ impl AgentApprovalStore {
         &self,
         rules: Vec<ShellRuleExpression>,
     ) -> Result<AgentApprovalPolicy> {
+        self.publish_review_rules(rules, || Ok(()))
+    }
+    /// Validate the full edit against the locked catalogue, then journal before publishing.
+    pub(crate) fn publish_review_rules(
+        &self,
+        rules: Vec<ShellRuleExpression>,
+        journal: impl FnOnce() -> Result<()>,
+    ) -> Result<AgentApprovalPolicy> {
         if rules.is_empty() {
+            journal()?;
             return self.load();
         }
         self.update(|policy| {
@@ -358,7 +367,7 @@ impl AgentApprovalStore {
                 active.push(expression.clone());
                 catalog.save_shell_rule(None, expression, None, true)?;
             }
-            Ok(())
+            journal()
         })
         .map(|(policy, ())| policy)
     }

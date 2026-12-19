@@ -293,14 +293,33 @@ impl ChatStore {
         choice: super::ChatReviewChoice,
         save_grants: impl FnOnce() -> Result<()>,
     ) -> Result<ChatSnapshot> {
+        self.submit_review_as(
+            id,
+            call,
+            revision,
+            choice,
+            &cloud_terrastodon_execution::CallerPrincipal::Human,
+            save_grants,
+        )
+    }
+    pub(crate) fn submit_review_as(
+        &self,
+        id: AgentChatThreadId,
+        call: super::ChatCallId,
+        revision: u64,
+        choice: super::ChatReviewChoice,
+        reviewer: &cloud_terrastodon_execution::CallerPrincipal,
+        save_grants: impl FnOnce() -> Result<()>,
+    ) -> Result<ChatSnapshot> {
         self.append_checked(
             id,
             None,
-            ExecutionOrigin::User,
+            reviewer.origin(),
             ChatChange::Progress(super::ChatProgress::Review {
                 call,
                 revision,
                 choice,
+                reviewer: Some(reviewer.clone()),
             }),
             save_grants,
         )

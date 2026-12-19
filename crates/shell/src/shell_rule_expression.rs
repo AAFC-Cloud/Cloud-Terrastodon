@@ -97,11 +97,12 @@ impl ShellRuleExpression {
         ]
         .map(canonical_operation_name);
         let inventory = ShellTokenStream::quote_argument(&facet_json::to_string(
-            &[AgentChatListArgs::SHAPE, AgentChatDraftListArgs::SHAPE]
+            &[AgentChatListArgs::SHAPE]
                 .map(canonical_operation_name)
                 .to_vec(),
         )?);
         let private = [
+            AgentChatDraftListArgs::SHAPE,
             AgentChatDraftCreateArgs::SHAPE,
             AgentChatDraftCancelArgs::SHAPE,
             AgentChatDraftDequeueArgs::SHAPE,
@@ -575,3 +576,15 @@ impl From<&ShellRuleExpression> for String {
 }
 
 cloud_terrastodon_registry::register_thing!(ShellRuleExpression);
+#[test]
+fn rejects_stateless_budgets() {
+    for input in ["permit --max-uses 1", "permit --timespan PT8H"] {
+        let error = input.parse::<ShellRuleExpression>().unwrap_err();
+        assert!(format!("{error:#}").contains("review respond"));
+    }
+    assert!(
+        "permit --timeout 30s"
+            .parse::<ShellRuleExpression>()
+            .is_ok()
+    );
+}

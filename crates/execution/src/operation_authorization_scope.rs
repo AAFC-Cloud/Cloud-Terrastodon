@@ -194,7 +194,7 @@ impl OperationAuthorizationScope {
     pub fn matches(&self, context: &OperationAuthorizationScopeContext) -> bool {
         match self {
             Self::Global | Self::GlobalForOrigin(_) | Self::Session(_) => true,
-            Self::AllNotebooks(_) => context.effective_notebook_id().is_some(),
+            Self::AllNotebooks(_) => context.notebook_id.is_some(),
             Self::Notebook { notebook_id, .. } | Self::Thread(notebook_id) => {
                 context.effective_notebook_id() == Some(notebook_id.as_str())
             }
@@ -225,7 +225,14 @@ impl OperationAuthorizationScope {
             Self::ToolCall(id) => context.tool_call_id.as_deref() == Some(id.as_str()),
         }
     }
-
+    pub fn matches_for_caller(
+        &self,
+        caller: &crate::CallerPrincipal,
+        context: &OperationAuthorizationScopeContext,
+    ) -> bool {
+        !matches!(self,Self::Attempt{caller:bound,..} if bound!=caller)
+            && self.matches_for_origin(caller.origin(), context)
+    }
     /// Return whether this scope applies to both `origin` and `context`,
     /// enforcing strict Human-vs-Agent separation on principal-bound tiers.
     pub fn matches_for_origin(

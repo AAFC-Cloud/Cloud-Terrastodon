@@ -349,6 +349,31 @@ impl CommandProfile {
         now: Timestamp,
         cancellation: &CancellationScope,
     ) -> Result<OperationAuthorizationDecision> {
+        self.evaluate_with_defaults(
+            request,
+            base_rules,
+            decision_log,
+            consume_log_use,
+            now,
+            cancellation,
+            true,
+        )
+        .await
+    }
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Profile defaults are independent of the host rules and review log"
+    )]
+    pub(crate) async fn evaluate_with_defaults(
+        &self,
+        request: &OperationAuthorizationDecisionRequest,
+        base_rules: &[ShellRuleEntry],
+        decision_log: Option<&OperationAuthorizationDecisionLog>,
+        consume_log_use: bool,
+        now: Timestamp,
+        cancellation: &CancellationScope,
+        defaults: bool,
+    ) -> Result<OperationAuthorizationDecision> {
         if let Some(deny) = request.revoked_denial(now) {
             return Ok(deny);
         }
@@ -361,8 +386,12 @@ impl CommandProfile {
         {
             combined_rules.push(ShellRuleEngine::chat_baseline()?);
         }
+        let boundary = combined_rules.len();
         combined_rules.extend(self.rules.iter().cloned());
-        let engine = ShellRuleEngine::new(combined_rules);
+        let mut engine = ShellRuleEngine::new(combined_rules);
+        if !defaults {
+            engine.restrict_defaults(boundary);
+        }
 
         let rule_decision = engine.evaluate_rules(request, now, cancellation).await?;
         if let OperationAuthorizationDecision::Deny(deny) = rule_decision {
@@ -432,7 +461,8 @@ impl CommandProfile {
             ));
         }
 
-        if self.read_only_subspaces_permitted
+        if defaults
+            && self.read_only_subspaces_permitted
             && !request.operation.starts_with("ctmp/")
             && !self.force_ask
             && is_read_only
@@ -444,6 +474,7 @@ impl CommandProfile {
                     resource_grants: Vec::new(),
                     granted_by: None,
                     review_tx_id: None,
+                    delegatable: false,
                     permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
                     operation: request.operation.clone(),
                     granted_at: now,
@@ -712,6 +743,7 @@ mod tests {
                         resource_grants: Vec::new(),
                         granted_by: None,
                         review_tx_id: None,
+                        delegatable: false,
                         permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
                         operation: operation.clone(),
                         granted_at: now,
@@ -787,6 +819,7 @@ mod tests {
                         resource_grants: Vec::new(),
                         granted_by: None,
                         review_tx_id: None,
+                        delegatable: false,
                         permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
                         operation: "example::OrgAdd".to_owned(),
                         granted_at: now,
