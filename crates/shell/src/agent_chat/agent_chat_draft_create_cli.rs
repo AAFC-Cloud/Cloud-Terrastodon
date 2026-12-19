@@ -39,10 +39,11 @@ impl AgentChatDraftCreateArgs {
             |e| e.caller().clone(),
         );
         let images =
-            super::chat_edit_cli_support::authorized_paths(&self.image, executor, &caller).await?;
+            super::chat_edit_cli_support::authorized_paths(&self.image, executor, &caller, rules)
+                .await?;
 
         let message = OllamaMessage {
-            images: load_images(&images)?,
+            images: load_images(images)?,
             ..OllamaMessage::new(OllamaMessageRole::User, self.text)
         };
         let draft = ChatDraft::new(caller, message);

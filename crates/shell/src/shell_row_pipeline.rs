@@ -1,3 +1,4 @@
+use crate::AgentApprovalStore;
 use crate::AgentShellCommand;
 use crate::CloudTerrastodonShellExpression;
 use crate::HelpCommand;
@@ -16,6 +17,7 @@ use crate::shell_row_value_expression::ShellRowValueExpression;
 use crate::shell_stage_command::ShellStageCommand;
 use crate::shell_token::ShellToken;
 use crate::shell_token_stream::ShellTokenStream;
+use crate::shell_variable_access::ShellVariableAccess;
 use crate::where_command::WhereCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
@@ -227,7 +229,7 @@ impl ShellRowPipeline {
                     splats: Vec::new(),
                     explicit_flags: BTreeSet::new(),
                     command: None,
-                    provider_operation: None,
+                    provider: None,
                     needs_text: false,
                 },
                 None,
@@ -265,9 +267,9 @@ impl ShellRowPipeline {
             // The application can mount native leaves (e.g. Ollama) directly
             // on its root schema, outside the embedded shell command tree.
             let approval = stage.approval()?;
-            let (command, provider_operation) = match stage.args() {
+            let (command, provider) = match stage.args() {
                 ShellStageCommand::Foreign(_) if stage.args().needs_pipeline_input() => {
-                    (None, Some(approval.operation_name.clone()))
+                    (None, Some(Box::new(stage.review(None, None)?)))
                 }
                 ShellStageCommand::Registered(leaf) if matches!(leaf.pipeline_input(), cloud_terrastodon_app::CliPipelineInput::Required { shape, .. } if shape.is_type::<String>()) =>
                 {
@@ -294,7 +296,7 @@ impl ShellRowPipeline {
                     splats: Vec::new(),
                     explicit_flags: BTreeSet::new(),
                     command,
-                    provider_operation,
+                    provider,
                     needs_text: true,
                 },
                 output,
@@ -499,7 +501,7 @@ impl ShellRowPipeline {
                 splats,
                 explicit_flags,
                 command: Some(command),
-                provider_operation: None,
+                provider: None,
                 needs_text,
             },
             output_shape,
@@ -586,12 +588,16 @@ impl ShellRowPipeline {
         scope: ShellRowScope<'a>,
         executor: &'a CloudTerrastodonExecutor,
         variables: Option<&'a ShellVariables>,
+        rule_store: Option<&'a AgentApprovalStore>,
+        read_only: bool,
     ) -> ExecutionFuture<'a, CliOutput> {
         Box::pin(async move {
             ensure!(
                 executor.origin() != ExecutionOrigin::Agent,
                 "row pipelines run in a human shell session"
             );
+            let rule_store = rule_store
+                .ok_or_else(|| eyre!("Row command requires a shell authorization store"))?;
             let mut row = variables.map(ShellVariables::row_scope).unwrap_or_default();
 
             let mut output = self
@@ -611,11 +617,15 @@ impl ShellRowPipeline {
                         expr.inherit_row(&scope.provenance())?;
                         let prepared = expr
                             .with_input(output)
-                            .prepare_read_only_in(executor, None, Some(&row))
+                            .prepare_read_only_in(executor, None, Some(&row), rule_store)
                             .await?;
-                        crate::shell_stream::in_row(
-                            prepared.invoke_with_variables_mut(executor, &mut row),
-                        )
+                        crate::shell_stream::in_row(prepared.invoke_in(
+                            executor,
+                            rule_store,
+                            ShellVariableAccess::Writable(&mut row),
+                            None,
+                            None,
+                        ))
                         .await?
                     }
                     ShellRowPipelineStage::Commands {
@@ -643,9 +653,12 @@ impl ShellRowPipeline {
                                 ),
                             );
                         }
-                        let prepared = if let Some(operation) =
-                            commands.iter().find_map(|c| c.provider_operation.as_ref())
+                        let prepared = if let Some(provider) =
+                            commands.iter().find_map(|c| c.provider.as_ref())
                         {
+                            if read_only {
+                                provider.require_read_only()?;
+                            }
                             ensure!(
                                 executor.origin() == ExecutionOrigin::User
                                     && executor.has_authorization_policies()
@@ -653,26 +666,33 @@ impl ShellRowPipeline {
                                 "provider row commands require a manual notebook run with authorization"
                             );
                             ensure!(
-                                &expression.single_stage()?.operation_name == operation,
+                                expression.single_stage()?.operation_name
+                                    == provider.operation_name,
                                 "the provider changed while processing rows"
                             );
                             expression
                                 .with_input(output)
-                                .prepare_notebook_with_variables(executor, variables, false)
+                                .prepare_notebook_with_variables_in(
+                                    executor,
+                                    Some(&row),
+                                    read_only,
+                                    rule_store,
+                                )
                                 .await?
                         } else {
                             expression
                                 .with_input(output)
-                                .prepare_read_only_in(executor, None, variables)
+                                .prepare_read_only_in(executor, None, Some(&row), rule_store)
                                 .await?
                         };
-                        let result = crate::shell_stream::in_row(async {
-                            if executor.caller().is_human() {
-                                prepared.invoke_with_variables_mut(executor, &mut row).await
-                            } else {
-                                prepared.invoke_with_variables(executor, &row).await
-                            }
-                        })
+                        let access = if executor.caller().is_human() {
+                            ShellVariableAccess::Writable(&mut row)
+                        } else {
+                            ShellVariableAccess::ReadOnly(&row)
+                        };
+                        let result = crate::shell_stream::in_row(
+                            prepared.invoke_in(executor, rule_store, access, None, None),
+                        )
                         .await?;
                         if let [command] = commands.as_slice()
                             && command.needs_text
@@ -702,9 +722,11 @@ impl ShellRowPipeline {
                                 output,
                                 program,
                                 executor,
-                                variables,
+                                Some(&row),
                                 Some(&scope),
                                 *parallelism,
+                                Some(rule_store),
+                                read_only,
                             )
                             .await?
                     }

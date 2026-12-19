@@ -1,4 +1,5 @@
 use crate::AgentShellCommand;
+use crate::hidden_log_denied::HiddenLogDenied;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::OutputFormat;
 use eyre::Result;
@@ -39,7 +40,7 @@ impl LogArgs {
             !input
                 .as_ref()
                 .is_some_and(|v| v.provenance().has_hidden_content()),
-            "Cannot log hidden content"
+            HiddenLogDenied
         );
         let message = if self.words.is_empty() {
             input

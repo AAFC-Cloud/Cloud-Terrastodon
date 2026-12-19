@@ -7,6 +7,8 @@ use crate::ShellCommandArgsSnapshot;
 use crate::ShellRuleEngine;
 use crate::ShellRuleExpression;
 use crate::ShellToolResults;
+use crate::file_open_target::FileOpenTarget;
+use crate::hidden_log_denied::HiddenLogDenied;
 use crate::shell_children::ShellChildren;
 use crate::shell_pipeline_shape::ShellPipelineShape;
 use crate::shell_variable_access::ShellVariableAccess;
@@ -37,13 +39,31 @@ pub(crate) enum ShellStageCommand {
     Foreign(Box<crate::foreign_invocation::ForeignInvocation>),
     Shell(
         Box<ShellCommandArgs>,
-        Option<Box<crate::file_open_target::FileOpenTarget>>,
+        Option<Box<FileOpenTarget>>,
         std::sync::OnceLock<Box<ShellChildren>>,
     ),
     Registered(Box<dyn CliCommand>),
 }
 
 impl ShellStageCommand {
+    pub(crate) fn check_logging(&self, hidden: bool) -> Result<()> {
+        if hidden
+            && matches!(
+                self.shell_command(),
+                Some(
+                    ShellCommand::Info(_)
+                        | ShellCommand::Debug(_)
+                        | ShellCommand::Warn(_)
+                        | ShellCommand::Error(_)
+                        | ShellCommand::Trace(_)
+                )
+            )
+        {
+            eyre::bail!(HiddenLogDenied);
+        }
+        Ok(())
+    }
+
     /// The named operand and the reflected field that acquires its lineage.
     pub(crate) fn variable_reads(&self) -> Vec<(&'static str, &str)> {
         match self.shell_command() {
@@ -323,16 +343,26 @@ impl ShellStageCommand {
         Ok(())
     }
 
+    // A caller can prepare a standalone plan and supply an embedded store
+    // only when invoking it. Check that store before spending a permit too.
+    pub(crate) fn verify_file_store(&self, store: &AgentApprovalStore) -> Result<()> {
+        if let Self::Shell(_, Some(target), _) = self {
+            target.verify_store(store.directory())?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn prepare_stage(
         &mut self,
         stage: &mut AgentShellStage,
         executor: &CloudTerrastodonExecutor,
         tool_results: Option<&ShellToolResults>,
+        rule_store: &AgentApprovalStore,
     ) -> Result<bool> {
         if let Self::Shell(args, pin, _) = self
             && let Some(ShellCommand::Open(open)) = &mut args.command
         {
-            let target = crate::file_open_target::FileOpenTarget::pin(&open.path, open.mode)?;
+            let target = FileOpenTarget::pin(&open.path, open.mode, rule_store.directory())?;
             stage.resources = vec![target.descriptor()?];
             *pin = Some(Box::new(target));
         }

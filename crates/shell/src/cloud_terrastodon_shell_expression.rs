@@ -1,4 +1,5 @@
 use crate::AgentApprovalPolicy;
+use crate::AgentApprovalStore;
 use crate::AgentShellCommand;
 use crate::AgentShellStage;
 use crate::AgentShellStageEvaluation;
@@ -28,6 +29,7 @@ use crate::shell_execution_plan::ShellExecutionPlan;
 use crate::shell_pipeline_shape::ShellPipelineShape;
 use crate::shell_pipeline_source::ShellPipelineSource;
 use crate::shell_pipeline_stage::ShellPipelineStage;
+use crate::shell_review_step::ShellReviewStep;
 use crate::shell_row_operation::ShellRowOperation;
 use crate::shell_scope_analyzer::ShellScopeAnalyzer;
 use crate::shell_stage_command::ShellStageCommand;
@@ -67,6 +69,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::RwLock;
+use std::sync::Weak;
 use teamy_cancellation::CancellationScope;
 
 /// A nonempty sequence of typed shell commands connected by pipes and optional `;` statements.
@@ -77,6 +80,7 @@ pub struct CloudTerrastodonShellExpression {
 }
 
 tokio::task_local! {
+    static RULE_SOURCE: Weak<str>;
     static PARSE_CATALOGUE: Option<Arc<cloud_terrastodon_mods::Snapshot>>;
 }
 
@@ -222,6 +226,9 @@ impl CloudTerrastodonShellExpression {
     ) -> Result<()> {
         for cmd in &mut self.commands {
             cmd.inherit_row(provenance)?;
+        }
+        for statement in &mut self.following_statements {
+            statement.inherit_row(provenance)?;
         }
         Ok(())
     }
@@ -711,22 +718,27 @@ impl CloudTerrastodonShellExpression {
         Ok(())
     }
 
-    /// Parse a pure rule-evaluation expression with process-local AST caching so
-    /// repeated rule evaluations do not rebuild Figue schemas on every stage.
+    /// Keep a rule's parsed branches available for the lifetime of its validated source.
+    pub(crate) fn with_rule_source<T>(source: &Arc<str>, validate: impl FnOnce() -> T) -> T {
+        RULE_SOURCE.sync_scope(Arc::downgrade(source), validate)
+    }
+
     pub(crate) fn parse_cached_rule_expression(source: &str) -> Result<Arc<Self>> {
-        static CACHE: OnceLock<RwLock<HashMap<String, Arc<CloudTerrastodonShellExpression>>>> =
-            OnceLock::new();
+        type ParsedRules = HashMap<String, (Weak<str>, Arc<CloudTerrastodonShellExpression>)>;
+        static CACHE: OnceLock<RwLock<ParsedRules>> = OnceLock::new();
         let cache = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
-        if let Ok(guard) = cache.read()
-            && let Some(parsed) = guard.get(source)
+        let owner = RULE_SOURCE.try_with(Clone::clone);
+        if let Some((live, parsed)) = cache.read().unwrap_or_else(|p| p.into_inner()).get(source)
+            && live.strong_count() > 0
         {
             return Ok(Arc::clone(parsed));
         }
-        // Policy syntax is private to CT. A replacement mod cannot change
-        // the meaning of a saved rule or participate in parsing it.
+        // Saved rules and their nested branches only use built-in syntax.
         let parsed = Arc::new(PARSE_CATALOGUE.sync_scope(None, || source.parse::<Self>())?);
-        if let Ok(mut guard) = cache.write() {
-            guard.insert(source.to_owned(), Arc::clone(&parsed));
+        if let Ok(owner) = owner {
+            let mut guard = cache.write().unwrap_or_else(|p| p.into_inner());
+            guard.retain(|_, (live, _)| live.strong_count() > 0);
+            guard.insert(source.to_owned(), (owner, Arc::clone(&parsed)));
         }
         Ok(parsed)
     }
@@ -920,7 +932,7 @@ impl CloudTerrastodonShellExpression {
             return self.review_stages(None);
         }
         ensure!(
-            !self.contains_azure_login(),
+            !self.contains_azure_login()?,
             "account login azure must run as a standalone notebook command"
         );
         self.review(Self::require_notebook_context)
@@ -931,6 +943,10 @@ impl CloudTerrastodonShellExpression {
         mut self,
         variables: &ShellVariables,
     ) -> Result<Option<Vec<AgentShellStage>>> {
+        ensure!(
+            self.standalone_azure_login().is_some() || !self.contains_azure_login()?,
+            "account login azure must run as a standalone notebook command"
+        );
         if !self.following_statements.is_empty() {
             let following = std::mem::take(&mut self.following_statements);
             let mut stages = self
@@ -980,10 +996,6 @@ impl CloudTerrastodonShellExpression {
         if self.standalone_azure_login().is_some() {
             return Ok(Some(stages));
         }
-        ensure!(
-            !self.contains_azure_login(),
-            "account login azure must run as a standalone notebook command"
-        );
         let stages = self.expand_reviews(stages, Some(variables), false, None)?;
         for stage in stages.iter().filter(|stage| stage.will_execute) {
             Self::require_notebook_context(stage)?;
@@ -1033,19 +1045,75 @@ impl CloudTerrastodonShellExpression {
             if !active {
                 continue;
             }
-            let nested = match parsed.args().shell_command() {
-                Some(ShellCommand::RunAs(args)) => Some(args.identity),
-                _ => caller,
-            };
-            for expr in parsed.args().children()?.expressions() {
-                stages.extend(expr.review_tree(variables, present, nested)?);
-            }
+            Self::expand_children(parsed, variables, present, caller, &mut stages)?;
             present = true;
         }
         for next in &self.following_statements {
             stages.extend(next.review_tree(variables, false, caller)?);
         }
         Ok(stages)
+    }
+
+    fn expand_children(
+        parsed: &ShellPipelineStage,
+        variables: Option<&ShellVariables>,
+        present: bool,
+        caller: Option<ShellRunAs>,
+        stages: &mut Vec<AgentShellStage>,
+    ) -> Result<()> {
+        let nested = match parsed.args().shell_command() {
+            Some(ShellCommand::RunAs(args)) => Some(args.identity),
+            _ => caller,
+        };
+        let children = parsed.args().children()?;
+        for expr in children.expressions() {
+            stages.extend(expr.review_tree(variables, present, nested)?);
+        }
+        Self::expand_rows(children.pipelines(), variables, nested, stages)
+    }
+
+    // A bound row can change argument values, never the fixed command path.
+    // Review each potential operation even when a later template stage may
+    // inspect its shape instead of executing it for a particular row.
+    fn expand_rows(
+        pipelines: &[Vec<ShellReviewStep>],
+        variables: Option<&ShellVariables>,
+        caller: Option<ShellRunAs>,
+        stages: &mut Vec<AgentShellStage>,
+    ) -> Result<()> {
+        for pipeline in pipelines {
+            for (index, step) in pipeline.iter().enumerate() {
+                match step {
+                    ShellReviewStep::Concrete(command) => {
+                        stages.push(command.review(caller, None)?);
+                        Self::expand_children(command, variables, index > 0, caller, stages)?;
+                    }
+                    ShellReviewStep::Row(stage, nested) => {
+                        let mut stage = stage.as_ref().clone();
+                        stage.run_as = caller;
+                        stages.push(stage);
+                        Self::expand_rows(nested, variables, caller, stages)?;
+                    }
+                    ShellReviewStep::Deferred(command) => {
+                        let mut stage = command.stage(
+                            command.name.clone(),
+                            Default::default(),
+                            None,
+                            None,
+                            None,
+                        );
+                        stage.run_as = caller;
+                        stages.push(stage);
+                    }
+                    ShellReviewStep::Provider(stage) => {
+                        let mut stage = stage.as_ref().clone();
+                        stage.run_as = caller;
+                        stages.push(stage);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn preview_rewrite(
@@ -1086,7 +1154,19 @@ impl CloudTerrastodonShellExpression {
         executor: &CloudTerrastodonExecutor,
     ) -> Result<CloudTerrastodonPreparedShellExpression> {
         let context = Self::default_shell_context(executor.origin());
-        self.prepare_in(executor, None, None, None, context).await
+        self.prepare_in(
+            executor,
+            None,
+            None,
+            None,
+            context,
+            &Self::default_rule_store(executor),
+        )
+        .await
+    }
+
+    fn default_rule_store(executor: &CloudTerrastodonExecutor) -> AgentApprovalStore {
+        AgentApprovalStore::for_demo_scope(executor.account_scope().map(|s| s.account_id()))
     }
 
     /// Prepare a pipeline that may only read and transform data.
@@ -1095,8 +1175,13 @@ impl CloudTerrastodonShellExpression {
         executor: &CloudTerrastodonExecutor,
         tool_results: Option<&ShellToolResults>,
     ) -> Result<CloudTerrastodonPreparedShellExpression> {
-        self.prepare_read_only_in(executor, tool_results, None)
-            .await
+        self.prepare_read_only_in(
+            executor,
+            tool_results,
+            None,
+            &Self::default_rule_store(executor),
+        )
+        .await
     }
 
     pub(crate) async fn prepare_read_only_in(
@@ -1104,6 +1189,7 @@ impl CloudTerrastodonShellExpression {
         executor: &CloudTerrastodonExecutor,
         tool_results: Option<&ShellToolResults>,
         variables: Option<&ShellVariables>,
+        rule_store: &AgentApprovalStore,
     ) -> Result<CloudTerrastodonPreparedShellExpression> {
         let context = Self::default_shell_context(executor.origin());
         self.prepare_in(
@@ -1112,6 +1198,7 @@ impl CloudTerrastodonShellExpression {
             variables,
             Some(AgentShellStage::require_read_only),
             context,
+            rule_store,
         )
         .await
     }
@@ -1132,6 +1219,22 @@ impl CloudTerrastodonShellExpression {
         variables: Option<&ShellVariables>,
         read_only: bool,
     ) -> Result<CloudTerrastodonPreparedShellExpression> {
+        self.prepare_notebook_with_variables_in(
+            executor,
+            variables,
+            read_only,
+            &Self::default_rule_store(executor),
+        )
+        .await
+    }
+
+    pub(crate) async fn prepare_notebook_with_variables_in(
+        self,
+        executor: &CloudTerrastodonExecutor,
+        variables: Option<&ShellVariables>,
+        read_only: bool,
+        rule_store: &AgentApprovalStore,
+    ) -> Result<CloudTerrastodonPreparedShellExpression> {
         let shell_context = CloudTerrastodonShellContext::notebook();
         ensure!(
             !read_only || self.notebook_agent_access()? != crate::NotebookAgentAccess::Run,
@@ -1143,11 +1246,11 @@ impl CloudTerrastodonShellExpression {
                 "Agent notebook runs require an explicit play with a notebook authorization policy"
             );
             ensure!(
-                !self.contains_azure_login(),
+                !self.contains_azure_login()?,
                 "Interactive sign-in requires a human notebook run"
             );
             return self
-                .prepare_in(executor, None, variables, None, shell_context)
+                .prepare_in(executor, None, variables, None, shell_context, rule_store)
                 .await;
         }
         if !read_only {
@@ -1191,13 +1294,13 @@ impl CloudTerrastodonShellExpression {
                 });
             }
             ensure!(
-                !self.contains_azure_login(),
+                !self.contains_azure_login()?,
                 "account login azure must run as a standalone notebook command"
             );
         }
         let admit = read_only
             .then_some(AgentShellStage::require_read_only as fn(&AgentShellStage) -> Result<()>);
-        self.prepare_in(executor, None, variables, admit, shell_context)
+        self.prepare_in(executor, None, variables, admit, shell_context, rule_store)
             .await
     }
 
@@ -1212,16 +1315,45 @@ impl CloudTerrastodonShellExpression {
         account.azure_login()
     }
 
-    fn contains_azure_login(&self) -> bool {
-        self.commands.iter().any(|command| {
-            matches!(
-                command.args().shell_command(),
+    fn contains_azure_login(&self) -> Result<bool> {
+        fn command(stage: &ShellPipelineStage) -> Result<bool> {
+            if matches!(
+                stage.args().shell_command(),
                 Some(ShellCommand::Account(account)) if account.azure_login().is_some()
-            )
-        }) || self
-            .following_statements
-            .iter()
-            .any(Self::contains_azure_login)
+            ) {
+                return Ok(true);
+            }
+            let children = stage.args().children()?;
+            for child in children.expressions() {
+                if child.contains_azure_login()? {
+                    return Ok(true);
+                }
+            }
+            rows(children.pipelines())
+        }
+        fn rows(pipelines: &[Vec<ShellReviewStep>]) -> Result<bool> {
+            for step in pipelines.iter().flatten() {
+                if match step {
+                    ShellReviewStep::Concrete(stage) => command(stage)?,
+                    ShellReviewStep::Row(_, nested) => rows(nested)?,
+                    ShellReviewStep::Deferred(command) => {
+                        command.registration.shape == AccountLoginAzureArgs::SHAPE
+                    }
+                    ShellReviewStep::Provider(_) => false,
+                } {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        for statement in std::iter::once(self).chain(&self.following_statements) {
+            for stage in &statement.commands {
+                if command(stage)? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Resolve a pipeline against the saved results belonging to the current chat thread.
@@ -1231,8 +1363,15 @@ impl CloudTerrastodonShellExpression {
         tool_results: &ShellToolResults,
     ) -> Result<CloudTerrastodonPreparedShellExpression> {
         let context = Self::default_shell_context(executor.origin());
-        self.prepare_in(executor, Some(tool_results), None, None, context)
-            .await
+        self.prepare_in(
+            executor,
+            Some(tool_results),
+            None,
+            None,
+            context,
+            &Self::default_rule_store(executor),
+        )
+        .await
     }
 
     fn ensure_resolved_account_slot(
@@ -1308,6 +1447,7 @@ impl CloudTerrastodonShellExpression {
         variables: Option<&'a ShellVariables>,
         admit: Option<fn(&AgentShellStage) -> Result<()>>,
         shell_context: CloudTerrastodonShellContext,
+        rule_store: &'a AgentApprovalStore,
     ) -> ExecutionFuture<'a, CloudTerrastodonPreparedShellExpression> {
         Box::pin(async move {
             let plan = self
@@ -1319,6 +1459,7 @@ impl CloudTerrastodonShellExpression {
                     shell_context,
                     None,
                     false,
+                    rule_store,
                 )
                 .await?;
             ShellScopeAnalyzer::new(variables).analyze_prepared(&plan)?;
@@ -1338,6 +1479,7 @@ impl CloudTerrastodonShellExpression {
         shell_context: CloudTerrastodonShellContext,
         caller: Option<ShellRunAs>,
         inherited: bool,
+        rule_store: &'a AgentApprovalStore,
     ) -> ExecutionFuture<'a, CloudTerrastodonPreparedShellExpression> {
         Box::pin(async move {
             let (rewrite, output_shape) = if inherited {
@@ -1371,6 +1513,18 @@ impl CloudTerrastodonShellExpression {
             }
             for command in &commands {
                 let approval = command.review();
+                if let Some(admit) = admit {
+                    let mut rows = Vec::new();
+                    Self::expand_rows(
+                        command.command().children()?.pipelines(),
+                        variables,
+                        caller,
+                        &mut rows,
+                    )?;
+                    for stage in rows {
+                        admit(&stage)?;
+                    }
+                }
                 approval.require_context(&shell_context).wrap_err_with(|| {
                     format!(
                         "Shell stage {} (`{}`)",
@@ -1425,7 +1579,7 @@ impl CloudTerrastodonShellExpression {
             let mut present = inherited || upstream.is_some();
             for call in &mut commands {
                 needs_work_cache |= call
-                    .prepare(executor, variables, upstream, tool_results)
+                    .prepare(executor, variables, upstream, tool_results, rule_store)
                     .await
                     .wrap_err_with(|| {
                         format!(
@@ -1442,6 +1596,7 @@ impl CloudTerrastodonShellExpression {
                         admit,
                         &shell_context,
                         present,
+                        rule_store,
                     )
                     .await?;
                 present = true;
@@ -1462,6 +1617,7 @@ impl CloudTerrastodonShellExpression {
                         shell_context.clone(),
                         caller,
                         false,
+                        rule_store,
                     )
                     .await?;
                 needs_work_cache |= prepared.needs_work_cache;
@@ -1732,7 +1888,6 @@ impl CloudTerrastodonShellExpression {
 mod tests {
     use super::*;
     use crate::AgentApprovalRule;
-    use crate::AgentApprovalStore;
     use crate::AgentChatThreadId;
     use crate::ShellRuleEngine;
     use crate::ShellRuleEntry;
@@ -2916,6 +3071,47 @@ mod tests {
     }
 
     #[test]
+    fn row_and_template_writes_are_included_in_review() -> Result<()> {
+        let target = std::env::temp_dir().join("review-only.txt");
+        let open = format!(
+            r#"open "{}" --mode write"#,
+            target.to_string_lossy().replace('\\', "/")
+        );
+        let vars = ShellVariables::default();
+        for source in [
+            format!("[1] | map {{ if {{ value true }} {{ {open} }} }}"),
+            format!("[1] | select {{ if {{ value true }} {{ {open} }} }}"),
+            format!("[1] | where {{ if {{ value true }} {{ {open} }} }}"),
+            format!("[1] | extend {{ item = if {{ value true }} {{ {open} }} }}"),
+            format!("[1] | for-each '{open} | shape --depth={{}}'"),
+            format!(
+                r#"[1] | for-each 'if "value true" "{}" --stop-after={{}}'"#,
+                open.replace('"', "\\\"")
+            ),
+        ] {
+            let mut expression: CloudTerrastodonShellExpression = source.parse()?;
+            assert!(!expression.is_read_only()?, "{source}");
+            assert!(!expression.is_read_only_with_variables(&vars)?, "{source}");
+            let review = source
+                .parse::<CloudTerrastodonShellExpression>()?
+                .review_notebook_with_variables(&vars)?
+                .unwrap();
+            assert!(
+                review
+                    .iter()
+                    .any(|stage| stage.command == "open" && stage.will_execute),
+                "{source}"
+            );
+            let error = expression.review_read_only().unwrap_err();
+            assert!(
+                format!("{error:#}").contains("open is unavailable in read-only mode"),
+                "{source}: {error:#}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn read_only_review_rejects_a_write_after_an_unresolved_service_read() -> Result<()> {
         let command = "az resource-group list | agent rule add --command echo --action allow";
         let expression: CloudTerrastodonShellExpression = command.parse()?;
@@ -2991,9 +3187,10 @@ mod tests {
         )
         .parse()?;
         let stages = expression.review_read_only()?;
-        assert_eq!(stages.len(), 4);
         assert!(stages.iter().all(|stage| stage.will_execute));
         assert_eq!(stages[3].command, "for-each");
+        assert_eq!(stages[4].command, "azure entra user lookup-address");
+        assert_eq!(stages[5].command, "select");
         let group_id = "00000000-0000-0000-0000-000000000001";
         for command in [
             "ct az ad group list".to_owned(),
@@ -3276,7 +3473,17 @@ r#"permit --scope thread --message "allowed by rule-two" "#,
                     "account login azure admin | count",
                     "account login azure admin; echo done",
                     "echo start; account login azure admin",
+                    "if { value true } { account login azure admin }",
+                    "run-as agent { if { value false } { account login azure admin } }",
                 ] {
+                    let variable_review_err = invalid
+                        .parse::<CloudTerrastodonShellExpression>()?
+                        .review_notebook_with_variables(&variables)
+                        .unwrap_err();
+                    assert!(
+                        format!("{variable_review_err:#}").contains("standalone notebook command"),
+                        "{invalid}: {variable_review_err:#}"
+                    );
                     let review_err = invalid
                         .parse::<CloudTerrastodonShellExpression>()?
                         .review_notebook()

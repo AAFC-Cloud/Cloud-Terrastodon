@@ -1,12 +1,11 @@
+use super::chat_driver_startup::ChatDriverStartup;
 use super::*;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use eyre::Result;
 use eyre::ensure;
 use facet::Facet;
-use std::io::Read;
-use std::io::Seek;
-use std::process::Command;
 use std::process::Stdio;
+use tokio::process::Command;
 
 /// Start a persistent headless driver for a chat. Pause the chat to release it.
 #[derive(Debug, Facet)]
@@ -33,12 +32,9 @@ impl AgentChatDriverStartArgs {
         ensure!(store.try_claim(id)?.is_some(), "A driver already owns {id}");
         let mut command = Command::new(std::env::current_exe()?);
         #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        let mut diagnostics = tempfile::tempfile()?;
-        let mut child = command
+        command.creation_flags(0x08000000);
+        let diagnostics = tempfile::tempfile()?;
+        let child = command
             .args([
                 "agent",
                 "chat",
@@ -51,25 +47,7 @@ impl AgentChatDriverStartArgs {
             .stdout(Stdio::null())
             .stderr(diagnostics.try_clone()?)
             .spawn()?;
-        for _ in 0..100 {
-            if let Some(code) = child.try_wait()? {
-                diagnostics.rewind()?;
-                let mut bytes = Vec::new();
-                diagnostics.take(8192).read_to_end(&mut bytes)?;
-                eyre::bail!(
-                    "Headless driver exited during startup ({code}). Inspect agent chat status {id}\n{}",
-                    String::from_utf8_lossy(&bytes)
-                );
-            }
-            if store.try_claim(id)?.is_none() {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                return store.driver_status(id);
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-        eyre::bail!("Driver startup unconfirmed. Inspect agent chat status {id} before retrying");
+        ChatDriverStartup::confirm(child, store, id, diagnostics).await
     }
 }
 cloud_terrastodon_registry::register_thing!(AgentChatDriverStartArgs);

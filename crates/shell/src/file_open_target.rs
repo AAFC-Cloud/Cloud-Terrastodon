@@ -22,11 +22,11 @@ pub(crate) struct FileOpenTarget {
     mode: FileOpenMode,
 }
 impl FileOpenTarget {
-    pub(crate) fn pin(path: &Path, mode: FileOpenMode) -> Result<Self> {
+    pub(crate) fn pin(path: &Path, mode: FileOpenMode, store: &Path) -> Result<Self> {
         absolute(path)?;
         let exists = path.try_exists()?;
         let path = if exists {
-            ensure!(path.is_file(), "Expected a regular file");
+            ensure!(path.metadata()?.is_file(), "Expected a regular file");
             path.canonicalize()?
         } else {
             ensure!(
@@ -40,9 +40,7 @@ impl FileOpenTarget {
                 .join(path.file_name().ok_or_else(|| eyre!("Missing name"))?)
         };
         absolute(&path)?;
-        if mode != FileOpenMode::Read {
-            protect(&path, None)?;
-        }
+        protect(&path, store)?;
         let parent = Handle::from_path(path.parent().ok_or_else(|| eyre!("Missing parent"))?)?;
         let existing = exists.then(|| Handle::from_path(&path)).transpose()?;
         Ok(Self {
@@ -52,6 +50,10 @@ impl FileOpenTarget {
             mode,
         })
     }
+    pub(crate) fn verify_store(&self, store: &Path) -> Result<()> {
+        protect(&self.path, store)
+    }
+
     pub(crate) fn descriptor(&self) -> Result<ResourceDescriptor> {
         Ok(ResourceDescriptor {
             kind: ResourceKind::LiveFileHandle,
@@ -76,9 +78,7 @@ impl FileOpenTarget {
             Ok(())
         };
         check_parent()?;
-        if self.mode != FileOpenMode::Read {
-            protect(&self.path, Some(store))?;
-        }
+        self.verify_store(store)?;
         let mut options = OpenOptions::new();
         options
             .read(true)
@@ -99,15 +99,16 @@ impl FileOpenTarget {
         let file = options.open(&self.path)?;
         let actual = Handle::from_file(file.try_clone()?)?;
         check_parent()?;
+        let current = self.path.canonicalize()?;
         ensure!(
             file.metadata()?.is_file()
                 && self.existing.as_ref().is_none_or(|old| old == &actual)
                 && actual == Handle::from_path(&self.path)?
-                && identity(&self.path.canonicalize()?)? == identity(&self.path)?,
+                && identity(&current)? == identity(&self.path)?,
             "Authorized file identity changed"
         );
+        protect(&current, store)?;
         if self.mode != FileOpenMode::Read {
-            protect(&self.path.canonicalize()?, Some(store))?;
             #[cfg(windows)]
             let links = winapi_util::file::information(&file)?.number_of_links();
             #[cfg(unix)]

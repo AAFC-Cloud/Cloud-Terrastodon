@@ -28,6 +28,8 @@ use uuid::Uuid;
 
 mod published_stream;
 pub use published_stream::PublishedStream;
+mod stream_cardinality;
+pub(crate) use stream_cardinality::StreamCardinality;
 mod stream_selection;
 mod stream_subscription;
 use cloud_terrastodon_execution::ResourceCapabilityRight;
@@ -177,7 +179,7 @@ pub(crate) async fn run<'a>(
     {
         let mut entries = index
             .lock()
-            .map_err(|_| eyre!("stream index unavailable"))?;
+            .map_err(|error| eyre!("stream index unavailable: {error}"))?;
         entries.retain(|entry| entry.strong_count() > 0);
         entries.push(Arc::downgrade(&shared));
     }
@@ -191,8 +193,10 @@ pub(crate) async fn run<'a>(
             .unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(&handle));
     }
     HANDLER.try_with(|handler| handler(PublishedStream(shared.clone())))?;
-    tx.send(writer)
-        .map_err(|_| eyre!("failed to start producer"))?;
+    ensure!(
+        tx.send(writer).is_ok(),
+        "Stream producer dropped its startup channel"
+    );
     let weak = Arc::downgrade(&shared);
     drop(shared);
     let (result, writer) = task.await?;
@@ -212,17 +216,21 @@ pub(crate) async fn run<'a>(
             }
             if shared.history.is_empty() {
                 writer.append(rows(&output, executor.cancellation())?)?;
-                let _ = shared.scalar.set(output.clone_value());
+                ensure!(
+                    shared.scalar.set(output.clone_value()).is_ok(),
+                    "Stream producer already published its terminal value"
+                );
             }
             writer.finish(StreamEnd::Completed);
             Ok(output.with_provenance(shared.provenance()))
         }
         result => {
-            let error = result
-                .as_ref()
-                .err()
-                .map(|err| format!("{err:#}"))
-                .unwrap_or_else(|| "Command failed".into());
+            // Subscribers may receive the terminal reason before their
+            // own stage has acquired the final producer provenance.
+            let error = match &result {
+                Err(error) if !shared.provenance().has_hidden_content() => format!("{error:#}"),
+                _ => "Command failed".to_owned(),
+            };
             writer.finish(StreamEnd::Failed(error));
             result
         }

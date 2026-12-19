@@ -21,6 +21,7 @@ pub struct CommandProfilePolicy {
     base_rules: Vec<ShellRuleEntry>,
     command_gates: BTreeMap<String, AgentCommandGate>,
     baseline_valid: bool,
+    enforces_agent_profile: bool,
     decision_log: OperationAuthorizationDecisionLog,
 }
 
@@ -32,6 +33,7 @@ impl CommandProfilePolicy {
     ) -> Self {
         Self {
             baseline_valid: AgentRuleCatalog::baseline_valid(&base_rules),
+            enforces_agent_profile: false,
             command_gates: BTreeMap::new(),
             profile,
             base_rules,
@@ -50,6 +52,7 @@ impl CommandProfilePolicy {
         profile.force_ask |= policy.settings.force_approval;
         let mut result = Self::new(profile, policy.shell_rules().to_vec(), decision_log);
         result.command_gates = policy.command_gates()?;
+        result.enforces_agent_profile = true;
         Ok(result)
     }
 
@@ -114,7 +117,7 @@ impl CommandProfilePolicy {
 
 impl OperationAuthorizationPolicy for CommandProfilePolicy {
     fn enforces_agent_profile(&self) -> bool {
-        self.baseline_valid
+        self.enforces_agent_profile
     }
 
     fn preview<'a>(
@@ -133,11 +136,14 @@ impl OperationAuthorizationPolicy for CommandProfilePolicy {
 }
 #[tokio::test]
 async fn saved_ask_keeps_profile_restrictions_over_standing_grants() -> Result<()> {
-    use crate::{AgentApprovalRule, AgentApprovalStore, CloudTerrastodonShellExpression};
-    use cloud_terrastodon_execution::{
-        ExecutionOrigin, OperationAuthorizationDecision as D,
-        OperationAuthorizationDecisionResponse, OperationAuthorizationScope, ReviewResponseDraft,
-    };
+    use crate::AgentApprovalRule;
+    use crate::AgentApprovalStore;
+    use crate::CloudTerrastodonShellExpression;
+    use cloud_terrastodon_execution::ExecutionOrigin;
+    use cloud_terrastodon_execution::OperationAuthorizationDecision as D;
+    use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
+    use cloud_terrastodon_execution::OperationAuthorizationScope;
+    use cloud_terrastodon_execution::ReviewResponseDraft;
     let dir = tempfile::tempdir()?;
     let store = AgentApprovalStore::new(dir.path().into());
     store.set(&"echo".parse()?, AgentApprovalRule::Ask)?;

@@ -12,7 +12,7 @@ use facet::Shape;
 
 /// Wait for Notebook events after a revision and return the next actual changes.
 ///
-/// With no `--after`, the watch replays the complete retained event log. Pass the
+/// With no `--after`, the watch replays the retained events visible to the caller. Pass the
 /// last revision you observed to wait for later events. The command returns when
 /// at least one new event exists, so callers advance their cursor instead of
 /// receiving the same state repeatedly.
@@ -35,7 +35,12 @@ impl NotebookEventWatchArgs {
         let mut after = self.after;
         loop {
             let events = store
-                .watch_events(self.notebook, after, executor.cancellation())
+                .watch_events_for_origin(
+                    self.notebook,
+                    after,
+                    executor.origin(),
+                    executor.cancellation(),
+                )
                 .await?;
             after = events.last().map(|event| event.revision);
             let output = CliOutput::facet(events);

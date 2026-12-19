@@ -13,6 +13,7 @@ use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_pathing::AppDir;
 use eyre::Result;
 use eyre::WrapErr;
+use facet_value::Value;
 use std::fs;
 use std::fs::File;
 use std::fs::OpenOptions;
@@ -135,19 +136,23 @@ impl AgentApprovalStore {
         let path = self.directory.join("approvals.json");
         let mut legacy_descriptions = Vec::new();
         let mut policy = match fs::read(&path) {
-            Ok(bytes) => match facet_json::from_slice::<AgentApprovalPolicy>(&bytes) {
-                Ok(policy) => Self::migrate_legacy_settings(policy, &bytes),
-                Err(_) => {
-                    // Gracefully recover pre-revamp approvals.json files that contained
-                    // legacy `default_rules` or `AgentCommandRule` catalog shapes.
-                    let (recovered, recovered_legacy) = Self::recover_legacy_approvals(&bytes)
-                        .wrap_err_with(|| {
-                            format!("Decoding Agent Chat approvals at {}", path.display())
-                        })?;
-                    legacy_descriptions.extend(recovered_legacy);
-                    recovered
+            Ok(bytes) => {
+                let context = || format!("Decoding Agent Chat approvals at {}", path.display());
+                let value: Value = facet_json::from_slice(&bytes).wrap_err_with(context)?;
+                match facet_json::from_slice::<AgentApprovalPolicy>(&bytes) {
+                    Ok(policy) => Self::migrate_legacy_settings(policy, &value),
+                    Err(error) if Self::legacy_schema(&value) => {
+                        let (recovered, records) = Self::recover_legacy_approvals(value)
+                            .wrap_err_with(|| {
+                                format!("Migrating pre-revamp approvals after {error}")
+                            })
+                            .wrap_err_with(context)?;
+                        legacy_descriptions.extend(records);
+                        recovered
+                    }
+                    Err(error) => return Err(error).wrap_err_with(context),
                 }
-            },
+            }
             Err(error) if error.kind() == ErrorKind::NotFound => AgentApprovalPolicy::default(),
             Err(error) => {
                 return Err(error).wrap_err_with(|| {
@@ -169,11 +174,8 @@ impl AgentApprovalStore {
     /// Convert pre-token settings fields from an approvals.json that now decodes successfully.
     fn migrate_legacy_settings(
         mut policy: AgentApprovalPolicy,
-        bytes: &[u8],
+        value: &Value,
     ) -> AgentApprovalPolicy {
-        let Ok(value) = facet_json::from_slice::<facet_value::Value>(bytes) else {
-            return policy;
-        };
         let Some(settings) = value
             .as_object()
             .and_then(|object| object.get("settings"))
@@ -200,90 +202,125 @@ impl AgentApprovalStore {
         policy
     }
 
-    fn recover_legacy_approvals(bytes: &[u8]) -> Result<(AgentApprovalPolicy, Vec<String>)> {
-        let value: facet_value::Value = facet_json::from_slice(bytes)?;
-        let Some(object) = value.as_object() else {
-            eyre::bail!("Malformed approval policy");
+    /// A legacy settings key must never downgrade a mixed or damaged current
+    /// catalogue. Every record must be recognizably from the old schema.
+    fn legacy_schema(value: &Value) -> bool {
+        let Some(root) = value.as_object() else {
+            return false;
         };
-        let mut policy = AgentApprovalPolicy::default();
-        if let Some(rules_obj) = object.get("rules").and_then(|v| v.as_object()) {
-            for (name, action) in rules_obj.iter() {
-                if let Ok(target) = name.as_str().parse::<AgentApprovalTarget>()
-                    && let Ok(action_json) = facet_json::to_string(action)
-                    && let Ok(rule) = facet_json::from_str::<AgentApprovalRule>(&action_json)
-                {
-                    policy.set(&target, rule);
-                }
+        let defaults = root
+            .get("settings")
+            .and_then(Value::as_object)
+            .and_then(|settings| settings.get("default_rules"))
+            .is_some_and(|rules| rules.as_object().is_some());
+        let Some(catalog) = root.get("catalog") else {
+            return defaults;
+        };
+        let Some(records) = catalog
+            .as_object()
+            .and_then(|c| c.get("records"))
+            .and_then(Value::as_array)
+        else {
+            return false;
+        };
+        let mut legacy_command = false;
+        for record in records.iter() {
+            let Some(record) = record.as_object() else {
+                return false;
+            };
+            let Some(definition) = record
+                .get("current")
+                .and_then(Value::as_object)
+                .and_then(|r| r.get("definition"))
+                .and_then(Value::as_object)
+            else {
+                return false;
+            };
+            if definition.len() != 1 || record.get("previous").is_some_and(|r| !r.is_null()) {
+                return false;
             }
+            if definition
+                .get("built-in")
+                .is_some_and(|rule| rule.as_string().is_some())
+            {
+                continue;
+            }
+            let Some(command) = definition.get("command").and_then(Value::as_object) else {
+                return false;
+            };
+            if command.get("command").and_then(Value::as_string).is_none()
+                || command.get("action").and_then(Value::as_string).is_none()
+                || command
+                    .get("arguments")
+                    .and_then(Value::as_object)
+                    .is_none()
+            {
+                return false;
+            }
+            legacy_command = true;
         }
-        if let Some(settings_obj) = object.get("settings").and_then(|v| v.as_object()) {
-            if let Some(val) = settings_obj
-                .get("max_result_tokens")
-                .and_then(|v| v.as_number())
-                .and_then(|n| n.to_u64())
-            {
-                policy.settings.max_result_tokens = val as usize;
-            } else if let Some(val) = settings_obj
-                .get("max_result_bytes")
-                .and_then(|v| v.as_number())
-                .and_then(|n| n.to_u64())
-            {
-                policy.settings.max_result_tokens = (val as usize).div_ceil(4);
-            }
-            if let Some(val) = settings_obj
-                .get("unknown_context_tokens")
-                .and_then(|v| v.as_number())
-                .and_then(|n| n.to_u64())
-            {
-                policy.settings.unknown_context_tokens = val as usize;
-            } else if let Some(val) = settings_obj
-                .get("unknown_context_bytes")
-                .and_then(|v| v.as_number())
-                .and_then(|n| n.to_u64())
-            {
-                policy.settings.unknown_context_tokens = (val as usize).div_ceil(4);
-            }
-            if let Some(val) = settings_obj.get("force_approval").and_then(|v| v.as_bool()) {
-                policy.settings.force_approval = val;
-            }
-            if let Some(val) = settings_obj.get("read_only").and_then(|v| v.as_bool()) {
-                policy.settings.read_only = val;
-            }
-        }
-        if let Some(defaults_obj) = object.get("model_defaults").and_then(|v| v.as_object()) {
-            for (model, defaults) in defaults_obj.iter() {
-                if let Ok(encoded) = facet_json::to_string(defaults)
-                    && let Ok(defaults) = facet_json::from_str::<AgentModelDefaults>(&encoded)
-                {
-                    policy
-                        .model_defaults
-                        .insert(model.as_str().to_owned(), defaults);
-                }
-            }
-        }
+        defaults || legacy_command
+    }
+
+    fn recover_legacy_approvals(mut value: Value) -> Result<(AgentApprovalPolicy, Vec<String>)> {
+        let object = value
+            .as_object_mut()
+            .ok_or_else(|| eyre::eyre!("Malformed approval policy"))?;
         let mut legacy = Vec::new();
-        if let Some(records) = object
-            .get("catalog")
-            .and_then(|v| v.as_object())
-            .and_then(|catalog| catalog.get("records"))
-            .and_then(|v| v.as_array())
-        {
+        if let Some(catalog) = object.remove("catalog") {
+            let records = catalog
+                .as_object()
+                .and_then(|c| c.get("records"))
+                .and_then(Value::as_array)
+                .ok_or_else(|| eyre::eyre!("Malformed legacy catalogue"))?;
             for record in records.iter() {
-                let id = record
+                let fields = record
                     .as_object()
-                    .and_then(|o| o.get("id"))
-                    .and_then(|v| v.as_string())
-                    .map(|s| s.as_str())
-                    .unwrap_or_default();
-                if id.starts_with("built-in:") {
-                    eyre::bail!("Cannot recover malformed built-in rule {id}");
+                    .ok_or_else(|| eyre::eyre!("Malformed legacy rule"))?;
+                let id = fields
+                    .get("id")
+                    .and_then(Value::as_string)
+                    .ok_or_else(|| eyre::eyre!("Missing legacy rule ID"))?
+                    .as_str();
+                let current = fields
+                    .get("current")
+                    .and_then(Value::as_object)
+                    .ok_or_else(|| eyre::eyre!("Missing legacy revision for {id}"))?;
+                let definition = current
+                    .get("definition")
+                    .and_then(Value::as_object)
+                    .ok_or_else(|| eyre::eyre!("Missing legacy definition for {id}"))?;
+                if definition.get("built-in").is_some() {
+                    eyre::ensure!(
+                        id.starts_with("built-in:"),
+                        "Malformed legacy built-in {id}"
+                    );
+                    continue;
                 }
-                if let Ok(encoded) = facet_json::to_string(record) {
-                    legacy.push(format!("{id}: {encoded}"));
-                }
+                let action = definition
+                    .get("command")
+                    .and_then(Value::as_object)
+                    .and_then(|command| command.get("action"))
+                    .and_then(Value::as_string)
+                    .ok_or_else(|| eyre::eyre!("Missing action for legacy rule {id}"))?
+                    .as_str()
+                    .parse::<AgentApprovalRule>()?;
+                let state = current
+                    .get("state")
+                    .and_then(Value::as_string)
+                    .map(|s| s.as_str());
+                eyre::ensure!(
+                    !id.starts_with("built-in:")
+                        && (action != AgentApprovalRule::Deny
+                            || matches!(state, Some("disabled" | "disabled-awaiting-review"))),
+                    "Cannot safely migrate legacy rule {id}. Review active denials before converting the catalogue."
+                );
+                legacy.push(format!("{id}: {}", facet_json::to_string(record)?));
             }
         }
-        Ok((policy, legacy))
+        // Decode every surviving gate and setting with the normal typed decoder.
+        let policy = facet_json::from_str(&facet_json::to_string(&value)?)?;
+        Ok((Self::migrate_legacy_settings(policy, &value), legacy))
     }
 
     fn load_legacy_command_lines(&self) -> Result<Vec<String>> {
@@ -472,6 +509,53 @@ mod tests {
     use crate::AgentRuleDefinition;
     use crate::AgentRuleState;
     use crate::CloudTerrastodonShellExpression;
+
+    #[test]
+    fn corrupt_current_catalogue_cannot_disable_active_denials() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = AgentApprovalStore::new(directory.path().to_path_buf());
+        let expression = "echo private".parse::<CloudTerrastodonShellExpression>()?;
+        let stage = expression.single_stage()?;
+        store.enable_shell_rules(vec![stage.exact_shell_rule(AgentApprovalRule::Deny)?])?;
+        assert_eq!(
+            stage.evaluate(&store.load()?)?.evaluation.effective_rule,
+            AgentApprovalRule::Deny
+        );
+        let path = directory.path().join("approvals.json");
+        let mut saved: Value = facet_json::from_slice(&fs::read(&path)?)?;
+        let policy = saved.as_object_mut().unwrap();
+        let records = policy
+            .get_mut("catalog")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .get_mut("records")
+            .unwrap()
+            .as_array_mut()
+            .unwrap();
+        // Corrupt a user-only catalogue so a missing mandatory record cannot
+        // incidentally cause the failure we want to detect.
+        let mut user = records.pop().unwrap();
+        user.as_object_mut()
+            .unwrap()
+            .get_mut("current")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert("revision", Value::from("invalid"));
+        records.clear();
+        records.push(user);
+        let damaged = facet_json::to_string(&saved)?;
+        fs::write(&path, &damaged)?;
+        assert!(store.load().is_err());
+        assert!(
+            store
+                .set(&AgentApprovalTarget::ShellTool, AgentApprovalRule::Allow)
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(&path)?, damaged);
+        Ok(())
+    }
 
     #[test]
     fn loads_legacy_command_rules_gracefully_with_diagnostics_and_migrates_built_ins() -> Result<()>

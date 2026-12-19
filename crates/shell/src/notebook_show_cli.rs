@@ -35,9 +35,7 @@ impl NotebookShowArgs {
         let ambient = executor
             .scope_context()
             .effective_notebook_id()
-            .ok_or_else(|| {
-                eyre!("no active notebook in scope; pass --notebook <ID> explicitly")
-            })?;
+            .ok_or_else(|| eyre!("no active notebook in scope; pass --notebook <ID> explicitly"))?;
         ambient.parse()
     }
 
@@ -45,6 +43,7 @@ impl NotebookShowArgs {
         if origin == ExecutionOrigin::Agent {
             for cell in &mut snapshot.cells {
                 if cell.disclosure == NotebookCellDisclosure::Private {
+                    cell.update_source(String::new());
                     cell.last_execution = None;
                 }
             }

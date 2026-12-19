@@ -12,6 +12,7 @@ use eyre::Result;
 use eyre::WrapErr;
 use facet::Facet;
 use jiff::Timestamp;
+use std::io::Read;
 use std::path::PathBuf;
 
 /// Create a draft from a structured document.
@@ -37,13 +38,18 @@ impl AgentChatContextImportArgs {
             |e| e.caller().clone(),
         );
 
-        let paths = super::chat_edit_cli_support::authorized_paths(
+        let mut files = super::chat_edit_cli_support::authorized_paths(
             std::slice::from_ref(&self.path),
             executor,
             &caller,
+            rules,
         )
         .await?;
-        let bytes = std::fs::read(&paths[0])
+        let mut bytes = Vec::new();
+        files
+            .pop()
+            .ok_or_else(|| eyre::eyre!("Missing authorized context file"))?
+            .read_to_end(&mut bytes)
             .wrap_err_with(|| format!("Reading {}", self.path.display()))?;
         let document: ChatContextDocument = facet_json::from_slice(&bytes)
             .wrap_err_with(|| format!("Decoding {}", self.path.display()))?;

@@ -66,6 +66,7 @@ use crate::warn_command::WarnCommand;
 use crate::where_command::WhereCommand;
 use crate::where_variant_command::WhereVariantCommand;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::DisclosurePolicy;
 use cloud_terrastodon_execution::ExecutionFuture;
@@ -471,11 +472,21 @@ impl ShellCommandArgs {
             operation,
             program,
             parallelism,
+            read_only,
             ..
         } = children
         {
             return operation
-                .invoke_scoped(input, &program, executor, variables, None, parallelism)
+                .invoke_scoped(
+                    input,
+                    &program,
+                    executor,
+                    variables,
+                    None,
+                    parallelism,
+                    Some(rule_store),
+                    read_only,
+                )
                 .await;
         }
         match self
@@ -502,10 +513,27 @@ impl ShellCommandArgs {
                 .with_disclosure(DisclosurePolicy::Hidden)),
             ShellCommand::Disclose(_) => Ok(input
                 .ok_or_else(|| eyre::eyre!("disclose requires input"))?
-                .declassified(format!("{:?}", executor.caller()))),
+                .declassified(match executor.caller() {
+                    CallerPrincipal::Human => "user".to_owned(),
+                    CallerPrincipal::AnonymousAgent => "anonymous agent".to_owned(),
+                    CallerPrincipal::AgentChat { chat_id } => format!("agent chat {chat_id}"),
+                    CallerPrincipal::NotebookCell {
+                        notebook_id,
+                        cell_id,
+                        origin,
+                        chat_id,
+                    } => {
+                        let actor = match (chat_id, origin) {
+                            (Some(id), _) => format!("agent chat {id}"),
+                            (_, ExecutionOrigin::User) => "user".to_owned(),
+                            (_, ExecutionOrigin::Agent) => "anonymous agent".to_owned(),
+                        };
+                        format!("{actor} in notebook {notebook_id}, cell {cell_id}")
+                    }
+                })),
             ShellCommand::Auth(AuthCommand {
                 command: AuthSubcommand::Preflight(a),
-            }) => a.invoke(executor, variables).await,
+            }) => a.invoke(executor, variables, rule_store).await,
             ShellCommand::Count(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Debug(args) => {
                 args.log
@@ -536,7 +564,8 @@ impl ShellCommandArgs {
                 let ShellChildren::Template { tokens, .. } = children else {
                     bail!("missing template");
                 };
-                args.invoke(input, tokens, executor, variables).await
+                args.invoke(input, tokens, executor, variables, rule_store)
+                    .await
             }
             ShellCommand::From(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Help(args) => {
@@ -569,7 +598,7 @@ impl ShellCommandArgs {
             ShellCommand::Map(args) => args.selection.invoke(input, executor.cancellation()),
             ShellCommand::Mod(args) => args.into_events().invoke(executor).await,
             ShellCommand::Notebook(args) => {
-                args.invoke_with_store(executor, tool_results, rule_store, workspace.reborrow())
+                args.invoke_with_store(executor, rule_store, workspace.reborrow())
                     .await
             }
             ShellCommand::Permit(_) => {

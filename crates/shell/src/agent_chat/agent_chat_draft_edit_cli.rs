@@ -50,7 +50,8 @@ impl AgentChatDraftEditArgs {
             |e| e.caller().clone(),
         );
         let images =
-            super::chat_edit_cli_support::authorized_paths(&self.image, executor, &caller).await?;
+            super::chat_edit_cli_support::authorized_paths(&self.image, executor, &caller, rules)
+                .await?;
 
         ensure!(
             self.text.is_some() || !self.image.is_empty() || self.clear_images,
@@ -73,7 +74,7 @@ impl AgentChatDraftEditArgs {
             } else if self.image.is_empty() {
                 current.message.message.images.clone()
             } else {
-                load_images(&images)?
+                load_images(images)?
             },
             ..current.message.message.clone()
         };

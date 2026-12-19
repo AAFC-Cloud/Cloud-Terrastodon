@@ -1,3 +1,4 @@
+use crate::AgentApprovalStore;
 use crate::ShellCommand;
 use crate::ShellMappedEntry;
 use crate::ShellVariables;
@@ -17,7 +18,6 @@ use crate::shell_variable_access::ShellVariableAccess;
 use crate::stream_input_state::StreamInputState;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
-use cloud_terrastodon_execution::StreamHistory;
 use cloud_terrastodon_execution::ValueProvenance;
 use cloud_terrastodon_ollama::OllamaTurnError;
 use eyre::Result;
@@ -28,7 +28,6 @@ use facet_value::Value;
 use futures::StreamExt;
 use futures::future::join_all;
 use futures::stream;
-use std::collections::VecDeque;
 #[cfg(test)]
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -72,7 +71,7 @@ impl StreamPipeline {
         }
     }
 
-    pub(crate) fn restrict(&mut self, lineage: &cloud_terrastodon_execution::ValueProvenance) {
+    pub(crate) fn restrict(&mut self, lineage: &ValueProvenance) {
         self.subscription.restrict(lineage);
     }
 
@@ -95,14 +94,17 @@ impl StreamPipeline {
         executor: &CloudTerrastodonExecutor,
         variables: &mut ShellVariableAccess<'_>,
         publish: bool,
+        rule_store: &AgentApprovalStore,
     ) -> Result<CliOutput> {
         let names = std::mem::take(&mut self.assignments);
         if names.is_empty() {
-            return self.drain(executor, variables.read(), publish).await;
+            return self
+                .drain(executor, variables.read(), publish, rule_store)
+                .await;
         }
         let source = self.subscription.as_input();
         let output = self
-            .drain(executor, variables.read(), publish)
+            .drain(executor, variables.read(), publish, rule_store)
             .await?
             .with_source_receipt(&source)?;
         let workspace = variables
@@ -126,6 +128,10 @@ impl StreamPipeline {
         Ok(())
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Stream source, row program and inherited authorization are independent inputs"
+    )]
     async fn evaluate_row(
         source: &StreamSubscription,
         command: &ShellCommand,
@@ -133,6 +139,8 @@ impl StreamPipeline {
         value: Value,
         executor: &CloudTerrastodonExecutor,
         variables: Option<&ShellVariables>,
+        rule_store: &AgentApprovalStore,
+        read_only: bool,
     ) -> Result<(Option<Value>, ValueProvenance)> {
         let (key, item) = if matches!(command, ShellCommand::Map(args) if args.values) {
             let entry = value
@@ -158,7 +166,9 @@ impl StreamPipeline {
         );
         if matches!(command, ShellCommand::Map(_)) {
             let output = turn_result(
-                program.evaluate_output(scope, executor, variables).await,
+                program
+                    .evaluate_output(scope, executor, variables, Some(rule_store), read_only)
+                    .await,
                 executor,
             )?;
             let (mapped, p) =
@@ -168,7 +178,9 @@ impl StreamPipeline {
             entry.insert("value", mapped);
             return Ok((Some(entry.into()), p));
         }
-        let (result, p) = program.evaluate(scope, executor, variables).await?;
+        let (result, p) = program
+            .evaluate(scope, executor, variables, Some(rule_store), read_only)
+            .await?;
         if matches!(command, ShellCommand::Where(_)) {
             Ok((ShellRowValueExpression::truthy(&result).then_some(value), p))
         } else {
@@ -181,6 +193,7 @@ impl StreamPipeline {
         executor: &CloudTerrastodonExecutor,
         variables: Option<&ShellVariables>,
         publish: bool,
+        rule_store: &AgentApprovalStore,
     ) -> Result<CliOutput> {
         let source = &self.subscription;
         let filter = self
@@ -203,7 +216,13 @@ impl StreamPipeline {
             }
         };
         executor.cancellation().bail_if_cancelled()?;
-        let mut items = source.replay_and_tail()?;
+        let require_complete = !self.commands.iter().any(|(stage, _)| {
+            matches!(
+                stage.shell_command(),
+                Some(ShellCommand::New(_) | ShellCommand::Snapshot(_))
+            )
+        });
+        let mut items = source.replay_and_tail(require_complete)?;
         let mut drivers = Vec::new();
         for (stage, executor) in &self.commands {
             let command = stage
@@ -255,7 +274,9 @@ impl StreamPipeline {
                 (true, 1)
             };
             let program = match stage.children()? {
-                ShellChildren::Rows { program, .. } => Some(program.clone()),
+                ShellChildren::Rows {
+                    program, read_only, ..
+                } => Some((program.clone(), *read_only)),
                 _ => None,
             };
             let (tx, rx) = tokio::sync::mpsc::channel(1);
@@ -272,9 +293,10 @@ impl StreamPipeline {
                         if let Some(projection) = command.result_projection() {
                             return projection.apply(Peek::new(&value));
                         }
-                        if let Some(program) = program {
+                        if let Some((program, read_only)) = program {
                             let (row, p) = Self::evaluate_row(
-                                source, command, &program, value, executor, variables,
+                                source, command, &program, value, executor, variables, rule_store,
+                                read_only,
                             )
                             .await?;
                             record(&p);
@@ -312,12 +334,14 @@ impl StreamPipeline {
             .boxed();
         }
         let consume = async move {
-            let mut values = VecDeque::new();
+            let mut values = Vec::new();
             loop {
                 tokio::select! {
                     biased;
-                    _ = executor.cancellation().cancelled() => return Err(eyre!("subscription cancelled")),
-                    item = items.next() => match item.transpose()?{
+                    _ = executor.cancellation().cancelled() => {
+                        return Err(eyre!("subscription cancelled"));
+                    }
+                    item = items.next() => match item.transpose()? {
                         None => break,
                         Some(None) => continue,
                         Some(Some(row)) => {
@@ -325,14 +349,13 @@ impl StreamPipeline {
                             if publish {
                                 shell_stream::observe(&provenance());
                                 shell_stream::emit(vec![row.clone()])?;
-                                }
-                            if values.len() == StreamHistory::<Value>::DEFAULT_MAX_RETAINED_ITEMS { values.pop_front(); }
-                            values.push_back(row);
+                            }
+                            values.push(row);
                         }
                     }
                 }
             }
-            eyre::Ok(Vec::from(values))
+            eyre::Ok(values)
         };
         // Consumer completion closes the downstream channel. Keep polling every stage through cleanup.
         let (result, _) = tokio::join!(consume, join_all(drivers));
@@ -421,6 +444,49 @@ mod tests {
             .await
     }
     #[tokio::test]
+    async fn finite_stream_count_is_independent_of_scrollback() -> Result<()> {
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                )
+                .with_origin(ExecutionOrigin::User);
+                let mut variables = ShellVariables::default();
+                let rows = StreamHistory::<Value>::DEFAULT_MAX_RETAINED_ITEMS + 17;
+                for capacity in [rows, StreamHistory::<Value>::DEFAULT_MAX_RETAINED_ITEMS] {
+                    let (writer, history) =
+                        StreamHistory::open_bounded(CancellationToken::new(), capacity);
+                    writer.append(vec![Value::from(42u32); rows])?;
+                    writer.finish(StreamEnd::Completed);
+                    let source = ShellStream::fixture(
+                        executor.caller().clone(),
+                        history,
+                        Some(ShellPipelineShape::List(u32::SHAPE)),
+                    );
+                    variables.set("numbers", ShellStreamHandle(source).into_output())?;
+                    let count = cell("$numbers | count", &mut variables, &executor).await?;
+                    assert_eq!(*count.peek_facet().unwrap().get::<usize>()?, rows);
+
+                    let limited = cell(
+                        &format!("$numbers | limit {rows} | count"),
+                        &mut variables,
+                        &executor,
+                    )
+                    .await;
+                    if capacity == rows {
+                        assert_eq!(*limited?.peek_facet().unwrap().get::<usize>()?, rows);
+                    } else {
+                        assert!(format!("{:#}", limited.unwrap_err()).contains("evicted rows"));
+                    }
+                }
+                eyre::Ok(())
+            })
+            .await
+    }
+
+    #[tokio::test]
     async fn stream_cells_filter_match_and_fail_independently_before_completion() -> Result<()> {
         CancellationToken::new()
             .with_async_scope(async |scope| {
@@ -504,7 +570,10 @@ mod tests {
                         queued.push(stage.into_args(), executor.clone())?;
                     }
                     let agent = executor.clone().with_origin(ExecutionOrigin::Agent);
-                    let drained = queued.drain(&agent, Some(&variables), false).await?;
+                    let store = AgentApprovalStore::new(executor.cache()?.root().join("rules"));
+                    let drained = queued
+                        .drain(&agent, Some(&variables), false, &store)
+                        .await?;
                     assert_eq!(drained.peek_facet().unwrap().get::<Vec<Value>>()?, sizes);
                     assert!(
                         cell("$heard | try | new | snapshot", &mut variables, &executor)
@@ -548,7 +617,7 @@ mod tests {
                     {
                         tail.push(stage.into_args(), executor.clone())?;
                     }
-                    let waiting = tail.drain(&executor, Some(&variables), false);
+                    let waiting = tail.drain(&executor, Some(&variables), false, &store);
                     tokio::pin!(waiting);
                     assert!(futures::poll!(&mut waiting).is_pending());
                     writer.append(facet_json::from_str(r#"[{"Ok":"C"}]"#)?)?;
@@ -580,7 +649,7 @@ mod tests {
                 let (tx, mut rx) = mpsc::unbounded_channel();
                 let producer = shell_stream::with_stream_handler(
                     move |stream| {
-                        let _ = tx.send(stream.handle());
+                        tx.send(stream.handle()).unwrap();
                     },
                     shell_stream::run(
                         &executor,
@@ -608,7 +677,7 @@ mod tests {
                     let (tx, mut rx) = mpsc::unbounded_channel();
                     let mapper = shell_stream::with_stream_handler(
                         move |stream| {
-                            let _ = tx.send(stream.handle());
+                            tx.send(stream.handle()).unwrap();
                         },
                         cell(
                             "$mapped = $heard | ? | map --stable { $_ } | background",

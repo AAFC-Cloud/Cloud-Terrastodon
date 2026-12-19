@@ -2828,6 +2828,7 @@ mod tests {
                 // Human request in this notebook is now permitted. Agent request still asks.
                 let human_req = approval.stages[0].0.clone();
                 let mut agent_req = human_req.clone();
+                agent_req.caller = Some(ShellRunAs::Agent.caller(&human_req.effective_caller()));
                 agent_req.origin = ExecutionOrigin::Agent;
                 let now_ts = Timestamp::now();
                 assert!(matches!(

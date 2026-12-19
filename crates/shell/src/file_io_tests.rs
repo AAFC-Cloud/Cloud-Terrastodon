@@ -10,6 +10,7 @@ use cloud_terrastodon_execution::OperationAuthorizationDecision;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
 use eyre::Result;
 use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 use teamy_cancellation::CancellationToken;
 
@@ -55,43 +56,160 @@ fn changed_target_and_policy_writes_fail_closed() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("decision-log.ndjson");
     fs::write(&path, "before")?;
-    let target = FileOpenTarget::pin(&path, FileOpenMode::Write)?;
+    let other = dir.path().join("other");
+    for mode in [
+        FileOpenMode::Read,
+        FileOpenMode::Write,
+        FileOpenMode::Append,
+    ] {
+        assert!(FileOpenTarget::pin(&path, mode, dir.path()).is_err());
+    }
+    let target = FileOpenTarget::pin(&path, FileOpenMode::Write, &other)?;
     assert!(target.open(dir.path()).is_err());
     fs::rename(&path, dir.path().join("old"))?;
     fs::write(&path, "after")?;
-    assert!(target.open(&dir.path().join("other")).is_err());
+    assert!(target.open(&other).is_err());
     assert_eq!(fs::read_to_string(path)?, "after");
     Ok(())
 }
+#[cfg(any(windows, unix))]
+fn link_directory(root: &Path, link: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        assert!(
+            Command::new("cmd")
+                .creation_flags(0x08000000)
+                .args(["/d", "/c", "mklink", "/J"])
+                .arg(link)
+                .arg(root)
+                .status()?
+                .success()
+        );
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root, link)?;
+    Ok(())
+}
+
+#[cfg(any(windows, unix))]
+#[tokio::test]
+async fn context_import_pins_the_permitted_directory_and_rejects_link_escapes() -> Result<()> {
+    use crate::agent_chat::AgentChatContextImportArgs;
+    use crate::agent_chat::ChatContextDocument;
+    use crate::agent_chat::ChatMessage;
+    use cloud_terrastodon_execution::CallerPrincipal;
+    use cloud_terrastodon_ollama_types::OllamaMessage;
+    use cloud_terrastodon_ollama_types::OllamaMessageRole;
+
+    let dir = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(dir.path().join("config"));
+    let chat_id = rules
+        .chats()
+        .create(
+            "local".parse()?,
+            "Import".into(),
+            String::new(),
+            ExecutionOrigin::User,
+        )?
+        .chat_id;
+    let upload = dir.path().join("Upload Folder");
+    let outside = dir.path().join("outside");
+    let alias = dir.path().join("alias");
+    fs::create_dir(&upload)?;
+    fs::create_dir(&outside)?;
+    link_directory(&upload, &alias)?;
+    link_directory(&outside, &upload.join("escape"))?;
+    let document = ChatContextDocument {
+        source_revision: None,
+        messages: vec![ChatMessage::new(
+            ExecutionOrigin::User,
+            OllamaMessage::new(OllamaMessageRole::User, "Imported message"),
+        )],
+    };
+    let json = facet_json::to_string(&document)?;
+    fs::write(upload.join("context.json"), &json)?;
+    fs::write(outside.join("context.json"), &json)?;
+    assert!(
+        format!("permit --read-under '{}'", upload.join("..").display())
+            .parse::<ShellRuleExpression>()
+            .is_err()
+    );
+    #[cfg(windows)]
+    let alias = dir.path().join("ALIAS");
+    let expression = format!(
+        "if {{ value true }} {{ permit --read-under '{}' }}",
+        alias.display()
+    )
+    .parse::<ShellRuleExpression>()?;
+    rules.enable_shell_rules(vec![expression])?;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let import = async |path| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope.clone(),
+                )
+                .with_caller(CallerPrincipal::AgentChat {
+                    chat_id: chat_id.to_string(),
+                })
+                .with_authorization_policy(Arc::new(rules.load()?.shell_rule_engine()?));
+                AgentChatContextImportArgs { chat_id, path }
+                    .invoke(&rules, executor.origin(), Some(&executor))
+                    .await
+            };
+            #[cfg(windows)]
+            let direct = upload.join("CONTEXT.JSON");
+            #[cfg(unix)]
+            let direct = upload.join("context.json");
+            import(direct).await?;
+            let error = import(alias.join("escape").join("context.json"))
+                .await
+                .expect_err("a link cannot extend a directory grant");
+            assert!(
+                format!("{error:#}").contains("Missing authorization"),
+                "{error:#}"
+            );
+            // Neither reloading the policy nor evaluating it may transfer
+            // the original grant to a new target at the same spelling.
+            fs::rename(&upload, dir.path().join("former-upload"))?;
+            link_directory(&outside, &upload)?;
+            let redirected = import(upload.join("context.json"))
+                .await
+                .expect_err("a stored grant must not follow a replacement junction");
+            assert!(
+                format!("{redirected:#}").contains("Missing authorization"),
+                "{redirected:#}"
+            );
+            let snapshot = rules.chats().snapshot(chat_id)?;
+            assert_eq!(snapshot.edits.context_drafts.len(), 1);
+            assert_eq!(
+                snapshot.edits.context_drafts[0].messages[0].message.content,
+                "Imported message"
+            );
+            eyre::Ok(())
+        })
+        .await
+}
+
 #[cfg(windows)]
 #[test]
 fn junction_and_case_resolve_to_one_identity() -> Result<()> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("root");
     let link = dir.path().join("link");
     fs::create_dir(&root)?;
     fs::write(root.join("Data"), "x")?;
-    assert!(
-        Command::new("cmd")
-            .creation_flags(0x08000000)
-            .args(["/d", "/c", "mklink", "/J"])
-            .arg(&link)
-            .arg(&root)
-            .status()?
-            .success()
-    );
-    let id = |p: &std::path::Path| FileOpenTarget::pin(p, FileOpenMode::Read)?.descriptor();
+    link_directory(&root, &link)?;
+    let store = dir.path().join("store");
+    let id = |p: &Path| FileOpenTarget::pin(p, FileOpenMode::Read, &store)?.descriptor();
     assert_eq!(
         id(&link.join("DATA"))?,
         id(&root.join("Data").canonicalize()?)?
     );
-    assert!(
-        FileOpenTarget::pin(&link.join("data"), FileOpenMode::Append)?
-            .open(&root)
-            .is_err()
-    );
+    assert!(FileOpenTarget::pin(&link.join("data"), FileOpenMode::Append, &root).is_err());
     Ok(())
 }
 #[tokio::test]

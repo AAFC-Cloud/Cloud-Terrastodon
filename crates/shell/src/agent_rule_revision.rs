@@ -10,7 +10,6 @@ use facet::Facet;
 pub struct AgentRuleRevision {
     pub revision: u32,
     pub definition: AgentRuleDefinition,
-    #[facet(default)]
     pub state: AgentRuleState,
     /// Recomputed when a saved rule expression fails static validation or needs migration.
     #[facet(default, skip_serializing_if = Option::is_none)]
@@ -37,6 +36,11 @@ impl AgentRuleRevision {
                     .to_owned(),
             ),
         };
+        if self.state == AgentRuleState::Enabled
+            && let Some(error) = &self.diagnostic
+        {
+            eyre::bail!("Cannot enforce enabled rule {id}: {error}");
+        }
         Ok(())
     }
 }

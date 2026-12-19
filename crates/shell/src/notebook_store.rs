@@ -14,6 +14,7 @@ use eyre::ensure;
 use eyre::eyre;
 use jiff::Timestamp;
 use std::cmp::Reverse;
+use std::collections::HashSet;
 use std::fs;
 use std::fs::File;
 use std::fs::OpenOptions;
@@ -22,6 +23,7 @@ use std::io::BufReader;
 use std::io::ErrorKind;
 use std::io::Write;
 use std::path::PathBuf;
+use teamy_cancellation::CancellationScope;
 use tracing::warn;
 
 /// Append-only NDJSON event-sourced store for Cloud Terrastodon Notebooks.
@@ -236,24 +238,102 @@ impl NotebookStore {
         &self,
         id: NotebookId,
         after: Option<NotebookRevision>,
-        scope: &teamy_cancellation::CancellationScope,
+        scope: &CancellationScope,
     ) -> Result<Vec<NotebookEvent>> {
+        self.watch_events_for_origin(id, after, ExecutionOrigin::User, scope)
+            .await
+    }
+
+    /// Wait for changes the caller can read. Replay disclosure changes before
+    /// the cursor too, using the same log read as the returned events.
+    pub(crate) async fn watch_events_for_origin(
+        &self,
+        id: NotebookId,
+        after: Option<NotebookRevision>,
+        origin: ExecutionOrigin,
+        scope: &CancellationScope,
+    ) -> Result<Vec<NotebookEvent>> {
+        let mut cursor = after;
         crate::event_watch::wait_for_change_sync(scope, || {
-            let events = self.load_events(id)?;
+            let mut events = self.load_events(id)?;
             let latest = events
                 .last()
                 .map(|event| event.revision)
                 .unwrap_or(NotebookRevision::INITIAL);
-            if let Some(after) = after {
+            if let Some(after) = cursor {
                 ensure!(after <= latest, "unknown notebook revision {after}");
+                if after == latest {
+                    return Ok(None);
+                }
             }
-            let changes = events
-                .into_iter()
-                .filter(|event| after.is_none_or(|after| event.revision > after))
-                .collect::<Vec<_>>();
-            Ok((!changes.is_empty()).then_some(changes))
+            if origin == ExecutionOrigin::Agent {
+                Self::retain_shared_events(id, &mut events)?;
+            }
+            events.retain(|event| cursor.is_none_or(|after| event.revision > after));
+            cursor = Some(latest);
+            Ok((!events.is_empty()).then_some(events))
         })
         .await
+    }
+
+    fn retain_shared_events(id: NotebookId, events: &mut Vec<NotebookEvent>) -> Result<()> {
+        // Only expose a payload if the cell was shared at that revision
+        // and remains shared now. A removal or revocation still lets prior
+        // subscribers discard their view of that cell.
+        let shared_now = NotebookSnapshot::replay(id, events, None)?
+            .cells
+            .into_iter()
+            .filter(|cell| cell.disclosure.allows_agent_read())
+            .map(|cell| cell.id)
+            .collect::<HashSet<_>>();
+        let mut shared_then = HashSet::new();
+        events.retain_mut(|event| match &mut event.kind {
+            NotebookEventKind::CellInserted {
+                cell_id,
+                disclosure,
+                ..
+            } => {
+                if disclosure.allows_agent_read() {
+                    shared_then.insert(*cell_id);
+                    shared_now.contains(cell_id)
+                } else {
+                    shared_then.remove(cell_id);
+                    false
+                }
+            }
+            NotebookEventKind::CellDisclosureChanged {
+                cell_id,
+                disclosure,
+            } => {
+                if disclosure.allows_agent_read() {
+                    shared_then.insert(*cell_id);
+                    shared_now.contains(cell_id)
+                } else {
+                    shared_then.remove(cell_id)
+                }
+            }
+            NotebookEventKind::CellRemoved { cell_id } => shared_then.remove(cell_id),
+            NotebookEventKind::CellUpdated { cell_id, .. }
+            | NotebookEventKind::CellMoved { cell_id, .. }
+            | NotebookEventKind::CellExecuted { cell_id, .. } => {
+                shared_then.contains(cell_id) && shared_now.contains(cell_id)
+            }
+            NotebookEventKind::RevisionRestored { cells, .. } => {
+                shared_then = cells
+                    .iter()
+                    .filter(|cell| cell.disclosure.allows_agent_read())
+                    .map(|cell| cell.id)
+                    .collect();
+                cells.retain(|cell| {
+                    cell.disclosure.allows_agent_read() && shared_now.contains(&cell.id)
+                });
+                true
+            }
+            NotebookEventKind::Created { .. }
+            | NotebookEventKind::Renamed { .. }
+            | NotebookEventKind::ProfileChanged { .. } => true,
+        });
+        Ok(())
     }
 
     /// Materialize a Notebook snapshot at `revision` (or latest when `None`).

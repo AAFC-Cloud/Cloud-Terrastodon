@@ -116,13 +116,24 @@ impl<'a> ChatReview<'a> {
                     None
                 },
                 context,
+                self.rules,
             )
             .await?;
         if !self.call.stages.is_empty() {
             prepared.restore_attempts(self.call.stages.iter().map(|s| &s.review.stage))?;
         }
         if let Some(binding) = &self.call.binding {
-            binding.resume(&mut prepared, &executor, results).await?;
+            // Inspect the approved operand with the same profile and decision
+            // log as dispatch. The proposal rules alone cannot see its file
+            // grant. Inspection leaves the single use for the actual open.
+            let inspection = if self.call.execution == ChatGate::Approved {
+                self.stage_executor(&binding.stage.restored().stage, &self.executor)?
+            } else {
+                executor.clone()
+            };
+            binding
+                .resume(&mut prepared, &inspection, results, self.rules)
+                .await?;
         }
         prepared.check_chat_access(&executor, self.rules)?;
         let evaluations = prepared

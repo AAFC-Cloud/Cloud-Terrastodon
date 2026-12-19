@@ -1,5 +1,6 @@
 use crate::AgentApprovalPolicy;
 use crate::AgentApprovalRule;
+use crate::AgentApprovalStore;
 use crate::AgentShellCommand;
 use crate::AgentShellStageEvaluation;
 use crate::FileOpenMode;
@@ -105,9 +106,12 @@ impl AgentShellStage {
     pub(crate) fn scoped_executor<'a>(
         &self,
         parent: &'a CloudTerrastodonExecutor,
+        rule_store: &AgentApprovalStore,
     ) -> Result<Cow<'a, CloudTerrastodonExecutor>> {
         match self.run_as {
-            Some(target) if parent.caller().is_human() => Ok(Cow::Owned(target.scoped(parent)?)),
+            Some(target) if parent.caller().is_human() => {
+                Ok(Cow::Owned(target.scoped(parent, rule_store)?))
+            }
             _ => Ok(Cow::Borrowed(parent)),
         }
     }
@@ -206,7 +210,17 @@ impl AgentShellStage {
     pub(crate) fn show_invocation_plan(&mut self) {
         fn describe(plan: &InvocationPlan, path: &str, notes: &mut Vec<String>) {
             if !plan.direct_effects().is_empty() {
-                notes.push(format!("{path} · {:?}", plan.direct_effects()));
+                let effects = plan
+                    .direct_effects()
+                    .iter()
+                    .map(|effect| match effect {
+                        Effect::Read => "read",
+                        Effect::Write => "write",
+                        Effect::Solicit => "solicit",
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                notes.push(format!("{path} · {effects}"));
             }
             for child in plan.children() {
                 let name = child
@@ -240,6 +254,9 @@ impl AgentShellStage {
             .map(InvocationPlan::to_snapshot)
             .unwrap_or_else(|| {
                 let direct_effects = AgentShellCommand::resolve(&self.command)
+                    .inspect_err(|error| {
+                        tracing::warn!(error = %format!("{error:#}"), "Resolving shell subspace effects failed");
+                    })
                     .ok()
                     .map(|command| {
                         command
@@ -275,10 +292,28 @@ impl AgentShellStage {
     ) -> OperationAuthorizationDecisionRequest {
         let mut scope_context = scope_context;
         scope_context.attempt_id = self.attempt_id;
+        let mut argument_provenance = self.argument_provenance.clone();
+        let mut pipeline_input = self.pipeline_input.clone();
+        // Control provenance is retained on the stage for branch resume. A
+        // durable grant hashes actual arguments, so attach the restriction to
+        // the concrete operand instead of inventing a "condition" field.
+        if let Some(input) = &mut pipeline_input
+            && let Some(field) = &input.bound_field
+            && field != "condition"
+            && let Some(control) = argument_provenance.remove("condition")
+        {
+            input.provenance = input.provenance.join(&control);
+            if input.provenance.has_hidden_content() {
+                input.canonical_value = None;
+            }
+            if let Some(value) = argument_provenance.get_mut(field.as_str()) {
+                *value = value.join(&control);
+            }
+        }
         OperationAuthorizationDecisionRequest {
             caller: Some(CallerPrincipal::from_scope(origin, &scope_context)),
-            argument_provenance: self.argument_provenance.clone(),
-            pipeline_input: self.pipeline_input.clone(),
+            argument_provenance,
+            pipeline_input,
             resources: self.resources.clone(),
             operation: self.operation_name.clone(),
             argument_shapes: self.argument_shapes.clone(),

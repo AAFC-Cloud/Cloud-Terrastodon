@@ -1,27 +1,31 @@
+use crate::AgentApprovalStore;
+use crate::FileOpenMode;
 use crate::agent_chat::ChatContextDraft;
 use crate::agent_chat::ChatContextDraftId;
 use crate::agent_chat::ChatDraft;
 use crate::agent_chat::ChatMessageId;
 use crate::agent_chat::ChatSnapshot;
+use crate::file_open_target::FileOpenTarget;
 use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
 use cloud_terrastodon_execution::ResourceCapabilityRight;
-use cloud_terrastodon_execution::ResourceDescriptor;
-use cloud_terrastodon_execution::ResourceKind;
 use cloud_terrastodon_ollama_types::OllamaImage;
 use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
 use eyre::Result;
 use eyre::WrapErr;
+use std::fs::File;
+use std::io::Read;
 use std::path::PathBuf;
 
-pub fn load_images(paths: &[PathBuf]) -> Result<Vec<OllamaImage>> {
-    paths
-        .iter()
-        .map(|path| {
-            let bytes = std::fs::read(path)
-                .wrap_err_with(|| format!("Reading image {}", path.display()))?;
+pub(super) fn load_images(files: Vec<File>) -> Result<Vec<OllamaImage>> {
+    files
+        .into_iter()
+        .map(|mut file| {
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)
+                .wrap_err("Reading draft image")?;
             OllamaImage::from_bytes(&bytes)
         })
         .collect()
@@ -39,44 +43,56 @@ pub fn context_draft(snapshot: &ChatSnapshot, id: ChatContextDraftId) -> Result<
         .ok_or_else(|| eyre::eyre!("Unknown context draft {id}"))
 }
 
-/// Resolve paths lexically so even a missing file needs authorization before any filesystem probe.
+/// Pin all files before asking for authority. Consumers only receive handles
+/// whose identity still matches the reviewed descriptor after authorization.
 pub(super) async fn authorized_paths(
     paths: &[PathBuf],
     executor: Option<&CloudTerrastodonExecutor>,
     caller: &CallerPrincipal,
-) -> Result<Vec<PathBuf>> {
+    rules: &AgentApprovalStore,
+) -> Result<Vec<File>> {
     if paths.is_empty() {
         return Ok(Vec::new());
     }
-    let paths = paths
-        .iter()
-        .map(std::path::absolute)
-        .collect::<std::io::Result<Vec<_>>>()?;
-    let Some(executor) = executor else {
-        eyre::ensure!(
-            caller.is_human(),
-            "File read requires an authenticated executor"
-        );
-        return Ok(paths);
-    };
-    let operation = "agent.chat.file.read";
-    let resources = paths
+    eyre::ensure!(
+        caller.is_human()
+            || executor.is_some_and(CloudTerrastodonExecutor::has_authorization_policies),
+        "Missing authorization for agent file read"
+    );
+    let targets = paths
         .iter()
         .map(|path| {
-            eyre::Ok(ResourceDescriptor {
-                kind: ResourceKind::LiveFileHandle,
-                id: path
-                    .to_str()
-                    .ok_or_else(|| eyre::eyre!("Non-UTF8 file identity"))?
-                    .to_owned(),
-                owner: CallerPrincipal::Human,
-                live_handle_id: None,
-                generation: 0,
-                rights: vec![ResourceCapabilityRight::Read],
-                required_rights: vec![ResourceCapabilityRight::Read],
-                revoked: false,
-                label: None,
-            })
+            let absolute;
+            let path = if caller.is_human() && path.is_relative() {
+                absolute = std::env::current_dir()?.join(path);
+                &absolute
+            } else {
+                path
+            };
+            FileOpenTarget::pin(path, FileOpenMode::Read, rules.directory())
+                .wrap_err_with(|| format!("Pinning chat file `{}`", path.display()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if let Some(executor) = executor {
+        authorize_reads(&targets, executor).await?;
+    }
+    targets
+        .iter()
+        .map(|target| target.open(rules.directory()))
+        .collect()
+}
+
+async fn authorize_reads(
+    targets: &[FileOpenTarget],
+    executor: &CloudTerrastodonExecutor,
+) -> Result<()> {
+    let operation = "agent.chat.file.read";
+    let resources = targets
+        .iter()
+        .map(|target| {
+            let mut descriptor = target.descriptor()?;
+            descriptor.required_rights = vec![ResourceCapabilityRight::Read];
+            eyre::Ok(descriptor)
         })
         .collect::<Result<Vec<_>>>()?;
     let request = OperationAuthorizationDecisionRequest {
@@ -99,12 +115,11 @@ pub(super) async fn authorized_paths(
         }),
     };
     executor.evaluate_authorization_request(&request).await?;
-    Ok(paths)
+    Ok(())
 }
 
 #[tokio::test]
 async fn unauthorized_files_fail_before_chat_or_file_lookup() -> Result<()> {
-    use crate::AgentApprovalStore;
     use crate::AgentChatThreadId;
     use crate::agent_chat::AgentChatContextImportArgs;
     use crate::agent_chat::AgentChatDraftEditArgs;

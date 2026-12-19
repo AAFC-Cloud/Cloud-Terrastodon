@@ -269,10 +269,14 @@ impl ResultProjection<'_> {
             (Self::Match(name), _) => Ok(name.eq_ignore_ascii_case(tag).then_some(payload)),
             (_, "Ok" | "Some") => Ok(Some(payload)),
             (Self::Healthy, "Err" | "None") => Ok(None),
-            (Self::Try, "Err") => Err(eyre!(
-                "try encountered Err({:?})",
-                Self::materialize(payload)?
-            )),
+            (Self::Try, "Err") => {
+                let error = Self::materialize(payload)?;
+                let message = match error.as_string() {
+                    Some(text) => text.as_str().to_owned(),
+                    None => facet_json::to_string(&error)?,
+                };
+                bail!("try encountered Err({message})");
+            }
             (Self::Try, "None") => Err(eyre!("try encountered None")),
             _ => Err(eyre!("{}", self.invalid_type())),
         }

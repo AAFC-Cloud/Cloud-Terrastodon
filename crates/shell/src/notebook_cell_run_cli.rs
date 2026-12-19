@@ -8,16 +8,17 @@ use crate::NotebookShowArgs;
 use crate::NotebookStore;
 use crate::ShellCommandContextRequirement;
 use crate::ShellContextKind;
-use crate::ShellToolResults;
 use crate::shell_variable_access::ShellVariableAccess;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::OutputFormat;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::ExpressionSurface;
 use eyre::ensure;
 use facet::Facet;
 use jiff::Timestamp;
+use tracing::warn;
 
 /// Execute a curated Notebook code cell under the caller's own principal and
 /// authorization policy, appending a lightweight execution summary event.
@@ -36,7 +37,6 @@ impl NotebookCellRunArgs {
         self,
         store: &'a NotebookStore,
         executor: &'a CloudTerrastodonExecutor,
-        tool_results: Option<&'a ShellToolResults>,
         rule_store: &'a AgentApprovalStore,
         mut workspace: ShellVariableAccess<'a>,
     ) -> ExecutionFuture<'a, CliOutput> {
@@ -44,6 +44,11 @@ impl NotebookCellRunArgs {
             let id = NotebookShowArgs::resolve_notebook_id(self.notebook, executor)?;
             let snapshot = store.snapshot(id, None)?;
             let (_, cell) = snapshot.resolve_cell(&self.selector)?;
+            ensure!(
+                executor.origin() != ExecutionOrigin::Agent || cell.disclosure.allows_agent_read(),
+                "cell {} is Private (human-only) and cannot be run by an agent",
+                self.selector
+            );
             ensure!(
                 cell.kind == NotebookCellKind::Code,
                 "cell {} is Markdown and cannot be executed",
@@ -54,7 +59,6 @@ impl NotebookCellRunArgs {
             let produces = cell.produces_variables.clone();
             let consumes = cell.consumes_variables.clone();
 
-            let expression: CloudTerrastodonShellExpression = source.parse()?;
             let cell_executor = executor.with_scope_context(
                 executor
                     .scope_context()
@@ -66,10 +70,13 @@ impl NotebookCellRunArgs {
             );
 
             let run_result = async {
+                let expression: CloudTerrastodonShellExpression = source.parse()?;
                 let prepared = expression
-                    .prepare_with_tool_results(
+                    .prepare_notebook_with_variables_in(
                         &cell_executor,
-                        tool_results.unwrap_or(&ShellToolResults::default()),
+                        workspace.read(),
+                        false,
+                        rule_store,
                     )
                     .await?;
                 prepared
@@ -80,15 +87,22 @@ impl NotebookCellRunArgs {
 
             match run_result {
                 Ok(output) => {
-                    let preview = output
-                        .render(
+                    let preview = if output.provenance().has_hidden_content() {
+                        None
+                    } else {
+                        match output.render(
                             Some(OutputFormat::Text),
                             false,
                             cell_executor.cancellation(),
-                        )
-                        .ok()
-                        .flatten()
-                        .map(|text| NotebookCellExecutionSummary::bounded_preview(&text));
+                        ) {
+                            Ok(text) => text
+                                .map(|text| NotebookCellExecutionSummary::bounded_preview(&text)),
+                            Err(error) => {
+                                warn!(%id, %cell_id, error = %error, "Failed to render notebook execution preview");
+                                None
+                            }
+                        }
+                    };
                     let output_shape = output.peek_facet().map(|peek| peek.shape().to_string());
                     let summary = NotebookCellExecutionSummary {
                         executed_at: Timestamp::now(),
@@ -118,17 +132,19 @@ impl NotebookCellRunArgs {
                         output_shape: None,
                         row_count: None,
                         preview: None,
-                        error_summary: Some(NotebookCellExecutionSummary::bounded_preview(
-                            &format!("{error:#}"),
-                        )),
+                        // An error has no output provenance. Return the full report
+                        // to the caller, but never persist potentially hidden inputs.
+                        error_summary: Some("Cell execution failed".to_owned()),
                         assigned_variables: produces,
                         referenced_variables: consumes,
                     };
-                    let _ = store.append_event(
+                    if let Err(append_error) = store.append_event(
                         id,
                         cell_executor.origin(),
                         NotebookEventKind::CellExecuted { cell_id, summary },
-                    );
+                    ) {
+                        warn!(%id, %cell_id, error = %append_error, "Failed to record notebook execution failure");
+                    }
                     Err(error)
                 }
             }

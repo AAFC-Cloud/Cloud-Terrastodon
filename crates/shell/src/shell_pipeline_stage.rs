@@ -1,6 +1,8 @@
 use crate::AgentShellStage;
 use crate::ShellStageGlobalArgs;
 use crate::shell_stage_command::ShellStageCommand;
+use cloud_terrastodon_execution::FieldProvenancePath;
+use cloud_terrastodon_execution::ValueProvenance;
 use eyre::Result;
 use eyre::eyre;
 
@@ -35,15 +37,22 @@ impl ShellPipelineStage {
     pub(crate) fn into_args(self) -> ShellStageCommand {
         self.args
     }
-    pub(crate) fn inherit_row(
-        &mut self,
-        p: &cloud_terrastodon_execution::ValueProvenance,
-    ) -> Result<()> {
+    pub(crate) fn inherit_row(&mut self, provenance: &ValueProvenance) -> Result<()> {
+        self.args.check_logging(provenance.has_hidden_content())?;
         if let Some(stage) = &mut self.approval {
-            stage.argument_provenance.insert(
-                cloud_terrastodon_execution::FieldProvenancePath::parse("row")?,
-                p.clone(),
-            );
+            let entry = stage
+                .argument_provenance
+                .entry(FieldProvenancePath::parse("row")?)
+                .or_default();
+            *entry = entry.join(provenance);
+        }
+        self.args.children()?;
+        if let ShellStageCommand::Shell(_, _, children) = &mut self.args
+            && let Some(children) = children.get_mut()
+        {
+            for expression in children.expressions_mut() {
+                expression.inherit_row(provenance)?;
+            }
         }
         Ok(())
     }

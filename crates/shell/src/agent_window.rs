@@ -17,91 +17,96 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 #[cfg(windows)]
-fn protect_marker(file: &std::fs::File) -> std::io::Result<()> {
-    use std::ffi::c_void;
+fn protect_marker(file: &std::fs::File) -> Result<()> {
+    use std::mem::size_of_val;
     use std::os::windows::io::AsRawHandle;
-    use std::ptr::null_mut;
-    #[link(name = "advapi32")]
-    unsafe extern "system" {
-        fn GetTokenInformation(
-            token: *mut c_void,
-            class: u32,
-            buffer: *mut c_void,
-            len: u32,
-            needed: *mut u32,
-        ) -> i32;
-        fn InitializeAcl(acl: *mut c_void, len: u32, revision: u32) -> i32;
-        fn AddAccessAllowedAce(acl: *mut c_void, revision: u32, mask: u32, sid: *mut c_void)
-        -> i32;
-        fn SetSecurityInfo(
-            handle: *mut c_void,
-            kind: u32,
-            info: u32,
-            owner: *mut c_void,
-            group: *mut c_void,
-            dacl: *mut c_void,
-            sacl: *mut c_void,
-        ) -> u32;
-    }
-    // TOKEN_USER starts with a SID pointer. Both aligned buffers have room
-    // for a maximum-size SID (68 bytes) plus their header and alignment.
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Security::ACL_REVISION;
+    use windows::Win32::Security::AddAccessAllowedAce;
+    use windows::Win32::Security::Authorization::SE_FILE_OBJECT;
+    use windows::Win32::Security::Authorization::SetSecurityInfo;
+    use windows::Win32::Security::DACL_SECURITY_INFORMATION;
+    use windows::Win32::Security::GetTokenInformation;
+    use windows::Win32::Security::InitializeAcl;
+    use windows::Win32::Security::PROTECTED_DACL_SECURITY_INFORMATION;
+    use windows::Win32::Security::TOKEN_QUERY;
+    use windows::Win32::Security::TOKEN_USER;
+    use windows::Win32::Security::TokenUser;
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    use windows::Win32::System::Threading::OpenProcessToken;
+    use windows::core::Owned;
+
+    // Both aligned buffers fit a maximum-size SID (68 bytes), its header
+    // and alignment, even with 32-bit pointers.
     let mut user = [0usize; 32];
     let mut acl = [0u32; 32];
     let mut needed = 0;
     let dacl = acl.as_mut_ptr().cast();
-    // SAFETY: GetCurrentProcessToken is the Windows pseudo-handle -4.
-    // TokenUser's SID resides in user until AddAccessAllowedAce copies it.
-    // SetSecurityInfo borrows the ACL and the exclusively opened file handle.
+    let mut token = HANDLE::default();
+    // SAFETY: the token remains open during the query. The SID in user is
+    // copied into acl before either buffer goes away. SetSecurityInfo borrows
+    // the exclusively opened marker handle and the initialized DACL.
     unsafe {
-        if GetTokenInformation(
-            (-4isize) as *mut c_void,
-            1,
-            user.as_mut_ptr().cast(),
-            std::mem::size_of_val(&user) as u32,
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
+        let token: Owned<HANDLE> = Owned::new(token);
+        GetTokenInformation(
+            *token,
+            TokenUser,
+            Some(user.as_mut_ptr().cast()),
+            size_of_val(&user) as u32,
             &mut needed,
-        ) == 0
-            || InitializeAcl(dacl, std::mem::size_of_val(&acl) as u32, 2) == 0
-            || AddAccessAllowedAce(dacl, 2, 0x001f01ff, user[0] as *mut c_void) == 0
-        {
-            return Err(std::io::Error::last_os_error());
-        }
-        // SE_FILE_OBJECT, PROTECTED_DACL_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
-        let status = SetSecurityInfo(
-            file.as_raw_handle(),
-            1,
-            0x80000004,
-            null_mut(),
-            null_mut(),
-            dacl,
-            null_mut(),
-        );
-        if status != 0 {
-            return Err(std::io::Error::from_raw_os_error(status as i32));
-        }
+        )?;
+        let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        InitializeAcl(dacl, size_of_val(&acl) as u32, ACL_REVISION)?;
+        // Grant the current user FILE_ALL_ACCESS, with no inherited entries.
+        AddAccessAllowedAce(dacl, ACL_REVISION, 0x001f01ff, sid)?;
+        SetSecurityInfo(
+            HANDLE(file.as_raw_handle()),
+            SE_FILE_OBJECT,
+            PROTECTED_DACL_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(dacl),
+            None,
+        )
+        .ok()
+        .wrap_err("Installing the window marker ACL")?;
     }
     Ok(())
 }
 
 #[cfg(windows)]
 fn dead_pid(pid: u32) -> bool {
-    use std::ffi::c_void;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
-        fn WaitForSingleObject(handle: *mut c_void, timeout: u32) -> u32;
-    }
-    // SAFETY: request only SYNCHRONIZE, own the returned handle, and poll
-    // without blocking. Access denied is inconclusive, not a stale process.
+    use windows::Win32::Foundation::ERROR_INVALID_PARAMETER;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Foundation::WAIT_FAILED;
+    use windows::Win32::Foundation::WAIT_OBJECT_0;
+    use windows::Win32::System::Threading::OpenProcess;
+    use windows::Win32::System::Threading::PROCESS_SYNCHRONIZE;
+    use windows::Win32::System::Threading::WaitForSingleObject;
+    use windows::core::Error;
+    use windows::core::Owned;
+
+    // SAFETY: OpenProcess transfers ownership on success. The nonblocking
+    // wait borrows that process handle for the duration of the call.
     unsafe {
-        let handle = OpenProcess(0x00100000, 0, pid);
-        if handle.is_null() {
-            return std::io::Error::last_os_error().raw_os_error() == Some(87);
+        let process: Owned<HANDLE> = match OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            Ok(handle) => Owned::new(handle),
+            Err(error) if error.code() == ERROR_INVALID_PARAMETER.to_hresult() => return true,
+            Err(error) => {
+                tracing::warn!(pid, %error, "Could not check window process");
+                return false;
+            }
+        };
+        let status = WaitForSingleObject(*process, 0);
+        if status == WAIT_FAILED {
+            let error = Error::from_thread();
+            tracing::warn!(pid, %error, "Could not check window process status");
         }
-        let process = OwnedHandle::from_raw_handle(handle);
-        WaitForSingleObject(process.as_raw_handle(), 0) == 0
+        status == WAIT_OBJECT_0
     }
 }
+
 #[cfg(unix)]
 fn dead_pid(pid: u32) -> bool {
     unsafe extern "C" {
@@ -198,16 +203,22 @@ async fn serve(
         let service = service.clone();
         tokio::spawn(async move {
             let _slot = slot;
-            let _ = tokio::time::timeout(Duration::from_secs(20), async move {
-                if let Ok(connection) = rpc::acceptor_on(link)
+            let serve = async move {
+                let connection = rpc::acceptor_on(link)
                     .on_lane(rpc::WindowControlDispatcher::new(service))
                     .establish_connection()
                     .await
-                {
-                    connection.closed().await;
+                    .wrap_err("Establishing window connection")?;
+                connection.closed().await;
+                eyre::Ok(())
+            };
+            match tokio::time::timeout(Duration::from_secs(20), serve).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!(error = %format_args!("{error:#}"), "Window connection failed")
                 }
-            })
-            .await;
+                Err(error) => tracing::warn!(%error, "Window connection timed out"),
+            }
         });
     }
 }
@@ -219,7 +230,7 @@ async fn connect(path: &Path) -> Result<(rpc::WindowControlClient, String)> {
     let client = rpc::initiator_on(link)
         .establish::<rpc::WindowControlClient>()
         .await
-        .map_err(|e| eyre!("Window connection failed: {e:?}"))?;
+        .wrap_err("Window connection failed")?;
     Ok((client, secret))
 }
 
@@ -240,7 +251,11 @@ async fn dispatch(dir: PathBuf, pid: Option<u32>, action: WindowAction) -> Resul
                 continue;
             };
             if dead_pid(id) {
-                let _ = std::fs::remove_file(&path);
+                if let Err(error) = std::fs::remove_file(&path)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!(%error, marker = %path.display(), "Failed to remove stale window marker");
+                }
                 continue;
             }
             if pid.is_some_and(|p| p != id) {
@@ -249,14 +264,22 @@ async fn dispatch(dir: PathBuf, pid: Option<u32>, action: WindowAction) -> Resul
             // Ignore stale discovery files after crashes. Never retry an action.
             let probe = async {
                 let (client, secret) = connect(&path).await?;
+                let reply = client
+                    .request(secret.clone(), WindowAction::Ping)
+                    .await
+                    .wrap_err("Window probe failed")?;
                 ensure!(
-                    matches!(client.request(secret.clone(), WindowAction::Ping).await, Ok(WindowReply::Text(s)) if s == id.to_string()),
+                    matches!(reply, WindowReply::Text(s) if s == id.to_string()),
                     "Window did not identify itself"
                 );
                 eyre::Ok((id, client, secret))
             };
-            if let Ok(Ok(window)) = tokio::time::timeout(Duration::from_secs(2), probe).await {
-                windows.push(window);
+            match tokio::time::timeout(Duration::from_secs(2), probe).await {
+                Ok(Ok(window)) => windows.push(window),
+                Ok(Err(error)) => {
+                    tracing::warn!(id, error = %format_args!("{error:#}"), "Window probe failed")
+                }
+                Err(error) => tracing::warn!(id, %error, "Window probe timed out"),
             }
         }
     }
@@ -279,7 +302,7 @@ async fn dispatch(dir: PathBuf, pid: Option<u32>, action: WindowAction) -> Resul
     client
         .request(secret, action)
         .await
-        .map_err(|e| eyre!("Window RPC failed: {e:?}"))
+        .wrap_err("Window RPC failed")
 }
 
 pub(crate) async fn request(
@@ -331,7 +354,9 @@ pub(crate) fn region(arg: &str) -> Result<[u32; 4]> {
         .map(|v| v.trim().parse())
         .collect::<Result<Vec<_>, _>>()?
         .try_into()
-        .map_err(|_| eyre!("Expected x,y,width,height"))?;
+        .map_err(|values: Vec<u32>| {
+            eyre!("Expected x,y,width,height, got {} values", values.len())
+        })?;
     ensure!(bounds[2] > 0 && bounds[3] > 0, "Empty capture region");
     Ok(bounds)
 }
@@ -373,7 +398,7 @@ mod tests {
             let denied = client
                 .request("wrong".to_owned(), WindowAction::Chats)
                 .await
-                .map_err(|e| eyre!("RPC: {e:?}"))?;
+                .wrap_err("Window RPC failed")?;
             assert!(matches!(denied, WindowReply::Error(_)));
             assert!(requests.try_recv().is_err());
             let fetch = tokio::spawn(dispatch(
@@ -389,7 +414,7 @@ mod tests {
             assert!(!fetch.is_finished());
             respond
                 .send(WindowReply::Text(std::process::id().to_string()))
-                .map_err(|_| eyre!("probe abandoned"))?;
+                .expect("probe abandoned");
             let (action, reply) = requests
                 .recv()
                 .await
@@ -397,7 +422,7 @@ mod tests {
             assert!(matches!(action, WindowAction::Chats));
             reply
                 .send(WindowReply::Text("chat".into()))
-                .map_err(|_| eyre!("request dropped"))?;
+                .expect("request dropped");
             assert!(matches!(fetch.await??, WindowReply::Text(s) if s == "chat"));
             drop(requests);
             server.await??;

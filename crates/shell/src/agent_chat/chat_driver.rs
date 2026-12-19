@@ -42,13 +42,25 @@ impl ChatStore {
         if policy.rule(&Target::ShellTool) == Rule::Deny {
             return Ok(vec![]);
         }
-        Ok(vec![OllamaToolDefinition{
-            kind:OllamaToolKind::Function,
-            function:OllamaToolFunctionDefinition{
-                name:Target::SHELL_TOOL_NAME.parse()?,
-                description:"Run one Cloud Terrastodon typed shell pipeline. Use CT commands only. Bash syntax, redirection and external utilities are unsupported. Azure DevOps pipelines are build definitions. Start with help azure dev-ops build definition list and ask for missing scope. Use help list --short | find TERM for discovery, help COMMAND for usage. Azure operations need explicit --tenant and --account. Ask if the identity, organization or project is unclear. Use select and limit for compact results. Inspect your chat via agent chat status CHAT_ID, agent chat tool call list CHAT_ID or agent chat limits show CHAT_ID.".into(),
-                parameters:facet_json::from_str(r#"{"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":false}"#)?,
-            }
+        Ok(vec![OllamaToolDefinition {
+            kind: OllamaToolKind::Function,
+            function: OllamaToolFunctionDefinition {
+                name: Target::SHELL_TOOL_NAME.parse()?,
+                description: concat!(
+                    "Run one Cloud Terrastodon typed shell pipeline. Use CT commands only. ",
+                    "Bash syntax, redirection and external utilities are unsupported. ",
+                    "Use help list --short | find TERM for discovery, help COMMAND for usage. ",
+                    "Azure operations need explicit --tenant and --account. ",
+                    "Ask if the identity, organization or project is unclear. ",
+                    "Use select and limit for compact results. Inspect your chat via ",
+                    "agent chat status CHAT_ID, agent chat tool call list CHAT_ID ",
+                    "or agent chat limits show CHAT_ID."
+                )
+                .into(),
+                parameters: facet_json::from_str(
+                    r#"{"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":false}"#,
+                )?,
+            },
         }])
     }
 
@@ -76,8 +88,12 @@ impl ChatStore {
             .take(6)
             .map(|m| {
                 format!(
-                    "{:?} {}",
-                    m.message.role,
+                    "{} {}",
+                    if m.message.role == OllamaMessageRole::User {
+                        "User"
+                    } else {
+                        "Assistant"
+                    },
                     m.message.content.chars().take(500).collect::<String>()
                 )
             })
@@ -143,9 +159,9 @@ impl ChatStore {
                 && percent >= u64::from(chat.limits.threshold_percent.unwrap_or_default())
             {
                 prompt.push_str(&format!(
- "\nEstimated context usage {}/{window} tokens ({percent}%). Tool headroom {} tokens.",
- usage.used_tokens, usage.headroom_tokens
- ));
+                    "\nEstimated context usage {}/{window} tokens ({percent}%). Tool headroom {} tokens.",
+                    usage.used_tokens, usage.headroom_tokens
+                ));
             }
         }
         let mut messages = vec![OllamaMessage::new(OllamaMessageRole::System, prompt)];
@@ -176,10 +192,14 @@ impl ChatStore {
         .or_else(|error| {
             // A concurrent Cancel owns the terminal outcome, including when
             // it landed between validation and dispatch or during inference.
-            if let Ok(current) = self.snapshot(id)
-                && matches!(current.status.state, ChatState::Cancelled)
-            {
-                return Ok(current);
+            match self.snapshot(id) {
+                Ok(current) if matches!(current.status.state, ChatState::Cancelled) => {
+                    return Ok(current);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(%id, error = %format!("{error:#}"), "Checking for concurrent cancellation failed");
+                }
             }
             Err(error)
         })
@@ -329,7 +349,9 @@ impl ChatStore {
                                     break Err(e.into());
                                 }
                                 let current = self.shared_snapshot(id)?;
-                                if !matches!(current.status.state, S::Inferring) { return Ok(current.status.clone()); }
+                                if !matches!(current.status.state, S::Inferring) {
+                                    return Ok(current.status.clone());
+                                }
                             }
                         }
                     };
@@ -409,7 +431,23 @@ impl ChatStore {
                                     ChatGate::Allowed
                                 })
                             }
-Ok(true) if call.execution!=ChatGate::Approved || stages.iter().enumerate().skip(call.binding.as_ref().map_or(0,|b|b.index)).any(|(index,item)|item.stage.will_execute && !item.stage.needs_pipeline_input && item.evaluation.effective_rule==crate::AgentApprovalRule::Ask && !matches!(&call.review,Some(ChatReviewChoice::Run{granted,..}) if granted.contains(&index)))=>{
+                            Ok(true)
+                                if call.execution != ChatGate::Approved
+                                    || stages
+                                        .iter()
+                                        .enumerate()
+                                        .skip(call.binding.as_ref().map_or(0, |b| b.index))
+                                        .any(|(index, item)| {
+                                            item.stage.will_execute
+                                                && !item.stage.needs_pipeline_input
+                                                && item.evaluation.effective_rule == Rule::Ask
+                                                && !matches!(
+                                                    &call.review,
+                                                    Some(ChatReviewChoice::Run { granted, .. })
+                                                        if granted.contains(&index)
+                                                )
+                                        }) =>
+                            {
                                 P::Rejected("Permission changed during review".into())
                             }
                             Ok(_) => {
@@ -442,10 +480,17 @@ Ok(true) if call.execution!=ChatGate::Approved || stages.iter().enumerate().skip
                                         result = &mut work => break result,
                                         _ = tokio::time::sleep(Duration::from_millis(200)) => {
                                             let current = self.shared_snapshot(id)?;
-                                            if !matches!(current.status.state,S::Executing(active) if active==cid) {
+                                            if !matches!(current.status.state, S::Executing(active) if active == cid) {
                                                 token.request_cancel("Agent chat tool cancelled");
-                                                let _ = work.await;
-                                                if let Some(host) = host { host.tool_finished(cid); }
+                                                if let Err(error) = work.await {
+                                                    tracing::warn!(
+                                                        error = %format!("{error:#}"),
+                                                        "Agent chat tool returned an error during cancellation"
+                                                    );
+                                                }
+                                                if let Some(host) = host {
+                                                    host.tool_finished(cid);
+                                                }
                                                 return Ok(current.status.clone());
                                             }
                                         }

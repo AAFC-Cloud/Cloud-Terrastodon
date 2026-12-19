@@ -13,7 +13,6 @@ use crate::NotebookStartArgs;
 use crate::NotebookStatusArgs;
 use crate::NotebookStopArgs;
 use crate::NotebookWaitArgs;
-use crate::ShellToolResults;
 use crate::ShellVariables;
 use crate::shell_pipeline_shape::ShellPipelineShape;
 use crate::shell_variable_access::ShellVariableAccess;
@@ -70,7 +69,6 @@ impl NotebookArgs {
         let mut variables = ShellVariables::default();
         self.invoke_with_store(
             executor,
-            None,
             &rule_store,
             ShellVariableAccess::Writable(&mut variables),
         )
@@ -140,7 +138,6 @@ impl NotebookArgs {
     pub(crate) fn invoke_with_store<'a>(
         self,
         executor: &'a CloudTerrastodonExecutor,
-        tool_results: Option<&'a ShellToolResults>,
         rule_store: &'a AgentApprovalStore,
         workspace: ShellVariableAccess<'a>,
     ) -> ExecutionFuture<'a, CliOutput> {
@@ -159,8 +156,7 @@ impl NotebookArgs {
                 NotebookCommand::Cancel(args) => args.invoke(executor).await,
                 NotebookCommand::RunAll(args) => args.invoke(executor).await,
                 NotebookCommand::Cell(args) => {
-                    args.invoke(&store, executor, tool_results, rule_store, workspace)
-                        .await
+                    args.invoke(&store, executor, rule_store, workspace).await
                 }
                 NotebookCommand::Event(args) => args.invoke(&store, executor).await,
             }
@@ -173,21 +169,153 @@ mod tests {
     use crate::AgentApprovalStore;
     use crate::CloudTerrastodonShellExpression;
     use crate::NotebookCellDisclosure;
+    use crate::NotebookCellId;
+    use crate::NotebookCellKind;
+    use crate::NotebookCellRunArgs;
     use crate::NotebookCellShowView;
+    use crate::NotebookEvent;
     use crate::NotebookEventKind;
+    use crate::NotebookEventWatchArgs;
     use crate::NotebookRevision;
     use crate::NotebookSnapshot;
     use crate::ShellToolResults;
     use crate::ShellVariables;
+    use crate::shell_variable_access::ShellVariableAccess;
+    use cloud_terrastodon_app::CliOutput;
     use cloud_terrastodon_cache::WorkCache;
     use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
     use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+    use cloud_terrastodon_execution::DisclosurePolicy;
     use cloud_terrastodon_execution::ExecutionOrigin;
     use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
     use eyre::Result;
     use std::sync::Arc;
     use teamy_cancellation::CancellationToken;
     use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn notebook_cell_run_and_event_watch_protect_private_and_hidden_values() -> Result<()> {
+        let dir = tempdir()?;
+        let rules = AgentApprovalStore::new(dir.path().into());
+        let store = rules.notebook_store();
+        let id = store.create("Privacy", ExecutionOrigin::User)?.id;
+        let cell_id = NotebookCellId::new();
+        let inserted = store.append_event(
+            id,
+            ExecutionOrigin::User,
+            NotebookEventKind::CellInserted {
+                cell_id,
+                index: 0,
+                kind: NotebookCellKind::Code,
+                name: None,
+                source: "echo private-initial".into(),
+                disclosure: NotebookCellDisclosure::Private,
+            },
+        )?;
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let user = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                let agent = user.with_origin(ExecutionOrigin::Agent);
+                let mut vars = ShellVariables::default();
+                let run = NotebookCellRunArgs {
+                    selector: "0".into(),
+                    notebook: Some(id),
+                };
+                let denied = run
+                    .clone()
+                    .invoke(&store, &agent, &rules, ShellVariableAccess::Writable(&mut vars))
+                    .await
+                    .expect_err("agent must not run a private cell");
+                assert!(format!("{denied:#}").contains("Private (human-only)"));
+                assert_eq!(store.snapshot(id, None)?.revision, inserted.revision);
+
+                vars.set(
+                    "secret",
+                    CliOutput::facet("hidden-payload".to_owned())
+                        .with_disclosure(DisclosurePolicy::Hidden),
+                )?;
+                let update = |source: &str| {
+                    store.append_event(
+                        id,
+                        ExecutionOrigin::User,
+                        NotebookEventKind::CellUpdated {
+                            cell_id,
+                            source: source.to_owned(),
+                            name: None,
+                        },
+                    )
+                };
+                update("echo private-edited")?;
+                run.clone()
+                    .invoke(&store, &user, &rules, ShellVariableAccess::Writable(&mut vars))
+                    .await?;
+                let restored = store.restore_revision(
+                    id,
+                    store.snapshot(id, None)?.revision,
+                    ExecutionOrigin::User,
+                )?;
+                let watch = NotebookEventWatchArgs { notebook: id, after: None };
+                let private = watch.clone().invoke(&store, &agent).await?;
+                let projected = private.peek_facet().unwrap().get::<Vec<NotebookEvent>>()?;
+                assert_eq!(projected.len(), 2);
+                assert!(matches!(projected[0].kind, NotebookEventKind::Created { .. }));
+                assert!(matches!(
+                    &projected[1].kind,
+                    NotebookEventKind::RevisionRestored { cells, .. } if cells.is_empty()
+                ));
+                let human = watch.invoke(&store, &user).await?;
+                let history = human.peek_facet().unwrap().get::<Vec<NotebookEvent>>()?;
+                assert!(history.iter().any(|event| matches!(
+                    &event.kind,
+                    NotebookEventKind::CellExecuted { summary, .. }
+                        if summary.preview.as_deref().is_some_and(|text| text.contains("private-edited"))
+                )));
+
+                store.append_event(
+                    id,
+                    ExecutionOrigin::User,
+                    NotebookEventKind::CellDisclosureChanged {
+                        cell_id,
+                        disclosure: NotebookCellDisclosure::SharedWithAgent,
+                    },
+                )?;
+                update("$secret")?;
+                let hidden = run.clone()
+                    .invoke(&store, &user, &rules, ShellVariableAccess::Writable(&mut vars))
+                    .await?;
+                assert!(hidden.provenance().has_hidden_content());
+                let snapshot = store.snapshot(id, None)?;
+                let success = snapshot.cells[0].last_execution.as_ref().unwrap();
+                assert!(success.succeeded && success.preview.is_none() && success.error_summary.is_none());
+
+                update("$secret | from json")?;
+                let error = run
+                    .invoke(&store, &user, &rules, ShellVariableAccess::Writable(&mut vars))
+                    .await
+                    .expect_err("hidden text is not JSON");
+                assert!(format!("{error:#}").contains("decoding JSON"), "{error:#}");
+                let log = std::fs::read_to_string(store.notebook_path(id))?;
+                assert!(!log.contains("hidden-payload"));
+                let shared = NotebookEventWatchArgs {
+                    notebook: id,
+                    after: Some(restored.revision),
+                }
+                .invoke(&store, &agent)
+                .await?;
+                let events = shared.peek_facet().unwrap().get::<Vec<NotebookEvent>>()?;
+                let NotebookEventKind::CellExecuted { summary, .. } = &events.last().unwrap().kind else {
+                    eyre::bail!("Missing shared execution failure");
+                };
+                assert!(!summary.succeeded);
+                assert!(summary.preview.is_none());
+                assert_eq!(summary.error_summary.as_deref(), Some("Cell execution failed"));
+                eyre::Ok(())
+            }).await
+    }
 
     #[tokio::test]
     async fn notebook_shell_commands_curate_address_revisions_and_enforce_private_disclosure()
@@ -335,6 +463,7 @@ mod tests {
                     .expect("show returns snapshot")
                     .get::<NotebookSnapshot>()?;
                 assert!(agent_snap.cells[0].last_execution.is_none());
+                assert!(agent_snap.cells[0].source.is_empty());
 
                 // Once Human toggles disclosure to SharedWithAgent, Agent can read output.
                 notebook_store.append_event(

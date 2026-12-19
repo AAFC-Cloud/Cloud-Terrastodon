@@ -1,3 +1,4 @@
+use crate::AgentApprovalStore;
 use crate::scope_command::ScopeSubcommand;
 use crate::variable_command::VariableSubcommand;
 use cloud_terrastodon_execution::ResourceCapabilityRight;
@@ -32,6 +33,7 @@ impl AuthPreflightArgs {
         self,
         executor: &CloudTerrastodonExecutor,
         variables: Option<&ShellVariables>,
+        rule_store: &AgentApprovalStore,
     ) -> Result<CliOutput> {
         let mut stages = Vec::new();
         let expression = self.expression.parse()?;
@@ -44,11 +46,16 @@ impl AuthPreflightArgs {
             "",
             &mut stages,
             &mut vec![BTreeMap::new()],
+            rule_store,
         )
         .await?;
         Ok(CliOutput::facet(AuthPreflightReport { stages }))
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Preflight carries the active policy and workspace through each nested pipeline"
+    )]
     async fn inspect(
         expression: &CloudTerrastodonShellExpression,
         executor: &CloudTerrastodonExecutor,
@@ -57,6 +64,7 @@ impl AuthPreflightArgs {
         path: &str,
         stages: &mut Vec<AuthPreflightStage>,
         bindings: &mut Bindings,
+        rule_store: &AgentApprovalStore,
     ) -> Result<PreflightInput> {
         let mut result = PreflightInput::default();
         for statement in std::iter::once(expression).chain(&expression.following_statements) {
@@ -68,7 +76,7 @@ impl AuthPreflightArgs {
                 if !stage.will_execute {
                     continue;
                 }
-                let scoped = stage.scoped_executor(executor)?;
+                let scoped = stage.scoped_executor(executor, rule_store)?;
                 result = Box::pin(Self::command(
                     command.args(),
                     stage,
@@ -79,6 +87,7 @@ impl AuthPreflightArgs {
                     path,
                     stages,
                     bindings,
+                    rule_store,
                 ))
                 .await?;
             }
@@ -100,6 +109,7 @@ impl AuthPreflightArgs {
         path: &str,
         stages: &mut Vec<AuthPreflightStage>,
         bindings: &mut Bindings,
+        rule_store: &AgentApprovalStore,
     ) -> Result<PreflightInput> {
         let mut loaded = None;
         for (field, name) in command.variable_reads() {
@@ -131,8 +141,12 @@ impl AuthPreflightArgs {
             command.canonicalize_arguments(&mut stage, executor).await?;
             if let Some(ShellCommand::Open(open)) = command.shell_command() {
                 stage.resources.push(
-                    crate::file_open_target::FileOpenTarget::pin(&open.path, open.mode)?
-                        .descriptor()?,
+                    crate::file_open_target::FileOpenTarget::pin(
+                        &open.path,
+                        open.mode,
+                        rule_store.directory(),
+                    )?
+                    .descriptor()?,
                 );
             }
         }
@@ -222,7 +236,7 @@ impl AuthPreflightArgs {
         let children = command.children()?;
         if let ShellChildren::Block(body) = children {
             let scoped = if executor.caller().is_human() {
-                Some(crate::ShellRunAs::Agent.scoped(executor)?)
+                Some(crate::ShellRunAs::Agent.scoped(executor, rule_store)?)
             } else {
                 None
             };
@@ -234,6 +248,7 @@ impl AuthPreflightArgs {
                 path,
                 stages,
                 bindings,
+                rule_store,
             )
             .await;
         }
@@ -247,6 +262,7 @@ impl AuthPreflightArgs {
                 &format!("{path}if condition / "),
                 stages,
                 bindings,
+                rule_store,
             )
             .await?;
             let base = bindings.clone();
@@ -262,6 +278,7 @@ impl AuthPreflightArgs {
                         &path,
                         stages,
                         &mut branch_vars,
+                        rule_store,
                     )
                     .await?;
                     for (frame, values) in bindings.iter_mut().zip(branch_vars) {
@@ -289,7 +306,7 @@ impl AuthPreflightArgs {
         if !rows.is_empty() {
             let child = format!("{path}{} row / ", stage.command);
             let inner = Box::pin(Self::rows(
-                rows, executor, variables, &child, stages, &prior, bindings,
+                rows, executor, variables, &child, stages, &prior, bindings, rule_store,
             ))
             .await?;
             stage.argument_provenance.insert(
@@ -327,6 +344,10 @@ impl AuthPreflightArgs {
         Ok(())
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Rows inherit the enclosing pipeline's authorization and input bindings"
+    )]
     async fn rows(
         pipelines: &[Vec<ShellReviewStep>],
         parent: &CloudTerrastodonExecutor,
@@ -335,6 +356,7 @@ impl AuthPreflightArgs {
         stages: &mut Vec<AuthPreflightStage>,
         outer: &PreflightInput,
         bindings: &Bindings,
+        rule_store: &AgentApprovalStore,
     ) -> Result<PreflightInput> {
         let mut outputs = PreflightInput::default();
         for pipeline in pipelines {
@@ -356,6 +378,7 @@ impl AuthPreflightArgs {
                             path,
                             stages,
                             &mut local,
+                            rule_store,
                         )
                         .await?;
                     }
@@ -363,7 +386,7 @@ impl AuthPreflightArgs {
                         Self::report(stage, executor, false, path, stages).await?;
                         let child = format!("{path}{} row / ", stage.command);
                         prior = Box::pin(Self::rows(
-                            nested, executor, variables, &child, stages, &prior, &local,
+                            nested, executor, variables, &child, stages, &prior, &local, rule_store,
                         ))
                         .await?;
                     }
@@ -379,15 +402,8 @@ impl AuthPreflightArgs {
                         Self::report(&stage, executor, true, path, stages).await?;
                         prior = PreflightInput::result(&stage, PipelineBehavior::Invoke)?;
                     }
-                    ShellReviewStep::Provider(operation) => {
-                        stages.push(AuthPreflightStage {
-                            command: operation.clone(),
-                            operation: operation.clone(),
-                            reason: format!("{path}Provider input will be checked when bound"),
-                            decision: "Deferred".into(),
-                            resources: vec![],
-                            has_hidden_inputs: false,
-                        });
+                    ShellReviewStep::Provider(stage) => {
+                        Self::report(stage, executor, true, path, stages).await?;
                         prior = PreflightInput::value(&CliOutput::none())?;
                     }
                 }

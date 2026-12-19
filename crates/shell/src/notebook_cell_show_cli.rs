@@ -1,4 +1,3 @@
-use crate::NotebookCellDisclosure;
 use crate::NotebookCellShowView;
 use crate::NotebookId;
 use crate::NotebookRevision;
@@ -26,7 +25,7 @@ pub struct NotebookCellShowArgs {
     /// Historical generational revision to inspect; defaults to the latest revision.
     #[facet(figue::named, default)]
     pub revision: Option<NotebookRevision>,
-    /// Return only the cell's input source.
+    /// Return only the cell's input source. Private cells require explicit sharing with agents.
     #[facet(figue::named, default)]
     pub input: bool,
     /// Return the cell's execution output summary (requires explicit disclosure for Agents on Private cells).
@@ -46,16 +45,11 @@ impl NotebookCellShowArgs {
         let wants_output = self.output || !self.input;
         let wants_input = self.input || !self.output;
 
-        if wants_output
-            && executor.origin() == ExecutionOrigin::Agent
-            && cell.disclosure == NotebookCellDisclosure::Private
-        {
-            ensure!(
-                false,
-                "cell #{ordinal} ({}) is Private (human-only); toggle 'Shared with agent' on the cell before an agent may read its output",
-                cell.id
-            );
-        }
+        ensure!(
+            executor.origin() != ExecutionOrigin::Agent || cell.disclosure.allows_agent_read(),
+            "cell #{ordinal} ({}) is Private (human-only); toggle 'Shared with agent' before an agent may read this cell",
+            cell.id
+        );
 
         let view = NotebookCellShowView {
             notebook_id: snapshot.id,

@@ -9,12 +9,15 @@ use crate::PermitCommand;
 use crate::SelectCommand;
 use crate::ShellVariables;
 use crate::extend_command::ExtendCommand;
+use crate::file_path_normalization::canonical_read_root;
 use crate::from_json_command::FromJsonCommand;
 use crate::is_command::IsCommand;
 use crate::shell_pipeline_stage::ShellPipelineStage;
 use crate::shell_row_operation::ShellRowOperation;
 use crate::shell_row_program::ShellRowProgram;
+use crate::shell_token::ShellToken;
 use crate::shell_token_stream::ShellTokenStream;
+use crate::shell_variable_reference::ShellVariableReference;
 use crate::value_command::ValueCommand;
 use crate::variable_set_command::VariableSetCommand;
 use crate::where_command::WhereCommand;
@@ -28,21 +31,24 @@ use eyre::bail;
 use eyre::ensure;
 use facet::Facet;
 use facet_value::Value;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fmt;
+use std::path::Path;
 use std::str::FromStr;
+use std::sync::Arc;
+use std::sync::LazyLock;
 use std::sync::Mutex;
-use std::sync::OnceLock;
-use std::sync::RwLock;
+use std::sync::Weak;
 
 /// A statically validated `ct` shell expression evaluated as an authorization rule.
 ///
 /// The raw source string is kept private so every constructed or deserialized
 /// value passes syntax parsing and rule-evaluation static validation.
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Facet)]
-#[facet(proxy = String)]
-pub struct ShellRuleExpression(String);
+#[facet(proxy = String, json::proxy = Arc<str>)]
+pub struct ShellRuleExpression(Arc<str>);
 
 impl ShellRuleExpression {
     pub(crate) const CHAT_SCOPE_ID: &str = "built-in:chat-scope";
@@ -59,7 +65,6 @@ impl ShellRuleExpression {
             AgentChatContextAutoMeterArgs::SHAPE,
             AgentChatPermissionsArgs::SHAPE,
             AgentChatToolCallReplaceArgs::SHAPE,
-            AgentChatToolCallApproveArgs::SHAPE,
             AgentChatStepArgs::SHAPE,
             AgentChatToolCallDenyArgs::SHAPE,
             AgentChatPauseArgs::SHAPE,
@@ -201,6 +206,82 @@ impl ShellRuleExpression {
         r#"}"#,
     );
 
+    /// The rule source is also its persisted form. Only replace the directory
+    /// tokens, preserving surrounding quoting, predicates and literal messages.
+    fn normalize_read_roots(source: &str) -> Result<Cow<'_, str>> {
+        if !source.contains("read-under") {
+            return Ok(Cow::Borrowed(source));
+        }
+        let mut tokens = ShellTokenStream::new(source);
+        let mut rewritten = String::new();
+        let mut copied = 0;
+        let mut command = None;
+        while !tokens.remainder().is_empty() {
+            let start = source.len() - tokens.remainder().trim_start().len();
+            let Some(token) = tokens.next().transpose()? else {
+                break;
+            };
+            let replacement = match token {
+                ShellToken::Pipe | ShellToken::Semicolon => {
+                    command = None;
+                    continue;
+                }
+                ShellToken::Block(body)
+                    if matches!(command.as_deref(), Some("if" | "var" | "variable")) =>
+                {
+                    format!("{{{}}}", Self::normalize_read_roots(&body)?)
+                }
+                ShellToken::Literal(arg) if command.is_none() => {
+                    if let Some((_, rhs)) = ShellVariableReference::assignment(&source[start..]) {
+                        tokens =
+                            ShellTokenStream::new(&source[source.trim_end().len() - rhs.len()..]);
+                        continue;
+                    }
+                    if arg != "ct" {
+                        command = Some(arg);
+                    }
+                    continue;
+                }
+                ShellToken::Literal(arg)
+                    if command.as_deref() == Some("if") && arg.contains("read-under") =>
+                {
+                    ShellTokenStream::quote_argument(&Self::normalize_read_roots(&arg)?)
+                }
+                ShellToken::Literal(arg) if command.as_deref() == Some("permit") => {
+                    if matches!(arg.as_str(), "--message" | "--stop-after") {
+                        tokens
+                            .next()
+                            .transpose()?
+                            .ok_or_else(|| eyre::eyre!("Missing argument after {arg}"))?;
+                        continue;
+                    }
+                    let path = if arg == "--read-under" {
+                        let Some(ShellToken::Literal(path)) = tokens.next().transpose()? else {
+                            bail!("permit --read-under requires a directory");
+                        };
+                        path
+                    } else if let Some(path) = arg.strip_prefix("--read-under=") {
+                        path.to_owned()
+                    } else {
+                        continue;
+                    };
+                    let root = canonical_read_root(Path::new(&path))?;
+                    let root = root
+                        .to_str()
+                        .ok_or_else(|| eyre::eyre!("Invalid root encoding"))?;
+                    let escaped = root.replace('\\', "\\\\").replace('"', "\\\"");
+                    format!("--read-under \"{escaped}\"")
+                }
+                _ => continue,
+            };
+            rewritten.push_str(&source[copied..start]);
+            rewritten.push_str(&replacement);
+            copied = source.len() - tokens.remainder().len();
+        }
+        rewritten.push_str(&source[copied..]);
+        Ok(Cow::Owned(rewritten))
+    }
+
     /// Borrow the validated `ct` shell rule expression source.
     pub fn as_str(&self) -> &str {
         &self.0
@@ -243,7 +324,7 @@ impl ShellRuleExpression {
             ),
             (
                 Self::CHAT_SCOPE_ID,
-                3,
+                4,
                 "Protect chat ownership and private drafts",
                 Self::chat_scope()?,
             ),
@@ -478,7 +559,7 @@ pub(crate) fn validate_stage_for_rule_evaluation(stage: &ShellPipelineStage) -> 
                 .wrap_err("validating if else-branch for rule evaluation")?;
         }
     } else if let Ok(is_command) = args.get::<IsCommand>() {
-        is_command.prepare()?;
+        is_command.prepare_in_rule()?;
     } else if let Ok(where_command) = args.get::<WhereCommand>()
         && !where_command.expression.is_empty()
     {
@@ -534,30 +615,61 @@ impl FromStr for ShellRuleExpression {
     type Err = Report;
 
     fn from_str(value: &str) -> Result<Self> {
-        let trimmed = value.trim();
+        let normalized = Self::normalize_read_roots(value)?;
+        Self::validated(normalized.trim())
+    }
+}
+
+impl ShellRuleExpression {
+    fn validated(trimmed: &str) -> Result<Self> {
         ensure!(!trimmed.is_empty(), "shell rule expression cannot be empty");
-        static VALIDATED: OnceLock<RwLock<HashSet<String>>> = OnceLock::new();
-        let validated = VALIDATED.get_or_init(|| RwLock::new(HashSet::new()));
-        if let Ok(guard) = validated.read()
-            && guard.contains(trimmed)
+        static VALIDATED: LazyLock<Mutex<HashMap<String, Weak<str>>>> =
+            LazyLock::new(Default::default);
+        if let Some(source) = VALIDATED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(trimmed)
+            .and_then(Weak::upgrade)
         {
-            return Ok(Self(trimmed.to_owned()));
+            return Ok(Self(source));
         }
-        let expression = CloudTerrastodonShellExpression::parse_cached_rule_expression(trimmed)
-            .wrap_err("parsing shell rule expression")?;
-        expression
-            .validate_for_rule_evaluation()
-            .wrap_err("validating shell rule expression for rule evaluation")?;
-        if let Ok(mut guard) = validated.write() {
-            guard.insert(trimmed.to_owned());
-        }
-        Ok(Self(trimmed.to_owned()))
+        let source: Arc<str> = trimmed.into();
+        CloudTerrastodonShellExpression::with_rule_source(&source, || {
+            let expression = CloudTerrastodonShellExpression::parse_cached_rule_expression(trimmed)
+                .wrap_err("parsing shell rule expression")?;
+            expression
+                .validate_for_rule_evaluation()
+                .wrap_err("validating shell rule expression for rule evaluation")
+        })?;
+        let mut validated = VALIDATED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        validated.retain(|_, live| live.strong_count() > 0);
+        validated.insert(trimmed.to_owned(), Arc::downgrade(&source));
+        Ok(Self(source))
     }
 }
 
 impl fmt::Display for ShellRuleExpression {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.0)
+    }
+}
+
+// The persisted JSON source already names the reviewed directory. Resolving
+// it again could silently transfer a grant to a replacement symlink or junction.
+// Static validation still rejects relative paths and parent traversal.
+impl TryFrom<Arc<str>> for ShellRuleExpression {
+    type Error = Report;
+
+    fn try_from(value: Arc<str>) -> Result<Self> {
+        Self::validated(value.trim())
+    }
+}
+
+impl From<&ShellRuleExpression> for Arc<str> {
+    fn from(value: &ShellRuleExpression) -> Self {
+        Arc::clone(&value.0)
     }
 }
 
@@ -571,7 +683,7 @@ impl TryFrom<String> for ShellRuleExpression {
 
 impl From<&ShellRuleExpression> for String {
     fn from(value: &ShellRuleExpression) -> Self {
-        value.0.clone()
+        value.0.to_string()
     }
 }
 

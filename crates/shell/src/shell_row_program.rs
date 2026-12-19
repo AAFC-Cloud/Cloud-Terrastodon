@@ -1,3 +1,4 @@
+use crate::AgentApprovalStore;
 use crate::ShellMappedEntry;
 use crate::ShellVariables;
 use crate::shell_pipeline_shape::ShellPipelineShape;
@@ -139,16 +140,22 @@ impl ShellRowProgram {
         scope: ShellRowScope<'_>,
         executor: &CloudTerrastodonExecutor,
         variables: Option<&ShellVariables>,
+        rule_store: Option<&AgentApprovalStore>,
+        read_only: bool,
     ) -> Result<(Value, ValueProvenance)> {
         match self {
-            Self::Expression(expression) => expression.evaluate(scope, executor, variables).await,
+            Self::Expression(expression) => {
+                expression
+                    .evaluate(scope, executor, variables, rule_store, read_only)
+                    .await
+            }
             Self::Record(fields) => {
                 let mut provenance = scope.provenance();
                 let mut object = VObject::new();
                 for (name, expression) in fields {
                     executor.cancellation().bail_if_cancelled()?;
                     let (value, child) = expression
-                        .evaluate(scope, executor, variables)
+                        .evaluate(scope, executor, variables, rule_store, read_only)
                         .await
                         .wrap_err_with(|| format!("evaluating {name}"))?;
                     provenance = provenance.join(&child);
@@ -164,13 +171,19 @@ impl ShellRowProgram {
         scope: ShellRowScope<'_>,
         executor: &CloudTerrastodonExecutor,
         variables: Option<&ShellVariables>,
+        rule_store: Option<&AgentApprovalStore>,
+        read_only: bool,
     ) -> Result<CliOutput> {
         match self {
             Self::Expression(expression) => {
-                expression.evaluate_output(scope, executor, variables).await
+                expression
+                    .evaluate_output(scope, executor, variables, rule_store, read_only)
+                    .await
             }
             Self::Record(_) => {
-                let (value, p) = self.evaluate(scope, executor, variables).await?;
+                let (value, p) = self
+                    .evaluate(scope, executor, variables, rule_store, read_only)
+                    .await?;
                 Ok(CliOutput::facet(value).with_provenance(p))
             }
         }

@@ -3,6 +3,7 @@ use super::ChatEvent;
 use super::ChatSnapshot;
 use super::ChatStatus;
 use crate::AgentChatThreadId;
+use crate::ShellToolResults;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_ollama_types::OllamaModelName;
 use eyre::Result;
@@ -23,7 +24,14 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 #[cfg(test)]
-thread_local! { static PROJECTION_READS:std::cell::RefCell<Vec<(u64,u64)>>=const{std::cell::RefCell::new(Vec::new())}; }
+thread_local! {
+    static PROJECTION_READS: std::cell::RefCell<Vec<(u64, u64)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+// Use the existing projection cache's retention window for idle sessions too.
+// A driver or viewer holding a session always keeps its live workspace.
+const RECENT_CHATS: usize = 16;
 
 /// A newline commits one event. The writer locks only for the compare-and-append.
 /// Readers ignore an unterminated tail, including a partial UTF-8 code point.
@@ -33,18 +41,24 @@ pub struct ChatStore {
 }
 
 impl ChatStore {
-    pub fn session(&self, id: AgentChatThreadId) -> Result<crate::ShellToolResults> {
-        use std::collections::HashMap;
-        use std::sync::LazyLock;
-        use std::sync::Mutex;
-        static SESSIONS: LazyLock<Mutex<HashMap<PathBuf, crate::ShellToolResults>>> =
-            LazyLock::new(Default::default);
-        Ok(SESSIONS
+    pub fn session(&self, id: AgentChatThreadId) -> Result<ShellToolResults> {
+        static SESSIONS: Mutex<Vec<(PathBuf, ShellToolResults)>> = Mutex::new(Vec::new());
+        let path = self.path(id);
+        let mut sessions = SESSIONS
             .lock()
-            .map_err(|_| eyre::eyre!("Session store poisoned"))?
-            .entry(self.path(id))
-            .or_default()
-            .clone())
+            .map_err(|error| eyre::eyre!("Locking chat sessions: {error}"))?;
+        let session = sessions
+            .iter()
+            .position(|(key, _)| key == &path)
+            .map(|index| sessions.remove(index).1)
+            .unwrap_or_default();
+        sessions.insert(0, (path, session.clone()));
+        let mut recent = 0;
+        sessions.retain(|(_, session)| {
+            recent += 1;
+            recent <= RECENT_CHATS || Arc::strong_count(&session.variables) > 1
+        });
+        Ok(session)
     }
     pub fn new(directory: PathBuf) -> Self {
         Self { directory }
@@ -186,15 +200,24 @@ impl ChatStore {
     // cursor, so a torn final event is reread after repair or completion.
     fn project(&self, mut file: &File, id: AgentChatThreadId) -> Result<(Arc<ChatSnapshot>, u64)> {
         use std::time::SystemTime;
-        type Stamp = (u64, SystemTime, Option<SystemTime>, u64);
+        type Stamp = (u64, SystemTime, Option<SystemTime>, (u64, u64));
         type Entry = (PathBuf, Stamp, u64, Arc<ChatSnapshot>);
         static RECENT: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
         let path = self.path(id);
         let metadata = file.metadata()?;
         #[cfg(unix)]
-        let identity = std::os::unix::fs::MetadataExt::ino(&metadata);
-        #[cfg(not(unix))]
-        let identity = 0;
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            (metadata.dev(), metadata.ino())
+        };
+        #[cfg(windows)]
+        let identity = {
+            // NTFS can preserve creation time across delete/recreate.
+            let info = winapi_util::file::information(file)?;
+            (info.volume_serial_number(), info.file_index())
+        };
+        #[cfg(not(any(unix, windows)))]
+        let identity = (0, 0);
         let stamp = (
             metadata.len(),
             metadata.modified()?,
@@ -232,7 +255,7 @@ impl ChatStore {
         };
         let mut recent = RECENT.lock().unwrap_or_else(|e| e.into_inner());
         recent.retain(|entry| entry.0 != path);
-        recent.truncate(15);
+        recent.truncate(RECENT_CHATS - 1);
         recent.insert(0, (path, stamp, offset, snapshot.clone()));
         Ok((snapshot, offset))
     }

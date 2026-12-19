@@ -1,3 +1,4 @@
+use crate::AgentApprovalStore;
 use crate::AgentShellStage;
 use crate::CloudTerrastodonPreparedShellExpression as Plan;
 use crate::CloudTerrastodonShellContext;
@@ -60,6 +61,9 @@ impl PreparedShellCall {
     pub(crate) fn children(&self) -> impl Iterator<Item = &Plan> {
         self.children.expressions()
     }
+    pub(crate) fn children_mut(&mut self) -> impl Iterator<Item = &mut Plan> {
+        self.children.expressions_mut()
+    }
     fn visit_mut(&mut self, f: &mut impl FnMut(&mut AgentShellStage) -> Result<()>) -> Result<()> {
         f(&mut self.review)?;
         for child in self.children.expressions_mut() {
@@ -67,17 +71,30 @@ impl PreparedShellCall {
         }
         Ok(())
     }
-    pub(crate) fn inherit_control(&mut self, p: &ValueProvenance) -> Result<()> {
-        self.visit_mut(&mut |stage| {
-            let entry = stage
-                .argument_provenance
-                .entry(FieldProvenancePath::parse("condition")?)
-                .or_default();
-            *entry = entry.join(p);
-            Ok(())
-        })
+    fn join_control(stage: &mut AgentShellStage, control: &ValueProvenance) -> Result<()> {
+        let entry = stage
+            .argument_provenance
+            .entry(FieldProvenancePath::parse("condition")?)
+            .or_default();
+        *entry = entry.join(control);
+        Ok(())
     }
-    fn take_children(&mut self) -> Result<ShellChildren<Expression>> {
+    pub(crate) fn restore_control(&mut self, control: &ValueProvenance) -> Result<()> {
+        Self::join_control(&mut self.review, control)
+    }
+    pub(crate) fn inherit_control(&mut self, control: &ValueProvenance) -> Result<()> {
+        self.visit_mut(&mut |stage| Self::join_control(stage, control))
+    }
+    fn take_children(&mut self, read_only: bool) -> Result<ShellChildren<Expression>> {
+        // Rows execute later, possibly from a stream. Keep the enclosing
+        // admission mode with the program when binding concrete row inputs.
+        if let ShellStageCommand::Shell(_, _, cell) = &mut self.command
+            && let Some(ShellChildren::Rows {
+                read_only: mode, ..
+            }) = cell.get_mut().map(Box::as_mut)
+        {
+            *mode = read_only;
+        }
         if let ShellStageCommand::Shell(_, _, cell) = &mut self.command
             && matches!(
                 cell.get().map(Box::as_ref),
@@ -100,9 +117,10 @@ impl PreparedShellCall {
         variables: Option<&ShellVariables>,
         input: Option<&CliOutput>,
         tool_results: Option<&ShellToolResults>,
+        rule_store: &AgentApprovalStore,
     ) -> Result<bool> {
         let stage = &mut self.review;
-        let scoped = stage.scoped_executor(executor)?;
+        let scoped = stage.scoped_executor(executor, rule_store)?;
         let executor = scoped.as_ref();
         stage.bind_variables(executor, variables, &self.command)?;
         if variables.is_some()
@@ -128,10 +146,14 @@ impl PreparedShellCall {
             return Ok(false);
         }
         self.command
-            .prepare_stage(stage, executor, tool_results)
+            .prepare_stage(stage, executor, tool_results, rule_store)
             .await
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Each child inherits the same workspace, policy and shell admission constraints"
+    )]
     pub(crate) async fn prepare_children(
         &mut self,
         executor: &CloudTerrastodonExecutor,
@@ -140,6 +162,7 @@ impl PreparedShellCall {
         admit: Option<fn(&AgentShellStage) -> Result<()>>,
         context: &CloudTerrastodonShellContext,
         present: bool,
+        rule_store: &AgentApprovalStore,
     ) -> Result<bool> {
         let caller = match self.shell_command() {
             Some(ShellCommand::RunAs(args)) => Some(args.identity),
@@ -155,6 +178,7 @@ impl PreparedShellCall {
                     context.clone(),
                     caller,
                     present,
+                    rule_store,
                 )
                 .await?;
             ensure!(
@@ -163,7 +187,7 @@ impl PreparedShellCall {
             );
             eyre::Ok(Box::new(plan))
         };
-        self.children = match self.take_children()? {
+        self.children = match self.take_children(admit.is_some())? {
             ShellChildren::Block(body) => ShellChildren::Block(prepare(body).await?),
             ShellChildren::Branch { condition, yes, no } => ShellChildren::Branch {
                 condition: prepare(condition).await?,
@@ -186,6 +210,7 @@ impl PreparedShellCall {
         saved: &AgentShellStage,
         executor: &CloudTerrastodonExecutor,
         results: &ShellToolResults,
+        rule_store: &AgentApprovalStore,
     ) -> Result<()> {
         ensure!(
             self.review.needs_pipeline_input
@@ -205,9 +230,9 @@ impl PreparedShellCall {
         let mut original = self.review.clone();
         original.pipeline_input = saved.pipeline_input.clone();
         let mut bound = self.command.bind_pipeline_input(&input, original)?;
-        let scoped = bound.scoped_executor(executor)?;
+        let scoped = bound.scoped_executor(executor, rule_store)?;
         self.command
-            .prepare_stage(&mut bound, &scoped, Some(results))
+            .prepare_stage(&mut bound, &scoped, Some(results), rule_store)
             .await?;
         ensure!(
             bound.canonical_arguments == saved.canonical_arguments

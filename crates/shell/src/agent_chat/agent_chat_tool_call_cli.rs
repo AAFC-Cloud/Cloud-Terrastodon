@@ -17,8 +17,6 @@ pub enum AgentChatToolCallCommand {
     List(AgentChatToolCallListArgs),
     /// Inspect one tool call.
     Show(AgentChatToolCallShowArgs),
-    /// Approve the specified pending execution or disclosure.
-    Approve(AgentChatToolCallApproveArgs),
     /// Deny the specified pending execution or disclosure.
     Deny(AgentChatToolCallDenyArgs),
     /// Change a proposed expression before validation.
@@ -29,7 +27,6 @@ impl AgentChatToolCallArgs {
         match &self.command {
             AgentChatToolCallCommand::List(a) => AgentShellCommand::for_args(a),
             AgentChatToolCallCommand::Show(a) => AgentShellCommand::for_args(a),
-            AgentChatToolCallCommand::Approve(a) => AgentShellCommand::for_args(a),
             AgentChatToolCallCommand::Deny(a) => AgentShellCommand::for_args(a),
             AgentChatToolCallCommand::Replace(a) => AgentShellCommand::for_args(a),
         }
@@ -38,7 +35,6 @@ impl AgentChatToolCallArgs {
         match &self.command {
             AgentChatToolCallCommand::List(_a) => <Vec<ChatToolCall> as Facet>::SHAPE,
             AgentChatToolCallCommand::Show(_a) => <ChatToolCall as Facet>::SHAPE,
-            AgentChatToolCallCommand::Approve(_a) => <ChatStatus as Facet>::SHAPE,
             AgentChatToolCallCommand::Deny(_a) => <ChatStatus as Facet>::SHAPE,
             AgentChatToolCallCommand::Replace(_) => <ChatStatus as Facet>::SHAPE,
         }
@@ -73,9 +69,6 @@ impl AgentChatToolCallArgs {
                     .call(a.call)?
                     .clone(),
             )),
-            AgentChatToolCallCommand::Approve(_) => {
-                eyre::bail!("Use review respond --decision permit with an authenticated reviewer");
-            }
             AgentChatToolCallCommand::Deny(a) => Ok(CliOutput::facet(
                 store
                     .append(

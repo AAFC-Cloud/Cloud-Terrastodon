@@ -1,4 +1,5 @@
 use crate::AgentShellCommand;
+use crate::AgentShellStage;
 use crate::shell_row_reference::ShellRowReference;
 use crate::shell_row_scope::ShellRowScope;
 use crate::shell_row_value_expression::ShellRowValueExpression;
@@ -17,7 +18,7 @@ pub(crate) struct ShellRowCommand {
     pub explicit_flags: BTreeSet<String>,
     pub command: Option<&'static AgentShellCommand>,
     /// Includes the provider build key. Recheck it after binding every row.
-    pub provider_operation: Option<String>,
+    pub provider: Option<Box<AgentShellStage>>,
     pub needs_text: bool,
 }
 

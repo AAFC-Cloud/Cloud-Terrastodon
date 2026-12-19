@@ -40,7 +40,9 @@ impl StreamConsumption {
                 Self::Forward
             }
             B::Snapshot => Self::Queue,
-            B::MapRows | B::FilterRows if state != StreamInputState::Saving => Self::Queue,
+            B::MapRows | B::Project(_) | B::FilterRows if state != StreamInputState::Saving => {
+                Self::Queue
+            }
             B::Bind | B::Cancel => Self::Bind,
             _ => Self::Drain,
         }

@@ -1,4 +1,5 @@
 use super::ShellStream;
+use super::StreamCardinality;
 use crate::shell_stream_handle::ShellStreamHandle;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
@@ -67,26 +68,86 @@ impl StreamSubscription {
         Ok(())
     }
 
-    // Keep the Arc and cursor private. Both expose control of the producer,
-    // which a read and subscribe grant does not convey.
-    pub(crate) fn replay_and_tail(&self) -> Result<BoxStream<'_, Result<Option<Value>>>> {
+    fn begin_read(&self) -> Result<()> {
         self.check_lease()?;
-        let (past, cursor) = self.source.history.replay_and_tail();
         #[cfg(test)]
         self.source
             .cursors
             .lock()
             .unwrap()
             .push(self.reader.clone());
-        let tail = stream::try_unfold(cursor, |mut cursor| async move {
-            match cursor.next().await {
-                Some(value) => Ok(Some((Some(value.as_ref().clone()), cursor))),
-                None => match cursor.history().end() {
-                    Some(StreamEnd::Failed(reason)) => Err(eyre!("upstream job failed: {reason}")),
-                    _ => Ok(None),
-                },
+        Ok(())
+    }
+
+    /// A direct count does not need to retain or replay any rows. Wait for the
+    /// terminal outcome before trusting the length or the producer's lineage.
+    pub(crate) async fn count_input(
+        &self,
+        executor: &CloudTerrastodonExecutor,
+    ) -> Result<CliOutput> {
+        self.begin_read()?;
+        let mut cursor = self.source.history.new_items();
+        loop {
+            tokio::select! {
+                biased;
+                _ = executor.cancellation().cancelled() => {
+                    return Err(eyre!("subscription cancelled"));
+                }
+                item = cursor.next() => {
+                    self.check_lease()?;
+                    if item.is_none() {
+                        break;
+                    }
+                }
             }
-        });
+        }
+        if let Some(StreamEnd::Failed(reason)) = self.end() {
+            return Err(eyre!("upstream job failed: {reason}"));
+        }
+        let rows = match self.scalar() {
+            Some(scalar) => scalar.clone_value(),
+            None => CliOutput::facet(StreamCardinality(self.item_count()))
+                .with_source_receipt(&self.as_input())?,
+        };
+        Ok(rows.with_provenance(self.provenance()))
+    }
+
+    // Keep the Arc and cursor private. Both expose control of the producer,
+    // which a read and subscribe grant does not convey.
+    pub(crate) fn replay_and_tail(
+        &self,
+        require_complete: bool,
+    ) -> Result<BoxStream<'_, Result<Option<Value>>>> {
+        self.begin_read()?;
+        let history = &self.source.history;
+        if require_complete {
+            ensure!(
+                history
+                    .batches()
+                    .first()
+                    .is_none_or(|batch| batch.first == 0),
+                "Stream history has already evicted rows. Use snapshot for retained rows or new for future rows"
+            );
+        }
+        let (past, cursor) = history.replay_and_tail();
+        let tail = stream::try_unfold(
+            (cursor, past.len()),
+            move |(mut cursor, received)| async move {
+                match cursor.next().await {
+                    Some(value) => Ok(Some((Some(value.as_ref().clone()), (cursor, received + 1)))),
+                    None => {
+                        if let Some(StreamEnd::Failed(reason)) = cursor.history().end() {
+                            return Err(eyre!("upstream job failed: {reason}"));
+                        }
+                        ensure!(
+                            !require_complete || received == cursor.history().len(),
+                            "Stream reader fell behind and lost rows before completion"
+                        );
+                        Ok(None)
+                    }
+                }
+            },
+        );
         // The sentinel separates the retained prefix from newly arriving rows.
         Ok(stream::iter(
             past.into_iter()

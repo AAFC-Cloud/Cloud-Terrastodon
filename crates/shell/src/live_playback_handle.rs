@@ -13,6 +13,7 @@ use cloud_terrastodon_execution::ResourceDescriptor;
 use cloud_terrastodon_execution::ResourceKind;
 use cloud_terrastodon_execution::ValueProvenance;
 use eyre::Result;
+use eyre::WrapErr;
 use eyre::eyre;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -24,6 +25,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::mpsc::{self};
 use tokio::sync::watch;
 use tokio::time::Instant;
+use tokio::time::sleep_until;
 use tokio::time::timeout_at;
 
 /// Owning playback lease. The supervisor owns only channels, never a strong lease.
@@ -57,6 +59,7 @@ impl LivePlaybackHandle {
             .register(&(lease.clone() as Arc<dyn LiveHandle>));
         let owner = lease.owner.clone();
         tokio::spawn(async move {
+            let hidden = input.has_hidden_content();
             let mut session = PlaybackSession::new(input);
             let mut deadline = None;
             let result: Result<()> = async {
@@ -65,41 +68,79 @@ impl LivePlaybackHandle {
                         biased;
                         Some(end) = requests.recv(), if deadline.is_none() => {
                             deadline = Some(end);
-                            timeout_at(end, controls.send(CtmpControlMessage::Cancel{reason:None})).await??;
-                            continue
-                        },
-                        _ = async{if let Some(end) = deadline{tokio::time::sleep_until(end).await}}, if deadline.is_some() => return Err(eyre!("playback cancellation timed out")),
-                        event = events.recv() => event.ok_or_else(||eyre!("playback provider disconnected"))?
+                            let cancel = CtmpControlMessage::Cancel { reason: None };
+                            timeout_at(end, controls.send(cancel))
+                                .await
+                                .wrap_err("Playback cancellation timed out")?
+                                .wrap_err("Sending playback cancellation")?;
+                            continue;
+                        }
+                        _ = async {
+                            if let Some(end) = deadline {
+                                sleep_until(end).await;
+                            }
+                        }, if deadline.is_some() => {
+                            return Err(eyre!("playback cancellation timed out"));
+                        }
+                        event = events.recv() => {
+                            event.ok_or_else(|| eyre!("playback provider disconnected"))?
+                        }
                     };
                     let next = match event {
-                        CtmpStreamEvent::StateUpdate{payload_json,..} => match facet_json::from_str::<PlaybackState>(&payload_json)?{
-                            s @ (PlaybackState::Playing|PlaybackState::Paused) => s, _ => return Err(eyre!("invalid playback update"))},
-                        CtmpStreamEvent::Completed{..} => PlaybackState::Completed,
-                        CtmpStreamEvent::Cancelled{summary_json} => {
+                        CtmpStreamEvent::StateUpdate { payload_json, .. } => {
+                            match facet_json::from_str::<PlaybackState>(&payload_json)? {
+                                state @ (PlaybackState::Playing | PlaybackState::Paused) => state,
+                                _ => return Err(eyre!("invalid playback update")),
+                            }
+                        }
+                        CtmpStreamEvent::Completed { .. } => PlaybackState::Completed,
+                        CtmpStreamEvent::Cancelled { summary_json } => {
                             let report = match summary_json {
                                 Some(json) => facet_json::from_str(&json)?,
-                                None if session.state()==&PlaybackState::Queued => PlaybackInterruption{progress:PlaybackProgress::Unknown, elapsed:Duration::ZERO, spoken_prefix:None, remaining_text:None, disclosure:Default::default()},
-                                None => return Err(eyre!("missing interruption report"))
+                                None if session.state() == &PlaybackState::Queued => {
+                                    PlaybackInterruption {
+                                        progress: PlaybackProgress::Unknown,
+                                        elapsed: Duration::ZERO,
+                                        spoken_prefix: None,
+                                        remaining_text: None,
+                                        disclosure: Default::default(),
+                                    }
+                                }
+                                None => return Err(eyre!("missing interruption report")),
                             };
                             PlaybackState::Interrupted(report)
                         }
-                        CtmpStreamEvent::Failed(_) => return Err(eyre!("playback provider failed")),
-                        _ => continue
+                        CtmpStreamEvent::Failed(reason) => {
+                            return Err(eyre!("Playback provider failed: {reason}"));
+                        }
+                        _ => continue,
                     };
                     session.transition(next)?;
                     let published = match session.state() {
-                        PlaybackState::Interrupted(report) => PlaybackState::Interrupted(report.redacted_for_caller(&owner)),
-                        s => s.clone()
+                        PlaybackState::Interrupted(report) => {
+                            PlaybackState::Interrupted(report.redacted_for_caller(&owner))
+                        }
+                        state => state.clone(),
                     };
-                    let terminal = matches!(published, PlaybackState::Completed|PlaybackState::Interrupted(_));
+                    let terminal = matches!(
+                        published,
+                        PlaybackState::Completed | PlaybackState::Interrupted(_)
+                    );
                     updates.send_replace(published);
-                    if terminal { return Ok(()) }
+                    if terminal {
+                        return Ok(());
+                    }
                 }
-            }.await;
-            if result.is_err() {
-                updates.send_replace(PlaybackState::Failed(
-                    "Playback failed or cancellation was not acknowledged".into(),
-                ));
+            }
+            .await;
+            if let Err(error) = result {
+                let reason = if hidden {
+                    "Hidden playback failed".to_owned()
+                } else {
+                    format!("{error:#}")
+                };
+                tracing::warn!(%reason, "Playback session failed");
+                updates.send_replace(PlaybackState::Failed(reason));
             }
         });
         lease
@@ -108,7 +149,9 @@ impl LivePlaybackHandle {
         self.state.borrow().clone()
     }
     fn signal(&self, timeout: Duration) {
-        let _ = self.cancel.send(Instant::now() + timeout.min(Self::DRAIN));
+        if let Err(error) = self.cancel.send(Instant::now() + timeout.min(Self::DRAIN)) {
+            tracing::debug!(%error, "Playback session already closed");
+        }
     }
     pub async fn interrupt(&self, timeout: Duration) -> Result<PlaybackInterruption> {
         self.signal(timeout);

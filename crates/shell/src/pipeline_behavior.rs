@@ -1,7 +1,9 @@
+use crate::SelectCommand;
 use crate::ShellCommand;
 use crate::pipeline_forward::PipelineForward;
 use crate::shell_stage_command::ShellStageCommand;
 use crate::variable_command::VariableSubcommand;
+use cloud_terrastodon_execution::ProvenanceSource;
 use cloud_terrastodon_execution::ValueProvenance;
 
 /// What an invocation does to its operand, independent of whether that
@@ -20,6 +22,7 @@ pub(crate) enum PipelineBehavior<'a> {
     FileRead,
     FileWrite { truncate: bool },
     MapRows,
+    Project(&'a str),
     FilterRows,
     Filter,
     Count,
@@ -66,14 +69,24 @@ impl<'a> PipelineBehavior<'a> {
                 truncate: args.truncate,
             },
             Cmd::Read(_) | Cmd::Substring(_) => Self::FileRead,
-            Cmd::Select(args) if args.is_list_selector() => Self::Invoke,
-            Cmd::Map(args) if args.selection.is_list_selector() => Self::Invoke,
-            Cmd::Select(args) if args.each.is_none() => Self::FilterRows,
+            Cmd::Select(args) if args.is_list_selector() => Self::Filter,
+            Cmd::Map(args) if args.selection.is_list_selector() => Self::Filter,
+            Cmd::Select(args) if args.each.is_none() => match args.fields.as_slice() {
+                [field]
+                    if !field.trim().is_empty()
+                        && !field.contains(',')
+                        && SelectCommand::indexed_field(field.trim()).is_none() =>
+                {
+                    Self::Project(field.trim())
+                }
+                _ => Self::FilterRows,
+            },
             Cmd::New(_) | Cmd::Map(_) | Cmd::Select(_) | Cmd::Try(_) | Cmd::Limit(_) => {
                 Self::MapRows
             }
             Cmd::Where(_) | Cmd::WhereVariant(_) | Cmd::Find(_) => Self::FilterRows,
-            Cmd::Chars(_)
+            Cmd::Field(_)
+            | Cmd::Chars(_)
             | Cmd::Lines(_)
             | Cmd::Flatten(_)
             | Cmd::From(_)
@@ -94,7 +107,6 @@ impl<'a> PipelineBehavior<'a> {
             | Cmd::RequireReview(_)
             | Cmd::Error(_)
             | Cmd::Extend(_)
-            | Cmd::Field(_)
             | Cmd::ForEach(_)
             | Cmd::Help(_)
             | Cmd::Info(_)
@@ -128,6 +140,16 @@ impl<'a> PipelineBehavior<'a> {
     pub(crate) fn provenance(self, input: ValueProvenance) -> ValueProvenance {
         if self.filter() && input.has_hidden_content() {
             input.mark_hidden().mark_predicate_tainted()
+        } else if let Self::Project(field) = self {
+            // Source joins deduplicate identical entries. Retain the full path
+            // so selecting the same field twice cannot mimic a single projection.
+            let previous = input.sources.iter().rev().find_map(|source| match source {
+                ProvenanceSource::Projection { path } => Some(path),
+                _ => None,
+            });
+            let path =
+                previous.map_or_else(|| field.to_owned(), |parent| format!("{parent}.{field}"));
+            input.with_source(ProvenanceSource::Projection { path })
         } else if let Self::Forward(action) = self {
             action.provenance(input)
         } else {

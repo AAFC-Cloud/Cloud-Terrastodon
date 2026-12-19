@@ -120,24 +120,14 @@ async fn notebook_iteration_binds_values_and_rejects_nested_writes() -> Result<(
                 2
             );
 
-            let commands = variables.store(CliOutput::facet(vec!["echo".to_owned(), "time".to_owned()]));
-            let expression: CloudTerrastodonShellExpression = format!(
-                "var show {commands} | for-each --keep-errors 'agent rule add --command={{}} --action deny'"
-            ).parse()?;
-            let output = expression
-                .prepare_read_only(&executor, None)
-                .await?
-                .invoke_with_variables(&executor, &variables)
-                .await?;
-            let report = output
-                .render(Some(OutputFormat::Json), false, executor.cancellation())?
-                .unwrap();
-            assert_eq!(
-                report
-                    .matches("agent rule add is unavailable in read-only mode")
-                    .count(),
-                2,
-                "{report}"
+            let expression: CloudTerrastodonShellExpression =
+                r#"["echo","time"] | for-each --keep-errors 'agent rule add --command={} --action deny'"#.parse()?;
+            let Err(error) = expression.prepare_read_only(&executor, None).await else {
+                panic!("a known write must be rejected before the first iteration");
+            };
+            assert!(
+                format!("{error:#}").contains("agent rule add is unavailable in read-only mode"),
+                "{error:#}"
             );
             Ok(())
         })

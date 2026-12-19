@@ -1,7 +1,9 @@
 use cloud_terrastodon_pathing::AppDir;
 use eyre::Result;
+use eyre::WrapErr;
 use eyre::ensure;
 use eyre::eyre;
+use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -12,10 +14,19 @@ pub(crate) fn absolute(path: &Path) -> Result<()> {
     );
     #[cfg(windows)]
     {
-        use std::path::Component;
         use std::path::Prefix;
+        let prefix = match path.components().next() {
+            Some(Component::Prefix(prefix)) => prefix.kind(),
+            _ => return Err(eyre!("Missing Windows path prefix")),
+        };
         ensure!(
-            matches!(path.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)|Prefix::VerbatimDisk(_)|Prefix::UNC(..)|Prefix::VerbatimUNC(..))),
+            matches!(
+                prefix,
+                Prefix::Disk(_)
+                    | Prefix::VerbatimDisk(_)
+                    | Prefix::UNC(..)
+                    | Prefix::VerbatimUNC(..)
+            ),
             "Expected a disk or UNC path"
         );
         for c in path.components() {
@@ -49,15 +60,41 @@ pub(crate) fn identity(path: &Path) -> Result<PathBuf> {
     #[cfg(not(windows))]
     Ok(text.into())
 }
-pub(crate) fn protect(path: &Path, store: Option<&Path>) -> Result<()> {
+pub(crate) fn validate_read_root(path: &Path) -> Result<()> {
+    absolute(path)?;
+    ensure!(
+        !path.components().any(|part| part == Component::ParentDir),
+        "permit --read-under cannot contain '..' components"
+    );
+    Ok(())
+}
+
+/// Resolve directory links once when accepting a rule, never while matching a request.
+pub(crate) fn canonical_read_root(path: &Path) -> Result<PathBuf> {
+    validate_read_root(path)?;
+    let directory = path.canonicalize().wrap_err_with(|| {
+        format!(
+            "Resolving permit --read-under directory `{}`",
+            path.display()
+        )
+    })?;
+    ensure!(
+        directory.metadata()?.is_dir(),
+        "permit --read-under requires a directory"
+    );
+    validate_read_root(&directory)?;
+    identity(&directory)
+}
+
+pub(crate) fn protect(path: &Path, store: &Path) -> Result<()> {
     let target = identity(path)?;
     let config = AppDir::Config.as_path_buf();
-    for dir in std::iter::once(config.as_path()).chain(store) {
+    for dir in [config.as_path(), store] {
         if dir.try_exists()? {
             let root = identity(&dir.canonicalize()?)?;
             ensure!(
                 !target.starts_with(&root),
-                "Generic writes to Cloud Terrastodon configuration are forbidden"
+                "Generic file access to Cloud Terrastodon configuration is forbidden"
             );
         }
     }

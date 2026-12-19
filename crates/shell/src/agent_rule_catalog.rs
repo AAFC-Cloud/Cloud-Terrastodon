@@ -28,16 +28,21 @@ impl AgentRuleCatalog {
         )
     }
     pub(crate) fn baseline_valid(rules: &[ShellRuleEntry]) -> bool {
-        ShellRuleExpression::shipped_built_ins().is_ok_and(|shipped| {
-            shipped
-                .into_iter()
-                .filter(|(id, ..)| Self::mandatory(id))
-                .all(|(id, _, _, expression)| {
-                    rules
-                        .iter()
-                        .any(|r| r.id.as_str() == id && r.expression == expression)
-                })
-        })
+        let shipped = match ShellRuleExpression::shipped_built_ins() {
+            Ok(rules) => rules,
+            Err(error) => {
+                tracing::warn!(error = %format!("{error:#}"), "Loading mandatory agent rules failed");
+                return false;
+            }
+        };
+        shipped
+            .into_iter()
+            .filter(|(id, ..)| Self::mandatory(id))
+            .all(|(id, _, _, expression)| {
+                rules
+                    .iter()
+                    .any(|r| r.id.as_str() == id && r.expression == expression)
+            })
     }
     /// Build a fresh catalog with shipped `built-in:` `ct` shell rules enabled and
     /// any pre-revamp legacy rule lines preserved as non-executing `Legacy` review items.

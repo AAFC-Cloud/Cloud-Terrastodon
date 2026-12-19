@@ -11,7 +11,6 @@ use crate::NotebookCellStartArgs;
 use crate::NotebookCellUpdateArgs;
 use crate::NotebookCellWaitArgs;
 use crate::NotebookStore;
-use crate::ShellToolResults;
 use crate::shell_pipeline_shape::ShellPipelineShape;
 use crate::shell_variable_access::ShellVariableAccess;
 use cloud_terrastodon_app::CliOutput;
@@ -111,7 +110,6 @@ impl NotebookCellArgs {
         self,
         store: &'a NotebookStore,
         executor: &'a CloudTerrastodonExecutor,
-        tool_results: Option<&'a ShellToolResults>,
         rule_store: &'a AgentApprovalStore,
         workspace: ShellVariableAccess<'a>,
     ) -> ExecutionFuture<'a, CliOutput> {
@@ -124,8 +122,7 @@ impl NotebookCellArgs {
                 NotebookCellCommand::Remove(args) => args.invoke(store, executor),
                 NotebookCellCommand::Move(args) => args.invoke(store, executor),
                 NotebookCellCommand::Run(args) => {
-                    args.invoke(store, executor, tool_results, rule_store, workspace)
-                        .await
+                    args.invoke(store, executor, rule_store, workspace).await
                 }
                 NotebookCellCommand::Start(args) => args.invoke(executor).await,
                 NotebookCellCommand::Wait(args) => args.invoke(store, executor).await,

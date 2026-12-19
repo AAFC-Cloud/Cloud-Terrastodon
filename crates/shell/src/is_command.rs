@@ -1,9 +1,11 @@
 use crate::AgentShellCommand;
+use crate::RuleEvaluationContext;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CanonicalOperationArguments;
 use cloud_terrastodon_execution::OperationAuthorizationArgumentMatch;
 use eyre::Result;
 use eyre::WrapErr;
+use eyre::ensure;
 use eyre::eyre;
 use facet::Facet;
 use facet_value::Value;
@@ -28,7 +30,19 @@ pub struct IsCommand {
 
 impl IsCommand {
     pub(crate) fn prepare(&self) -> Result<(&'static AgentShellCommand, String, bool)> {
-        eyre::ensure!(
+        ensure!(
+            !self.present
+                && !self.missing
+                && !self.expected.as_deref().is_some_and(|s| s.starts_with('$')),
+            "Presence checks and request references require rule evaluation"
+        );
+        self.prepare_in_rule()?;
+        let command = AgentShellCommand::for_args(self)?;
+        Ok((command, command.name.clone(), false))
+    }
+
+    pub(crate) fn prepare_in_rule(&self) -> Result<()> {
+        ensure!(
             usize::from(self.present)
                 + usize::from(self.missing)
                 + usize::from(self.expected.is_some())
@@ -36,16 +50,24 @@ impl IsCommand {
             "Choose one comparison or presence check"
         );
         if let Some(path) = self.expected.as_deref().filter(|s| s.starts_with('$')) {
-            crate::RuleEvaluationContext::selectors(path)?;
+            RuleEvaluationContext::selectors(path)?;
         } else if self.expected.is_some() {
-            self.constraint(&self.expected_value()?)?;
+            let expected = self.expected_value()?;
+            ensure!(
+                !self.one_of || expected.as_array().is_some(),
+                "Expected a JSON array"
+            );
+            self.constraint(&expected)?;
         }
         eyre::ensure!(
             self.expected.is_some() || (!self.one_of && self.except_arguments.is_none()),
             "Incompatible presence options"
         );
-        let command = AgentShellCommand::for_args(self)?;
-        Ok((command, command.name.clone(), false))
+        ensure!(
+            !self.one_of || self.except_arguments.is_none(),
+            "Choose either --one-of or --except-arguments"
+        );
+        Ok(())
     }
 
     fn expected_value(&self) -> Result<Value> {
@@ -60,7 +82,7 @@ impl IsCommand {
     pub(crate) fn compare(
         &self,
         actual: Option<Value>,
-        context: &crate::RuleEvaluationContext,
+        context: &RuleEvaluationContext,
     ) -> Result<bool> {
         if self.present || self.missing {
             return Ok(actual.is_some() == self.present);
@@ -69,23 +91,26 @@ impl IsCommand {
             return Ok(false);
         };
         let expected = if let Some(path) = self.expected.as_deref().filter(|s| s.starts_with('$')) {
-            let Some(value) = context.resolve(&crate::RuleEvaluationContext::selectors(path)?)?
-            else {
+            let Some(value) = context.resolve(&RuleEvaluationContext::selectors(path)?)? else {
                 return Ok(false);
             };
             value
         } else {
             self.expected_value()?
         };
+        self.matches(&actual, &expected)
+    }
+
+    fn matches(&self, actual: &Value, expected: &Value) -> Result<bool> {
         if self.one_of {
             return Ok(expected
                 .as_array()
                 .ok_or_else(|| eyre!("Expected a JSON array"))?
                 .iter()
-                .any(|item| item == &actual));
+                .any(|item| item == actual));
         }
-        Ok(match self.constraint(&expected)? {
-            Some(rule) => rule.matches_arguments(canonical(&actual).as_ref()),
+        Ok(match self.constraint(expected)? {
+            Some(rule) => rule.matches_arguments(canonical(actual).as_ref()),
             None => actual == expected,
         })
     }
@@ -112,17 +137,9 @@ impl IsCommand {
     ) -> Result<CliOutput> {
         let input = input.ok_or_else(|| eyre!("is requires output from a previous command"))?;
         let expected = self.expected_value()?;
-        let constraint = self.constraint(&expected)?;
         input.project_facet(|actual| {
             scope.bail_if_cancelled()?;
-            let actual = peek_to_value(actual)?;
-            Ok(match &constraint {
-                Some(rule) => rule.matches_arguments(canonical(&actual).as_ref()),
-                None if self.one_of => expected
-                    .as_array()
-                    .is_some_and(|a| a.iter().any(|item| item == &actual)),
-                None => actual == expected,
-            })
+            self.matches(&peek_to_value(actual)?, &expected)
         })
     }
 }
@@ -134,3 +151,40 @@ fn canonical(wrapper: &Value) -> Option<CanonicalOperationArguments> {
 }
 
 cloud_terrastodon_registry::register_agent_command!(IsCommand, ask_by_default: false, effects = []);
+
+#[cfg(test)]
+mod tests {
+    use crate::CloudTerrastodonShellExpression;
+    use cloud_terrastodon_cache::WorkCache;
+    use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+    use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+    use eyre::Result;
+    use std::sync::Arc;
+    use teamy_cancellation::CancellationToken;
+
+    #[tokio::test]
+    async fn rejects_rule_only_tests_and_invalid_sets_before_execution() -> Result<()> {
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                for test in ["--missing", "--present", "$request.origin", "--one-of 1"] {
+                    let expression = format!("value 1 | is {test}")
+                        .parse::<CloudTerrastodonShellExpression>()?;
+                    let Err(error) = expression.prepare(&executor).await else {
+                        panic!("prepared {test}");
+                    };
+                    let diagnostic = format!("{error:#}");
+                    assert!(
+                        diagnostic.contains("rule evaluation") || diagnostic.contains("JSON array"),
+                        "{diagnostic}"
+                    );
+                }
+                eyre::Ok(())
+            })
+            .await
+    }
+}

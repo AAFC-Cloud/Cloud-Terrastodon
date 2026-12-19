@@ -1897,6 +1897,7 @@ dependencies = [
  "tracing",
  "uuid",
  "winapi-util",
+ "windows 0.62.2",
 ]
 
 [[package]]

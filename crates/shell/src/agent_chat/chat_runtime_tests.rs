@@ -442,7 +442,7 @@ async fn chat_parity_concrete_input_review_survives_reopen_without_replaying_the
             let mut replay = review.prepare(&results).await?.0;
             assert!(
                 expired
-                    .resume(&mut replay, &executor, &results)
+                    .resume(&mut replay, &executor, &results, &rules)
                     .await
                     .unwrap_err()
                     .to_string()

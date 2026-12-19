@@ -3,8 +3,8 @@ use crate::RuleDecisionScopeArg;
 use crate::RuleEvaluationContext;
 use crate::ShellCommandContextRequirement;
 use crate::ShellContextKind;
-use crate::file_path_normalization::absolute;
 use crate::file_path_normalization::identity;
+use crate::file_path_normalization::validate_read_root;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
@@ -27,6 +27,7 @@ use eyre::eyre;
 use facet::Facet;
 use facet::Shape;
 use jiff::Span;
+use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -72,7 +73,7 @@ impl PermitCommand {
             "permit cannot combine --any-args and --equivalent-args"
         );
         if let Some(dir) = &self.read_under {
-            absolute(dir)?;
+            validate_read_root(dir)?;
         }
         ensure!(
             self.timespan.is_none() && self.max_uses.is_none(),
@@ -145,16 +146,20 @@ impl PermitCommand {
             // The request identity has already been canonicalized during preparation.
             // Rule evaluation itself must never perform filesystem I/O.
             let root = identity(dir)?;
-            let [target] = context.request.resources.as_slice() else {
-                return Ok(CliOutput::none());
-            };
-            if target.kind != ResourceKind::LiveFileHandle
-                || target.live_handle_id.is_some()
-                || !target
-                    .required_rights
-                    .iter()
-                    .all(|r| matches!(r, Right::Read | Right::Seek))
-                || !Path::new(&target.id).starts_with(root)
+            let targets = &context.request.resources;
+            if targets.is_empty()
+                || !targets.iter().all(|target| {
+                    let path = Path::new(&target.id);
+                    target.kind == ResourceKind::LiveFileHandle
+                        && target.live_handle_id.is_none()
+                        && target.required_rights.contains(&Right::Read)
+                        && target
+                            .required_rights
+                            .iter()
+                            .all(|r| matches!(r, Right::Read | Right::Seek))
+                        && path.starts_with(&root)
+                        && !path.components().any(|part| part == Component::ParentDir)
+                })
             {
                 return Ok(CliOutput::none());
             }

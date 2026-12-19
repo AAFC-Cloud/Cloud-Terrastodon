@@ -17,6 +17,7 @@ use cloud_terrastodon_execution::OperationAuthorizationDecision;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use eyre::Result;
+use eyre::WrapErr;
 use eyre::eyre;
 use facet::Facet;
 use jiff::Timestamp;
@@ -129,7 +130,13 @@ impl AgentApprovalPolicy {
             .rules
             .keys()
             .filter_map(|name| {
-                let target = name.parse::<AgentApprovalTarget>().ok()?;
+                let target = match name.parse::<AgentApprovalTarget>() {
+                    Ok(target) => target,
+                    Err(error) => {
+                        tracing::warn!(%name, error = %format!("{error:#}"), "Retaining an unrecognized approval target");
+                        return None;
+                    }
+                };
                 (target.name() != name).then(|| (name.clone(), target.name().to_owned()))
             })
             .collect::<Vec<_>>();
@@ -229,10 +236,10 @@ impl AgentApprovalPolicy {
                 .unwrap_or_else(|| AgentApprovalTarget::command_default(command))
         });
         let request = stage.to_decision_request(ExecutionOrigin::Agent, scope_context.clone());
-        let engine = self.shell_rule_engine();
-        if !engine
-            .as_ref()
-            .is_ok_and(|e| AgentRuleCatalog::baseline_valid(e.rules()))
+        let engine = self
+            .shell_rule_engine()
+            .wrap_err("Loading agent approval rules")?;
+        if !AgentRuleCatalog::baseline_valid(engine.rules())
             || fallback_rule == AgentApprovalRule::Deny
             || ((self.settings.read_only
                 || self.chat_profile.as_ref()
@@ -252,7 +259,6 @@ impl AgentApprovalPolicy {
             });
         }
 
-        let engine = engine?;
         let (decision, contributions) = futures::executor::block_on(ShellRuleEngine::explain(
             CancellationToken::new()
                 .with_async_scope(async |scope| engine.evaluate_rules(&request, now, &scope).await),

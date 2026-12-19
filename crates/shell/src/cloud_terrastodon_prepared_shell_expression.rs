@@ -13,6 +13,7 @@ use crate::ShellVariables;
 use crate::pipeline_behavior::PipelineBehavior;
 use crate::shell_children::ShellChildren;
 use crate::shell_execution_plan::ShellExecutionPlan;
+use crate::shell_list_view::ShellListView;
 use crate::shell_pipeline_source::ShellPipelineSource;
 use crate::shell_scope_guard::ShellScopeGuard;
 use crate::shell_stage_command::ShellStageCommand;
@@ -46,7 +47,13 @@ pub struct CloudTerrastodonPreparedShellExpression {
 
 impl CloudTerrastodonPreparedShellExpression {
     pub fn is_background(&self) -> bool {
-        matches!(&self.execution,ShellExecutionPlan::Pipeline{commands,..} if commands.iter().any(|c|matches!(c.shell_command(),Some(ShellCommand::Background(_)))))
+        matches!(
+            &self.execution,
+            ShellExecutionPlan::Pipeline { commands, .. }
+                if commands.iter().any(|call| {
+                    matches!(call.shell_command(), Some(ShellCommand::Background(_)))
+                })
+        )
     }
 
     pub fn unset_variable_names(&self) -> Vec<String> {
@@ -533,7 +540,12 @@ impl CloudTerrastodonPreparedShellExpression {
                 producer?.into_result()?;
                 return consumer;
             }
+            let mut resume = None;
             let mut input = match source {
+                ShellPipelineSource::ResumeChild(index) => {
+                    resume = Some(index);
+                    None
+                }
                 ShellPipelineSource::Input(input) => input.map(|value| *value),
                 ShellPipelineSource::Inspection(evaluate) => {
                     executor.cancellation().bail_if_cancelled()?;
@@ -544,10 +556,23 @@ impl CloudTerrastodonPreparedShellExpression {
             for (ordinal, call) in commands.into_iter().enumerate() {
                 let index = call.position() - 1;
                 let (mut command, mut stage, children) = call.into_parts();
-                let scoped = stage.scoped_executor(executor)?;
+                let continuation = resume.take();
+                let children = match (continuation, children) {
+                    (Some(index), ShellChildren::Branch { yes, no, .. }) if index > 0 => {
+                        let branch = yes
+                            .into_iter()
+                            .chain(no)
+                            .nth(index - 1)
+                            .ok_or_else(|| eyre!("Missing suspended branch"))?;
+                        ShellChildren::Block(branch)
+                    }
+                    (_, children) => children,
+                };
+                let scoped = stage.scoped_executor(executor, rule_store)?;
                 let executor = scoped.as_ref();
                 executor.cancellation().bail_if_cancelled()?;
                 stage.bind_variables(executor, variables.read(), &command)?;
+                command.verify_file_store(rule_store)?;
                 let behavior = PipelineBehavior::of(&command, input.is_some());
                 let plan = StreamConsumption::plan(
                     behavior,
@@ -574,7 +599,7 @@ impl CloudTerrastodonPreparedShellExpression {
                     let request = crate::stream_read::StreamRead::request(&stage, executor)?;
                     let subscription = StreamSubscription::admit(live, executor, &request).await?;
                     let rows = StreamPipeline::for_consumer(pending.take(), subscription)
-                        .materialize(executor, &mut variables, false)
+                        .materialize(executor, &mut variables, false, rule_store)
                         .await?
                         .with_provenance(stage.lineage());
                     executor.cancellation().bail_if_cancelled()?;
@@ -595,7 +620,7 @@ impl CloudTerrastodonPreparedShellExpression {
                             format!("Binding shell stage {} (`{}`)", index + 1, stage.command)
                         })?;
                     command
-                        .prepare_stage(&mut bound, executor, tool_results.as_ref())
+                        .prepare_stage(&mut bound, executor, tool_results.as_ref(), rule_store)
                         .await?;
                     if let Some(admit) = admit {
                         admit(&bound)?;
@@ -623,7 +648,10 @@ impl CloudTerrastodonPreparedShellExpression {
                     .map(|plan| executor.with_approved_invocation(plan))
                     .transpose()?;
                 let stage_executor = match reviewer {
-                    Some(reviewer) if executor.origin() == ExecutionOrigin::Agent => {
+                    Some(reviewer)
+                        if continuation.is_none()
+                            && executor.origin() == ExecutionOrigin::Agent =>
+                    {
                         Some(reviewer.stage_executor(
                             &stage,
                             invocation_executor.as_ref().unwrap_or(executor),
@@ -645,17 +673,7 @@ impl CloudTerrastodonPreparedShellExpression {
                 let behavior = PipelineBehavior::of(&command, input.is_some());
                 let disclosure = behavior == PipelineBehavior::Disclose;
                 let count = behavior == PipelineBehavior::Count;
-                let mut lineage = stage.lineage();
-                if let Some(ShellCommand::Select(select)) = command.shell_command()
-                    && let [path] = select.fields.as_slice()
-                    && select.each.is_none()
-                    && !path.is_empty()
-                    && path.chars().all(|c| c.is_alphanumeric() || c == '_')
-                {
-                    lineage =
-                        lineage.with_source(ProvenanceSource::Projection { path: path.clone() });
-                }
-                lineage = behavior.provenance(lineage);
+                let mut lineage = behavior.provenance(stage.lineage());
                 let mut timeout = None;
                 let mut admitted = None;
                 if matches!(
@@ -666,8 +684,9 @@ impl CloudTerrastodonPreparedShellExpression {
                     let live = crate::shell_stream::handle(&value)
                         .ok_or_else(|| eyre!("Expected live stream input"))?;
                     let subscription = StreamSubscription::admit(live, dispatch, &request).await?;
-                    let mut pipeline = StreamPipeline::for_consumer(pending.take(), subscription);
                     if consumption == Some(StreamConsumption::Queue) {
+                        let mut pipeline =
+                            StreamPipeline::for_consumer(pending.take(), subscription);
                         pipeline.push(command, dispatch.clone())?;
                         pending = Some(pipeline);
                         crate::shell_stream::observe(&lineage);
@@ -678,9 +697,13 @@ impl CloudTerrastodonPreparedShellExpression {
                         command.shell_command(),
                         Some(ShellCommand::Background(_) | ShellCommand::Variable(_))
                     );
-                    let rows = pipeline
-                        .materialize(dispatch, &mut variables, publish)
-                        .await?;
+                    let rows = if count && pending.is_none() {
+                        subscription.count_input(dispatch).await?
+                    } else {
+                        StreamPipeline::for_consumer(pending.take(), subscription)
+                            .materialize(dispatch, &mut variables, publish, rule_store)
+                            .await?
+                    };
                     dispatch.cancellation().bail_if_cancelled()?;
                     lineage = lineage.join(rows.provenance());
                     // Branches inherit the same source even after a lazy transformation.
@@ -708,7 +731,7 @@ impl CloudTerrastodonPreparedShellExpression {
                     let (child, deadline) = dispatch.admit_stage(request.clone()).await?;
                     timeout = deadline;
                     admitted = Some(child);
-                } else if !command.admits_operation_at_dispatch() {
+                } else if continuation.is_none() && !command.admits_operation_at_dispatch() {
                     timeout =
                         crate::pipeline_authorization::admit_direct(dispatch, &request).await?;
                 }
@@ -719,13 +742,33 @@ impl CloudTerrastodonPreparedShellExpression {
                     }
                     continue;
                 }
-                let dispatch = admitted.unwrap_or_else(|| dispatch.with_stage_request(request));
+                // The reviewer's profile admitted this control-flow stage. Its
+                // children each obtain their own freshly evaluated profile, on
+                // top of the same host restrictions and cancellation scope.
+                let dispatch = if reviewer.is_some()
+                    && matches!(
+                        children,
+                        ShellChildren::Block(_) | ShellChildren::Branch { .. }
+                    ) {
+                    executor.with_stage_request(request)
+                } else {
+                    admitted.unwrap_or_else(|| dispatch.with_stage_request(request))
+                };
                 if !disclosure && !count {
                     crate::shell_stream::observe(&lineage);
                 }
                 if let Some(value) = input.take() {
                     input = Some(value.with_provenance(lineage.clone()));
                 }
+                // Mapping a list preserves its outer cardinality. Extracting a list
+                // from a scalar record or a Result exposes a new, inner length.
+                let scalar_projection = matches!(
+                    behavior,
+                    PipelineBehavior::MapRows | PipelineBehavior::Project(_)
+                ) && input
+                    .as_ref()
+                    .and_then(CliOutput::peek_facet_rows)
+                    .is_some_and(|value| ShellListView::new(value).is_none());
                 let store_name = if behavior == PipelineBehavior::Replace
                     && let Some(ShellCommand::Variable(var)) = command.shell_command()
                 {
@@ -741,7 +784,12 @@ impl CloudTerrastodonPreparedShellExpression {
                 let invoke = async |child: CloudTerrastodonExecutor| {
                     match children {
                         ShellChildren::Block(mut body) => {
-                            body.bind_inherited(input, &ValueProvenance::new())?;
+                            let control = stage
+                                .argument_provenance
+                                .get("condition")
+                                .cloned()
+                                .unwrap_or_default();
+                            body.bind_inherited(input, &control)?;
                             return body
                                 .invoke_statement_with_pending(
                                     &child,
@@ -768,7 +816,22 @@ impl CloudTerrastodonPreparedShellExpression {
                                     variables.reborrow(),
                                     reviewer,
                                 )
-                                .await?;
+                                .await;
+                            // Both the condition and its chosen branch receive
+                            // the original operand. A suspended leaf saves its
+                            // own binding only. Never replay the producer or
+                            // substitute an empty operand after approval.
+                            let predicate = match predicate {
+                                Err(error)
+                                    if input.is_some()
+                                        && error.is::<crate::agent_chat::ChatBinding>() =>
+                                {
+                                    eyre::bail!(
+                                        "Cannot suspend an if condition with pending pipeline input. {error:#}"
+                                    );
+                                }
+                                result => result?,
+                            };
                             let chosen = if IfCommand::is_truthy(&predicate)? {
                                 yes
                             } else {
@@ -795,19 +858,7 @@ impl CloudTerrastodonPreparedShellExpression {
                         }
                         _ => {}
                     }
-                    if matches!(
-                        command.shell_command(),
-                        Some(
-                            ShellCommand::Info(_)
-                                | ShellCommand::Debug(_)
-                                | ShellCommand::Warn(_)
-                                | ShellCommand::Error(_)
-                                | ShellCommand::Trace(_)
-                        )
-                    ) && stage.lineage().has_hidden_content()
-                    {
-                        eyre::bail!("Cannot log hidden content");
-                    }
+                    command.check_logging(stage.lineage().has_hidden_content())?;
 
                     Self::invoke_stage_with_global_args(
                         &child,
@@ -846,6 +897,20 @@ impl CloudTerrastodonPreparedShellExpression {
                 };
                 if !disclosure && !count {
                     output = output.with_provenance(lineage);
+                    if scalar_projection
+                        && output.provenance().has_hidden_content()
+                        && output
+                            .peek_facet_rows()
+                            .and_then(ShellListView::new)
+                            .is_some()
+                    {
+                        let restricted = output
+                            .provenance()
+                            .clone()
+                            .mark_hidden()
+                            .mark_predicate_tainted();
+                        output = output.with_provenance(restricted);
+                    }
                 }
                 if let Some(name) = store_name
                     && let Some(vars) = variables.write()
@@ -868,7 +933,11 @@ impl CloudTerrastodonPreparedShellExpression {
                 input = Some(output);
             }
             if let Some(pipeline) = pending {
-                input = Some(pipeline.materialize(executor, &mut variables, true).await?);
+                input = Some(
+                    pipeline
+                        .materialize(executor, &mut variables, true, rule_store)
+                        .await?,
+                );
             }
             let mut last =
                 input.ok_or_else(|| eyre!("the shell pipeline contained no commands"))?;

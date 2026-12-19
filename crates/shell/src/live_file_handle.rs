@@ -80,12 +80,26 @@ impl LiveFileHandle {
                 "File operation not admitted"
             );
         }
-        ensure!(rights.contains(&right), "File lease requires {right:?}");
+        ensure!(
+            rights.contains(&right),
+            "File lease requires {} access",
+            match right {
+                Right::Read => "read",
+                Right::Write => "write",
+                Right::Append => "append",
+                Right::Seek => "seek",
+                Right::Subscribe => "subscribe",
+                Right::Control => "control",
+                Right::Approve => "approve",
+                Right::Revoke => "revoke",
+                Right::Delegate => "delegate",
+            }
+        );
         let mut guard = file
             .inner
             .file
             .lock()
-            .map_err(|_| eyre!("File lock poisoned"))?;
+            .map_err(|error| eyre!("File lock unavailable: {error}"))?;
         let result = operation(
             guard.as_mut().ok_or_else(|| eyre!("Revoked file"))?,
             &file.inner,

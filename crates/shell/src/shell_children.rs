@@ -21,6 +21,7 @@ pub(crate) enum ShellChildren<T = Expression> {
     Rows {
         operation: ShellRowOperation,
         program: Arc<ShellRowProgram>,
+        read_only: bool,
         parallelism: Option<NonZeroUsize>,
         pipelines: Vec<Vec<ShellReviewStep>>,
     },
@@ -171,6 +172,7 @@ impl ShellChildren {
         Ok(Self::Rows {
             operation,
             program: Arc::new(program),
+            read_only: true,
             parallelism,
             pipelines,
         })

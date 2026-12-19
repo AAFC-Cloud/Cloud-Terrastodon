@@ -24,6 +24,7 @@ use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
 use cloud_terrastodon_execution::OperationAuthorizationScope;
 use cloud_terrastodon_ollama_types::*;
 use eyre::Result;
+use eyre::WrapErr;
 use std::sync::Arc;
 use teamy_cancellation::CancellationToken;
 
@@ -156,7 +157,8 @@ fn approve_pending_once(
 #[tokio::test]
 async fn dispatch_rechecks_automatic_stages_without_fabricating_answers() -> Result<()> {
     use super::chat_review::ChatReview;
-    use cloud_terrastodon_execution::{CallerPrincipal, ReviewResponseDraft};
+    use cloud_terrastodon_execution::CallerPrincipal;
+    use cloud_terrastodon_execution::ReviewResponseDraft;
     CancellationToken::new()
         .with_async_scope(async |scope| {
             let executor = CloudTerrastodonExecutor::new(
@@ -496,7 +498,8 @@ async fn a_permit_saved_in_chat_applies_to_the_next_tool_call() -> Result<()> {
                 pipeline_match: None,
                 resource_grants: Vec::new(),
                 granted_by: None,
-                review_tx_id: None,delegatable:false,
+                review_tx_id: None,
+                delegatable: false,
                 permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
                 operation: stage.stage.operation_name.clone(),
                 granted_at: jiff::Timestamp::now(),
@@ -725,7 +728,8 @@ async fn deferred_permit_decision_pauses_after_results_and_covers_subsequent_cal
                 pipeline_match: None,
                 resource_grants: Vec::new(),
                 granted_by: None,
-                review_tx_id: None,delegatable:false,
+                review_tx_id: None,
+                delegatable: false,
                 permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
                 operation: stage.stage.operation_name.clone(),
                 granted_at: jiff::Timestamp::now(),
@@ -1353,9 +1357,117 @@ async fn refinement_requires_approval_to_save_a_scoped_rule() -> Result<()> {
 }
 
 #[tokio::test]
+async fn approved_path_resumes_inside_selected_branches_and_agent_blocks() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(dir.path().join("config"));
+    let store = rules.chats();
+    std::fs::write(dir.path().join("sample"), "resumed content")?;
+    let read = format!("open $(path join '{}' sample) | read", dir.path().display());
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            let nested = format!(
+                "echo before; if {{ value false }} {{ echo wrong }} \
+                 {{ run-as agent {{ echo start; {read} }} }}"
+            );
+            let hidden = format!("if {{ value true | hide }} {{ {read}; echo private }}");
+            for (source, expected, is_hidden) in [
+                (
+                    format!("if {{ value true }} {{ {read} }} {{ echo wrong }}"),
+                    "resumed content",
+                    false,
+                ),
+                (
+                    format!("run-as agent {{ {read} }}"),
+                    "resumed content",
+                    false,
+                ),
+                (nested, "resumed content", false),
+                (
+                    format!("if {{ {read} }} {{ echo chosen }}"),
+                    "chosen",
+                    false,
+                ),
+                (hidden, "private", true),
+            ] {
+                let id = create_chat(&store, "Nested approval")?;
+                let call = propose_commands(&store, id, &[&source])?[0];
+                let results = store.session(id)?;
+                let pending = drive_to_boundary(&store, id, &rules, &executor, &results).await?;
+                let ChatState::AwaitingApproval { revision, .. } = pending.status.state else {
+                    panic!(
+                        "Expected concrete review for {source}: {:?}",
+                        pending.call(call)?.outcome
+                    );
+                };
+                let binding = pending
+                    .call(call)?
+                    .binding
+                    .as_ref()
+                    .expect("open should be stopped at the concrete path");
+                assert_eq!(binding.stage.review.stage.command, "open");
+                approve_pending_once(
+                    &store,
+                    &rules,
+                    id,
+                    call,
+                    revision,
+                    vec![],
+                    AgentApprovalRule::Allow,
+                )
+                .wrap_err_with(|| format!("Approving the bound path in {source}"))?;
+                let completed = drive_to_boundary(&store, id, &rules, &executor, &results)
+                    .await
+                    .wrap_err_with(|| format!("Resuming {source}"))?;
+                let ChatOutcome::Succeeded(text) = &completed.call(call)?.outcome else {
+                    panic!("{source}: {:?}", completed.call(call)?.outcome);
+                };
+                let (_, output) = results.for_call(call)?.expect("resumed tool output");
+                assert_eq!(
+                    output.peek_facet().unwrap().as_str(),
+                    Some(expected),
+                    "{source}"
+                );
+                assert_eq!(
+                    output.provenance().has_hidden_content(),
+                    is_hidden,
+                    "{source}"
+                );
+                if is_hidden {
+                    assert!(output.provenance().predicate_tainted);
+                    assert!(!text.contains(expected));
+                }
+            }
+
+            let id = create_chat(&store, "Pending branch operand")?;
+            let source = format!("echo before | if {{ {read} }} {{ echo }}");
+            let call = propose_commands(&store, id, &[&source])?[0];
+            let results = store.session(id)?;
+            let stopped = drive_to_boundary(&store, id, &rules, &executor, &results).await?;
+            let outcome = &stopped.call(call)?.outcome;
+            assert!(
+                matches!(outcome, ChatOutcome::Failed(message)
+                    if message.contains("Cannot suspend an if condition")),
+                "{source}: {outcome:?}"
+            );
+            assert!(results.for_call(call)?.is_none());
+            eyre::Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn review_respond_authenticates_and_bounds_supervisors() -> Result<()> {
+    use crate::CommandProfileId;
     use crate::review_respond_cli::ReviewRespondArgs;
     use cloud_terrastodon_execution::CallerPrincipal;
+    use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
+    use cloud_terrastodon_execution::ReviewResponseDraft;
+    use jiff::Timestamp;
     let dir = tempfile::tempdir()?;
     let rules = AgentApprovalStore::new(dir.path().into());
     let store = rules.chats();
@@ -1400,31 +1512,104 @@ async fn review_respond_authenticates_and_bounds_supervisors() -> Result<()> {
                 };
                 let agent = |chat_id: String| {
                     executor
-                        .clone()
-.with_scope_context(cloud_terrastodon_execution::OperationAuthorizationScopeContext::default().with_thread_id(chat_id.clone())).with_caller(CallerPrincipal::AgentChat{chat_id})
+                        .with_scope_context(
+                            OperationAuthorizationScopeContext::default()
+                                .with_thread_id(chat_id.clone()),
+                        )
+                        .with_caller(CallerPrincipal::AgentChat { chat_id })
                 };
                 assert!(args().invoke(&agent(id.to_string()), &rules).is_err());
+                let supervisor_id = create_chat(&store, "Supervisor")?;
                 let reviewer = if supervisor {
-                    agent("supervisor".into())
+                    agent(supervisor_id.to_string())
                 } else {
                     executor.clone()
                 };
-let mut debit=None;
-if supervisor{
-assert!(args().invoke(&reviewer,&rules).is_err());
-let request=waiting.call(call)?.stages[0].restored().stage.to_decision_request(Agent,waiting.review_scope(call));
-let cloud_terrastodon_execution::ReviewResponseDraft::Permit(draft)=cloud_terrastodon_execution::ReviewResponseDraft::allow_once(&request)? else {panic!()};
-let mut parent=draft.into_permit_details(&request,jiff::Timestamp::now())?;
-parent.scope=OperationAuthorizationScope::Thread("supervisor".into());
-parent.delegatable=true;
-debit=Some(parent.permit_id);
-OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?.record_decision(OperationAuthorizationDecisionResponse::permit(parent))?;
+                let mut debit = None;
+                if supervisor {
+                    for (identity, reason) in [
+                        ("malformed-id".to_owned(), "Invalid supervisor chat ID"),
+                        (
+                            AgentChatThreadId::new().to_string(),
+                            "Reading supervisor chat",
+                        ),
+                    ] {
+                        let failure = args()
+                            .invoke(&agent(identity), &rules)
+                            .expect_err("a supervisor must have a readable chat");
+                        assert!(format!("{failure:#}").contains(reason), "{failure:#}");
+                    }
+                    assert!(args().invoke(&reviewer, &rules).is_err());
+                    let request = waiting.call(call)?.stages[0]
+                        .restored()
+                        .stage
+                        .to_decision_request(Agent, waiting.review_scope(call));
+                    let ReviewResponseDraft::Permit(draft) =
+                        ReviewResponseDraft::allow_once(&request)?
+                    else {
+                        panic!("expected a permit");
+                    };
+                    let mut parent = draft.into_permit_details(&request, Timestamp::now())?;
+                    parent.scope = OperationAuthorizationScope::Thread(supervisor_id.to_string());
+                    parent.delegatable = true;
+                    let permit_id = parent.permit_id;
+                    debit = Some(permit_id);
+                    let log =
+                        OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?;
+                    log.record_decision(OperationAuthorizationDecisionResponse::permit(parent))?;
+                    let set_profile = |profile| {
+                        store.append(
+                            supervisor_id,
+                            None,
+                            User,
+                            ChatChange::Permissions {
+                                profile,
+                                reads_until: None,
+                            },
+                        )
+                    };
+                    set_profile(CommandProfileId::built_in_always_ask())?;
+                    let failure = args()
+                        .invoke(&reviewer, &rules)
+                        .expect_err("a standing grant cannot override Always ask");
+                    assert!(
+                        format!("{failure:#}").contains("Supervisor requires approval"),
+                        "{failure:#}"
+                    );
+                    set_profile(CommandProfileId::manual())?;
+
+                    let restriction = format!(
+                        "if {{ $request.caller.chat_id | is '\"{supervisor_id}\"' }} \
+                         {{ deny --reason \"restricted reviewer\" }}"
+                    )
+                    .parse::<ShellRuleExpression>()?;
+                    let policy = rules.enable_shell_rules(vec![restriction.clone()])?;
+                    let failure = args()
+                        .invoke(&reviewer, &rules)
+                        .expect_err("the supervisor's own rule must apply");
+                    assert!(
+                        format!("{failure:#}").contains("restricted reviewer"),
+                        "{failure:#}"
+                    );
+                    let record = policy
+                        .rule_records()
+                        .iter()
+                        .find(|record| {
+                            record.current.definition.shell_expression() == Some(&restriction)
+                        })
+                        .expect("enabled supervisor rule");
+                    rules.review_rule(&record.id, record.current.revision, false)?;
                     let mut escalation = args();
                     escalation.scope = Some(crate::RuleDecisionScopeArg::Global);
                     assert!(escalation.invoke(&reviewer, &rules).is_err());
+                    assert_eq!(log.usage_count(permit_id)?, 0);
                 }
                 if save {
-                    assert!(args().invoke(&agent("supervisor".into()), &rules).is_err());
+                    assert!(
+                        args()
+                            .invoke(&agent(supervisor_id.to_string()), &rules)
+                            .is_err()
+                    );
                     let mut stale = args();
                     stale.revision += 1;
                     let before = rules.load()?.rule_records().len();
@@ -1433,7 +1618,6 @@ OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?.recor
                 }
                 if decision == "permit" && !supervisor {
                     use cloud_terrastodon_execution::PermitResponseDraft;
-                    use cloud_terrastodon_execution::ReviewResponseDraft;
                     let request = waiting.call(call)?.stages[0]
                         .restored()
                         .stage
@@ -1443,7 +1627,7 @@ OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?.recor
                     else {
                         panic!("Expected permit")
                     };
-                    let mut permit = draft.into_permit_details(&request, jiff::Timestamp::now())?;
+                    let mut permit = draft.into_permit_details(&request, Timestamp::now())?;
                     permit.review_tx_id = Some(PermitResponseDraft::transaction_id(
                         &id.to_string(),
                         &call.to_string(),
@@ -1460,9 +1644,11 @@ OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?.recor
                             .revision();
                     let interrupted = store.submit_review(id, call, revision, choice, || {
                         OperationAuthorizationDecisionLog::open(rules.decision_log_path())?
-.record_reviewed_decision(
+                            .record_reviewed_decision(
                                 &request,
-OperationAuthorizationDecisionResponse::permit(permit),&CallerPrincipal::Human,&[],
+                                OperationAuthorizationDecisionResponse::permit(permit),
+                                &CallerPrincipal::Human,
+                                &[],
                             )?;
                         Err(eyre::eyre!("Interrupted before chat append"))
                     });
@@ -1480,7 +1666,7 @@ OperationAuthorizationDecisionResponse::permit(permit),&CallerPrincipal::Human,&
                     );
                 } else {
                     args().invoke(&reviewer, &rules)?;
-}
+                }
                 if let Some(parent) = debit {
                     let log =
                         OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?;

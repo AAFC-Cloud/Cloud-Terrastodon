@@ -48,6 +48,7 @@ tokio.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 winapi-util = "0.1"
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading"] }
 
 [lints]
 workspace = true

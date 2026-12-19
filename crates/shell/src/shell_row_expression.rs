@@ -1,3 +1,4 @@
+use crate::AgentApprovalStore;
 use crate::ShellVariables;
 use crate::shell_pipeline_shape::ShellPipelineShape;
 use crate::shell_row_pipeline::ShellRowPipeline;
@@ -63,11 +64,15 @@ impl ShellRowExpression {
         scope: ShellRowScope<'_>,
         executor: &CloudTerrastodonExecutor,
         variables: Option<&ShellVariables>,
+        rule_store: Option<&AgentApprovalStore>,
+        read_only: bool,
     ) -> Result<(Value, ValueProvenance)> {
         match self {
             Self::Value(expression) => Ok((expression.evaluate(scope)?, scope.provenance())),
             Self::Pipeline(pipeline) => {
-                let output = pipeline.invoke(scope, executor, variables).await?;
+                let output = pipeline
+                    .invoke(scope, executor, variables, rule_store, read_only)
+                    .await?;
                 let value = output.peek_facet().map(peek_to_value).transpose()?;
                 let provenance = output.provenance().clone();
                 output.into_result()?;
@@ -83,10 +88,16 @@ impl ShellRowExpression {
         scope: ShellRowScope<'_>,
         executor: &CloudTerrastodonExecutor,
         variables: Option<&ShellVariables>,
+        rule_store: Option<&AgentApprovalStore>,
+        read_only: bool,
     ) -> Result<CliOutput> {
         match self {
             Self::Value(expression) => expression.evaluate_input(scope),
-            Self::Pipeline(pipeline) => pipeline.invoke(scope, executor, variables).await,
+            Self::Pipeline(pipeline) => {
+                pipeline
+                    .invoke(scope, executor, variables, rule_store, read_only)
+                    .await
+            }
         }
     }
 }

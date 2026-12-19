@@ -19,6 +19,7 @@ use cloud_terrastodon_mods::Snapshot;
 use cloud_terrastodon_mods::Store;
 use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
 use eyre::Result;
+use eyre::WrapErr;
 use eyre::ensure;
 use eyre::eyre;
 use facet_value::Value;
@@ -42,7 +43,7 @@ impl ForeignInvocation {
     /// Resolve the text as data. No reparsing of generated speech as shell syntax.
     pub(crate) fn bind_text(
         &mut self,
-        input: &cloud_terrastodon_app::CliOutput,
+        input: &CliOutput,
         stage: &AgentShellStage,
     ) -> Result<AgentShellStage> {
         let field = self
@@ -64,16 +65,31 @@ impl ForeignInvocation {
         let mut bound = stage.clone();
         bound
             .arguments
-            .insert(field.clone(), format!("{:?}", [text]));
+            .insert(field, facet_json::to_string(&[text.to_owned()])?);
         bound.canonical_arguments = Some(CanonicalOperationArguments::new(facet_json::from_str(
             &facet_json::to_string(&self.arguments)?,
         )?));
-        bound.invocation = format!("{} -- {:?}", stage.invocation, text);
+        bound.invocation = format!(
+            "{} -- {}",
+            stage.invocation,
+            facet_json::to_string(&text.to_owned())?
+        );
         bound.needs_pipeline_input = false;
         Ok(bound)
     }
 
-    pub(crate) async fn invoke(self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+    pub(crate) async fn invoke(mut self, executor: &CloudTerrastodonExecutor) -> Result<CliOutput> {
+        // A bound flag or a branch condition can carry hidden content even
+        // when the command has no pipeline text. Protect diagnostics too.
+        if let Some(stage) = executor.stage_request() {
+            for source in stage
+                .argument_provenance
+                .values()
+                .chain(stage.pipeline_input.iter().map(|input| &input.provenance))
+            {
+                self.lineage = self.lineage.join(source);
+            }
+        }
         let store = crate::mod_store()?;
         let epoch = Store::generation();
         let stamp = store.catalogue_stamp()?;
@@ -155,7 +171,7 @@ impl ForeignInvocation {
         let mut rows = if let Some(limit) = timeout {
             tokio::time::timeout(limit, work)
                 .await
-                .map_err(|_| eyre!("CTMP invocation timed out"))??
+                .wrap_err("CTMP invocation timed out")??
         } else {
             work.await?
         };
@@ -305,8 +321,8 @@ impl ForeignInvocation {
                 invocation: invocation.to_owned(),
                 arguments: arguments
                     .iter()
-                    .map(|(k, v)| (k.clone(), format!("{v:?}")))
-                    .collect(),
+                    .map(|(name, values)| eyre::Ok((name.clone(), facet_json::to_string(values)?)))
+                    .collect::<Result<_>>()?,
                 argument_shapes: vec![contract.input.clone()],
                 canonical_arguments: Some(CanonicalOperationArguments::new(canonical)),
                 presented_arguments: None,

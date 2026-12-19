@@ -1,3 +1,4 @@
+use crate::AgentApprovalStore;
 use crate::ShellMappedEntry;
 use crate::ShellVariables;
 use crate::shell_list_view::ShellListView;
@@ -56,11 +57,24 @@ impl ShellRowOperation {
         parallelism: Option<NonZeroUsize>,
     ) -> ExecutionFuture<'a, CliOutput> {
         Box::pin(async move {
-            self.invoke_scoped(input, &program, executor, variables, None, parallelism)
-                .await
+            self.invoke_scoped(
+                input,
+                &program,
+                executor,
+                variables,
+                None,
+                parallelism,
+                None,
+                true,
+            )
+            .await
         })
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Row bindings, caller policy and parallelism are independent execution constraints"
+    )]
     pub(crate) async fn invoke_scoped(
         self,
         input: Option<CliOutput>,
@@ -69,6 +83,8 @@ impl ShellRowOperation {
         variables: Option<&ShellVariables>,
         parent: Option<&ShellRowScope<'_>>,
         parallelism: Option<NonZeroUsize>,
+        rule_store: Option<&AgentApprovalStore>,
+        read_only: bool,
     ) -> Result<CliOutput> {
         self.validate(program)?;
         let uses_pipeline = program.admit(executor)?;
@@ -85,7 +101,9 @@ impl ShellRowOperation {
                 index: None,
             };
             let scope = ShellRowScope::new(original, original, parent);
-            let output = program.evaluate_output(scope, executor, variables).await?;
+            let output = program
+                .evaluate_output(scope, executor, variables, rule_store, read_only)
+                .await?;
             return input.project_facet_output(output);
         }
         let input_rows = input
@@ -162,13 +180,15 @@ impl ShellRowOperation {
             let (value, provenance) =
                 if matches!(self, Self::Associate { .. } | Self::MapValues { .. }) {
                     program
-                        .evaluate_output(scope, executor, variables)
+                        .evaluate_output(scope, executor, variables, rule_store, read_only)
                         .await
                         .and_then(|output| {
                             ShellMappedEntry::materialize_result(output, executor.cancellation())
                         })
                 } else {
-                    program.evaluate(scope, executor, variables).await
+                    program
+                        .evaluate(scope, executor, variables, rule_store, read_only)
+                        .await
                 }
                 .wrap_err_with(|| format!("processing row {}", index + 1))?;
             let result = match self {

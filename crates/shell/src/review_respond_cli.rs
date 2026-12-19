@@ -2,6 +2,8 @@ use crate::AgentApprovalRule as Rule;
 use crate::AgentApprovalStore;
 use crate::AgentApprovalTarget;
 use crate::AgentChatThreadId;
+use crate::CommandProfile;
+use crate::CommandProfilePolicy;
 use crate::PermitCommand;
 use crate::RuleDecisionScopeArg;
 use crate::ShellRuleExpression;
@@ -15,12 +17,15 @@ use cloud_terrastodon_execution::DenyContinuationMode;
 use cloud_terrastodon_execution::DenyResponseDraft;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::OperationAuthorizationArgumentMatch as Arguments;
+use cloud_terrastodon_execution::OperationAuthorizationDecision as Decision;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
+use cloud_terrastodon_execution::OperationAuthorizationPolicy;
 use cloud_terrastodon_execution::OperationAuthorizationScope as Scope;
 use cloud_terrastodon_execution::OutputDisclosureChoice as Output;
 use cloud_terrastodon_execution::ReviewResponseDraft;
 use cloud_terrastodon_execution::validate_review_authority;
 use eyre::Result;
+use eyre::WrapErr;
 use eyre::bail;
 use eyre::ensure;
 use eyre::eyre;
@@ -178,6 +183,27 @@ impl ReviewRespondArgs {
             "permit" => {
                 let human = matches!(reviewer, CallerPrincipal::Human);
                 submission.authorize_delegation(executor, self.delegatable)?;
+                let supervisor = if human {
+                    None
+                } else {
+                    let profile = if let Some(chat_id) = reviewer.chat_id() {
+                        let supervisor_id = chat_id
+                            .parse::<AgentChatThreadId>()
+                            .wrap_err("Invalid supervisor chat ID")?;
+                        let supervisor_chat = store
+                            .snapshot(supervisor_id)
+                            .wrap_err("Reading supervisor chat")?;
+                        CommandProfile::resolve_built_in(&supervisor_chat.profile)?
+                            .ok_or_else(|| eyre!("Unknown supervisor command profile"))?
+                    } else {
+                        CommandProfile::manual()
+                    };
+                    Some(CommandProfilePolicy::for_agent(
+                        profile,
+                        &rules.load()?,
+                        log.for_job(executor.cancellation()),
+                    )?)
+                };
                 ensure!(
                     human || !matches!(chat.status.state, ChatState::AwaitingDisclosure { .. }),
                     "Only a human may release output"
@@ -264,8 +290,7 @@ impl ReviewRespondArgs {
                             grant.delegatable = self.delegatable;
                         }
                         let mut authority = vec![];
-                        if !human {
-                            use cloud_terrastodon_execution::OperationAuthorizationDecision as Decision;
+                        if let Some(supervisor) = &supervisor {
                             let mut parent = req.clone();
                             parent.scope_context = executor.scope_context().clone();
                             parent.caller = Some(reviewer.clone());
@@ -278,36 +303,24 @@ impl ReviewRespondArgs {
                                         != Rule::Deny,
                                 "Supervisor command denied"
                             );
-                            ensure!(
-                                !policy.settings.read_only
-                                    || stage.stage.subspace_snapshot().is_read_only(),
-                                "Supervisor is read-only"
-                            );
-                            if let CallerPrincipal::AgentChat { chat_id } = &reviewer
-                                && let Ok(supervisor_id) = chat_id.parse::<AgentChatThreadId>()
-                                && let Ok(supervisor_chat) = store.snapshot(supervisor_id)
-                            {
-                                let supervisor_profile = crate::CommandProfile::resolve_built_in(
-                                    &supervisor_chat.profile,
-                                )?
-                                .ok_or_else(|| eyre::eyre!("Unknown supervisor command profile"))?;
-                                ensure!(
-                                    !supervisor_profile.deny_writes
-                                        || stage.stage.subspace_snapshot().is_read_only(),
-                                    "Supervisor profile `{}` denies writes",
-                                    supervisor_profile.id
-                                );
+                            // A non-consuming profile decision and an explicit
+                            // delegatable grant are both necessary. The journal
+                            // debits the grant only when the review commits.
+                            match futures::executor::block_on(supervisor.preview(&parent))? {
+                                Decision::Permit(_) => {}
+                                Decision::Deny(denial) => {
+                                    bail!("Supervisor denied: {}", denial.reason);
+                                }
+                                Decision::Ask(ask) => {
+                                    bail!(
+                                        "Supervisor requires approval: {}",
+                                        ask.format_diagnostic(&parent.operation)
+                                    );
+                                }
+                                Decision::Abstain => {
+                                    bail!("Supervisor has no authority");
+                                }
                             }
-                            let engine = policy.shell_rule_engine()?;
-                            let decision = futures::executor::block_on(engine.evaluate_rules(
-                                &parent,
-                                now,
-                                executor.cancellation(),
-                            ))?;
-                            ensure!(
-                                !matches!(decision, Decision::Deny(_) | Decision::Ask(_)),
-                                "Supervisor restricted by rule"
-                            );
                             let Decision::Permit(parent) = log.inspect_at(&parent, now)? else {
                                 bail!("Missing active supervisor grant");
                             };
