@@ -954,7 +954,7 @@ without a private workspace cannot save a variable in the human workspace.
   proposed v2 changes and the rollback path before switching persistence.
   This batch can finish with the existing on-disk format untouched.
 
-**Evidence.** [StructuredRuleIndex](../../crates/shell/src/structured_rule_index.rs)
+**Evidence (historical prototype removed in `2da72bd2`, recoverable from Git history).** `StructuredRuleIndex`
 checks selectors and field paths against registered schemas and compares
 canonical operations after alias resolution. Fixtures compare the index to
 a full scan for all three outcomes, exercise typed nested values, and
@@ -1083,10 +1083,10 @@ subscription example without making it a prerequisite for `run-as agent`.
   cannot authorize release. Review the supported predicate subset and
   disclosure contract before 6B.
 
-**Evidence.** [SubscriptionQuery](../../crates/shell/src/subscription_query.rs)
+**Evidence (historical prototype removed in `2da72bd2`, recoverable from Git history).** `SubscriptionQuery`
 previews a source independently of its recipient. The unfiltered query
 is withheld. Adding only `where { $_.id.subscription_id == "<canonical UUID>" }`
-can satisfy the bound. The [filter](../../crates/shell/src/subscription_filter.rs)
+can satisfy the bound. The companion `SubscriptionFilter`
 uses typed IDs and intersects conjunctions. All ordered pairs over three
 synthetic IDs were checked against every row. A branch without a bound
 prevents a proof. Unknown predicates, labels, prior limits and aggregates
@@ -1148,15 +1148,15 @@ cargo test --offline --locked -p cloud_terrastodon_shell `
     stream_cell_rerun_keeps_only_input_handles `
     metadata_and_one_use_disclosure scoped_file_lease_and_unicode `
     stream_cells_filter_match chat_runtime_review_tests `
-    structured_rule_index require_review_is_explicit `
+    require_review_is_explicit `
     operation_authorization_decision_log::tests `
     receipt_does_not_retain_lease run_as_automatic_preview `
     notebook_authorization_policy review_response_draft_editor `
     long_legacy_rule_actions review_submission::tests `
-    subscription_query::tests agent_approval_policy::tests `
+    agent_approval_policy::tests `
     operation_authorization_argument_match::tests legacy_chat_matrix `
     strict_ask_separates_human durable_review_replays_only `
-    hidden_replies_are_independent post_run_deferred_review `
+    hidden_replies_are_independent deferred_grants_publish_with_disclosure `
     enclosing_policy_survives_join
 cargo test --offline --locked -p cloud_terrastodon_execution `
     --test operation_authorization_tests

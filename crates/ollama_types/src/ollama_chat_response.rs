@@ -4,6 +4,7 @@ use crate::OllamaMessage;
 use crate::OllamaModelName;
 use crate::OllamaRemoteHostUrl;
 use crate::ollama_duration_nanoseconds_proxy::OllamaDurationNanosecondsProxy;
+use arbitrary::Arbitrary;
 use facet::Facet;
 use jiff::Timestamp;
 use std::time::Duration;
@@ -12,7 +13,7 @@ use std::time::Duration;
 ///
 /// Ollama supplies durations in nanoseconds and emits the usage fields on
 /// the final frame when available.
-#[derive(Debug, Clone, PartialEq, Facet)]
+#[derive(Debug, Clone, PartialEq, Arbitrary, Facet)]
 #[cfg_attr(debug_assertions, facet(deny_unknown_fields))]
 pub struct OllamaChatResponse {
     pub model: OllamaModelName,
@@ -46,3 +47,4 @@ pub struct OllamaChatResponse {
 }
 
 cloud_terrastodon_registry::register_thing!(OllamaChatResponse);
+cloud_terrastodon_registry::register_arbitrary!(OllamaChatResponse);

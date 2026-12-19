@@ -85,17 +85,22 @@ Human reviewers can save the same rule for the first pipeline stage with
 Repeat `--match-argument` to require additional matches.
 
 Execution runs through an async, monotonically stackable
-`OperationAuthorizationPolicy` chain combining `ShellRuleEngine`, the
-append-only `OperationAuthorizationDecisionLog` (NDJSON-backed for `Global` and
-`Thread` scopes; memory-only for `Turn` and `ToolCall`), and
-`ReadOnlyAuthorizationPolicy` in read-only mode. Inline Agent Chat reviews show
-the crawled transitive `ActionSubspace` tree, per-argument alias/GUID dropdowns,
-scope (`Single tool call`, `This turn`, `This thread`, `Global`), grant
-timespan (defaulting to 8 hours up to unlimited), execution timeout, call-count
-budget, argument matching (`Equivalent arguments` vs `Any arguments`), prior
-grant history, and subspace drift notices. Active permits can be inspected and
-revoked from the thread composer. Deny rules and forced review take precedence,
-and tool invocation and result sharing retain separate gates.
+`OperationAuthorizationPolicy` chain combining `CommandProfilePolicy`,
+`ShellRuleEngine`, the append-only `OperationAuthorizationDecisionLog`
+(NDJSON-backed for durable `Thread`, `Notebook`, `Cell`, and `Global` scopes;
+memory-only for one-call `Attempt`, `CellRun`, and `ToolCall` scopes), and
+`ReadOnlyAuthorizationPolicy` in read-only mode. Both Agent Chat and Notebook
+reviews use the unified `ReviewResponseDraftEditor`, showing the crawled
+transitive `ActionSubspace` tree, per-argument alias/GUID dropdowns, scope
+(`One call`, `This cell`, `This notebook`, `This chat`), optional ISO-8601 grant
+timespan (blank for no expiry), optional execution timeout, optional call-count
+limit (unchecked for unlimited uses on scoped permits), selected-argument
+matching, prior grant history, subspace drift notices, and (for Agent Chat tool
+calls) output disclosure (`Share automatically`, `Review output first`, `Keep
+hidden`) plus optional deferred or post-run future-call promotion via
+`DurableToolCallCard`. Active permits can be inspected and revoked from the
+thread composer or Notebook Permissions view. Deny rules and forced review take
+precedence, and tool invocation and result sharing retain separate gates.
 
 The organization list, resource-group list, project list and show, work-item
 show, and build-folder prune leaves declare `Operation` subspaces and child

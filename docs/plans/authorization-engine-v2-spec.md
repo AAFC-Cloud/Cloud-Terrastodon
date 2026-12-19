@@ -312,27 +312,28 @@ the result to its waiting job. Only an explicit edit changes agent rules.
 Running jobs check policy again after review and at each new admission.
 An operation already admitted keeps its existing cancellation contract.
 
-### 3.4 Restricted resource group results
+### 3.4 Restricted resource group results (deferred prototype)
 
-An opt-in [inventory query](../../crates/shell/src/subscription_query.rs)
-checks read authority separately from row visibility. It compiles a direct
-comparison on the original typed subscription ID and keeps the broad result
-private. A [sealed result](../../crates/shell/src/subscription_release.rs)
-rechecks each page against current recipient policy. Ordinary shell output,
-exports and persisted histories have no implicit row policy. See the
-[release tests and rollout limits](shell-planning-and-authorization.md#step-6b-enforce-release-to-each-recipient).
+An opt-in inventory query prototype (`SubscriptionQuery` / `SubscriptionRelease`,
+removed from `feature/ctmp` in `2da72bd2` and recoverable from Git history for
+Phase C) explored checking read authority separately from row visibility by
+compiling a direct comparison on the original typed subscription ID and keeping
+the broad result private. Ordinary shell output, exports and persisted histories
+have no implicit row policy. See the
+[historical design notes](shell-planning-and-authorization.md#step-6b-enforce-release-to-each-recipient).
 
 ---
 
 ## 4. Schema evolution and backward compatibility
 
-The indexed structured rules remain an offline prototype. Active catalogues
-retain expressions, revisions and legacy notes. New log writers group a
-review's durable responses into `ReviewSubmitted` and the permits charged
-together into `PermitsUsed`. Replay also accepts existing single events.
-One-call denials replay as `CallDenied` evidence only. A transient notebook
-answer stays in memory. Replaying a transaction cannot replenish a spent
-grant. A chat retry after an interrupted notification must use the same
+The indexed structured-rule prototype (`StructuredRuleIndex`) was likewise
+removed from `feature/ctmp` in `2da72bd2` (recoverable from Git history for
+Phase C). Active catalogues retain expressions, revisions and legacy notes. New
+log writers group a review's durable responses into `ReviewSubmitted` and the
+permits charged together into `PermitsUsed`. Replay also accepts existing single
+events. One-call denials replay as `CallDenied` evidence only. A transient
+notebook answer stays in memory. Replaying a transaction cannot replenish a
+spent grant. A chat retry after an interrupted notification must use the same
 call and revision. A separate explicit policy edit may already be visible
 if log publication fails. Retry the same edit and review, then refresh
 the policy before dispatch.

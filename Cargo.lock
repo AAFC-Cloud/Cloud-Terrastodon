@@ -1774,6 +1774,7 @@ version = "0.38.0"
 dependencies = [
  "arbitrary",
  "eyre",
+ "jiff",
  "linkme",
  "teamy-cancellation",
  "teamy-facet",

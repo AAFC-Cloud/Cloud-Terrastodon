@@ -1,11 +1,12 @@
 use crate::AzureDevOpsIdentityPermissionEntry;
 use crate::AzureDevOpsLegacyIdentityDescriptor;
+use arbitrary::Arbitrary;
 use facet::Facet;
 use std::collections::BTreeMap;
 
 /// ACL discovery results and coverage for an identity in one Azure DevOps organization.
 /// [Access Control Lists Query (7.1)](https://learn.microsoft.com/en-us/rest/api/azure/devops/security/access-control-lists/query?view=azure-devops-rest-7.1).
-#[derive(Debug, Facet)]
+#[derive(Debug, Arbitrary, Facet)]
 pub struct AzureDevOpsIdentityPermissionReport {
     pub subject: AzureDevOpsLegacyIdentityDescriptor,
     pub parent_groups: Vec<AzureDevOpsLegacyIdentityDescriptor>,
@@ -16,3 +17,4 @@ pub struct AzureDevOpsIdentityPermissionReport {
 }
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsIdentityPermissionReport);
+cloud_terrastodon_registry::register_arbitrary!(AzureDevOpsIdentityPermissionReport);

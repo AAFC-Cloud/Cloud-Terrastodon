@@ -1,14 +1,16 @@
 # Reviewing feature/ctmp before merge
 
-**Checkpoint on 2026-12-19 (Phase A Stabilization Complete)** · [Shell plan](shell-planning-and-authorization.md) · [Setup and isolated tests](track2-review-and-setup-guide.md#isolated-shell-authorization-checks) · [Design questions](teamystyle-review-proposal.md)
+**Checkpoint on 2026-12-19 (Phase A Stabilization + Adversarial Remediation Complete)** · [Shell plan](shell-planning-and-authorization.md) · [Setup and isolated tests](track2-review-and-setup-guide.md#isolated-shell-authorization-checks) · [Design questions](teamystyle-review-proposal.md)
 
 Continue development on `feature/ctmp`. The earlier work-laptop checkpoint was
 `363835025b43e5361406c4ceecef67eec8ea4741` (parent `01d948dc`). Phase A
-stabilization landed on top of `1ca95d1b` in purpose-separated local commits
-(`9ce30fd3`, `2da72bd2`, `9500af1f`, `338256c6`, and the Batch 4 hygiene commit)
-resolving all findings below plus the additional P0/P1 items identified in the
-independent adversarial audit. Keep the branch under review until a human has
-read the changes before merging to `main`.
+stabilization (`9ce30fd3`, `2da72bd2`, `9500af1f`, `338256c6`, `a8794584`) and
+a full post-review remediation pass (`15712d64`, `b7fb64e1`, `a7284677`,
+`57295892`, plus this docs/verification hygiene commit) landed in
+purpose-separated local commits resolving the findings below plus every
+definite-outcome P0/P1/P2 issue identified in the branch-wide code audit. Keep
+the branch under review until a human has read the changes before merging to
+`main`.
 
 ## Start on the other machine
 
@@ -149,14 +151,16 @@ model can help find counterexamples. A human owns the merge decision.
 
 ## Evidence and limits
 
-- **Phase A Verification (2026-12-19, offline `--locked`):**
-  - Direct Serde dependency check across all 52 workspace packages: **0 direct Serde dependencies**.
-  - `cargo check --offline --locked --workspace --tests --examples`: **passed across all 52 crates** (including `examples/group-management`, whose 3 compile errors are fixed).
-  - `cargo clippy --offline --locked --workspace --all-targets --all-features -- -D warnings`: **passed with 0 Clippy warnings across all 52 crates** (only the 6 pre-existing Cargo manifest unused-dependency warnings remain in `azure_types`, `hcl_types`, `ui_egui`, and `zombies`).
-  - `cargo test --offline --locked -p cloud_terrastodon_execution -p cloud_terrastodon_app -p cloud_terrastodon_shell -p cloud_terrastodon_ui_egui -- --test-threads=6`: **744 passed, 0 failed** (`app` 61, `execution` 82 + 2 doctests, `shell` 261, `ui_egui` 338).
-  - `cargo test --offline --locked -p cloud-terrastodon-group-management -- --test-threads=6`: **36 passed, 0 failed** (33 unit + 3 CLI integration).
-  - `cargo test --offline --locked -p cloud_terrastodon_azure_types -p cloud_terrastodon_azure --lib -- assignment --test-threads=6`: **19 passed, 0 failed** (including `EntraAppRoleAssignmentId` delimiter/whitespace validation and Windows case-disambiguated remove `CacheKey`).
-  - `teamy-docs`: added **Questions for a design review** to `src/teamystyle.md`; `scripts/build.ps1` and `scripts/check-links.ps1` passed (4,740 local references across 93 HTML documents).
+- **Post-review remediation commits (2026-12-19, `15712d64..HEAD`):**
+  - `15712d64`: Hardened execution principal transitions (`CallerPrincipal::can_transition_to`), `matches_identity` chat isolation, `record_reviewed_decision` / `record_review_with_scope` invariants, multi-log lock-ordered `admit_stack`/`spend_stack`, inline `tokio::select!` timeouts, `ValueProvenance::declassified` nested preservation, `LiveHandleRegistry` pruning, `ctmp` `TypeGraph` wire validation (transparent/tuple/proxy/flatten/tagged/untagged/scalars/map keys) + `#[facet(sensitive)]`, `ctmp_vox` `Cancel`/backpressure/error logging, `mods` streaming SHA-256 PE inspection outside locks, and `entrypoint` stream consumption/cancellation.
+  - `b7fb64e1`: Hardened `crates/shell` — `Private` notebook event/run redaction, `FileOpenTarget` unification + `--read-under` canonicalization, unified read-only review walkers across `map`/`select`/`where`/`extend`/`for-each` and `contains_azure_login`, `DeclassifyCommand` structural projection + hidden inner cardinality protection, fail-closed `approvals.json` & supervisor profiles, recursive `ChatBinding::resume`, event-driven `ProviderDaemonPool` + `ProviderDiagnostics` stderr capture, accurate finite stream counts (`StreamCardinality`), `windows::core::Owned<HANDLE>` in `agent_window.rs`, and deletion of obsolete `agent_chat_tool_call_approve_cli.rs`.
+  - `a7284677`: Finished the `ReviewResponseDraftEditor` cutover (unlimited/bounded uses, preserved timespans, execution timeout, tool-call-only disclosure, `DurableToolCallCard`, `DurableGrantPromotion`), deleted 28 legacy pipeline-review permission UI files (-3,817 net lines), and replaced `OperationAddress::resolve`'s 5-name string blocklist with typed `Operation::PAGE_ELIGIBLE` / stream / context contracts (keeping finite read-only inventory streams like `az resource-group list` page-eligible while unbounded watches and interactive runs opt out).
+  - `57295892`: Offloaded UI render-thread work (`AgentChatAttachment` thumbnails, notebook history replay, write-grant scans, `windows_sys` registry accent lookup), added FIFO `approval_queue`, preserved failed rule drafts, persisted creation/attachment/grant errors, fixed all 9 cold-load blank panes and idle-preventing repaint loops, moved Windows file picking onto a dedicated STA COM thread (`StaApartment` + `hwndOwner`), added readable UTC timestamps and log levels, salted split `OperationPage` grids, and bounded `WindowEventLog` / closed-tab state.
+  - Final hygiene commit: Registered missing offline `Arbitrary` generators (`OllamaChatResponse`, `AzureDevOpsIdentityPermissionReport`, `jiff::ZonedDateTime`), reconciled docs and removed private harness notes, and ran the full offline `--locked` workspace verification gate:
+    - Direct Serde dependency check across all 52 workspace packages: **0 direct Serde dependencies**.
+    - Nightly `rustfmt --edition 2024 --config skip_children=true --check` across all 174 remediation `.rs` files (`a8794584..HEAD`): **passed (0 diffs)**.
+    - `cargo clippy --offline --locked --workspace --all-targets --all-features -- -D warnings`: **passed with 0 Clippy warnings across all 52 crates** (only the 6 pre-existing Cargo manifest unused-dependency warnings remain in `azure_types`, `hcl_types`, `ui_egui`, and `zombies`).
+    - `cargo test --offline --locked` (`--test-threads=6`) across `registry`, `ctmp`, `ctmp_vox`, `mods`, `execution`, `app`, `shell`, `ui_egui`, `cloud-terrastodon-group-management`, and `entrypoint --lib`: **962 passed, 0 failed** (including `shell` 274, `ui_egui` 331, `entrypoint` 103/103 with `async_request_outputs_have_fake_response_generators` passing, and `group-management` 36).
 - **Removed unwired prototypes (`2da72bd2`):** The unwired `StructuredRuleIndex` and `SubscriptionQuery` prototype files were deleted from `feature/ctmp` (recoverable from Git history) so Monday human review covers live production paths only.
 - **Temporary git pins & Makepad Relax:** Root `Cargo.toml` retains temporary git-rev `[patch.crates-io]` and `[patch."<git-url>"]` entries while testing `teamy-figue` provenance; restore published crates.io pins before release per [UPDATING_FACET.md](../UPDATING_FACET.md). Upstream Makepad PR #1623 (`e613a9e6a`) now supports `[patch."<git-url>"]` overrides on git-source sibling path dependencies (`relax check cloud_terrastodon_shell`: 32 crates, 119,607 body owners, 0 errors; see [makepad-relax-compatibility.md](../makepad-relax-compatibility.md)).
 - **Deferred Phase C designs:** Active Shell Kernels + `Shells` view, 1-to-1 Personas ↔ System Prompts, live Four-Sided Coin cutover, generalized `ScopeBound<K>`, and statically knowable `exec` remain held for a fresh post-merge branch.

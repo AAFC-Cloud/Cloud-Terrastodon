@@ -72,7 +72,7 @@ configured credentials or services.
 
 ```powershell
 cargo test --offline --locked -p cloud_terrastodon_execution --test operation_authorization_tests
-cargo test --offline --locked -p cloud_terrastodon_shell --lib -- shell_run_as::tests review_submission::tests structured_rule_index subscription_query::tests require_review_is_explicit
+cargo test --offline --locked -p cloud_terrastodon_shell --lib -- shell_run_as::tests review_submission::tests require_review_is_explicit
 cargo test --offline --locked -p cloud_terrastodon_ui_egui --lib -- notebook_authorization_policy review_response_draft_editor long_legacy_rule_actions
 ```
 
@@ -90,7 +90,7 @@ before using a new writer on an existing profile.
    - Open **Agent Chat → System Prompt** -> verify side-by-side **Built-in (`2026-12-16`)** vs. **User prompt** split view and lossless `system-prompt.txt` migration.
    - Open **Chats** -> verify search, sort, and reversible archive.
 2. **Omnibar & reflected tab state:**
-   - Press `Ctrl+Shift+P` and type `help list --short | find chat | limit 10` after the `> ` prefix. Press Enter to open the result. Verify that `> repo set ...`, `> ollama run`, `> tts speak`, and `> transcriber listen` are rejected.
+   - Press `Ctrl+Shift+P` (or type a bare read-only expression directly) and run `help list --short | find chat | limit 10`. Press Enter to open the result. Verify that `repo set ...`, `ollama run`, `tts speak`, `transcriber listen`, and `job watch ...` are rejected while finite read-only inventory streams like `ct az resource-group list | table ...` are accepted. Use `? <query>` (or `Ctrl+Shift+N` / `Ctrl+K`) to force a resource search.
    - Open two tabs at the same address and verify independent scroll/filter state; test `agent window tab list`, `agent window tab show <TAB_ID>`, and `agent window tab scroll <TAB_ID> --fraction 0.5`.
 3. **Composable file I/O & `tutor`:**
    - Run `tutor --help`, `tutor files`, `open Cargo.toml` (hint check), `cat` (hint check).
@@ -112,13 +112,12 @@ before using a new writer on an existing profile.
 
 ---
 
-## 4. Follow-Up UX Fixes Identified During First Live Smoke Test (Next Session)
+## 4. Follow-Up UX Fixes Completed After First Live Smoke Test
 
-1. **Agent Chat light-gray loading state without bottom-right toast / work logs:**
-   - **Root cause:** `crates/ui_egui/src/background_load.rs::load` (used by `durable_chat::load_inventory` and snapshot reads) runs `tokio::task::spawn_blocking` directly without registering the task in `AppWorkTracker`. While loading on first open, the page renders a dim/light-gray empty state with no bottom-right activity toast or entry in the Background Work / logs panel.
-   - **Next fix:** Surface an explicit loading indicator and wire long-running background loads (or `background_load` slots exceeding a short threshold) into `AppWorkTracker` + structured tracing spans so the activity dock and logs always identify what is running.
-2. **Omnibar commands and resource searches**
-   - `Ctrl+Shift+P` starts a command with `> `. Try `> help list --short` for a single read-only command.
-   - `Ctrl+Shift+N` or `Ctrl+K` starts a blank resource search. Only a leading `>` selects command mode. Text beginning with `ct ` or containing a pipe still searches. Use `? > example` to search for the literal text `> example`.
+1. **Explicit cold-load indicators & `AppWorkTracker` visibility (Resolved):**
+   - `background_load::load_with_activity` registers initial cold loads in `AppWorkTracker` with tracing spans, and `LoadState::Loading` renders non-shifting `"Loading ..."` placeholders across Chats, Conversation, History, Limits, Permissions, System Prompt, Notebooks, and Mods while `LoadState::Refreshing` keeps prior content visible without blanking.
+2. **Omnibar expressions and resource searches:**
+   - Bare read-only shell expressions (such as `help list --short` or `ct az resource-group list | count`) run directly from the Omnibar; `Ctrl+Shift+P` still starts an explicit `> ` command draft so command syntax errors are reported rather than falling back to search.
+   - `Ctrl+Shift+N` or `Ctrl+K` starts a `? ` resource search. Use `? <query>` to force a resource search even when the text matches a command name (e.g., `? echo hello`). Infrastructure failures reading the mod store surface an error instead of falling back to search.
    - `Ctrl+L` selects the current text. Typing and pasting edit a draft. Enter submits it and Escape discards it without changing the current page or filter.
-   - Studio accepts a multiline expression without the prefix. Press `Ctrl+Enter` to open it.
+   - Studio accepts a multiline expression without any prefix. Press `Ctrl+Enter` to open it.

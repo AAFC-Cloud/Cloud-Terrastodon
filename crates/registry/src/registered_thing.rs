@@ -1,3 +1,11 @@
+use arbitrary::Arbitrary;
+use arbitrary::Unstructured;
+use facet::Facet;
+use jiff::Timestamp;
+use jiff::ZonedDateTime;
+use jiff::tz::TimeZone;
+use std::any::Any;
+use std::any::type_name;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -41,3 +49,38 @@ impl<A: RegisteredThing, B: RegisteredThing> RegisteredThing for (A, B) {}
 crate::register_thing!(());
 crate::register_thing!(String);
 crate::register_thing!(std::path::PathBuf);
+
+impl RegisteredThing for ZonedDateTime {}
+crate::register_thing!(exact ZonedDateTime);
+
+fn invoke_arbitrary_zoned_date_time(
+    input: &mut (dyn Any + Send),
+) -> eyre::Result<Box<dyn Any + Send>> {
+    let bytes = input
+        .downcast_mut::<crate::ArbitraryBytes>()
+        .ok_or_else(|| {
+            eyre::eyre!(
+                "mutable invocation expected input type {}, but received a different erased value",
+                type_name::<crate::ArbitraryBytes>()
+            )
+        })?;
+    let mut unstructured = Unstructured::new(bytes.as_slice());
+    let timestamp = Timestamp::arbitrary(&mut unstructured)?;
+    let time_zone = TimeZone::arbitrary(&mut unstructured)?;
+    bytes.replace_remaining(unstructured.take_rest().to_vec());
+    Ok(Box::new(ZonedDateTime::new(timestamp, time_zone)) as Box<dyn Any + Send>)
+}
+
+static ZONED_DATE_TIME_ARBITRARY: crate::ArbitraryRegistration = crate::ArbitraryRegistration::new(
+    ZonedDateTime::SHAPE,
+    invoke_arbitrary_zoned_date_time,
+    crate::runtime_from_boxed::<ZonedDateTime>,
+    crate::RegistrationSite::new(file!(), line!()),
+);
+
+#[crate::distributed_slice(crate::CONTRACT_REGISTRATION_POINTS)]
+static ZONED_DATE_TIME_ARBITRARY_CONTRACT: crate::ContractRegistration =
+    crate::ContractRegistration::of::<ZonedDateTime, crate::ArbitraryRegistration>(
+        &ZONED_DATE_TIME_ARBITRARY,
+        crate::RegistrationSite::new(file!(), line!()),
+    );

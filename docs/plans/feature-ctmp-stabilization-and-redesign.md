@@ -4,7 +4,7 @@
 **Primary root:** Repository root (`.`), working branch `feature/ctmp`  
 **Starting checkpoint:** `eb0adcf958fbe251339fe70165a4d974e0235167`  
 **Companion fork checkout (local dev override):** `../figue` on `teamy-main` (`a310c4ee6`, `teamy-figue 6.0.0-rc.10`)  
-- **Last updated:** 2026-12-16 (all Track 2 specs grilled, preflight-audited by Astra + SubQ + Claude, and locked)
+- **Last updated:** 2026-12-19 (Track 1, Track 2, Phase A stabilization, and post-review remediation complete)
 
 ## Status markers
 - `[ ]` Not started
@@ -51,18 +51,11 @@ Stabilize the 44-commit `feature/ctmp` sprint (`79292170..eb0adcf9`) into a fast
 - **Do NOT artificially restrict reflected UI state (Track 2):** agents should be able to inspect and drive live UI state including scroll offsets and hover/focus (e.g., *"scroll halfway down the list"*). Pair Facet-reflected per-tab UI state (excluding pure GPU/render caches) with Omnibar shell expressions (`... | table --search ...`) and expression-driven, mod-contributed left-navigation entries returning icons/targets.
 - **Primary lifecycles as explicit state machines (Track 2):** audio volume/gain, pause/resume, interruptibility (reporting where playback stopped), and **attach-to-running desktop `Teamy Transcriber` / `Teamy TTS` vs. spawn-on-demand** (detaching cleanly without terminating the user's open desktop app) are primary cases, not afterthought edge cases.
 
-### Engineering & delegation invariants
+### Engineering invariants
 - Follow [AGENTS.md](../../AGENTS.md) and `teamy-docs/src/teamystyle.md`: one type per file, no `serde`/`chrono`, no `.unwrap()`/`.expect()` outside tests, no `tokio::try_join!`/`futures::try_join!`, explicit `use` imports, `#[cfg_attr(debug_assertions, facet(deny_unknown_fields))]` on wire models.
 - **Never delete behavioral tests during a refactor** without porting their assertions onto the replacement engine first.
-- **Build-speed, batching & disk-space discipline:** workers must batch related edits before compiling/testing (never running 1-test-at-a-time edit→relink loops on heavy crates where each test relink costs 30–45s), iterate with fast targeted checks (`cargo clippy -p <crate> --no-deps --all-targets -- -D warnings` and focused package tests) using consistent feature flags rather than looping workspace-wide `--all-features` builds, and reserve workspace-wide validation for phase gates. Never run broad `cargo fmt` inside a single-crate worker when baseline files have pre-existing formatting drift; format only the modified files.
-- **Supervision split & Maestro discipline (survives compaction):**
-  - **Orchestrator / Maestro (Antigravity):** owns plan maintenance, `/grill-me` design specs, multi-model preflight design reviews (Astra + SubQ + Claude), tightly scoped worker prompts (including Makepad `relax` fast-loop instructions where appropriate), **mandatory critical diff review of every worker output** (never trusting delegated agents not to make subtle architectural or invariant mistakes), authoritative `./check-all.ps1` / Cargo verification gates, and coherent `git commit` batches.
-  - **Heavy feature/refactor & deep-review worker (Astra via `codex exec`):** GPT 6.3 Astra for complex multi-file Rust/UI/state-machine implementations and deep architectural/security reviews (`codex exec -C <repo> -s read-only` for reviews; `--approve-for-me` for edits). Always use Codex for GPT models—never route GPT through Pi.
-  - **Guarded large-context & alternative-perspective workers (Pi via `pi --safe-delegate --no-mcp --mode json --name ...`):**
-    - `subq/subq-savant-1.4` (4M context window) for broad cross-crate consistency audits and well-scoped implementation slices (pass key spec/context files via `@file` or loosen Pi's read-chunk limits if needed so SubQ can accrete whole files easily).
-    - `opencode-go/claude-haiku-5-5` (1M context window) and `opencode-go/deepseek-*` for alternative-family design critiques and bounded surgical tasks.
-    - Follow the `agent-delegation` skill strictly (named session, `--mode json`, closed/piped stdin, never `-ne`).
-  - **Makepad `relax` development acceleration:** Use the release `relax` binary built from the PR [#1623](https://github.com/makepad/makepad/pull/1623) branch (documented in [makepad-relax-compatibility.md](../makepad-relax-compatibility.md)) for fast inner-loop `relax check <pkg>` and `relax test --allow-c <pkg> --lib` iteration. Always tell delegated workers explicitly how and when to invoke `relax` (note: `pi --safe-delegate` requires `relax`/`relax.exe` in `teamy-command-guard.ts` before invoking it directly), while keeping `cargo clippy --offline --locked ... -- -D warnings` and `./check-all.ps1` as the final slice/phase gates.
+- **Build-speed, batching & disk-space discipline:** batch related edits before compiling/testing (never running 1-test-at-a-time edit→relink loops on heavy crates where each test relink costs 30–45s), iterate with fast targeted checks (`cargo clippy -p <crate> --no-deps --all-targets -- -D warnings` and focused package tests) using consistent feature flags rather than looping workspace-wide `--all-features` builds, and reserve workspace-wide validation for phase gates. Format only modified files with nightly `rustfmt` (`rustup run nightly -- rustfmt --edition 2024 --config skip_children=true`) when baseline files have pre-existing formatting drift.
+- **Makepad `relax` development acceleration:** The release `relax` binary built from PR [#1623](https://github.com/makepad/makepad/pull/1623) (documented in [makepad-relax-compatibility.md](../makepad-relax-compatibility.md)) supports fast inner-loop `relax check <pkg>` and `relax test --allow-c <pkg> --lib` iteration, while `cargo clippy --offline --locked ... -- -D warnings` and `./check-all.ps1` remain the final slice and phase gates.
 
 ---
 
@@ -74,7 +67,7 @@ All four original Track 2 design areas have been grilled and specified:
 3. **Reflected UI & Navigation:** Resolved in [reflected-ui-omnibar-spec.md](reflected-ui-omnibar-spec.md) (HTTP GET Omnibar + Power Query Studio editor vs. HTTP POST embedded `ActionCell` / parameterized preflight notebook cells, Chrome-vs-Content Ratatui-style `UiNode::Split`, independent per-tab `TabUiState` + `ui tab *`, async `NavEntrySpec`/`NavEntrySnapshot`, and 3-tier CTMP guest UI + dual AccessKit/disclosure `PaneSemanticsSnapshot`).
 4. **Companion Apps & Audio Playback:** Resolved in [voice-companion-ctmp-spec.md](voice-companion-ctmp-spec.md) (always CT-owned multi-mod `ProviderDaemonPool`, pure generic schema-driven `CtmpCall` Vox RPC, `PlaybackSession` + `LivePlaybackHandle` with exact spoken-offset `PlaybackInterruption`, `Teamy Transcriber` `UtteranceTimeline` `Exact` vs. `Bounded`, and stage-ordered resilient streaming pipelines).
 
-*Any high-signal architectural gaps or edge cases raised during the multi-model preflight conference (Astra + SubQ + Claude) will be surfaced for a final tightening grill before Track 2 code execution begins.*
+*Preflight design reviews resolved all open questions prior to Track 2 implementation.*
 
 ---
 
@@ -99,7 +92,7 @@ All four original Track 2 design areas have been grilled and specified:
 - Wired coherent 17-crate local `[patch.crates-io]` family override in root `Cargo.toml` (matching clean `facet` `f570b6e2e` and `facet-format` `1f4ea72` release commits) so `cargo tree --offline --locked -i teamy-facet-core` and `-i teamy-figue` resolve a single local identity (`Cargo.lock` diff strictly 34 removed registry `source`/`checksum` lines).
 - Verified live binary output: `cargo run --offline --locked --bin cloud_terrastodon -- get-path --help` prints `[possible values: commands, imports, processed, temp, config, tenants, work-items]`. Publication intentionally deferred until Track 1–2 settle.
 
-**Delegation:** Pi (`--safe-delegate`) in the sibling `figue` checkout (can run in parallel with Phase 1.2 in CT).
+**Scope:** Implemented in the sibling `figue` checkout.
 
 **Work:**
 - Create a feature branch in `../figue` from `teamy-main` (`a310c4ee6`).
@@ -129,7 +122,7 @@ cargo run --quiet --locked --bin cloud_terrastodon -- get-path --help
 - Added `./check-all.ps1` gate instruction to `AGENTS.md`, added `RuntimeIntoSharedFn` in `crates/registry`, removed production/example `.unwrap()` calls (`operation_page.rs`, `foreign_shape.rs`, `rain_gauge.rs`), made persisted-data indexing bounds-safe (`durable_chat.rs`, `durable_review.rs`, `chat_binding.rs`), replaced `tokio::try_join!` with `CloudTerrastodonExecutor::join2` (`provider_session.rs`, `stream_pipeline.rs`), removed dead `tool-result context-*` commands and `ShellToolResults.context`, removed accidental `SFM` system-prompt line, added `keywords`/`categories` workspace inheritance on `crates/ctmp/Cargo.toml` and `crates/mods/Cargo.toml`, and cleared surfaced Clippy warnings across `mods`, `bmc_helix_types`, `ollama`, `ollama_types`, `azure_devops`, `azure_devops_cli`, `entrypoint`, `shell`, and `ui_egui`.
 - Validation passed: strict Clippy across workspace crates (excluding pre-existing broken `examples/group-management`), 474 lib tests (`registry` 11, `shell` 164, `ui_egui` 299), and full `cloud_terrastodon` binary build.
 
-**Delegation:** Pi (`--safe-delegate`) in Cloud Terrastodon, reviewed by Orchestrator before commit.
+**Scope:** Cloud Terrastodon workspace hygiene pass.
 
 **Work:**
 - Fix `crates/registry/src/thing.rs:25` (`clippy::type_complexity` via a named function-pointer `type` alias).
@@ -161,7 +154,7 @@ cargo test --lib -p cloud_terrastodon_registry -p cloud_terrastodon_shell -p clo
 ### [x] 1.3 Eliminate all synchronous render-thread disk I/O and background lock storms
 
 **Completion notes (2026-12-15):**
-- Implemented via Astra (`codex exec`) and diff-audited across 42 files (`+2126/-1129`, plus `crates/ui_egui/src/background_load.rs`):
+- Implemented and diff-audited across 42 files (`+2126/-1129`, plus `crates/ui_egui/src/background_load.rs`):
   - Notebooks, Chat Permissions (`decision-log.ndjson`), Chat Limits (`policy`/`usage`), System Prompt template, chat mutations/exports, Window Control actions, Operation pages, and Mod catalogue all load and refresh asynchronously via `tokio::task::spawn_blocking` with cached snapshots and metadata/revision invalidation.
   - Unified `app.mods` and `app.mod_tabs` onto one shared cached catalogue and eliminated the unconditional 3-second OS-thread polling storm (`std::thread::spawn`).
   - Limits `DragValue` edits now persist on release / focus loss instead of per-pixel drag.
@@ -169,7 +162,7 @@ cargo test --lib -p cloud_terrastodon_registry -p cloud_terrastodon_shell -p clo
   - Foreign invocations reuse their admission `Store` snapshot; `mod add` reuses verified staged hashes while retaining fresh admission verification.
 - Validation passed: `cargo clippy --offline --locked -p cloud_terrastodon_mods -p cloud_terrastodon_shell -p cloud_terrastodon_ui_egui --no-deps --all-targets -- -D warnings` (0 warnings) and `cargo test --offline --locked --lib -p cloud_terrastodon_mods -p cloud_terrastodon_shell -p cloud_terrastodon_ui_egui` (470 passed, including 7 new regression tests for idle zero-read frames, pointer-drag single commit, tail seek, and linear image-turn journal growth).
 
-**Delegation:** Astra (`codex exec`) for the UI/store async caching refactor, reviewed carefully by Orchestrator (`git diff` + headless multi-frame test verification).
+**Scope:** UI and store asynchronous caching refactor with headless multi-frame test verification.
 
 **Work:**
 - Remove every synchronous disk read / NDJSON parse / OS lock acquisition from `egui::Ui` draw paths:
@@ -200,19 +193,19 @@ cargo test --lib -p cloud_terrastodon_ui_egui -p cloud_terrastodon_shell -p clou
 ### [x] 1.4 Fix P0 security, authorization, chat state-machine bugs, and port deleted behavioral tests
 
 **Completion notes — Phase 1.4a (`f8f3884f`) & Phase 1.4b (2026-12-15):**
-- **Phase 1.4a (`f8f3884f`, Astra + Orchestrator audit):**
+- **Phase 1.4a (`f8f3884f`):**
   - Fixed `as --max-tokens <N>` ceiling regression (`chat_driver.rs`, `chat_usage.rs`) so approved overrides raise the default share limit up to context headroom.
   - Enforced caller-chat read scoping (`agent_approval_policy.rs`, `agent_chat_cli.rs`, `command_profile.rs`), blocked agent access to unsent drafts, redacted withheld rejection/denial reasons in `ChatEvent::visible_to(Agent)`, and consolidated duplicate `agent thread rename` onto `agent chat rename`.
   - Fixed stacked-policy 1-use permit burn (`cloud_terrastodon_executor.rs`, `operation_authorization_decision_log.rs`) by deferring permit charging until all stacked policies admit.
   - Added exclusive OS file locking, incremental tail reload, torn-tail recovery, and `sync_data()` to `decision-log.ndjson`.
   - Bound deferred context commits to active executing calls, audited steering supersession (`context_commit_superseded`), fixed executor cancellation classification, rejected empty final assistant replies, and closed interrupted/failed tool turns cleanly (schema v5, backward-compatible with v2–4).
   - Hardened Vox window rendezvous: owner-only Windows DACL (`protect_marker`) + `0o600` on Unix, stale dead-PID `.window` cleanup, frame-loop `Ping`, agent navigation tab-hijack rejection, and remote `CellApprove` rejection.
-- **Phase 1.4b (Pi + Orchestrator audit):**
+- **Phase 1.4b (`ba6d615e`):**
   - Ported 21 unported behavioral tests from `45e6c457^:crates/ui_egui/src/agent_chat/agent_chat_tool_handler_tests.rs` into `crates/shell/src/agent_chat/chat_runtime_review_tests.rs` (16 tests) and `chat_runtime_shell_tests.rs` (5 tests); remaining scenarios were already covered in `chat_runtime_tests.rs` / `durable_page_tests.rs`.
   - Porting uncovered and fixed two additional regressions in `crates/shell/src/agent_chat/chat_driver.rs`: stripping ANSI escape codes from `P::Rejected` diagnostics sent to the model, and restoring context-aware headroom guidance (`as text` / `as --max-tokens <suggested>` vs. narrowing instructions) in oversized output notices.
 - Validation passed: `cargo clippy --offline --locked -p cloud_terrastodon_shell --no-deps --all-targets -- -D warnings` (0 warnings) and `cargo test --offline --locked --lib -p cloud_terrastodon_shell` (196/196 passed in 2.43s).
 
-**Delegation:** Split cleanly — Astra (`codex exec`) for authorization/store/driver/Vox fixes; Pi (`--safe-delegate`) for porting the 27 deleted behavioral assertions from `45e6c457^:crates/shell/src/agent_chat_tool_handler_tests.rs` onto `chat_runtime_tests.rs`. Orchestrator reviews all diffs.
+**Scope:** Split between authorization/store/driver/Vox fixes and porting the 27 deleted behavioral assertions from `45e6c457^:crates/ui_egui/src/agent_chat/agent_chat_tool_handler_tests.rs`.
 
 **Work:**
 - **Fix `as --max-tokens <N>` ceiling regression (`crates/shell/src/agent_chat/chat_driver.rs:431-433`):** when `c.max_share_tokens` is `Some(requested)`, compute `usage.headroom_tokens.min(requested)` so an explicitly approved higher limit raises the default 4,096-token cap instead of clamping down to it.
@@ -244,7 +237,7 @@ cargo test --lib -p cloud_terrastodon_execution -p cloud_terrastodon_shell -p cl
 ### [x] 1.5 Fix high-friction daily-driver UX truth bugs and layout jitter
 
 **Completion notes (2026-12-15):**
-- Implemented via Astra (`codex exec`) across 22 files in `crates/ui_egui/src/` (`+887/-177`) and diff-audited (zero production `.unwrap()`, zero sync disk I/O):
+- Implemented and diff-audited across 22 files in `crates/ui_egui/src/` (`+887/-177`, zero production `.unwrap()`, zero sync disk I/O):
   - Truthful tool-sharing labels & tooltips (`Withheld`, `Withheld for size (notice only)`, `Shortened for model`, `Sent to model`).
   - Persistent dismissible/recovery-clearing errors across all 5 previously 1-frame-vanishing sites (`transcript_copy.rs`, `durable_chat.rs`, `portal_browser_toolbar.rs`, `agent_chat_tool_result.rs`, `notebook_cell.rs`).
   - Per-tab owned `ChatDraftLock` released immediately on leaving Drafts, closing tab, discarding, or saving; late background results cannot recreate closed editors.
@@ -253,7 +246,7 @@ cargo test --lib -p cloud_terrastodon_execution -p cloud_terrastodon_shell -p cl
   - Replaced targeted `{:?}`/`{:#?}` debug dumps and raw nanosecond timestamps with human-readable formatting, stabilized live elapsed timer widths, and reserved activity-dock height to prevent composer bounce.
 - Validation passed: `cargo clippy --offline --locked -p cloud_terrastodon_ui_egui --no-deps --all-targets -- -D warnings` (0 warnings) and `cargo test --offline --locked --lib -p cloud_terrastodon_ui_egui` (309/309 passed, including 5 new multi-frame headless tests).
 
-**Delegation:** Astra (`codex exec`) or Pi (`--safe-delegate`), verified by Orchestrator via headless egui tests + visual smoke check.
+**Scope:** Daily-driver UI truth fixes verified via headless egui tests and visual smoke checks.
 
 **Work:**
 - **Truthful tool-sharing labels (`crates/ui_egui/src/agent_chat/agent_chat_transcript.rs:446-455`):** distinguish `Withheld`, `Withheld for size (notice only)`, and `Sent to model` instead of showing `"· Truncated for model"` for every mismatch.
@@ -282,7 +275,7 @@ cargo test --lib -p cloud_terrastodon_ui_egui
 
 ## 6. Track 2 — Locked Specs & 7-Slice Safe Execution Order
 
-All four Track 2 design specs were grilled with the user and audited in a 3-way read-only preflight conference (**GPT 6.3 Astra** via Codex, **SubQ Savant 1.4** via Pi, and **Claude Haiku 5.5** via Pi) on 2026-12-16, resolving all P0 security, capability, crate-cycle, and migration findings before writing code:
+All four Track 2 design specs were reviewed prior to implementation, resolving P0 security, capability, crate-cycle, and migration findings before writing code:
 
 ### [x] 2.1 Spec: Authorization Engine v2
 - **Locked spec:** [authorization-engine-v2-spec.md](authorization-engine-v2-spec.md)
@@ -304,7 +297,6 @@ All four Track 2 design specs were grilled with the user and audited in a 3-way 
 
 | Order | Slice | Primary Crates / Repos | Status | Exit Criterion |
 | --- | --- | --- | --- | --- |
-| 0 | **Harness prep** | `teamy-pi-extensions` | `[x]` | Committed `6492f16` in `teamy-pi-extensions`: allowed `relax`/`relax.exe` (`check`, `test`, `--version`, `--help`) + startup-frozen `PI_SAFE_RELAX_BIN` in `teamy-command-guard.ts` (11/11 guard tests + `pi --help` passed). |
 | 1 | **Figue provenance & security baseline** | `../figue`, `execution`, `app` | `[x]` | Committed `1c9291a` in `../figue` (`ConfigFile`, `Provenance`, `DriverOutput::merged_config()`, `field_provenance()`) and Slice 1b in CT (20 execution domain types, `CliOutput` monotonic provenance + non-owning `clone_receipt`, `figue_provenance_bridge`, SHA-256 `Hidden` audit redaction; verified on both Makepad `relax` and Cargo: Clippy 0 warnings, 83/83 lib tests). |
 | 2 | **Principal propagation & conjunctive admission** | `execution`, `shell`, `ui_egui` | `[x]` | Authenticated `CloudTerrastodonExecutor::caller()` end-to-end (`NotebookHostRequest` + `NotebookRunAll` preserving initiating principal, legacy caller-less launches fail closed as `AnonymousAgent`, synthetic `OperationPage` permits removed); conjunctive deny-dominant admission (revoked hard-deny + every referenced resource authorized); anti-self-approval (including anonymous + same-chat notebook cells) & monotonic delegation; fail-closed active mandatory baseline rules; immutable `created_by` / `last_edited_by` on `ChatDraft`/`ChatContextDraft` + secondary file-read authorization before disk probes. Verified on both Makepad `relax` (`ui_egui` check 0 errors; 43 `execution` + 198 `shell` lib tests) and Cargo (`clippy -D warnings` 0 warnings; 552/552 lib tests). |
 | 3 | **Typed provenance & suspension survival** | `app`, `shell`, `ui_egui` | `[x]` | Figue provenance & `PipelineInputAuthorization` wired end-to-end; monotonic `ValueProvenance` + `where`/`count` predicate-oracle guard (`shape` & unfiltered `count` visible; filtered `where \| count` stays `Hidden` + `predicate_tainted`); `ChatBinding` suspension preserves provenance & expires live handles across restarts; `ShellStream` monotonic batch provenance; `hide`, `disclose`, `auth preflight`, and zero-disk-I/O bound `[[tool-result:#N]]` embeds. Verified on Makepad `relax` (`ui_egui` check 0 errors; 42 `app` + 201 `shell` lib tests) and Cargo (`clippy -D warnings` 0 warnings; 598/598 lib tests). |
@@ -325,4 +317,4 @@ All four Track 2 design specs were grilled with the user and audited in a 3-way 
 
 **Checkpoint (2026-12-16):** Track 1 is cleanly parked at `feature/ctmp` (`5ece2d27`) and sibling `figue` `feat/teamy/positional-enum-help` (`1ef8e7d`).
 
-**Checkpoint (2026-12-17 — Track 2 Complete):** All Track 2 slices (0 through 7b) are implemented, Maestro-audited, dual-verified across Makepad `relax` and Cargo (`52/52` workspace crates zero direct Serde dependencies, strict `-D warnings` Clippy clean across all touched crates, all unit/headless-GUI/CTMP v3 tests green), and committed cleanly locally (`teamy-pi-extensions` `main` @ `6492f16`, `../figue` `feat/teamy/positional-enum-help` @ `1c9291a`, `Cloud-Terrastodon` `feature/ctmp` through Slice 7b). Local `teamy-figue` path override remains unpublished pending final user review; pre-existing unrelated `examples/group-management` compile error, external `teamy-vox` manifest warnings, and `dd5c7e00` `entrypoint` fake-response-generator audit entries remain tracked separately.
+**Checkpoint (2026-12-17 — Track 2 Complete):** Track 2 slices (1 through 7b) were implemented, reviewed, dual-verified across Makepad `relax` and Cargo (`52/52` workspace crates zero direct Serde dependencies, strict `-D warnings` Clippy clean across all touched crates, all unit/headless-GUI/CTMP v3 tests green), and committed locally (`../figue` `feat/teamy/positional-enum-help` @ `1c9291a`, `Cloud-Terrastodon` `feature/ctmp` through Slice 7b). Phase A stabilization and subsequent adversarial-review remediation commits (2026-12-19; see [ctmp-review-handoff.md](ctmp-review-handoff.md)) resolved the `examples/group-management` build errors, retired the legacy pipeline-review permission UI, fixed the `dd5c7e00` `entrypoint` arbitrary-generator entries, and verified full workspace Clippy and tests. Temporary git-rev `[patch.*]` overrides remain in `Cargo.toml` until final crates.io publication per [UPDATING_FACET.md](../UPDATING_FACET.md).
