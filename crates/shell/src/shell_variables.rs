@@ -72,10 +72,10 @@ impl ShellVariables {
             else {
                 return false;
             };
-            commands
-                .iter()
-                .any(|call| call.command().reads_workspace(name))
-                || following.iter().any(|stmt| reads(stmt, name))
+            commands.iter().any(|call| {
+                call.command().reads_workspace(name)
+                    || call.children().any(|child| reads(child, name))
+            }) || following.iter().any(|stmt| reads(stmt, name))
         }
         for frame in &mut self.frames {
             frame.values.retain(|name, value| {

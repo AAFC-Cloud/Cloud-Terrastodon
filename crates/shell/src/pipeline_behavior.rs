@@ -13,6 +13,7 @@ pub(crate) enum PipelineBehavior<'a> {
     Load(&'a str),
     Replace,
     Bind,
+    Scope,
     Branch,
     Snapshot,
     Cancel,
@@ -45,7 +46,7 @@ impl<'a> PipelineBehavior<'a> {
     pub(crate) fn shell(command: &'a ShellCommand, present: bool) -> Self {
         use ShellCommand as Cmd;
         match command {
-            Cmd::RunAs(args) => Self::Forward(PipelineForward::Restrict(args.identity)),
+            Cmd::RunAs(_) => Self::Scope,
             Cmd::Hide(_) => Self::Forward(PipelineForward::Hide),
             Cmd::Echo(args) if args.text.is_empty() && present => {
                 Self::Forward(PipelineForward::Identity)
@@ -67,11 +68,17 @@ impl<'a> PipelineBehavior<'a> {
             Cmd::Read(_) | Cmd::Substring(_) => Self::FileRead,
             Cmd::Select(args) if args.is_list_selector() => Self::Invoke,
             Cmd::Map(args) if args.selection.is_list_selector() => Self::Invoke,
+            Cmd::Select(args) if args.each.is_none() => Self::FilterRows,
             Cmd::New(_) | Cmd::Map(_) | Cmd::Select(_) | Cmd::Try(_) | Cmd::Limit(_) => {
                 Self::MapRows
             }
             Cmd::Where(_) | Cmd::WhereVariant(_) | Cmd::Find(_) => Self::FilterRows,
-            Cmd::Unique(_) | Cmd::SetDiff(_) => Self::Filter,
+            Cmd::Chars(_)
+            | Cmd::Lines(_)
+            | Cmd::Flatten(_)
+            | Cmd::From(_)
+            | Cmd::Unique(_)
+            | Cmd::SetDiff(_) => Self::Filter,
             Cmd::Count(_) => Self::Count,
             Cmd::Disclose(_) => Self::Disclose,
             Cmd::Shape(_) => Self::Inspect,
@@ -81,7 +88,6 @@ impl<'a> PipelineBehavior<'a> {
             | Cmd::As(_)
             | Cmd::Auth(_)
             | Cmd::Background(_)
-            | Cmd::Chars(_)
             | Cmd::Debug(_)
             | Cmd::Declassify(_)
             | Cmd::Deny(_)
@@ -89,14 +95,11 @@ impl<'a> PipelineBehavior<'a> {
             | Cmd::Error(_)
             | Cmd::Extend(_)
             | Cmd::Field(_)
-            | Cmd::Flatten(_)
             | Cmd::ForEach(_)
-            | Cmd::From(_)
             | Cmd::Help(_)
             | Cmd::Info(_)
             | Cmd::Is(_)
             | Cmd::Last(_)
-            | Cmd::Lines(_)
             | Cmd::Mod(_)
             | Cmd::Notebook(_)
             | Cmd::Open(_)

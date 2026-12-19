@@ -58,7 +58,7 @@ impl CliOutput {
     #[must_use]
     /// Release only the authorized projection, preserving its source history.
     pub fn declassified(mut self, authority: impl Into<String>) -> Self {
-        self.provenance = ValueProvenance::declassified(authority, self.provenance.sources);
+        self.provenance = self.provenance.declassified(authority);
         self
     }
     pub fn with_disclosure(mut self, disclosure: DisclosurePolicy) -> Self {
@@ -111,6 +111,7 @@ impl CliOutput {
                 .descriptor(),
         );
         self.provenance = self.provenance.join(&source.provenance);
+        self.retain_receipt();
         Ok(self)
     }
     /// Historical values never retain a live renderer or its lease.
@@ -122,6 +123,7 @@ impl CliOutput {
         let mut receipt = Self::facet(handle.receipt_summary());
         receipt.historical_receipt = Some(handle.descriptor());
         receipt.provenance = self.provenance.clone();
+        receipt.retain_receipt();
         receipt.max_share_tokens = self.max_share_tokens;
         receipt.presentation = self.presentation;
         receipt
@@ -312,6 +314,20 @@ impl CliOutput {
         self.view_facet_from(project, true)
     }
 
+    fn retain_receipt(&mut self) {
+        if let Some(handle) = &self.live_handle {
+            self.historical_receipt = Some(handle.descriptor());
+        }
+        if let Some(mut resource) = self.historical_receipt.clone() {
+            if resource.required_rights.is_empty() {
+                resource.required_rights =
+                    vec![cloud_terrastodon_execution::ResourceCapabilityRight::Read];
+            }
+            if !self.provenance.resources.contains(&resource) {
+                self.provenance.resources.push(resource);
+            }
+        }
+    }
     fn view_facet_from<F>(mut self, project: F, pipeline_rows: bool) -> eyre::Result<Self>
     where
         F: for<'a> Fn(Peek<'a, 'static>) -> Option<Peek<'a, 'static>> + Send + Sync + 'static,
@@ -329,8 +345,8 @@ impl CliOutput {
             "command output projection is unavailable"
         );
         self.value = Some(Arc::new(view));
+        self.retain_receipt();
         self.live_handle = None;
-        self.historical_receipt = None;
         Ok(self)
     }
 
@@ -353,8 +369,9 @@ impl CliOutput {
     /// The input retains its format, deferred result, and required emission policy.
     pub fn project_facet_output(mut self, projection: Self) -> eyre::Result<Self> {
         self.provenance = self.provenance.join(&projection.provenance);
+        self.retain_receipt();
         self.live_handle = projection.live_handle;
-        self.historical_receipt = projection.historical_receipt;
+        self.historical_receipt = projection.historical_receipt.or(self.historical_receipt);
         let Self { value, result, .. } = projection;
         result?;
         eyre::ensure!(
@@ -416,8 +433,8 @@ impl CliOutput {
         };
         let value = project(value)?;
         self.value = render(value).value;
+        self.retain_receipt();
         self.live_handle = None;
-        self.historical_receipt = None;
         Ok(self)
     }
 

@@ -147,13 +147,13 @@ impl ShellCliSource {
         );
         let mut approval = approval;
         approval.argument_provenance = argument_provenance;
-        Ok(ShellPipelineStage {
-            args: ShellStageCommand::Registered(leaf),
-            approval: Some(approval),
+        Ok(ShellPipelineStage::parsed(
+            ShellStageCommand::Registered(leaf),
+            Some(approval),
             position,
-            command_path: args[..path_len].join(" "),
-            global_args: ShellStageGlobalArgs::default(),
-        })
+            args[..path_len].join(" "),
+            ShellStageGlobalArgs::default(),
+        ))
     }
 }
 

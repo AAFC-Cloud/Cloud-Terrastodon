@@ -1,4 +1,3 @@
-use crate::ShellRunAs;
 use crate::ShellVariables;
 use crate::shell_variable_access::ShellVariableAccess;
 use crate::stream_pipeline::StreamPipeline;
@@ -16,13 +15,11 @@ pub(crate) enum PipelineForward<'a> {
     Identity,
     Hide,
     Store(&'a str),
-    Restrict(ShellRunAs),
 }
 
 impl PipelineForward<'_> {
-    pub(crate) fn validate(self, present: bool, following: bool) -> Result<()> {
+    pub(crate) fn validate(self, present: bool, _following: bool) -> Result<()> {
         match self {
-            Self::Restrict(_) => ensure!(following, "run-as requires a following pipeline stage"),
             Self::Store(name) => {
                 ShellVariables::validate_name(name)?;
                 ensure!(present, "var set requires a value or pipeline input");
@@ -36,7 +33,7 @@ impl PipelineForward<'_> {
     pub(crate) fn provenance(self, input: ValueProvenance) -> ValueProvenance {
         match self {
             Self::Hide => input.mark_hidden(),
-            Self::Identity | Self::Store(_) | Self::Restrict(_) => input,
+            Self::Identity | Self::Store(_) => input,
         }
     }
 
@@ -47,9 +44,6 @@ impl PipelineForward<'_> {
         variables: &mut ShellVariableAccess<'_>,
         mut pending: Option<&mut StreamPipeline>,
     ) -> Result<Option<CliOutput>> {
-        if matches!(self, Self::Restrict(_)) {
-            return Ok(input);
-        }
         if let Some(queue) = &mut pending {
             queue.restrict(&lineage);
         }

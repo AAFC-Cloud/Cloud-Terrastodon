@@ -1,6 +1,7 @@
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::OutputFormat;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
+use cloud_terrastodon_execution::ValueProvenance;
 use eyre::Result;
 use eyre::eyre;
 use facet::Facet;
@@ -24,7 +25,7 @@ impl ShellMappedEntry {
     pub(crate) fn materialize_result(
         output: CliOutput,
         scope: &CancellationScope,
-    ) -> Result<Value> {
+    ) -> Result<(Value, ValueProvenance)> {
         let value = if let Some(result) = output.peek_facet().filter(|peek| {
             matches!(
                 peek.shape().def,
@@ -45,7 +46,8 @@ impl ShellMappedEntry {
                 .ok_or_else(|| eyre!("map did not produce a structured result"))?;
             facet_json::from_str(&json)?
         };
+        let p = output.provenance().clone();
         output.into_result()?;
-        Ok(value)
+        Ok((value, p))
     }
 }

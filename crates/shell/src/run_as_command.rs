@@ -1,11 +1,13 @@
 use crate::ShellRunAs;
 use facet::Facet;
 
-/// Pass input through unchanged and run the remaining pipeline with agent permissions.
+/// Run a braced shell expression with agent permissions.
 #[derive(Debug, Clone, Facet)]
 pub struct RunAsCommand {
     #[facet(figue::positional)]
     pub identity: ShellRunAs,
+    #[facet(figue::positional)]
+    pub body: String,
 }
 
 cloud_terrastodon_registry::register_thing!(RunAsCommand);

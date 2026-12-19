@@ -319,8 +319,8 @@ impl ForeignInvocation {
                 rule_change: None,
                 global_args: global_args.clone(),
             };
-            return Ok(Some(ShellPipelineStage {
-                args: ShellStageCommand::Foreign(Box::new(Self {
+            return Ok(Some(ShellPipelineStage::parsed(
+                ShellStageCommand::Foreign(Box::new(Self {
                     lineage: Default::default(),
                     pipeline_json: None,
                     command: command.clone(),
@@ -331,11 +331,11 @@ impl ForeignInvocation {
                     output,
                     arguments,
                 })),
-                approval: Some(approval),
+                Some(approval),
                 position,
-                command_path: command,
-                global_args: global_args.clone(),
-            }));
+                command,
+                global_args.clone(),
+            )));
         }
         Ok(None)
     }

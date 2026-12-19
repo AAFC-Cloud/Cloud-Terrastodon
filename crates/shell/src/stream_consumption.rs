@@ -30,7 +30,7 @@ impl StreamConsumption {
         use PipelineBehavior as B;
         match behavior {
             B::Forward(_) if last && state != StreamInputState::Source => Self::Finish,
-            B::Forward(_) => Self::Forward,
+            B::Forward(_) | B::Scope => Self::Forward,
             B::FileRead => Self::FileRead,
             B::FileWrite { truncate } => Self::FileWrite { truncate },
             B::Cancel if state == StreamInputState::Source => Self::Control,

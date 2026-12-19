@@ -1,3 +1,10 @@
+use crate::scope_command::ScopeSubcommand;
+use crate::variable_command::VariableSubcommand;
+use cloud_terrastodon_execution::ResourceCapabilityRight;
+use cloud_terrastodon_execution::ResourceDescriptor;
+use cloud_terrastodon_execution::ResourceKind;
+use std::collections::BTreeMap;
+type Bindings = Vec<BTreeMap<String, Option<PreflightInput>>>;
 use crate::AgentShellStage;
 use crate::AuthPreflightReport;
 use crate::AuthPreflightStage;
@@ -36,6 +43,7 @@ impl AuthPreflightArgs {
             PreflightInput::default(),
             "",
             &mut stages,
+            &mut vec![BTreeMap::new()],
         )
         .await?;
         Ok(CliOutput::facet(AuthPreflightReport { stages }))
@@ -48,20 +56,21 @@ impl AuthPreflightArgs {
         mut inherited: PreflightInput,
         path: &str,
         stages: &mut Vec<AuthPreflightStage>,
+        bindings: &mut Bindings,
     ) -> Result<PreflightInput> {
         let mut result = PreflightInput::default();
         for statement in std::iter::once(expression).chain(&expression.following_statements) {
             result = std::mem::take(&mut inherited);
             let rewrite = statement.preview_rewrite(result.present(), variables)?;
-            let mut caller = None;
+
             for (index, command) in statement.commands.iter().enumerate() {
-                let stage = command.review(&mut caller, rewrite.as_ref())?;
+                let stage = command.review(None, rewrite.as_ref())?;
                 if !stage.will_execute {
                     continue;
                 }
                 let scoped = stage.scoped_executor(executor)?;
                 result = Box::pin(Self::command(
-                    &command.args,
+                    command.args(),
                     stage,
                     &scoped,
                     variables,
@@ -69,6 +78,7 @@ impl AuthPreflightArgs {
                     index + 1 == statement.commands.len(),
                     path,
                     stages,
+                    bindings,
                 ))
                 .await?;
             }
@@ -89,8 +99,25 @@ impl AuthPreflightArgs {
         last: bool,
         path: &str,
         stages: &mut Vec<AuthPreflightStage>,
+        bindings: &mut Bindings,
     ) -> Result<PreflightInput> {
-        stage.bind_variables(executor, variables, command)?;
+        let mut loaded = None;
+        for (field, name) in command.variable_reads() {
+            match bindings
+                .iter()
+                .rev()
+                .find_map(|scope| scope.get(name.trim()))
+            {
+                Some(Some(value)) => {
+                    value.bind_variable(&mut stage, field)?;
+                    loaded = Some(value.clone());
+                }
+                Some(None) => {
+                    eyre::bail!("Variable is unset");
+                }
+                None => stage.bind_variables(executor, variables, command)?,
+            }
+        }
         let behavior = PipelineBehavior::of(command, prior.present());
         let consumption = prior.bind(&mut stage, behavior, last)?;
         if consumption == Some(StreamConsumption::Bind) {
@@ -122,6 +149,43 @@ impl AuthPreflightArgs {
             stages,
         )
         .await?;
+        if let Some(ShellCommand::Scope(scope)) = command.shell_command() {
+            match scope.command {
+                ScopeSubcommand::Push(_) => bindings.push(BTreeMap::new()),
+                ScopeSubcommand::Pop(_) => {
+                    eyre::ensure!(bindings.len() > 1, "Cannot pop root scope");
+                    bindings.pop();
+                }
+            }
+        }
+        if let Some(ShellCommand::Variable(var)) = command.shell_command() {
+            let frame = bindings
+                .last_mut()
+                .ok_or_else(|| eyre::eyre!("Missing scope"))?;
+            match &var.command {
+                VariableSubcommand::Set(a) => {
+                    frame.insert(
+                        a.name.trim().into(),
+                        Some(if a.json.is_none() {
+                            prior.clone()
+                        } else {
+                            PreflightInput::result(&stage, behavior)?
+                        }),
+                    );
+                }
+                VariableSubcommand::Unset(a) => {
+                    frame.remove(a.name.trim());
+                    if bindings.len() == 1 {
+                        bindings[0].insert(a.name.trim().into(), None);
+                    }
+                }
+                VariableSubcommand::Show(_) => {
+                    if let Some(value) = loaded {
+                        return Ok(value);
+                    }
+                }
+            }
+        }
         if let PipelineBehavior::Forward(action) = behavior {
             return Ok(prior.forwarded(action));
         }
@@ -130,7 +194,49 @@ impl AuthPreflightArgs {
         {
             return PreflightInput::value(value);
         }
+        if let Some(ShellCommand::Open(_)) = command.shell_command()
+            && let Some(mut resource) = stage.resources.first().cloned()
+        {
+            resource.kind = ResourceKind::LiveFileHandle;
+            resource.owner = executor.caller().clone();
+            resource.rights = std::mem::take(&mut resource.required_rights);
+            return PreflightInput::producer(resource);
+        }
+        if command.streams_rows() {
+            return PreflightInput::producer(ResourceDescriptor {
+                kind: ResourceKind::LiveStreamHandle,
+                id: stage.operation_name.clone(),
+                owner: executor.caller().clone(),
+                live_handle_id: None,
+                generation: 0,
+                rights: vec![
+                    ResourceCapabilityRight::Read,
+                    ResourceCapabilityRight::Subscribe,
+                    ResourceCapabilityRight::Control,
+                ],
+                required_rights: vec![],
+                revoked: false,
+                label: None,
+            });
+        }
         let children = command.children()?;
+        if let ShellChildren::Block(body) = children {
+            let scoped = if executor.caller().is_human() {
+                Some(crate::ShellRunAs::Agent.scoped(executor)?)
+            } else {
+                None
+            };
+            return Self::inspect(
+                body,
+                scoped.as_ref().unwrap_or(executor),
+                variables,
+                prior,
+                path,
+                stages,
+                bindings,
+            )
+            .await;
+        }
         if let ShellChildren::Branch { condition, yes, no } = children {
             let mut outputs = PreflightInput::default();
             let predicate = Self::inspect(
@@ -140,12 +246,37 @@ impl AuthPreflightArgs {
                 prior.clone(),
                 &format!("{path}if condition / "),
                 stages,
+                bindings,
             )
             .await?;
+            let base = bindings.clone();
             for (label, branch) in [("then", yes.as_ref()), ("else", no.as_ref())] {
                 let result = if let Some(branch) = branch {
                     let path = format!("{path}if {label} / ");
-                    Self::inspect(branch, executor, variables, prior.clone(), &path, stages).await?
+                    let mut branch_vars = base.clone();
+                    let output = Self::inspect(
+                        branch,
+                        executor,
+                        variables,
+                        prior.clone(),
+                        &path,
+                        stages,
+                        &mut branch_vars,
+                    )
+                    .await?;
+                    for (frame, values) in bindings.iter_mut().zip(branch_vars) {
+                        for (name, value) in values {
+                            if let Some(mut value) = value {
+                                value.under_condition(&predicate);
+                                frame
+                                    .entry(name)
+                                    .or_default()
+                                    .get_or_insert_default()
+                                    .join(value);
+                            }
+                        }
+                    }
+                    output
                 } else {
                     prior.clone()
                 };
@@ -157,7 +288,14 @@ impl AuthPreflightArgs {
         let rows = children.pipelines();
         if !rows.is_empty() {
             let child = format!("{path}{} row / ", stage.command);
-            Box::pin(Self::rows(rows, executor, variables, &child, stages)).await?;
+            let inner = Box::pin(Self::rows(
+                rows, executor, variables, &child, stages, &prior, bindings,
+            ))
+            .await?;
+            stage.argument_provenance.insert(
+                cloud_terrastodon_execution::FieldProvenancePath::parse("row")?,
+                inner.lineage(),
+            );
         }
         if consumption == Some(StreamConsumption::Queue) {
             return Ok(prior.queued(&stage, behavior));
@@ -195,18 +333,21 @@ impl AuthPreflightArgs {
         variables: Option<&ShellVariables>,
         path: &str,
         stages: &mut Vec<AuthPreflightStage>,
-    ) -> Result<()> {
+        outer: &PreflightInput,
+        bindings: &Bindings,
+    ) -> Result<PreflightInput> {
+        let mut outputs = PreflightInput::default();
         for pipeline in pipelines {
-            let mut scoped = None;
-            let mut prior = PreflightInput::default();
+            let mut local = bindings.clone();
+            let mut prior = outer.clone();
             for (index, step) in pipeline.iter().enumerate() {
-                let executor = scoped.as_ref().unwrap_or(parent);
+                let executor = parent;
                 match step {
                     ShellReviewStep::Concrete(command) => {
                         let mut stage = command.approval()?.clone();
-                        stage.needs_pipeline_input = command.args.needs_pipeline_input();
+                        stage.needs_pipeline_input = command.args().needs_pipeline_input();
                         prior = Self::command(
-                            &command.args,
+                            command.args(),
                             stage,
                             executor,
                             variables,
@@ -214,34 +355,27 @@ impl AuthPreflightArgs {
                             index + 1 == pipeline.len(),
                             path,
                             stages,
+                            &mut local,
                         )
                         .await?;
-                        if let Some(ShellCommand::RunAs(args)) = command.args.shell_command()
-                            && executor.caller().is_human()
-                        {
-                            scoped = Some(args.identity.scoped(executor)?);
-                        }
-                    }
-                    ShellReviewStep::Switch(identity, stage) => {
-                        Self::report(stage, executor, false, path, stages).await?;
-                        if executor.caller().is_human() {
-                            scoped = Some(identity.scoped(executor)?);
-                        }
                     }
                     ShellReviewStep::Row(stage, nested) => {
                         Self::report(stage, executor, false, path, stages).await?;
                         let child = format!("{path}{} row / ", stage.command);
-                        Box::pin(Self::rows(nested, executor, variables, &child, stages)).await?;
-                        prior = PreflightInput::result(stage, PipelineBehavior::Invoke)?;
+                        prior = Box::pin(Self::rows(
+                            nested, executor, variables, &child, stages, &prior, &local,
+                        ))
+                        .await?;
                     }
                     ShellReviewStep::Deferred(command) => {
-                        let stage = command.stage(
+                        let mut stage = command.stage(
                             command.name.clone(),
                             Default::default(),
                             None,
                             None,
                             None,
                         );
+                        prior.bind_variable(&mut stage, "row")?;
                         Self::report(&stage, executor, true, path, stages).await?;
                         prior = PreflightInput::result(&stage, PipelineBehavior::Invoke)?;
                     }
@@ -257,9 +391,10 @@ impl AuthPreflightArgs {
                         prior = PreflightInput::value(&CliOutput::none())?;
                     }
                 }
+                outputs.join(prior.clone());
             }
         }
-        Ok(())
+        Ok(outputs)
     }
 }
 cloud_terrastodon_registry::register_thing!(AuthPreflightArgs);

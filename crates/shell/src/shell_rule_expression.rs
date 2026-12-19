@@ -419,7 +419,7 @@ impl ShellRuleExpression {
 /// Statically verify that a single parsed shell stage is admissible inside the
 /// isolated rule-evaluation subshell, including recursive branch validation for `if`.
 pub(crate) fn validate_stage_for_rule_evaluation(stage: &ShellPipelineStage) -> Result<()> {
-    let Some(args) = stage.args.planning_arguments()? else {
+    let Some(args) = stage.args().planning_arguments()? else {
         bail!(
             "shell stage {} (`{}`) is unavailable in the rule-evaluation context",
             stage.position,

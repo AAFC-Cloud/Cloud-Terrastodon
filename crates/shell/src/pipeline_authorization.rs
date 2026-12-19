@@ -129,29 +129,29 @@ impl AgentShellStage {
         variables: Option<&ShellVariables>,
         command: &crate::shell_stage_command::ShellStageCommand,
     ) -> Result<()> {
-        let Some((field, name)) = command.variable_read() else {
-            return Ok(());
-        };
-        self.resources.clear();
-        let name = name.trim();
-        let Some(value) = variables.and_then(|vars| vars.get(name)) else {
-            return Ok(());
-        };
-        if let Some(mut resource) = input_resource(value) {
-            if let Some(handle) = value.live_handle() {
-                resource = handle.register(executor.live_handles());
+        for (field, name) in command.variable_reads() {
+            let name = name.trim();
+            let Some(value) = variables.and_then(|vars| vars.get(name)) else {
+                continue;
+            };
+            if let Some(mut resource) = input_resource(value) {
+                if let Some(handle) = value.live_handle() {
+                    resource = handle.register(executor.live_handles());
+                }
+                resource.required_rights = vec![ResourceCapabilityRight::Read];
+                if !self.resources.contains(&resource) {
+                    self.resources.push(resource);
+                }
             }
-            resource.required_rights = vec![ResourceCapabilityRight::Read];
-            self.resources.push(resource);
+            let source = pipeline_input(value)?
+                .provenance
+                .with_source(ProvenanceSource::ShellVariable { name: name.into() });
+            let entry = self
+                .argument_provenance
+                .entry(FieldProvenancePath::parse(field)?)
+                .or_default();
+            *entry = entry.join(&source);
         }
-        let source = pipeline_input(value)?
-            .provenance
-            .with_source(ProvenanceSource::ShellVariable { name: name.into() });
-        let entry = self
-            .argument_provenance
-            .entry(FieldProvenancePath::parse(field)?)
-            .or_default();
-        *entry = entry.join(&source);
         Ok(())
     }
 }

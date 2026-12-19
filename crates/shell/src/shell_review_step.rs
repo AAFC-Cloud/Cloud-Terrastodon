@@ -2,7 +2,6 @@ use crate::AgentShellCommand;
 use crate::AgentShellStage;
 use crate::CloudTerrastodonShellExpression;
 use crate::ShellCommand;
-use crate::ShellRunAs;
 use crate::shell_pipeline_stage::ShellPipelineStage;
 use crate::shell_row_expression::ShellRowExpression;
 use crate::shell_row_pipeline_stage::ShellRowPipelineStage;
@@ -15,7 +14,6 @@ use eyre::Result;
 /// arguments never become fake literal values or executable command lines.
 pub(crate) enum ShellReviewStep {
     Concrete(Box<ShellPipelineStage>),
-    Switch(ShellRunAs, Box<AgentShellStage>),
     Row(Box<AgentShellStage>, Vec<Vec<Self>>),
     Deferred(&'static AgentShellCommand),
     Provider(String),
@@ -24,7 +22,7 @@ pub(crate) enum ShellReviewStep {
 impl ShellReviewStep {
     /// Each row field and each semicolon-delimited statement starts a fresh
     /// caller scope. Nested row operations inherit the current pipeline caller.
-    pub(crate) fn template(tokens: &[ShellToken]) -> Result<Self> {
+    pub(crate) fn template(tokens: &[ShellToken]) -> Result<Vec<Self>> {
         if tokens.iter().any(|token| matches!(token,ShellToken::Literal(s) if crate::for_each_command::ForEachCommand::binding(s).is_some())) {
             let mut path = String::new();
             for token in tokens {
@@ -33,14 +31,18 @@ impl ShellReviewStep {
                 if !path.is_empty() { path.push(' '); }
                 path.push_str(ShellCommand::normalize_symbol(word));
                 if let Ok(command) = AgentShellCommand::resolve(&path) {
-                    return Ok(Self::Deferred(command));
+                    return Ok(vec![Self::Deferred(command)]);
                 }
             }
             eyre::bail!("Expected a fixed command path before the for-each binding");
         }
-        Ok(Self::Concrete(Box::new(
-            CloudTerrastodonShellExpression::parse_stage(tokens.to_vec(), 1)?,
-        )))
+        let expression =
+            CloudTerrastodonShellExpression::from_tokens(tokens.iter().cloned().map(Ok))?;
+        Ok(expression
+            .commands
+            .into_iter()
+            .map(|s| Self::Concrete(Box::new(s)))
+            .collect())
     }
 
     pub(crate) fn rows(program: &ShellRowProgram) -> Result<Vec<Vec<Self>>> {
@@ -63,9 +65,7 @@ impl ShellReviewStep {
         let mut steps = Vec::new();
         for stage in pipeline.stages() {
             match stage {
-                ShellRowPipelineStage::RunAs { identity, approval } => {
-                    steps.push(Self::Switch(*identity, approval.clone()))
-                }
+                ShellRowPipelineStage::Block(tokens) => steps.extend(Self::template(tokens)?),
                 ShellRowPipelineStage::Row {
                     approval, program, ..
                 } => steps.push(Self::Row(approval.clone(), Self::rows(program)?)),

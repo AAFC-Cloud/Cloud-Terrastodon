@@ -590,7 +590,8 @@ mod tests {
                     .with_account_scope(CloudTerrastodonAccountScope::from(&account))
                     .with_origin(ExecutionOrigin::Agent);
                 let plan = command.prepare_read_only(&agent, None).await?;
-                let [stage] = plan.stages() else {
+                let reviews = plan.stages();
+                let [stage] = reviews.as_slice() else {
                     panic!("expected one Azure shell stage")
                 };
                 assert_eq!(stage.command, "azure resource-group list");

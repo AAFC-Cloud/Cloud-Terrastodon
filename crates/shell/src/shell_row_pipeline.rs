@@ -86,11 +86,11 @@ impl ShellRowPipeline {
             } else {
                 false
             };
-            if row_block || implicit_block || predicate.is_some() || command == "run-as" {
-                ensure!(
-                    command != "run-as" || index + 1 < parts.len(),
-                    "run-as requires a following pipeline stage"
-                );
+            if row_block
+                || implicit_block
+                || predicate.is_some()
+                || matches!(command, "run-as" | "if")
+            {
                 let arguments = if let Some(predicate) = predicate {
                     vec![ShellToken::Literal(predicate)]
                 } else if implicit_block {
@@ -143,21 +143,18 @@ impl ShellRowPipeline {
         arguments: Vec<ShellToken>,
         position: usize,
     ) -> Result<ShellRowPipelineStage> {
-        let tokens = std::iter::once(ShellToken::Literal(name))
+        let tokens: Vec<_> = std::iter::once(ShellToken::Literal(name))
             .chain(arguments)
             .collect();
-        let stage = CloudTerrastodonShellExpression::parse_stage(tokens, position)?;
+        let stage = CloudTerrastodonShellExpression::parse_stage(tokens.clone(), position)?;
         let approval = Box::new(stage.approval()?.clone());
         let command = stage
-            .args
+            .into_args()
             .into_shell_command()
             .ok_or_else(|| eyre!("expected a fixed row operation with a braced expression"))?;
         let (program, operation, parallelism) = match command {
-            ShellCommand::RunAs(args) => {
-                return Ok(ShellRowPipelineStage::RunAs {
-                    identity: args.identity,
-                    approval,
-                });
+            ShellCommand::RunAs(_) | ShellCommand::If(_) => {
+                return Ok(ShellRowPipelineStage::Block(tokens));
             }
             ShellCommand::Map(args) => (
                 args.selection.row_program()?,
@@ -268,8 +265,8 @@ impl ShellRowPipeline {
             // The application can mount native leaves (e.g. Ollama) directly
             // on its root schema, outside the embedded shell command tree.
             let approval = stage.approval()?;
-            let (command, provider_operation) = match &stage.args {
-                ShellStageCommand::Foreign(_) if stage.args.needs_pipeline_input() => {
+            let (command, provider_operation) = match stage.args() {
+                ShellStageCommand::Foreign(_) if stage.args().needs_pipeline_input() => {
                     (None, Some(approval.operation_name.clone()))
                 }
                 ShellStageCommand::Registered(leaf) if matches!(leaf.pipeline_input(), cloud_terrastodon_app::CliPipelineInput::Required { shape, .. } if shape.is_type::<String>()) =>
@@ -285,7 +282,7 @@ impl ShellRowPipeline {
                 _ => return Err(eyre!("expected a fixed command that accepts pipeline text")),
             };
             let mut output = stage
-                .args
+                .args()
                 .static_source_shape()
                 .and_then(|shape| shape.source_shape());
             if command.is_some() && output.is_some_and(|shape| shape.is_type::<String>()) {
@@ -454,7 +451,7 @@ impl ShellRowPipeline {
             && command.registration.output_shape.is_some()
         {
             CloudTerrastodonShellExpression::parse_command(output.clone(), 1).is_ok_and(|stage| {
-                matches!(stage.args, ShellStageCommand::Registered(ref leaf)
+                matches!(stage.args(), ShellStageCommand::Registered(leaf)
                     if matches!(leaf.pipeline_input(), cloud_terrastodon_app::CliPipelineInput::Required { shape, .. } if shape.is_type::<String>()))
             })
         } else {
@@ -519,7 +516,7 @@ impl ShellRowPipeline {
         };
         for stage in &self.stages {
             shape = match stage {
-                ShellRowPipelineStage::RunAs { .. } => shape,
+                ShellRowPipelineStage::Block(_) => None,
                 ShellRowPipelineStage::Commands {
                     arguments,
                     output_shape: Some(output),
@@ -596,44 +593,30 @@ impl ShellRowPipeline {
                 "row pipelines run in a human shell session"
             );
             let mut row = variables.map(ShellVariables::row_scope).unwrap_or_default();
-            let mut scoped = None;
+
             let mut output = self
                 .source
                 .as_ref()
                 .map(|source| source.evaluate_input(scope))
                 .transpose()?;
             for stage in &self.stages {
-                let executor = scoped.as_ref().unwrap_or(executor);
                 executor.cancellation().bail_if_cancelled()?;
                 // A row pipeline is split into independently bound command runs.
                 // Authorize the stages between them under the same scoped caller.
-                if let ShellRowPipelineStage::RunAs { approval, .. }
-                | ShellRowPipelineStage::Row { approval, .. } = stage
-                    && (approval.is_caller_transition() || !executor.caller().is_human())
-                {
-                    let mut stage = approval.as_ref().clone();
-                    stage.begin_attempt();
-                    if let Some(snapshot) = crate::mod_catalogue::live_catalogue()? {
-                        stage.require_active(&snapshot)?;
-                    }
-                    if let Some(input) = &output {
-                        let consumption = if stage.is_caller_transition() {
-                            crate::stream_consumption::StreamConsumption::Forward
-                        } else {
-                            crate::stream_consumption::StreamConsumption::Drain
-                        };
-                        stage.bind_metadata(executor, input, consumption)?;
-                    }
-                    executor
-                        .evaluate_authorization_request(&stage.decision_for_executor(executor))
-                        .await?;
-                }
                 let next = match stage {
-                    ShellRowPipelineStage::RunAs { identity, .. } => {
-                        if executor.caller().is_human() {
-                            scoped = Some(identity.scoped(executor)?);
-                        }
-                        continue;
+                    ShellRowPipelineStage::Block(tokens) => {
+                        let mut expr = CloudTerrastodonShellExpression::from_tokens(
+                            tokens.iter().cloned().map(Ok),
+                        )?;
+                        expr.inherit_row(&scope.provenance())?;
+                        let prepared = expr
+                            .with_input(output)
+                            .prepare_read_only_in(executor, None, Some(&row))
+                            .await?;
+                        crate::shell_stream::in_row(
+                            prepared.invoke_with_variables_mut(executor, &mut row),
+                        )
+                        .await?
                     }
                     ShellRowPipelineStage::Commands {
                         arguments: commands,

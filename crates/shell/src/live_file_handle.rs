@@ -68,7 +68,7 @@ impl LiveFileHandle {
         let rights = &file.descriptor.rights;
         if executor.caller() != &file.descriptor.owner || !executor.caller().is_human() {
             let request = executor
-                .stage_request()
+                .admitted_stage()
                 .ok_or_else(|| eyre!("Missing file authorization"))?;
             ensure!(
                 request.effective_caller() == *executor.caller()
@@ -91,6 +91,14 @@ impl LiveFileHandle {
             &file.inner,
             rights.contains(&Right::Append),
         )?;
-        Ok(result.with_provenance(input.provenance().clone()))
+        let mut p = input.provenance().clone();
+        let mut descriptor = file.descriptor.clone();
+        if descriptor.required_rights.is_empty() {
+            descriptor.required_rights = vec![Right::Read];
+        }
+        if !p.resources.contains(&descriptor) {
+            p.resources.push(descriptor);
+        }
+        Ok(result.with_provenance(p))
     }
 }

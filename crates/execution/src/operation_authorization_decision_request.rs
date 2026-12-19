@@ -92,7 +92,19 @@ impl OperationAuthorizationDecisionRequest {
             .flat_map(ValueProvenance::lineage);
         for lineage in values {
             for resource in &lineage.resources {
-                if !references.contains(&resource) {
+                let subsumed = references.iter().any(|existing| {
+                    existing.kind == resource.kind
+                        && existing.id == resource.id
+                        && existing.owner == resource.owner
+                        && existing.live_handle_id == resource.live_handle_id
+                        && existing.generation == resource.generation
+                        && existing.revoked == resource.revoked
+                        && resource
+                            .required_rights
+                            .iter()
+                            .all(|right| existing.required_rights.contains(right))
+                });
+                if !subsumed {
                     references.push(resource);
                 }
             }

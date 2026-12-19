@@ -95,27 +95,10 @@ impl<'a> ChatReview<'a> {
             self.policy.rule(&AgentApprovalTarget::ShellTool) != Rule::Deny,
             "Shell tool is denied"
         );
-        let mut expression = self
+        let expression = self
             .call
             .expression()?
             .parse::<CloudTerrastodonShellExpression>()?;
-        // Reuse only host-issued identities. check() verifies the complete bound
-        // request before dispatch, including the occurrence in proposal order.
-        if !self.call.stages.is_empty() {
-            let stages = expression.commands.iter_mut().chain(
-                expression
-                    .following_statements
-                    .iter_mut()
-                    .flat_map(|s| s.commands.iter_mut()),
-            );
-            for (index, stage) in stages.enumerate() {
-                if let (Some(review), Some(saved)) =
-                    (&mut stage.approval, self.call.stages.get(index))
-                {
-                    review.attempt_id = saved.review.stage.attempt_id;
-                }
-            }
-        }
         let executor = self
             .executor
             .with_authorization_policy(Arc::new(self.policy.shell_rule_engine()?));
@@ -135,6 +118,9 @@ impl<'a> ChatReview<'a> {
                 context,
             )
             .await?;
+        if !self.call.stages.is_empty() {
+            prepared.restore_attempts(self.call.stages.iter().map(|s| &s.review.stage))?;
+        }
         if let Some(binding) = &self.call.binding {
             binding.resume(&mut prepared, &executor, results).await?;
         }
@@ -272,7 +258,10 @@ impl ShellInvocationApproval for ChatReview<'_> {
                 .iter()
                 .enumerate()
                 .skip(start)
-                .find(|(_, s)| s.review.stage.needs_pipeline_input)
+                .find(|(_, s)| {
+                    s.review.stage.needs_pipeline_input
+                        && s.review.stage.attempt_id == stage.attempt_id
+                })
                 .map(|(i, _)| i)
                 .ok_or_else(|| eyre!("Unplanned concrete input"))?;
             self.next_input.store(index + 1, Ordering::Relaxed);

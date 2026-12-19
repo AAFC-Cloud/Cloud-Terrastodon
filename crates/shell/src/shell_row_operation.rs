@@ -159,18 +159,19 @@ impl ShellRowOperation {
                     "extend requires record rows. Use select {{ item = $_ }} to wrap scalar rows."
                 );
             }
-            let value = if matches!(self, Self::Associate { .. } | Self::MapValues { .. }) {
-                program
-                    .evaluate_output(scope, executor, variables)
-                    .await
-                    .and_then(|output| {
-                        ShellMappedEntry::materialize_result(output, executor.cancellation())
-                    })
-            } else {
-                program.evaluate(scope, executor, variables).await
-            }
-            .wrap_err_with(|| format!("processing row {}", index + 1))?;
-            match self {
+            let (value, provenance) =
+                if matches!(self, Self::Associate { .. } | Self::MapValues { .. }) {
+                    program
+                        .evaluate_output(scope, executor, variables)
+                        .await
+                        .and_then(|output| {
+                            ShellMappedEntry::materialize_result(output, executor.cancellation())
+                        })
+                } else {
+                    program.evaluate(scope, executor, variables).await
+                }
+                .wrap_err_with(|| format!("processing row {}", index + 1))?;
+            let result = match self {
                 Self::Map => eyre::Ok(ShellRowOutput::Value(value)),
                 Self::Associate { .. } | Self::MapValues { .. } => {
                     Ok(ShellRowOutput::Entry(ShellMappedEntry {
@@ -200,15 +201,20 @@ impl ShellRowOperation {
                     }
                     Ok(ShellRowOutput::Value(row))
                 }
-            }
+            }?;
+            eyre::Ok((result, provenance))
         };
 
         let mut entries = Vec::new();
         let mut output = Vec::new();
-        let mut push = |row| match row {
-            ShellRowOutput::Entry(entry) => entries.push(entry),
-            ShellRowOutput::Value(value) => output.push(value),
-            ShellRowOutput::Excluded => (),
+        let mut lineage = input.provenance().clone();
+        let mut push = |(row, p)| {
+            lineage = lineage.join(&p);
+            match row {
+                ShellRowOutput::Entry(entry) => entries.push(entry),
+                ShellRowOutput::Value(value) => output.push(value),
+                ShellRowOutput::Excluded => (),
+            }
         };
         let rows = rows.iter().enumerate();
         // Scalar expressions never yield. Keep that path inline and schedule
@@ -231,6 +237,10 @@ impl ShellRowOperation {
                 push(evaluate(executor, row).await?);
             }
         }
+        if matches!(self, Self::Filter) && lineage.has_hidden_content() {
+            lineage = lineage.mark_hidden().mark_predicate_tainted();
+        }
+        let input = input.with_provenance(lineage);
         if matches!(self, Self::Associate { .. } | Self::MapValues { .. }) {
             input.project_facet(|_| Ok(entries))
         } else {

@@ -18,6 +18,7 @@ use crate::stream_input_state::StreamInputState;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::StreamHistory;
+use cloud_terrastodon_execution::ValueProvenance;
 use cloud_terrastodon_ollama::OllamaTurnError;
 use eyre::Result;
 use eyre::eyre;
@@ -30,6 +31,7 @@ use futures::stream;
 use std::collections::VecDeque;
 #[cfg(test)]
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::OnceLock;
 
 fn turn_result(
@@ -131,7 +133,7 @@ impl StreamPipeline {
         value: Value,
         executor: &CloudTerrastodonExecutor,
         variables: Option<&ShellVariables>,
-    ) -> Result<Option<Value>> {
+    ) -> Result<(Option<Value>, ValueProvenance)> {
         let (key, item) = if matches!(command, ShellCommand::Map(args) if args.values) {
             let entry = value
                 .as_object()
@@ -159,17 +161,18 @@ impl StreamPipeline {
                 program.evaluate_output(scope, executor, variables).await,
                 executor,
             )?;
-            let mapped = ShellMappedEntry::materialize_result(output, executor.cancellation())?;
+            let (mapped, p) =
+                ShellMappedEntry::materialize_result(output, executor.cancellation())?;
             let mut entry = VObject::new();
             entry.insert("key", key.clone());
             entry.insert("value", mapped);
-            return Ok(Some(entry.into()));
+            return Ok((Some(entry.into()), p));
         }
-        let result = program.evaluate(scope, executor, variables).await?;
+        let (result, p) = program.evaluate(scope, executor, variables).await?;
         if matches!(command, ShellCommand::Where(_)) {
-            Ok(ShellRowValueExpression::truthy(&result).then_some(value))
+            Ok((ShellRowValueExpression::truthy(&result).then_some(value), p))
         } else {
-            Ok(Some(result))
+            Ok((Some(result), p))
         }
     }
 
@@ -184,8 +187,15 @@ impl StreamPipeline {
             .commands
             .iter()
             .any(|(cmd, _)| PipelineBehavior::of(cmd, true).filter());
+        let children = Mutex::new(ValueProvenance::new());
+        let record = &|child: &ValueProvenance| {
+            let mut p = children.lock().unwrap_or_else(|e| e.into_inner());
+            *p = p.join(child);
+        };
         let provenance = || {
-            let p = source.provenance();
+            let p = source
+                .provenance()
+                .join(&children.lock().unwrap_or_else(|e| e.into_inner()));
             if filter && p.has_hidden_content() {
                 p.mark_hidden().mark_predicate_tainted()
             } else {
@@ -263,12 +273,16 @@ impl StreamPipeline {
                             return projection.apply(Peek::new(&value));
                         }
                         if let Some(program) = program {
-                            return Self::evaluate_row(
+                            let (row, p) = Self::evaluate_row(
                                 source, command, &program, value, executor, variables,
                             )
-                            .await;
+                            .await?;
+                            record(&p);
+                            return Ok(row);
                         }
-                        let input = Some(CliOutput::facet(vec![value]));
+                        let input = Some(
+                            CliOutput::facet(vec![value]).with_provenance(source.provenance()),
+                        );
                         let result = match command {
                             ShellCommand::Map(args) => {
                                 args.clone().invoke(input, executor, variables).await?
@@ -283,6 +297,7 @@ impl StreamPipeline {
                             }
                             _ => return Err(eyre!("unsupported live transformation")),
                         };
+                        record(result.provenance());
                         let values = shell_stream::rows(&result, executor.cancellation())?;
                         result.into_result()?;
                         eyre::ensure!(values.len() <= 1, "expected a single row transformation");
@@ -382,10 +397,13 @@ mod tests {
                             "next".into(),
                         )))
                     };
-                    Ok(Some(ShellMappedEntry::materialize_result(
-                        turn_result(turn, &child)?,
-                        child.cancellation(),
-                    )?))
+                    Ok(Some(
+                        ShellMappedEntry::materialize_result(
+                            turn_result(turn, &child)?,
+                            child.cancellation(),
+                        )?
+                        .0,
+                    ))
                 });
                 let read = async {
                     let failed = rx.recv().await.unwrap()?.unwrap();
@@ -483,7 +501,7 @@ mod tests {
                     let map = "map --stable { $0 | snapshot | count } | select value | snapshot"
                         .parse::<CloudTerrastodonShellExpression>()?;
                     for stage in map.commands {
-                        queued.push(stage.args, executor.clone())?;
+                        queued.push(stage.into_args(), executor.clone())?;
                     }
                     let agent = executor.clone().with_origin(ExecutionOrigin::Agent);
                     let drained = queued.drain(&agent, Some(&variables), false).await?;
@@ -528,7 +546,7 @@ mod tests {
                         .parse::<CloudTerrastodonShellExpression>()?
                         .commands
                     {
-                        tail.push(stage.args, executor.clone())?;
+                        tail.push(stage.into_args(), executor.clone())?;
                     }
                     let waiting = tail.drain(&executor, Some(&variables), false);
                     tokio::pin!(waiting);

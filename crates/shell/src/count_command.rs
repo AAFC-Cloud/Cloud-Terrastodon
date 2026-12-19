@@ -23,7 +23,7 @@ impl CountCommand {
         _scope: &CancellationScope,
     ) -> Result<CliOutput> {
         let input = input.ok_or_else(|| eyre!("count requires a list from a previous command"))?;
-        let tainted = input.provenance().predicate_tainted;
+        let tainted = input.provenance().lineage().any(|v| v.predicate_tainted);
         let count = input.project_facet_rows(|value| {
             let value = value.innermost_peek();
             if let Ok(dynamic) = value.get::<Value>()

@@ -271,7 +271,8 @@ async fn identity_lists_prepare_without_authentication_and_require_command_appro
             ] {
                 let expression: CloudTerrastodonShellExpression = input.parse()?;
                 let prepared = expression.prepare(&executor).await?;
-                let [stage] = prepared.stages() else {
+                let reviews = prepared.stages();
+                let [stage] = reviews.as_slice() else {
                     panic!("expected one command for {input}");
                 };
                 assert_eq!(stage.command, expected);
@@ -295,7 +296,8 @@ async fn identity_lists_prepare_without_authentication_and_require_command_appro
             }
             let pipeline = "account list | limit 5".parse::<CloudTerrastodonShellExpression>()?;
             let prepared = pipeline.prepare(&executor).await?;
-            let [account, limit] = prepared.stages() else {
+            let reviews = prepared.stages();
+            let [account, limit] = reviews.as_slice() else {
                 panic!("expected a two-stage pipeline");
             };
             assert_eq!(account.invocation, "account list");

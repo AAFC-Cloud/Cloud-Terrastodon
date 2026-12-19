@@ -10,8 +10,8 @@ use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_execution::ValueProvenance;
 use eyre::Result;
-use eyre::WrapErr;
 use eyre::ensure;
 use eyre::eyre;
 use facet::Facet;
@@ -74,16 +74,30 @@ impl ForEachCommand {
                     .ok_or_else(|| eyre!("for-each requires structured list input"))?,
                 executor.cancellation(),
             )?;
+            let mut lineage = input.provenance().clone();
             let mut outputs = Vec::new();
             let mut outcomes = Vec::new();
             for (index, row) in rows.into_iter().enumerate() {
                 executor.cancellation().bail_if_cancelled()?;
-                let result = Self::invoke_row(&template, &row, executor, variables).await;
+                let result =
+                    Self::invoke_row(&template, &row, executor, variables, input.provenance())
+                        .await
+                        .map(|(v, p)| {
+                            lineage = lineage.join(&p);
+                            v
+                        });
                 executor.cancellation().bail_if_cancelled()?;
                 if self.keep_errors {
                     let (output, error) = match result {
                         Ok(output) => (Some(output), None),
-                        Err(error) => (None, Some(format!("{error:#}"))),
+                        Err(error) => {
+                            let message = if lineage.has_hidden_content() {
+                                "Row failed".to_owned()
+                            } else {
+                                format!("{error:#}")
+                            };
+                            (None, Some(message))
+                        }
                     };
                     outcomes.push(ShellForEachOutcome {
                         input: row,
@@ -91,16 +105,22 @@ impl ForEachCommand {
                         error,
                     });
                 } else {
-                    outputs.push(
-                        result
-                            .wrap_err_with(|| format!("for-each item {} ({row:?})", index + 1))?,
-                    );
+                    let output = match result {
+                        Ok(output) => output,
+                        Err(_) if lineage.has_hidden_content() => {
+                            eyre::bail!("for-each item {} failed", index + 1);
+                        }
+                        Err(error) => {
+                            return Err(error.wrap_err(format!("for-each item {}", index + 1)));
+                        }
+                    };
+                    outputs.push(output);
                 }
             }
             if self.keep_errors {
-                Ok(CliOutput::facet(outcomes))
+                Ok(CliOutput::facet(outcomes).with_provenance(lineage))
             } else {
-                Ok(CliOutput::facet(outputs))
+                Ok(CliOutput::facet(outputs).with_provenance(lineage))
             }
         })
     }
@@ -110,7 +130,8 @@ impl ForEachCommand {
         row: &Value,
         executor: &CloudTerrastodonExecutor,
         variables: Option<&ShellVariables>,
-    ) -> Result<Value> {
+        provenance: &ValueProvenance,
+    ) -> Result<(Value, ValueProvenance)> {
         let text = if let Some(text) = row.as_string() {
             text.as_str().to_owned()
         } else if row.is_number() || row.as_bool().is_some() {
@@ -120,7 +141,7 @@ impl ForEachCommand {
         };
         // Bind after tokenization. Input data occupies a flag value and cannot
         // introduce a new argument, pipeline stage, or command path.
-        let expression =
+        let mut expression =
             CloudTerrastodonShellExpression::from_tokens(template.iter().map(|token| {
                 Ok(match token {
                     ShellToken::Pipe => ShellToken::Pipe,
@@ -134,14 +155,20 @@ impl ForEachCommand {
                     ),
                 })
             }))?;
-        let prepared = expression.prepare_read_only(executor, None).await?;
+        expression.inherit_row(provenance)?;
+        let prepared = expression
+            .prepare_read_only_in(executor, None, variables)
+            .await?;
         let mut row_vars = variables.map(ShellVariables::row_scope).unwrap_or_default();
         let output = prepared
             .invoke_with_variables_mut(executor, &mut row_vars)
             .await?;
         let value = output.peek_facet().map(peek_to_value).transpose()?;
+        let p = output.provenance().clone();
         output.into_result()?;
-        value.ok_or_else(|| eyre!("for-each child pipeline did not return a Facet value"))
+        value
+            .map(|v| (v, p))
+            .ok_or_else(|| eyre!("for-each child pipeline did not return a Facet value"))
     }
 }
 

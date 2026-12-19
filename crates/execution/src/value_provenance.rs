@@ -110,9 +110,16 @@ impl ValueProvenance {
         self
     }
     /// Only call after authorization of the disclosure and its lineage.
-    pub fn declassified(authority: impl Into<String>, lineage: Vec<ProvenanceSource>) -> Self {
+    pub fn declassified(self, authority: impl Into<String>) -> Self {
+        let mut resources = Vec::new();
+        for r in self.lineage().flat_map(|v| &v.resources) {
+            if !resources.contains(r) {
+                resources.push(r.clone());
+            }
+        }
         Self {
-            sources: lineage,
+            resources,
+            sources: self.sources,
             ..Self::new()
         }
         .with_source(ProvenanceSource::Declassified {

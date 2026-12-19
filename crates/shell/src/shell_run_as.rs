@@ -32,12 +32,13 @@ impl ShellRunAs {
             CallerPrincipal::NotebookCell {
                 notebook_id,
                 cell_id,
+                chat_id,
                 ..
             } => CallerPrincipal::NotebookCell {
                 notebook_id: notebook_id.clone(),
                 cell_id: cell_id.clone(),
                 origin: ExecutionOrigin::Agent,
-                chat_id: None,
+                chat_id: chat_id.clone(),
             },
             _ => CallerPrincipal::AnonymousAgent,
         }
@@ -83,6 +84,113 @@ mod tests {
     use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
     use teamy_cancellation::CancellationToken;
 
+    #[tokio::test]
+    async fn recursive_review_and_hidden_children() -> Result<()> {
+        use cloud_terrastodon_app::CliOutput;
+        use cloud_terrastodon_execution::DisclosurePolicy;
+        let dir = tempfile::tempdir()?;
+        let store = AgentApprovalStore::new(dir.path().into());
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let exec = notebook_executor(scope, &store)?;
+                let (mut vars, writer) = live_fixture(&exec)?;
+                writer.finish(cloud_terrastodon_execution::StreamEnd::Completed);
+                vars.set(
+                    "secret",
+                    CliOutput::facet("secret".to_owned()).with_disclosure(DisclosurePolicy::Hidden),
+                )?;
+                let target = dir.path().join("untouched");
+                let source = format!(
+                    "if {{ value true }} {{ open '{}' --mode write | write --text unauthorized-write }}",
+                    target.display()
+                );
+                assert!(
+                    !source
+                        .parse::<Expression>()?
+                        .is_read_only_with_variables(&vars)?
+                );
+                assert!(source.parse::<Expression>()?.review_read_only().is_err());
+                assert!(
+                    source
+                        .parse::<Expression>()?
+                        .prepare_read_only(&exec, None)
+                        .await
+                        .is_err()
+                );
+                for expr in [
+                    format!("[1] | map {{ {source} }}"),
+                    format!("[1] | for-each \"{source} | shape --depth={{}}\""),
+                ] {
+                    let run = async {
+                        expr.parse::<Expression>()?
+                            .prepare_read_only(&exec, None)
+                            .await?
+                            .invoke_with_variables(&exec, &vars)
+                            .await
+                    };
+                    assert!(run.await.is_err(), "{expr}");
+                }
+                assert!(!target.exists());
+                for source in [
+                    "[1] | select { var show secret }",
+                    "[1] | map { var show secret }",
+                    "[1] | select { x = $_ } | extend { y = var show secret }",
+                    r#"[1] | where { var show secret | is '"secret"' } | count"#,
+                    "[1] | for-each 'echo x | shape --depth={} ; var show secret'",
+                    "[1] | for-each --keep-errors 'echo x | shape --depth={} ; var show secret'",
+                    "$heard | map { var show secret }",
+                    "$secret | chars | count",
+                    "$secret | substring --start 0 --length 1 | lines | count",
+                    r#"$leak = 0; if { $secret | is '"secret"' } { $leak = 1 }; $leak"#,
+                ] {
+                    let output = source
+                        .parse::<Expression>()?
+                        .prepare_notebook_with_variables(&exec, Some(&vars), false)
+                        .await?
+                        .invoke_with_variables_mut(&exec, &mut vars)
+                        .await?;
+                    assert!(output.provenance().has_hidden_content(), "{source}");
+                    if source.ends_with("count") || source.ends_with("$leak") {
+                        assert!(output.provenance().predicate_tainted, "{source}");
+                    }
+                }
+                let hidden_stream_count = "$heard | hide | where { $_ == 1 } | count"
+                    .parse::<Expression>()?
+                    .prepare_notebook_with_variables(&exec, Some(&vars), false)
+                    .await?
+                    .invoke_with_variables_mut(&exec, &mut vars)
+                    .await?;
+                assert!(hidden_stream_count.provenance().has_hidden_content());
+                assert!(hidden_stream_count.provenance().predicate_tainted);
+                let hidden_for_each = r#"value '[1]' | hide | for-each 'echo x | shape --depth={}'"#
+                    .parse::<Expression>()?
+                    .prepare_notebook_with_variables(&exec, Some(&vars), false)
+                    .await?
+                    .invoke_with_variables_mut(&exec, &mut vars)
+                    .await?;
+                assert!(hidden_for_each.provenance().has_hidden_content());
+                let hidden_for_each_err =
+                    r#"value '["secret-payload"]' | hide | for-each 'echo x | shape --depth={}'"#
+                        .parse::<Expression>()?
+                        .prepare_notebook_with_variables(&exec, Some(&vars), false)
+                        .await?
+                        .invoke_with_variables_mut(&exec, &mut vars)
+                        .await
+                        .expect_err("invalid depth from hidden row must fail");
+                assert!(!format!("{hidden_for_each_err:#}").contains("secret-payload"));
+                assert!(
+                    "echo secret | hide | info"
+                        .parse::<Expression>()?
+                        .prepare(&exec)
+                        .await?
+                        .invoke(&exec)
+                        .await
+                        .is_err()
+                );
+                eyre::Ok(())
+            })
+            .await
+    }
     fn notebook_executor(
         scope: teamy_cancellation::CancellationScope,
         store: &AgentApprovalStore,
@@ -115,11 +223,11 @@ mod tests {
             let executor = notebook_executor(scope, &store)?;
             let vars = ShellVariables::default();
             for source in [
-                "if { value true } { run-as agent | echo hi }",
-                "echo first; if { value false } {} { if { run-as agent | echo yes } { echo hi } }",
-                "value [1] | map { run-as agent | echo hi }",
-                "value [1] | map { x = $_ | map { run-as agent | echo hi } }",
-                "value [1] | for-each 'run-as agent | echo sample | shape --depth={}'",
+                "if { value true } { run-as agent { echo hi } }",
+                "echo first; if { value false } {} { if { run-as agent { echo yes } } { echo hi } }",
+                "value [1] | map { run-as agent { echo hi } }",
+                "value [1] | map { x = $_ | map { run-as agent { echo hi } } }",
+                "value [1] | for-each 'run-as agent { echo sample } | shape --depth={}'",
             ] {
                 let expression = source.parse::<Expression>()?;
                 assert_eq!(expression.notebook_agent_access()?, NotebookAgentAccess::Run, "{source}");
@@ -127,11 +235,11 @@ mod tests {
                     .await.err().expect("automatic play must reject nested switches");
                 assert!(format!("{error:#}").contains("explicit"), "{source}: {error:#}");
             }
-            let preview = "if { echo yes } { auth preflight 'run-as agent | echo hi' }".parse::<Expression>()?;
+            let preview = "if { echo yes } { auth preflight 'run-as agent { echo hi }' }".parse::<Expression>()?;
             assert_eq!(preview.notebook_agent_access()?, NotebookAgentAccess::Preview);
-            let literal = "echo 'run-as agent | echo hi'".parse::<Expression>()?;
+            let literal = "echo 'run-as agent { echo hi }'".parse::<Expression>()?;
             assert_eq!(literal.notebook_agent_access()?, NotebookAgentAccess::None);
-            let output = "if { value true } { run-as agent | echo hi }".parse::<Expression>()?
+            let output = "if { value true } { run-as agent { echo hi } }".parse::<Expression>()?
                 .prepare_notebook(&executor).await?.invoke_with_variables(&executor, &vars).await?;
             assert_eq!(output.peek_facet().unwrap().as_str(), Some("hi"));
             eyre::Ok(())
@@ -156,8 +264,9 @@ mod tests {
                         .await
                 };
                 run("[1] | select { [1] | where { $_ > 0 } | count }").await?;
-                run("[1] | select { [1] | run-as agent | where { $_ > 0 } }; [1] | count").await?;
-                let error = run("[1] | select { [1] | run-as agent | where { $_ > 0 } | count }")
+                run("[1] | select { [1] | run-as agent { where { $_ > 0 } } }; [1] | count")
+                    .await?;
+                let error = run("[1] | select { [1] | run-as agent { where { $_ > 0 } | count } }")
                     .await
                     .expect_err("agent count must still hit the saved command gate");
                 assert!(
@@ -178,9 +287,9 @@ mod tests {
             .with_async_scope(async |scope| {
                 let executor = notebook_executor(scope, &store)?;
                 for source in [
-                    "[1] | select { [1] | run-as agent | where { $_ > 0 } | count }",
-                    "[1] | map { n = [1] | run-as agent | count }",
-                    "[1] | select { item = $_ } | extend { n = [1] | run-as agent | count }",
+                    "[1] | select { [1] | run-as agent { where { $_ > 0 } | count } }",
+                    "[1] | map { n = [1] | run-as agent { count } }",
+                    "[1] | select { item = $_ } | extend { n = [1] | run-as agent { count } }",
                 ] {
                     let report = preflight(source, &executor, &ShellVariables::default()).await?;
                     assert!(
@@ -192,7 +301,7 @@ mod tests {
                     );
                 }
                 let report = preflight(
-                    "[1] | for-each 'run-as agent | echo x | shape --depth={}'",
+                    "[1] | for-each 'run-as agent { echo x } | shape --depth={}'",
                     &executor,
                     &ShellVariables::default(),
                 )
@@ -280,7 +389,7 @@ mod tests {
             .with_async_scope(async |scope| {
                 let exec = notebook_executor(scope, &store)?;
                 let (vars, _writer) = live_fixture(&exec)?;
-                let source = "$heard | run-as agent | background";
+                let source = "$heard | run-as agent { background }";
                 let mut stage = source
                     .parse::<Expression>()?
                     .review_stages(Some(&vars))?
@@ -383,7 +492,7 @@ mod tests {
                             .await
                     };
                     run(&command).await?;
-                    let agent = format!("run-as agent | {command}");
+                    let agent = format!("run-as agent {{ {command} }}");
                     let err = run(&agent)
                         .await
                         .expect_err("agent cannot inspect another caller's stream");
@@ -421,7 +530,7 @@ mod tests {
                         let stream = crate::shell_stream::handle(handle).unwrap().clone();
                         let mut expected = handle.live_handle().unwrap().descriptor();
                         expected.required_rights = vec![Read, Subscribe];
-                        let source = format!("$heard | {prefix}{middle}run-as agent | count");
+                        let source = format!("$heard | {prefix}{middle}run-as agent {{ count }}");
                         let report = preflight(&source, &exec, &vars).await?;
                         let gate = report.stages.last().unwrap();
                         assert!(stream.cursors.lock().unwrap().is_empty());
@@ -547,13 +656,13 @@ mod tests {
                 let stream = crate::shell_stream::handle(vars.get("heard").unwrap())
                     .unwrap()
                     .clone();
-                let source = "var set changed 1; $heard | run-as agent | run-as agent | count";
+                let source = "var set changed 1; $heard | run-as agent { run-as agent { count } }";
                 let preview = preflight(source, &exec, &vars).await?;
                 assert_eq!(preview.stages.last().unwrap().decision, "Ask");
                 assert!(vars.get("changed").is_none());
                 assert!(stream.cursors.lock().unwrap().is_empty());
                 for tail in ["hide", "echo"] {
-                    let source = format!("$heard | limit 1 | run-as agent | {tail}");
+                    let source = format!("$heard | limit 1 | run-as agent {{ {tail} }}");
                     let preview = preflight(&source, &exec, &vars).await?;
                     assert_eq!(preview.stages.last().unwrap().decision, "Ask");
                     let refused = source
@@ -568,7 +677,7 @@ mod tests {
                 }
                 // A simulated agent has no private workspace to write. That check
                 // precedes the read even when the write would end the pipeline.
-                let source = "$heard | limit 1 | run-as agent | var set saved";
+                let source = "$heard | limit 1 | run-as agent { var set saved }";
                 let denied = source
                     .parse::<Expression>()?
                     .prepare_notebook_with_variables(&exec, Some(&vars), false)
@@ -577,7 +686,7 @@ mod tests {
                     .expect("private workspace required");
                 assert!(format!("{denied:#}").contains("private chat or human workspace"));
                 assert!(stream.cursors.lock().unwrap().is_empty());
-                let source = "if { value false } { $heard | run-as agent | count } { echo ok }";
+                let source = "if { value false } { $heard | run-as agent { count } } { echo ok }";
                 source
                     .parse::<Expression>()?
                     .prepare_notebook_with_variables(&exec, Some(&vars), false)
@@ -613,12 +722,13 @@ mod tests {
             let (vars, writer) = live_fixture(&exec)?;
             writer.finish(cloud_terrastodon_execution::StreamEnd::Completed);
             for source in [
-                "$heard | if { echo yes } { run-as agent | count }",
-                "$heard | echo | run-as agent | count",
-                "$heard | limit 1 | echo | run-as agent | count",
-                "if { echo yes } { $heard } | run-as agent | count",
-                "$heard | limit 1 | if { echo yes } { if { echo yes } { run-as agent | count } }",
-                "if { echo yes } { $heard } { echo no } | run-as agent | count",
+                "$heard | if { echo yes } { run-as agent { count } }",
+                "$heard | echo | run-as agent { count }",
+ "$heard | limit 1 | if { echo yes } { reverse } | run-as agent { count }",
+                "$heard | limit 1 | echo | run-as agent { count }",
+                "if { echo yes } { $heard } | run-as agent { count }",
+                "$heard | limit 1 | if { echo yes } { if { echo yes } { run-as agent { count } } }",
+                "if { echo yes } { $heard } { echo no } | run-as agent { count }",
             ] {
                 let result = source.parse::<Expression>()?.prepare_notebook_with_variables(&exec,Some(&vars),false).await?.invoke_with_variables(&exec,&vars).await;
                 assert!(format!("{:#}", result.expect_err(source)).contains("LiveStreamHandle"));
@@ -650,8 +760,8 @@ mod tests {
                 assert!(rows.historical_receipt().is_some());
                 vars.set("saved", rows)?;
                 for source in [
-                    "run-as agent | var show saved",
-                    "run-as agent | value [1] | set-diff --against saved",
+                    "run-as agent { var show saved }",
+                    "run-as agent { value [1] | set-diff --against saved }",
                 ] {
                     let report = preflight(source, &exec, &vars).await?;
                     let gate = report.stages.last().unwrap();
@@ -734,10 +844,10 @@ mod tests {
                     2
                 );
                 for source in [
-                    "$heard | run-as agent | count",
-                    "$heard | run-as agent | snapshot",
-                    "run-as agent | var show heard",
-                    "if { echo yes } { $heard | run-as agent | count }",
+                    "$heard | run-as agent { count }",
+                    "$heard | run-as agent { snapshot }",
+                    "run-as agent { var show heard }",
+                    "if { echo yes } { $heard | run-as agent { count } }",
                 ] {
                     let error = run(source)
                         .await
@@ -749,7 +859,7 @@ mod tests {
                 }
                 // The profile can stop a write before the live input is bound.
                 // Check the operation gate separately from the required stream right.
-                let cancel = "$heard | run-as agent | cancel";
+                let cancel = "$heard | run-as agent { cancel }";
                 assert!(run(cancel).await.is_err());
                 let report = preflight(cancel, &executor, &vars).await?;
                 assert_eq!(report.stages[2].decision, "Ask");
@@ -757,7 +867,7 @@ mod tests {
                     report.stages[2].resources[0].required_rights,
                     [cloud_terrastodon_execution::ResourceCapabilityRight::Control]
                 );
-                let source = "$heard | run-as agent | count";
+                let source = "$heard | run-as agent { count }";
                 let preview = format!("auth preflight '{source}'")
                     .parse::<Expression>()?
                     .prepare_notebook_with_variables(&executor, Some(&vars), false)
@@ -772,6 +882,13 @@ mod tests {
                     .stages[2];
                 assert_eq!(count.decision, "Ask");
                 assert_eq!(count.resources.len(), 1);
+                let branch_plan = "if { value true } { $heard | limit 1 }"
+                    .parse::<Expression>()?
+                    .prepare_notebook_with_variables(&executor, Some(&vars), false)
+                    .await?;
+                let mut retained = vars.clone();
+                retained.retain_stream_inputs(&branch_plan);
+                assert!(retained.get("heard").is_some());
 
                 let mut stage = source
                     .parse::<Expression>()?
@@ -822,7 +939,7 @@ mod tests {
             .with_async_scope(async |scope| {
                 let executor = notebook_executor(scope, &store)?;
                 let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-                let plan = "run-as agent | echo hi | background"
+                let plan = "run-as agent { echo hi | background }"
                     .parse::<Expression>()?
                     .prepare_notebook(&executor)
                     .await?;
@@ -833,10 +950,20 @@ mod tests {
                     plan.invoke_with_variables(&executor, &ShellVariables::default()),
                 )
                 .await?;
-                let owner = rx.try_recv()?.live_handle().unwrap().descriptor().owner;
+                let handle = rx.try_recv()?;
+                let owner = handle.live_handle().unwrap().descriptor().owner;
                 assert_eq!(owner.origin(), ExecutionOrigin::Agent);
                 assert_eq!(owner.notebook_id(), Some("book"));
                 assert!(executor.caller().is_human());
+                let mut vars = ShellVariables::default();
+                vars.set("agent_stream", handle)?;
+                let block_plan = "run-as agent { $agent_stream | limit 1 }"
+                    .parse::<Expression>()?
+                    .prepare_notebook_with_variables(&executor, Some(&vars), false)
+                    .await?;
+                let mut retained = vars.clone();
+                retained.retain_stream_inputs(&block_plan);
+                assert!(retained.get("agent_stream").is_some());
                 eyre::Ok(())
             })
             .await
@@ -874,7 +1001,7 @@ mod tests {
                 };
                 run(format!("agent chat status {id}")).await?;
                 run(format!(
-                    "if {{ echo yes }} {{ run-as agent | agent chat status {id} }}"
+                    "if {{ echo yes }} {{ run-as agent {{ agent chat status {id} }} }}"
                 ))
                 .await?;
                 let other = crate::AgentChatThreadId::new();
@@ -892,10 +1019,11 @@ mod tests {
 
     #[test]
     fn run_as_plans_the_azure_caller_without_binding_a_pipeline_value() -> Result<()> {
-        let stages = "run-as agent | az rg list --tenant badone --account supersecret; echo human"
-            .parse::<Expression>()?
-            .review_notebook_with_variables(&ShellVariables::default())?
-            .expect("executable stages");
+        let stages =
+            "run-as agent { az rg list --tenant badone --account supersecret }; echo human"
+                .parse::<Expression>()?
+                .review_notebook_with_variables(&ShellVariables::default())?
+                .expect("executable stages");
         assert!(stages[0].is_caller_transition());
         assert_eq!(stages[1].run_as, Some(ShellRunAs::Agent));
         assert!(!stages[1].needs_pipeline_input);
@@ -934,10 +1062,13 @@ mod tests {
                 ));
                 let mut vars = ShellVariables::default();
                 for (source, expected) in [
-                    ("run-as agent | echo hi; echo blocked", "blocked"),
-                    ("echo hello | run-as agent | echo", "hello"),
-                    ("run-as agent | echo hi", "hi"),
-                    ("run-as agent | run-as agent | echo hi", "hi"),
+                    ("run-as agent { echo hi }; echo blocked", "blocked"),
+ ("$out = run-as agent { echo hi }","hi"),
+ ("$out | run-as agent { echo } | var set copy","hi"),
+ ("run-as agent { echo one; echo two }; echo blocked","blocked"),
+                    ("echo hello | run-as agent { echo }", "hello"),
+                    ("run-as agent { echo hi }", "hi"),
+                    ("run-as agent { run-as agent { echo hi } }", "hi"),
                 ] {
                     let plan = source
                         .parse::<Expression>()?
@@ -946,13 +1077,13 @@ mod tests {
                     let output = plan.invoke_with_variables_mut(&exec, &mut vars).await?;
                     assert_eq!(output.peek_facet().unwrap().as_str(), Some(expected));
                 }
-                let denied = "echo before; run-as agent | echo blocked"
+                let denied = "echo before; run-as agent { echo before; echo blocked }"
                     .parse::<Expression>()?
                     .prepare_notebook(&exec)
                     .await;
                 let error = denied.err().expect("must fail before dispatch");
                 assert!(format!("{error:#}").contains("Denied"), "{error:#}");
-                let preview = "auth preflight 'run-as agent | echo blocked; echo blocked'"
+                let preview = "auth preflight 'run-as agent { echo blocked }; echo blocked'"
                     .parse::<Expression>()?
                     .prepare_notebook(&exec)
                     .await?
@@ -961,14 +1092,14 @@ mod tests {
                 let report = preview.peek_facet().unwrap().get::<AuthPreflightReport>()?;
                 assert_eq!(report.stages[1].decision, "Deny");
                 assert_eq!(report.stages[2].decision, "Permit");
-                let preview = "auth preflight 'if { echo yes } { if { echo yes } { run-as agent | echo blocked } } { echo blocked }'"
+                let preview = "auth preflight 'if { echo yes } { if { echo yes } { run-as agent { echo blocked } } } { echo blocked }'"
                     .parse::<Expression>()?.prepare_notebook(&exec).await?
                     .invoke_with_variables(&exec, &vars).await?;
                 let report = preview.peek_facet().unwrap().get::<AuthPreflightReport>()?;
                 assert_eq!(report.stages[5].decision, "Deny");
                 assert!(report.stages[5].reason.starts_with("if then / if then / "));
                 assert_eq!(report.stages[6].decision, "Permit");
-                let preview = "auth preflight 'echo data | hide | run-as agent | echo; echo clean'"
+                let preview = "auth preflight 'echo data | hide | run-as agent { echo }; echo clean'"
                     .parse::<Expression>()?
                     .prepare_notebook(&exec)
                     .await?
@@ -978,7 +1109,7 @@ mod tests {
                 assert!(report.stages[3].has_hidden_inputs);
                 assert!(!report.stages[4].has_hidden_inputs);
                 assert!(
-                    "run-as agent | count"
+                    "run-as agent { count }"
                         .parse::<Expression>()?
                         .prepare_notebook(&exec)
                         .await
@@ -991,9 +1122,21 @@ mod tests {
 
     #[test]
     fn run_as_rejects_human_before_any_statement_can_execute() {
+        let err = "run-as agent | echo hi"
+            .parse::<Expression>()
+            .err()
+            .unwrap();
+        assert!(format!("{err:#}").contains("run-as agent { ... }"));
+        let caller = ShellRunAs::Agent.caller(&CallerPrincipal::NotebookCell {
+            notebook_id: "book".into(),
+            cell_id: "cell".into(),
+            origin: ExecutionOrigin::User,
+            chat_id: Some("original".into()),
+        });
+        assert_eq!(caller.chat_id(), Some("original"));
         for source in [
             "run-as human | echo hi",
-            "run-as agent | run-as human | echo hi",
+            "run-as agent { run-as human | echo hi }",
             "echo first; run-as human | echo hi",
         ] {
             assert!(source.parse::<Expression>().is_err(), "{source}");
@@ -1006,7 +1149,7 @@ mod tests {
         let store = AgentApprovalStore::new(dir.path().into());
         let mut policy = store.load()?;
         policy.set(&"echo".parse()?, AgentApprovalRule::Deny);
-        let stages = "run-as agent | echo hi; echo hi"
+        let stages = "run-as agent { echo hi }; echo hi"
             .parse::<Expression>()?
             .review_stages(None)?;
         CancellationToken::new()

@@ -3,6 +3,7 @@ use crate::AgentApprovalStore;
 use crate::AgentChatThreadId;
 use crate::AgentShellStage;
 use crate::AgentShellStageEvaluation;
+use crate::IfCommand;
 use crate::ShellCommand;
 use crate::ShellInvocationApproval;
 use crate::ShellRuleEngine;
@@ -10,6 +11,7 @@ use crate::ShellStageGlobalArgs;
 use crate::ShellToolResults;
 use crate::ShellVariables;
 use crate::pipeline_behavior::PipelineBehavior;
+use crate::shell_children::ShellChildren;
 use crate::shell_execution_plan::ShellExecutionPlan;
 use crate::shell_pipeline_source::ShellPipelineSource;
 use crate::shell_scope_guard::ShellScopeGuard;
@@ -26,6 +28,7 @@ use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::ProvenanceSource;
+use cloud_terrastodon_execution::ValueProvenance;
 use eyre::Result;
 use eyre::WrapErr;
 use eyre::ensure;
@@ -36,7 +39,8 @@ use tracing::Instrument;
 /// A shell expression whose execution plan is ready for review.
 pub struct CloudTerrastodonPreparedShellExpression {
     pub(crate) execution: ShellExecutionPlan,
-    pub(crate) stages: Vec<AgentShellStage>,
+    /// Non-executable inspection prefixes, completed resume prefixes or sign-in handoffs.
+    pub(crate) metadata: Vec<AgentShellStage>,
     pub(crate) needs_work_cache: bool,
 }
 
@@ -67,15 +71,58 @@ impl CloudTerrastodonPreparedShellExpression {
         names
     }
 
-    pub fn stages(&self) -> &[AgentShellStage] {
-        &self.stages
+    pub fn stages(&self) -> Vec<AgentShellStage> {
+        let mut stages = self.metadata.clone();
+        if let ShellExecutionPlan::Pipeline {
+            commands,
+            following,
+            ..
+        } = &self.execution
+        {
+            for call in commands {
+                stages.push(call.review().clone());
+                for child in call.children() {
+                    stages.extend(child.stages());
+                }
+            }
+            for next in following {
+                stages.extend(next.stages());
+            }
+        }
+        stages
+    }
+    fn bind_inherited(
+        &mut self,
+        input: Option<CliOutput>,
+        control: &ValueProvenance,
+    ) -> Result<()> {
+        if let ShellExecutionPlan::Pipeline {
+            commands,
+            source,
+            following,
+            ..
+        } = &mut self.execution
+        {
+            if let ShellPipelineSource::Input(slot) = source {
+                *slot = input.map(Box::new);
+            }
+            if control.has_hidden_content() {
+                for call in commands {
+                    call.inherit_control(control)?;
+                }
+                for next in following {
+                    next.bind_inherited(None, control)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn approval_evaluations(
         &self,
         policy: &AgentApprovalPolicy,
     ) -> Result<Vec<AgentShellStageEvaluation>> {
-        self.stages
+        self.stages()
             .iter()
             .map(|stage| stage.evaluate(policy))
             .collect()
@@ -100,7 +147,7 @@ impl CloudTerrastodonPreparedShellExpression {
             thread_id: thread_id.map(|id| id.to_string()),
             ..Default::default()
         };
-        for stage in &self.stages {
+        for stage in &self.stages() {
             ShellRuleEngine::check_chat_scope(
                 &stage.to_decision_request(ExecutionOrigin::Agent, context.clone()),
                 None,
@@ -116,16 +163,15 @@ impl CloudTerrastodonPreparedShellExpression {
     ) -> Result<()> {
         // Preparation flattens following statements into stages. Nested branches
         // enter this same check with the caller inherited from their parent.
-        let mut switched = None;
-        for stage in &self.stages {
+        for stage in &self.stages() {
+            let scoped;
             let caller = if !executor.caller().is_human() {
                 executor
             } else if stage.run_as.is_some() {
-                switched.get_or_insert_with(|| {
-                    executor
-                        .clone()
-                        .with_caller(stage.effective_caller(executor))
-                })
+                scoped = executor
+                    .clone()
+                    .with_caller(stage.effective_caller(executor));
+                &scoped
             } else {
                 continue;
             };
@@ -287,10 +333,21 @@ impl CloudTerrastodonPreparedShellExpression {
         variables: ShellVariableAccess<'a>,
         reviewer: Option<&'a dyn ShellInvocationApproval>,
     ) -> ExecutionFuture<'a, CliOutput> {
+        self.invoke_statement_with_pending(executor, rule_store, variables, reviewer, None)
+    }
+
+    fn invoke_statement_with_pending<'a>(
+        self,
+        executor: &'a CloudTerrastodonExecutor,
+        rule_store: &'a AgentApprovalStore,
+        variables: ShellVariableAccess<'a>,
+        reviewer: Option<&'a dyn ShellInvocationApproval>,
+        pending: Option<StreamPipeline>,
+    ) -> ExecutionFuture<'a, CliOutput> {
         Box::pin(async move {
             // A prepared cell can outlive a catalogue change or a long review.
             if let Some(snapshot) = crate::mod_catalogue::live_catalogue()? {
-                for stage in &self.stages {
+                for stage in &self.stages() {
                     stage.require_active(&snapshot)?;
                 }
             }
@@ -300,7 +357,7 @@ impl CloudTerrastodonPreparedShellExpression {
                     reviewer.is_some()
                         || crate::ShellRunAs::uses_notebook_policy(executor)
                         || !self
-                            .stages
+                            .stages()
                             .iter()
                             .any(|stage| stage.will_execute && stage.needs_pipeline_input),
                     "agent pipelines with input-bound targets require a reviewer"
@@ -329,14 +386,14 @@ impl CloudTerrastodonPreparedShellExpression {
                     _ => None,
                 };
                 let name = self
-                    .stages
+                    .stages()
                     .first()
                     .map(|s| s.command.clone())
                     .unwrap_or_default();
                 // The published result belongs to the final stage. Keep the parent
                 // executor for earlier stages that precede a caller transition.
                 let owner = self
-                    .stages
+                    .stages()
                     .last()
                     .ok_or_else(|| eyre!("missing stream producer"))?
                     .effective_caller(executor);
@@ -348,14 +405,16 @@ impl CloudTerrastodonPreparedShellExpression {
                     shape,
                     move |child| {
                         Box::pin(async move {
-                            self.execute_stages(&child, rule_store, variables, reviewer)
-                                .await
+                            self.execute_stages_with_pending(
+                                &child, rule_store, variables, reviewer, pending,
+                            )
+                            .await
                         })
                     },
                 )
                 .await;
             }
-            self.execute_stages(executor, rule_store, variables, reviewer)
+            self.execute_stages_with_pending(executor, rule_store, variables, reviewer, pending)
                 .await
         })
     }
@@ -364,8 +423,19 @@ impl CloudTerrastodonPreparedShellExpression {
         self,
         executor: &'a CloudTerrastodonExecutor,
         rule_store: &'a AgentApprovalStore,
+        variables: ShellVariableAccess<'a>,
+        reviewer: Option<&'a dyn ShellInvocationApproval>,
+    ) -> ExecutionFuture<'a, CliOutput> {
+        self.execute_stages_with_pending(executor, rule_store, variables, reviewer, None)
+    }
+
+    fn execute_stages_with_pending<'a>(
+        self,
+        executor: &'a CloudTerrastodonExecutor,
+        rule_store: &'a AgentApprovalStore,
         mut variables: ShellVariableAccess<'a>,
         reviewer: Option<&'a dyn ShellInvocationApproval>,
+        mut pending: Option<StreamPipeline>,
     ) -> ExecutionFuture<'a, CliOutput> {
         Box::pin(async move {
             let (mut commands, tool_results, source, admit, following) = match self.execution {
@@ -387,11 +457,8 @@ impl CloudTerrastodonPreparedShellExpression {
             // A producer with downstream operators gets its own history. This
             // keeps raw provider rows out of the final display and lets first
             // release a continuous capture before it completes.
-            // A leading run-as is transparent to the producer's input and output.
-            if let Some(head) = commands
-                .iter()
-                .position(|c| !matches!(c.shell_command(), Some(ShellCommand::RunAs(_))))
-                && commands[head].command().streams_rows()
+            let head = 0;
+            if commands.first().is_some_and(|c| c.command().streams_rows())
                 && commands[head + 1..].iter().any(|c| {
                     !matches!(
                         c.shell_command(),
@@ -403,7 +470,7 @@ impl CloudTerrastodonPreparedShellExpression {
                 let owner = commands[head].review().effective_caller(executor);
                 let name = commands[head].review().command.clone();
                 let tail_commands = commands.split_off(head + 1);
-                let producer_stages = commands.iter().map(|c| c.review().clone()).collect();
+
                 let producer = Self {
                     execution: ShellExecutionPlan::Pipeline {
                         commands,
@@ -413,7 +480,7 @@ impl CloudTerrastodonPreparedShellExpression {
                         admit,
                         following: vec![],
                     },
-                    stages: producer_stages,
+                    metadata: vec![],
                     needs_work_cache: self.needs_work_cache,
                 };
                 let index = variables
@@ -456,7 +523,7 @@ impl CloudTerrastodonPreparedShellExpression {
                             admit,
                             following,
                         },
-                        stages: self.stages,
+                        metadata: vec![],
                         needs_work_cache: self.needs_work_cache,
                     };
                     tail.execute_stages(executor, rule_store, variables, reviewer)
@@ -473,11 +540,10 @@ impl CloudTerrastodonPreparedShellExpression {
                     Some(evaluate(executor.cancellation())?)
                 }
             };
-            let mut pending = None;
             let count = commands.len();
             for (ordinal, call) in commands.into_iter().enumerate() {
                 let index = call.position() - 1;
-                let (mut command, mut stage) = call.into_parts();
+                let (mut command, mut stage, children) = call.into_parts();
                 let scoped = stage.scoped_executor(executor)?;
                 let executor = scoped.as_ref();
                 executor.cancellation().bail_if_cancelled()?;
@@ -591,6 +657,7 @@ impl CloudTerrastodonPreparedShellExpression {
                 }
                 lineage = behavior.provenance(lineage);
                 let mut timeout = None;
+                let mut admitted = None;
                 if matches!(
                     consumption,
                     Some(StreamConsumption::Queue | StreamConsumption::Drain)
@@ -634,6 +701,13 @@ impl CloudTerrastodonPreparedShellExpression {
                     let subscription =
                         StreamSubscription::admit(source, dispatch, &request).await?;
                     pending = Some(StreamPipeline::for_consumer(pending.take(), subscription));
+                } else if matches!(
+                    behavior,
+                    PipelineBehavior::FileRead | PipelineBehavior::FileWrite { .. }
+                ) {
+                    let (child, deadline) = dispatch.admit_stage(request.clone()).await?;
+                    timeout = deadline;
+                    admitted = Some(child);
                 } else if !command.admits_operation_at_dispatch() {
                     timeout =
                         crate::pipeline_authorization::admit_direct(dispatch, &request).await?;
@@ -645,14 +719,96 @@ impl CloudTerrastodonPreparedShellExpression {
                     }
                     continue;
                 }
-                let dispatch = dispatch.with_stage_request(request);
+                let dispatch = admitted.unwrap_or_else(|| dispatch.with_stage_request(request));
                 if !disclosure && !count {
                     crate::shell_stream::observe(&lineage);
                 }
                 if let Some(value) = input.take() {
                     input = Some(value.with_provenance(lineage.clone()));
                 }
+                let store_name = if behavior == PipelineBehavior::Replace
+                    && let Some(ShellCommand::Variable(var)) = command.shell_command()
+                {
+                    var.assignment_name().map(str::to_owned)
+                } else {
+                    None
+                };
+                let block_pending = if matches!(children, ShellChildren::Block(_)) {
+                    pending.take()
+                } else {
+                    None
+                };
                 let invoke = async |child: CloudTerrastodonExecutor| {
+                    match children {
+                        ShellChildren::Block(mut body) => {
+                            body.bind_inherited(input, &ValueProvenance::new())?;
+                            return body
+                                .invoke_statement_with_pending(
+                                    &child,
+                                    rule_store,
+                                    variables.reborrow(),
+                                    reviewer,
+                                    block_pending,
+                                )
+                                .await;
+                        }
+                        ShellChildren::Branch {
+                            mut condition,
+                            yes,
+                            no,
+                        } => {
+                            condition.bind_inherited(
+                                input.as_ref().map(CliOutput::clone_value),
+                                &ValueProvenance::new(),
+                            )?;
+                            let predicate = condition
+                                .invoke_statement(
+                                    &child,
+                                    rule_store,
+                                    variables.reborrow(),
+                                    reviewer,
+                                )
+                                .await?;
+                            let chosen = if IfCommand::is_truthy(&predicate)? {
+                                yes
+                            } else {
+                                no
+                            };
+                            let mut control = predicate.provenance().clone();
+                            if control.has_hidden_content() {
+                                control = control.mark_hidden().mark_predicate_tainted();
+                            }
+                            let output = if let Some(mut branch) = chosen {
+                                branch.bind_inherited(input, &control)?;
+                                branch
+                                    .invoke_statement(
+                                        &child,
+                                        rule_store,
+                                        variables.reborrow(),
+                                        reviewer,
+                                    )
+                                    .await?
+                            } else {
+                                input.unwrap_or_else(CliOutput::none)
+                            };
+                            return Ok(output.with_provenance(control));
+                        }
+                        _ => {}
+                    }
+                    if matches!(
+                        command.shell_command(),
+                        Some(
+                            ShellCommand::Info(_)
+                                | ShellCommand::Debug(_)
+                                | ShellCommand::Warn(_)
+                                | ShellCommand::Error(_)
+                                | ShellCommand::Trace(_)
+                        )
+                    ) && stage.lineage().has_hidden_content()
+                    {
+                        eyre::bail!("Cannot log hidden content");
+                    }
+
                     Self::invoke_stage_with_global_args(
                         &child,
                         &stage.command,
@@ -690,6 +846,11 @@ impl CloudTerrastodonPreparedShellExpression {
                 };
                 if !disclosure && !count {
                     output = output.with_provenance(lineage);
+                }
+                if let Some(name) = store_name
+                    && let Some(vars) = variables.write()
+                {
+                    vars.set(&name, output.clone_value())?;
                 }
                 let stamped =
                     output

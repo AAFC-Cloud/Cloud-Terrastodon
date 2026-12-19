@@ -7,6 +7,7 @@ use crate::shell_row_value_expression::ShellRowValueExpression;
 use crate::shell_token_stream::ShellTokenStream;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ValueProvenance;
 use eyre::Result;
 use eyre::eyre;
 use facet_value::Value;
@@ -62,14 +63,17 @@ impl ShellRowExpression {
         scope: ShellRowScope<'_>,
         executor: &CloudTerrastodonExecutor,
         variables: Option<&ShellVariables>,
-    ) -> Result<Value> {
+    ) -> Result<(Value, ValueProvenance)> {
         match self {
-            Self::Value(expression) => expression.evaluate(scope),
+            Self::Value(expression) => Ok((expression.evaluate(scope)?, scope.provenance())),
             Self::Pipeline(pipeline) => {
                 let output = pipeline.invoke(scope, executor, variables).await?;
                 let value = output.peek_facet().map(peek_to_value).transpose()?;
+                let provenance = output.provenance().clone();
                 output.into_result()?;
-                value.ok_or_else(|| eyre!("row pipeline did not return a Facet value"))
+                value
+                    .map(|v| (v, provenance))
+                    .ok_or_else(|| eyre!("row pipeline did not return a Facet value"))
             }
         }
     }
@@ -81,7 +85,7 @@ impl ShellRowExpression {
         variables: Option<&ShellVariables>,
     ) -> Result<CliOutput> {
         match self {
-            Self::Value(expression) => Ok(CliOutput::facet(expression.evaluate(scope)?)),
+            Self::Value(expression) => expression.evaluate_input(scope),
             Self::Pipeline(pipeline) => pipeline.invoke(scope, executor, variables).await,
         }
     }

@@ -94,6 +94,7 @@ pub struct CloudTerrastodonExecutor {
     explicit_caller: bool,
     origin: ExecutionOrigin,
     scope_context: OperationAuthorizationScopeContext,
+    stage_admitted: bool,
     stage_request: Option<Arc<OperationAuthorizationDecisionRequest>>,
     approved_invocation: Option<ApprovedInvocation>,
     active_permits: Vec<Arc<OperationAuthorizationPermitDetails>>,
@@ -372,6 +373,7 @@ impl CloudTerrastodonExecutor {
             explicit_caller: false,
             origin: ExecutionOrigin::User,
             scope_context: OperationAuthorizationScopeContext::default(),
+            stage_admitted: false,
             stage_request: None,
             approved_invocation: None,
             active_permits: Vec::new(),
@@ -410,6 +412,7 @@ impl CloudTerrastodonExecutor {
         &self.caller
     }
     pub fn with_caller(mut self, caller: CallerPrincipal) -> Self {
+        self.stage_admitted = false;
         if !self.caller.is_human() && caller != self.caller {
             return self;
         }
@@ -553,6 +556,7 @@ impl CloudTerrastodonExecutor {
     /// Carry the parsed stage's input metadata into typed operation dispatch.
     pub fn with_stage_request(&self, request: OperationAuthorizationDecisionRequest) -> Self {
         Self {
+            stage_admitted: false,
             stage_request: Some(Arc::new(request)),
             ..self.clone()
         }
@@ -560,6 +564,20 @@ impl CloudTerrastodonExecutor {
     /// The shell stage about to dispatch. This is input to authorization, never a permit.
     pub fn stage_request(&self) -> Option<&OperationAuthorizationDecisionRequest> {
         self.stage_request.as_deref()
+    }
+    /// Return a dispatch executor only after the exact request passes live authorization.
+    pub async fn admit_stage(
+        &self,
+        request: OperationAuthorizationDecisionRequest,
+    ) -> Result<(Self, Option<Duration>), InvocationDenied> {
+        let timeout = self.admit_shell_request(&request, false).await?;
+        let mut child = self.with_stage_request(request);
+        child.stage_admitted = true;
+        Ok((child, timeout))
+    }
+    /// Metadata installed with with_stage_request alone cannot authorize resource access.
+    pub fn admitted_stage(&self) -> Option<&OperationAuthorizationDecisionRequest> {
+        self.stage_request().filter(|_| self.stage_admitted)
     }
     /// Inspect policy without consuming grants. An inner error describes a pending ask.
     pub async fn preview_authorization(
@@ -818,20 +836,7 @@ impl CloudTerrastodonExecutor {
             let Some(id) = resource.live_handle_id else {
                 continue;
             };
-            let current = self
-                .live_handles
-                .lookup(id)
-                .ok_or_else(|| InvocationDenied::new(format!("Live handle NotFound: {id}")))?;
-            if current.revoked
-                || current.generation != resource.generation
-                || current.owner != resource.owner
-                || current.kind != resource.kind
-                || current.id != resource.id
-                || !resource
-                    .required_rights
-                    .iter()
-                    .all(|r| current.rights.contains(r))
-            {
+            if !self.live_handles.verify_lease(resource) {
                 return Err(InvocationDenied::new(format!(
                     "Invalid live handle lease or insufficient rights: {id}"
                 )));

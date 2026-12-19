@@ -104,7 +104,7 @@ mod tests {
                             )),
                         }));
                     let vars = ShellVariables::default();
-                    let preview = "if { echo yes } { auth preflight 'run-as agent | echo hi' }"
+                    let preview = "if { echo yes } { auth preflight 'run-as agent { echo hi }' }"
                         .parse::<CloudTerrastodonShellExpression>()?
                         .prepare_notebook_with_variables(&executor, Some(&vars), true)
                         .await?
@@ -114,7 +114,7 @@ mod tests {
                     assert_eq!(report.stages[1].decision, expected);
                     // Even a late-bound expression that bypasses the editor's static
                     // classification still meets the automatic policy at admission.
-                    let blocked = "run-as agent | echo hi"
+                    let blocked = "run-as agent { echo hi }"
                         .parse::<CloudTerrastodonShellExpression>()?
                         .prepare(&executor)
                         .await

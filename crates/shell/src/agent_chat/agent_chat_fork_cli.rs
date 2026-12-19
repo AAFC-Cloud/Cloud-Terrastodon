@@ -29,9 +29,11 @@ pub enum AgentChatForkCommand {
 }
 
 impl AgentChatForkArgs {
-    pub(crate) fn reads_variable(&self, name: &str) -> bool {
-        matches!(&self.command, AgentChatForkCommand::Create(args)
-            if args.copy_variable.iter().any(|source| source.trim_start_matches('$').trim() == name))
+    pub(crate) fn copied_variables(&self) -> &[String] {
+        match &self.command {
+            AgentChatForkCommand::Create(args) => &args.copy_variable,
+            _ => &[],
+        }
     }
 
     pub(crate) fn prepare(&self) -> Result<&'static AgentShellCommand> {

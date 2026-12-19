@@ -43,7 +43,7 @@ without giving a model the result if the policy is wrong. Start with inspection
 in the notebook, using synthetic names here.
 
 ```text
-auth preflight 'run-as agent | az rg list --tenant badone --account supersecret'
+auth preflight 'run-as agent { az rg list --tenant badone --account supersecret }'
 ```
 
 Inspection should identify the effective principal, the resolved target or the
@@ -98,8 +98,8 @@ A future, separately authorized **inspect as this chat** could evaluate a
 snapshot of that principal and scope without opening its output channel,
 spending its grants or granting the right to act as it.
 
-Keep `run-as agent` only. It affects the rest of this pipeline and nested work.
-In `run-as agent | echo hi; echo human`, the second statement inherits the
+Use `run-as agent { ... }` to restrict all statements and nested work inside the block.
+In `run-as agent { echo hi }; echo human`, the second statement inherits the
 original caller. Starting a pipeline supplies no input. A command accepting
 unit can accept that absence without inventing a data value. Preserve the
 distinction between no input, an actual unit value and a value whose shape
@@ -148,8 +148,8 @@ the reproduction, implementation and checks for these disagreements.
 
 | Case | Disagreement to remove |
 | --- | --- |
-| `$heard \| var set copy \| run-as agent \| count` | [Variable assignment](../../crates/shell/src/variable_set_command.rs) without JSON stores a clone and returns the input, including a live handle. [Preflight](../../crates/shell/src/preflight_input.rs) can lose that producer because the [pass-through test](../../crates/shell/src/shell_stage_command.rs) only names a switch and bare echo. |
-| `$heard \| hide \| run-as agent \| count` | Preflight retains the resource. [Stream consumption](../../crates/shell/src/stream_consumption.rs) can drain it first. Execution explicitly attaches a source receipt on that path for `if`. A hidden payload and a right to read its source are independent. |
+| `$heard \| var set copy \| run-as agent { count }` | [Variable assignment](../../crates/shell/src/variable_set_command.rs) without JSON stores a clone and returns the input, including a live handle. [Preflight](../../crates/shell/src/preflight_input.rs) can lose that producer because the [pass-through test](../../crates/shell/src/shell_stage_command.rs) only names a switch and bare echo. |
+| `$heard \| hide \| run-as agent { count }` | Preflight retains the resource. [Stream consumption](../../crates/shell/src/stream_consumption.rs) can drain it first. Execution explicitly attaches a source receipt on that path for `if`. A hidden payload and a right to read its source are independent. |
 | Bind one argument of a multi-field command | [`azdo org show`](../../crates/azure_devops_cli/src/organization/azure_devops_organization_show_cli.rs) binds the pipe to `organization`. [`mark_bound_arguments`](../../crates/shell/src/pipeline_authorization.rs) copies the pipe's provenance to every canonical field and records the bound field only if there is exactly one. |
 | Resume a bound call | [`ShellExecutionPlan`](../../crates/shell/src/shell_execution_plan.rs) relies on a count and two ordered collections. [Chat resume](../../crates/shell/src/agent_chat/chat_binding.rs) reconstructs arguments and restores caller and provenance separately. |
 | Deny two stages with Stop then Continue | [Chat](../../crates/ui_egui/src/agent_chat/durable_review.rs) preserves Stop. [Notebook submission](../../crates/ui_egui/src/notebook_cell/notebook_cell_approval.rs) overwrites the outcome. [CLI submission](../../crates/shell/src/review_respond_cli.rs) has independent persistence logic. |
@@ -233,7 +233,7 @@ shell refers to that declaration when constructing its invocation.
 
 | Command or construct | Contract the shell applies |
 | --- | --- |
-| `run-as agent` | Forward the exact input, including absence and queued work. Derive a restricted caller for the suffix. Require a following stage. |
+| `run-as agent` | Pass input to the required block. Restrict its caller through the last statement and return its output. |
 | `var set name` | Store and return the same value. Preserve the producer and the restrictions on the stored copy. An explicit JSON value is a separate input case. |
 | `hide` | Tighten disclosure and forward the same value. Hiding alone is lazy. A later consumer still needs permission to read. |
 | `count` on a live stream | Acquire the required read and subscription rights before reading. Produce a scalar with the applicable disclosure constraints. |
@@ -299,7 +299,7 @@ path, and the action B intends to perform. An ordinary temporary can use
 those addresses for the life of the plan. Only a value that outlives the
 run or needs independently managed access needs a stable resource identity.
 
-Consider a human stream piped through `run-as agent | count`. The notebook
+Consider a human stream piped through `run-as agent { count }`. The notebook
 initiated the work. The agent is the caller for `count`. The stream retains
 its human owner. The notebook is the result destination. Check the agent's
 right to run `count` and to read and subscribe to that particular stream for
@@ -662,7 +662,7 @@ being authorized as instructions are three different facts.
 | A hidden value, inaccessible output or display-only preview | Reject it as source. Parsing, errors and action selection could reveal the content. |
 
 The boundary is the submission being planned, such as one notebook cell
-run or one agent tool call. A semicolon ends the current `run-as` scope
+run or one agent tool call. The closing brace ends the current `run-as` scope
 within the same submission. The way the string reaches `exec` is secondary.
 An eligible frozen string may arrive through a pipe. Putting a runtime read
 in a variable earlier in the same submission cannot make it eligible.
@@ -679,7 +679,7 @@ requiring a literal written in the original submission must reject that
 case. Even a literal typed by an agent proves only its syntactic form.
 Requiring a human to confirm the exact target is a separate constraint.
 
-For example, in the proposed `run-as agent | exec 'echo hi; echo again'`
+For example, in the proposed `run-as agent { exec 'echo hi; echo again' }`
 both child statements inherit agent authority. Check admission to evaluate
 the source and each child independently. A permit on `exec` gives no blanket
 permission to its contents. Show the exact authorized expansion for review,
@@ -796,8 +796,8 @@ Running a test filter that selects zero tests establishes nothing.
 ### Step 1 (Observe the first read)
 
 - [x] Extend the [stream fixtures](../../crates/shell/src/shell_run_as.rs).
-  Compare `$heard | var set copy | run-as agent | count` and
-  `$heard | hide | run-as agent | count` with a direct pipe. Repeat with a
+  Compare `$heard | var set copy | run-as agent { count }` and
+  `$heard | hide | run-as agent { count }` with a direct pipe. Repeat with a
   queued filter. Record the actor, producer ID, generation, requested rights,
   cursor opens, actual reads, output restrictions and remaining uses.
 - [x] For each case inspect, reject, then allow with fresh fixtures. Inspection

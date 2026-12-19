@@ -9,6 +9,7 @@ use crate::shell_token_stream::ShellTokenStream;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_execution::ValueProvenance;
 use eyre::Result;
 use eyre::WrapErr;
 use eyre::ensure;
@@ -138,20 +139,22 @@ impl ShellRowProgram {
         scope: ShellRowScope<'_>,
         executor: &CloudTerrastodonExecutor,
         variables: Option<&ShellVariables>,
-    ) -> Result<Value> {
+    ) -> Result<(Value, ValueProvenance)> {
         match self {
             Self::Expression(expression) => expression.evaluate(scope, executor, variables).await,
             Self::Record(fields) => {
+                let mut provenance = scope.provenance();
                 let mut object = VObject::new();
                 for (name, expression) in fields {
                     executor.cancellation().bail_if_cancelled()?;
-                    let value = expression
+                    let (value, child) = expression
                         .evaluate(scope, executor, variables)
                         .await
                         .wrap_err_with(|| format!("evaluating {name}"))?;
+                    provenance = provenance.join(&child);
                     object.insert(name.as_str(), value);
                 }
-                Ok(Value::from(object))
+                Ok((Value::from(object), provenance))
             }
         }
     }
@@ -166,9 +169,10 @@ impl ShellRowProgram {
             Self::Expression(expression) => {
                 expression.evaluate_output(scope, executor, variables).await
             }
-            Self::Record(_) => Ok(CliOutput::facet(
-                self.evaluate(scope, executor, variables).await?,
-            )),
+            Self::Record(_) => {
+                let (value, p) = self.evaluate(scope, executor, variables).await?;
+                Ok(CliOutput::facet(value).with_provenance(p))
+            }
         }
     }
 }

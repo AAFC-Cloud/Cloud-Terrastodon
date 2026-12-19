@@ -35,6 +35,12 @@ impl LogArgs {
         level: Level,
         scope: &CancellationScope,
     ) -> Result<CliOutput> {
+        eyre::ensure!(
+            !input
+                .as_ref()
+                .is_some_and(|v| v.provenance().has_hidden_content()),
+            "Cannot log hidden content"
+        );
         let message = if self.words.is_empty() {
             input
                 .as_ref()

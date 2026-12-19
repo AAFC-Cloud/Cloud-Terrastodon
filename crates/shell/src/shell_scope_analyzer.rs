@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 #[derive(Clone)]
 pub(crate) struct ShellScopeAnalyzer {
     frames: Vec<BTreeSet<String>>,
-    absent: BTreeSet<String>,
+    absent: Vec<BTreeSet<String>>,
     known: bool,
 }
 impl ShellScopeAnalyzer {
@@ -28,7 +28,7 @@ impl ShellScopeAnalyzer {
                     .flat_map(|v| v.iter().map(|(n, _)| n.to_owned()))
                     .collect(),
             ],
-            absent: BTreeSet::new(),
+            absent: vec![BTreeSet::new()],
             known: vars.is_some(),
         }
     }
@@ -37,7 +37,7 @@ impl ShellScopeAnalyzer {
         let base = self.frames.len();
         for statement in std::iter::once(expression).chain(&expression.following_statements) {
             for stage in &statement.commands {
-                self.command(&stage.args, base)?;
+                self.command(stage.args(), base)?;
             }
         }
         ensure!(base == self.frames.len(), "unclosed scope push");
@@ -46,6 +46,12 @@ impl ShellScopeAnalyzer {
 
     pub fn check_prepared(&mut self, plan: &CloudTerrastodonPreparedShellExpression) -> Result<()> {
         self.known = true;
+        self.analyze_prepared(plan)
+    }
+    pub fn analyze_prepared(
+        &mut self,
+        plan: &CloudTerrastodonPreparedShellExpression,
+    ) -> Result<()> {
         self.statement(plan)?;
         ensure!(self.frames.len() == 1, "unclosed scope push");
         Ok(())
@@ -74,11 +80,9 @@ impl ShellScopeAnalyzer {
             let base = row.frames.len();
             for step in steps {
                 match step {
-                    ShellReviewStep::Concrete(command) => row.command(&command.args, base)?,
+                    ShellReviewStep::Concrete(command) => row.command(command.args(), base)?,
                     ShellReviewStep::Row(_, nested) => row.rows(nested)?,
-                    ShellReviewStep::Switch(..)
-                    | ShellReviewStep::Deferred(_)
-                    | ShellReviewStep::Provider(_) => {}
+                    ShellReviewStep::Deferred(_) | ShellReviewStep::Provider(_) => {}
                 }
             }
             ensure!(base == row.frames.len(), "unclosed row scope");
@@ -88,35 +92,49 @@ impl ShellScopeAnalyzer {
 
     fn command(&mut self, command: &ShellStageCommand, base: usize) -> Result<()> {
         let top = self.frames.len() - 1;
-        if let Some((_, name)) = command.variable_read() {
+        for (_, name) in command.variable_reads() {
             let name = name.trim();
             ensure!(
                 self.frames.iter().any(|frame| frame.contains(name))
-                    || (!self.known && !self.absent.contains(name)),
+                    || (!self.known && !self.absent.iter().any(|f| f.contains(name))),
                 "Variable {name:?} does not exist in this scope"
             );
         }
         match command.shell_command() {
             Some(ShellCommand::Scope(scope)) => match scope.command {
-                ScopeSubcommand::Push(_) => self.frames.push(BTreeSet::new()),
+                ScopeSubcommand::Push(_) => {
+                    self.frames.push(BTreeSet::new());
+                    self.absent.push(BTreeSet::new());
+                }
                 ScopeSubcommand::Pop(_) => {
                     ensure!(self.frames.len() > base, "cannot pop root variable scope");
-                    self.absent.extend(self.frames.remove(top));
+                    let popped = self.frames.pop().unwrap_or_default();
+                    self.absent.pop();
+                    let parent = self.frames.len() - 1;
+                    for name in popped {
+                        if !self.frames.iter().any(|frame| frame.contains(&name)) {
+                            self.absent[parent].insert(name);
+                        }
+                    }
                 }
             },
             Some(ShellCommand::Variable(var)) => match &var.command {
                 VariableSubcommand::Set(a) => {
+                    self.absent[top].remove(a.name.trim());
                     self.frames[top].insert(a.name.trim().to_owned());
                 }
                 VariableSubcommand::Unset(a) => {
                     self.frames[top].remove(a.name.trim());
-                    self.absent.insert(a.name.trim().to_owned());
+                    self.absent[top].insert(a.name.trim().to_owned());
                 }
                 VariableSubcommand::Show(_) => {}
             },
             _ => {}
         }
         let children = command.children()?;
+        if let ShellChildren::Block(body) = children {
+            self.analyze(body)?;
+        }
         if let ShellChildren::Branch { condition, yes, no } = children {
             self.analyze(condition)?;
             let mut other = self.clone();
@@ -128,7 +146,7 @@ impl ShellScopeAnalyzer {
             }
             // A possible definition is rechecked in the selected branch.
             self.frames[top].extend(other.frames.remove(top));
-            self.absent.retain(|n| other.absent.contains(n));
+            self.absent[top].retain(|n| other.absent[top].contains(n));
         }
         self.rows(children.pipelines())
     }

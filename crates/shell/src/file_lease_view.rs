@@ -49,7 +49,8 @@ impl FileLeaseView {
             .ok_or_else(|| eyre!("Revoked or expired lease"))?;
         let file: Arc<dyn LiveHandle> = view.file.clone();
         ensure!(
-            registered.matches(&file)
+            executor.live_handles().verify_lease(&view.descriptor)
+                && registered.matches(&file)
                 && handle.matches(&file)
                 && registered.descriptor() == view.descriptor,
             "Mismatched lease"

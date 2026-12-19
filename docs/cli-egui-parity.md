@@ -252,17 +252,15 @@ and display its overview. `map groups[0]` also selects that group from the
 preceding record. An assignment stores the result of the entire
 expression on its right. `$a = 4` and `var set a 4` both store the number 4.
 
-Use `run-as agent` in a notebook or `ct shell` to execute a pipeline with
-agent permissions. For example, `run-as agent | az rg list --tenant badone --account supersecret`
+Use `run-as agent { ... }` in a notebook or `ct shell` to execute a pipeline with
+agent permissions. For example, `run-as agent { az rg list --tenant badone --account supersecret }`
 checks the selected tenant and account against saved agent rules. **This is a real
 run.** If permitted, the command executes. To preview the pipeline without
 running it or opening an approval dialog, use
-`auth preflight 'run-as agent | az rg list --tenant badone --account supersecret'`.
+`auth preflight 'run-as agent { az rg list --tenant badone --account supersecret }'`.
 
-`run-as` forwards the previous value unchanged. At the beginning of a pipeline
-it leaves the input absent. Only `agent` is accepted. An agent keeps its existing
-identity and permissions. A semicolon ends the switch. In
-`run-as agent | echo hi; echo human`, the second `echo` runs as the original caller.
+The block receives the incoming pipeline value and returns its last result. Every statement inside the braces runs with agent permissions. An agent keeps its existing identity. In
+`run-as agent { echo hi }; echo human`, the second `echo` runs as the original caller.
 Preparation checks concrete stages
 before dispatch. Arguments supplied by upstream output are checked when bound.
 

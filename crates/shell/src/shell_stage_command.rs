@@ -45,29 +45,44 @@ pub(crate) enum ShellStageCommand {
 
 impl ShellStageCommand {
     /// The named operand and the reflected field that acquires its lineage.
-    pub(crate) fn variable_read(&self) -> Option<(&'static str, &str)> {
-        match self.shell_command()? {
-            ShellCommand::Variable(var) => match &var.command {
-                crate::variable_command::VariableSubcommand::Show(show) => {
-                    Some(("name", &show.name))
+    pub(crate) fn variable_reads(&self) -> Vec<(&'static str, &str)> {
+        match self.shell_command() {
+            Some(ShellCommand::Variable(var)) => {
+                if let crate::variable_command::VariableSubcommand::Show(show) = &var.command {
+                    vec![("name", &show.name)]
+                } else {
+                    vec![]
                 }
-                _ => None,
-            },
-            ShellCommand::SetDiff(args) => Some(("against", &args.against)),
-            _ => None,
+            }
+            Some(ShellCommand::SetDiff(args)) => vec![("against", &args.against)],
+            Some(ShellCommand::Agent(args)) => {
+                if let crate::AgentCommand::Chat(chat) = &args.command
+                    && let crate::agent_chat::AgentChatCommand::Fork(fork) = &chat.command
+                {
+                    fork.copied_variables()
+                        .iter()
+                        .map(|s| ("copy_variable", s.trim_start_matches('$')))
+                        .collect()
+                } else {
+                    vec![]
+                }
+            }
+            _ => vec![],
         }
     }
 
     pub(crate) fn reads_workspace(&self, name: &str) -> bool {
-        if self.variable_read().is_some_and(|(_, n)| n.trim() == name) {
+        if self
+            .variable_reads()
+            .into_iter()
+            .any(|(_, n)| n.trim() == name)
+        {
             return true;
         }
         match self.shell_command() {
             Some(ShellCommand::Variable(args)) => matches!(&args.command,
                 crate::variable_command::VariableSubcommand::Unset(unset) if unset.name.trim() == name),
-            Some(ShellCommand::Agent(args)) => matches!(&args.command,
-                crate::AgentCommand::Chat(chat) if matches!(&chat.command,
-                    crate::agent_chat::AgentChatCommand::Fork(fork) if fork.reads_variable(name))),
+
             // These commands receive a snapshot for an independent program.
             Some(ShellCommand::Notebook(_) | ShellCommand::Auth(_)) => true,
             _ => self

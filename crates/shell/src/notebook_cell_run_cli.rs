@@ -14,6 +14,7 @@ use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::OutputFormat;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
+use cloud_terrastodon_execution::ExpressionSurface;
 use eyre::ensure;
 use facet::Facet;
 use jiff::Timestamp;
@@ -58,6 +59,7 @@ impl NotebookCellRunArgs {
                 executor
                     .scope_context()
                     .clone()
+                    .with_surface(ExpressionSurface::NotebookCell)
                     .with_notebook_id(id.to_string())
                     .with_cell_id(cell_id.to_string())
                     .with_new_cell_run(cloud_terrastodon_ctmp::digest(source.as_bytes())),

@@ -30,6 +30,7 @@ impl LiveHandleRegistry {
             && stored.owner == descriptor.owner
             && stored.id == descriptor.id
             && stored.kind == descriptor.kind
+            && descriptor.rights.iter().all(|r| stored.rights.contains(r))
         {
             descriptor
         } else {
@@ -44,13 +45,36 @@ impl LiveHandleRegistry {
         let (weak, d) = self.entry(id)?;
         let mut current = weak.upgrade()?.descriptor();
         current.live_handle_id = Some(id);
-        current.revoked |= d.revoked;
+        current.revoked |= d.revoked
+            || current.owner != d.owner
+            || current.kind != d.kind
+            || current.id != d.id
+            || current.generation != d.generation
+            || !current.rights.iter().all(|r| d.rights.contains(r));
         current.generation = current.generation.max(d.generation);
         Some(current)
     }
+    /// A live producer may narrow its registered rights, but cannot change identity.
+    pub fn verify_lease(&self, resource: &ResourceDescriptor) -> bool {
+        !resource.revoked
+            && resource
+                .live_handle_id
+                .and_then(|id| self.lookup(id))
+                .is_some_and(|current| {
+                    !current.revoked
+                        && current.generation == resource.generation
+                        && current.owner == resource.owner
+                        && current.kind == resource.kind
+                        && current.id == resource.id
+                        && resource
+                            .required_rights
+                            .iter()
+                            .all(|r| current.rights.contains(r))
+                })
+    }
     pub fn resolve_live(&self, id: LiveHandleId) -> Option<LiveHandleRef> {
         let (weak, d) = self.entry(id)?;
-        if d.revoked {
+        if !self.verify_lease(&d) {
             return None;
         }
         weak.upgrade()

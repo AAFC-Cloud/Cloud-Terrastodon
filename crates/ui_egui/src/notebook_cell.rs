@@ -2611,7 +2611,7 @@ mod tests {
                 check(&mut cell, start + delay, &variables);
                 assert!(cell.pending.is_none() && cell.error.is_none());
                 assert!(variables.get("x").is_none());
-                cell.source = "if { value true } { run-as agent | echo hi }".to_owned();
+                cell.source = "if { value true } { run-as agent { echo hi } }".to_owned();
                 cell.schedule_automatic_run(&ctx, start);
                 check(&mut cell, start + delay, &variables);
                 assert!(cell.pending.is_none() && cell.error.is_none());

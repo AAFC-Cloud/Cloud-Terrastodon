@@ -47,30 +47,20 @@ impl ChatBinding {
         results: &ShellToolResults,
     ) -> Result<()> {
         if let Some(resource) = &self.pipeline_resource
-            && let Some(id) = resource.live_handle_id
+            && resource.live_handle_id.is_some()
         {
             ensure!(
                 self.host_instance_id.as_ref() == Some(&*HOST),
                 "Live handle expired after host restart"
             );
-            let handle = executor
-                .live_handles()
-                .resolve_live(id)
-                .ok_or_else(|| eyre::eyre!("Live handle expired"))?;
-            let current = handle.descriptor();
             ensure!(
-                !resource.revoked
-                    && !current.revoked
-                    && current.generation == resource.generation
-                    && current.live_handle_id == Some(id)
-                    && current.owner == resource.owner
-                    && current.id == resource.id
-                    && current.kind == resource.kind,
+                executor.live_handles().verify_lease(resource),
                 "Live handle revoked or generation changed"
             );
         }
         let mut position = self.index;
-        let mut remaining = prepared.stages.len();
+        let original = prepared.stages();
+        let mut remaining = original.len();
         loop {
             let ShellExecutionPlan::Pipeline {
                 commands,
@@ -97,9 +87,18 @@ impl ChatBinding {
                 prepared.execution = next.execution;
                 continue;
             }
+            let mut offset = width
+                - commands
+                    .iter()
+                    .map(|c| 1 + c.children().map(|p| p.stages().len()).sum::<usize>())
+                    .sum::<usize>();
             let start = commands
                 .iter()
-                .position(|call| call.position() == position + 1)
+                .position(|call| {
+                    let found = position == offset;
+                    offset += 1 + call.children().map(|p| p.stages().len()).sum::<usize>();
+                    found
+                })
                 .ok_or_else(|| eyre::eyre!("Suspended stage is no longer executable"))?;
             let saved = self.stage.restored().stage;
             ensure!(
@@ -118,7 +117,7 @@ impl ChatBinding {
                 .ok_or_else(|| eyre::eyre!("A legacy pending binding requires fresh review"))?;
             let call = &mut commands[start];
             call.resume(encoded, &saved, executor, results).await?;
-            prepared.stages[self.index] = call.review().clone();
+            prepared.metadata = original[..self.index].to_vec();
             commands.drain(..start);
             *source = ShellPipelineSource::Input(None);
             return Ok(());

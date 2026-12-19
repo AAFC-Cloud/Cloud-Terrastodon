@@ -371,7 +371,7 @@ mod tests {
                 )
                 .with_scope_context(context)
                 .with_authorization_policy(Arc::new(policy));
-                let preview = "auth preflight 'run-as agent | echo first; echo second'"
+                let preview = "auth preflight 'run-as agent { echo first }; echo second'"
                     .parse::<CloudTerrastodonShellExpression>()?
                     .prepare_notebook(&exec)
                     .await?;
@@ -397,7 +397,7 @@ mod tests {
                     eyre::Ok(())
                 };
                 let run = async {
-                    let plan = "run-as agent | echo first; echo second"
+                    let plan = "run-as agent { echo first }; echo second"
                         .parse::<CloudTerrastodonShellExpression>()?
                         .prepare_notebook(&exec)
                         .await?;

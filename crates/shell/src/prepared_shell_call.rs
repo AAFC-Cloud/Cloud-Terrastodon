@@ -1,15 +1,21 @@
 use crate::AgentShellStage;
+use crate::CloudTerrastodonPreparedShellExpression as Plan;
+use crate::CloudTerrastodonShellContext;
+use crate::CloudTerrastodonShellExpression as Expression;
 use crate::ShellCommand;
 use crate::ShellRunAs;
 use crate::ShellToolResults;
 use crate::ShellVariables;
 use crate::pipeline_behavior::PipelineBehavior;
 use crate::pipeline_rewrite::PipelineRewrite;
+use crate::shell_children::ShellChildren;
 use crate::shell_pipeline_stage::ShellPipelineStage;
 use crate::shell_stage_command::ShellStageCommand;
 use crate::stream_consumption::StreamConsumption;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::FieldProvenancePath;
+use cloud_terrastodon_execution::ValueProvenance;
 use eyre::Result;
 use eyre::ensure;
 
@@ -19,20 +25,22 @@ pub(crate) struct PreparedShellCall {
     command: ShellStageCommand,
     review: AgentShellStage,
     position: usize,
+    children: ShellChildren<Plan>,
 }
 
 impl PreparedShellCall {
     pub(crate) fn lower(
         parsed: ShellPipelineStage,
-        caller: &mut Option<ShellRunAs>,
+        caller: Option<ShellRunAs>,
         rewrite: Option<&PipelineRewrite>,
     ) -> Result<Self> {
         let mut review = parsed.review(caller, rewrite)?;
         review.begin_attempt();
         Ok(Self {
-            command: parsed.args,
-            review,
             position: parsed.position,
+            command: parsed.into_args(),
+            review,
+            children: ShellChildren::Leaf,
         })
     }
 
@@ -49,8 +57,41 @@ impl PreparedShellCall {
         self.command.shell_command()
     }
 
-    pub(crate) fn into_parts(self) -> (ShellStageCommand, AgentShellStage) {
-        (self.command, self.review)
+    pub(crate) fn children(&self) -> impl Iterator<Item = &Plan> {
+        self.children.expressions()
+    }
+    fn visit_mut(&mut self, f: &mut impl FnMut(&mut AgentShellStage) -> Result<()>) -> Result<()> {
+        f(&mut self.review)?;
+        for child in self.children.expressions_mut() {
+            child.visit_mut(f)?;
+        }
+        Ok(())
+    }
+    pub(crate) fn inherit_control(&mut self, p: &ValueProvenance) -> Result<()> {
+        self.visit_mut(&mut |stage| {
+            let entry = stage
+                .argument_provenance
+                .entry(FieldProvenancePath::parse("condition")?)
+                .or_default();
+            *entry = entry.join(p);
+            Ok(())
+        })
+    }
+    fn take_children(&mut self) -> Result<ShellChildren<Expression>> {
+        if let ShellStageCommand::Shell(_, _, cell) = &mut self.command
+            && matches!(
+                cell.get().map(Box::as_ref),
+                Some(ShellChildren::Branch { .. } | ShellChildren::Block(_))
+            )
+        {
+            return Ok(*cell
+                .take()
+                .ok_or_else(|| eyre::eyre!("Missing child expression"))?);
+        }
+        Ok(ShellChildren::Leaf)
+    }
+    pub(crate) fn into_parts(self) -> (ShellStageCommand, AgentShellStage, ShellChildren<Plan>) {
+        (self.command, self.review, self.children)
     }
 
     pub(crate) async fn prepare(
@@ -91,6 +132,54 @@ impl PreparedShellCall {
             .await
     }
 
+    pub(crate) async fn prepare_children(
+        &mut self,
+        executor: &CloudTerrastodonExecutor,
+        results: Option<&ShellToolResults>,
+        variables: Option<&ShellVariables>,
+        admit: Option<fn(&AgentShellStage) -> Result<()>>,
+        context: &CloudTerrastodonShellContext,
+        present: bool,
+    ) -> Result<bool> {
+        let caller = match self.shell_command() {
+            Some(ShellCommand::RunAs(args)) => Some(args.identity),
+            _ => self.review.run_as,
+        };
+        let prepare = async |expr: Box<Expression>| {
+            let plan = expr
+                .prepare_statement(
+                    executor,
+                    results,
+                    variables,
+                    admit,
+                    context.clone(),
+                    caller,
+                    present,
+                )
+                .await?;
+            ensure!(
+                plan.agent_account_sign_in().is_none(),
+                "Sign-in must be standalone"
+            );
+            eyre::Ok(Box::new(plan))
+        };
+        self.children = match self.take_children()? {
+            ShellChildren::Block(body) => ShellChildren::Block(prepare(body).await?),
+            ShellChildren::Branch { condition, yes, no } => ShellChildren::Branch {
+                condition: prepare(condition).await?,
+                yes: match yes {
+                    Some(b) => Some(prepare(b).await?),
+                    None => None,
+                },
+                no: match no {
+                    Some(b) => Some(prepare(b).await?),
+                    None => None,
+                },
+            },
+            _ => ShellChildren::Leaf,
+        };
+        Ok(self.children().any(Plan::needs_work_cache))
+    }
     pub(crate) async fn resume(
         &mut self,
         encoded: &str,
@@ -100,6 +189,8 @@ impl PreparedShellCall {
     ) -> Result<()> {
         ensure!(
             self.review.needs_pipeline_input
+                && self.review.attempt_id.is_some()
+                && self.review.attempt_id == saved.attempt_id
                 && saved.command == self.review.command
                 && saved.operation_name == self.review.operation_name
                 && saved.run_as == self.review.run_as
@@ -107,6 +198,10 @@ impl PreparedShellCall {
             "Invocation changed during review"
         );
         let input = self.command.restore_operand(encoded)?;
+        let input = match &saved.pipeline_input {
+            Some(p) => input.with_provenance(p.provenance.clone()),
+            None => input,
+        };
         let mut original = self.review.clone();
         original.pipeline_input = saved.pipeline_input.clone();
         let mut bound = self.command.bind_pipeline_input(&input, original)?;
@@ -124,6 +219,51 @@ impl PreparedShellCall {
             "Binding changed during review"
         );
         self.review = bound;
+        Ok(())
+    }
+}
+
+impl Plan {
+    fn visit_mut(&mut self, f: &mut impl FnMut(&mut AgentShellStage) -> Result<()>) -> Result<()> {
+        for stage in &mut self.metadata {
+            f(stage)?;
+        }
+        if let crate::shell_execution_plan::ShellExecutionPlan::Pipeline {
+            commands,
+            following,
+            ..
+        } = &mut self.execution
+        {
+            for call in commands {
+                call.visit_mut(f)?;
+            }
+            for next in following {
+                next.visit_mut(f)?;
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn restore_attempts<'a>(
+        &mut self,
+        mut saved: impl Iterator<Item = &'a AgentShellStage>,
+    ) -> Result<()> {
+        self.visit_mut(&mut |stage| {
+            let original = saved
+                .next()
+                .ok_or_else(|| eyre::eyre!("Missing reviewed stage"))?;
+            ensure!(
+                stage.command == original.command
+                    && stage.operation_name == original.operation_name
+                    && stage.run_as == original.run_as,
+                "Review stage changed"
+            );
+            stage.attempt_id = original.attempt_id;
+            Ok(())
+        })?;
+        ensure!(
+            saved.next().is_none(),
+            "Unexpected additional review stages"
+        );
         Ok(())
     }
 }

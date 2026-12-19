@@ -546,42 +546,7 @@ impl ShellCommandArgs {
                 args.invoke_in_context(context.as_ref(), executor.cancellation())
             }
             ShellCommand::If(_) => {
-                let ShellChildren::Branch {
-                    condition,
-                    yes: then_branch,
-                    no: else_branch,
-                } = children
-                else {
-                    bail!("missing conditional");
-                };
-                let condition_output = Box::pin(
-                    condition
-                        .with_input(input.as_ref().map(CliOutput::clone_value))
-                        .invoke_nested(executor, tool_results, rule_store, workspace.reborrow()),
-                )
-                .await?;
-                let chosen = if IfCommand::is_truthy(&condition_output)? {
-                    then_branch
-                } else {
-                    else_branch
-                };
-                let output = match chosen {
-                    Some(branch) => {
-                        Box::pin(branch.with_input(input).invoke_nested(
-                            executor,
-                            tool_results,
-                            rule_store,
-                            workspace.reborrow(),
-                        ))
-                        .await
-                    }
-                    None => Ok(input.unwrap_or_else(CliOutput::none)),
-                }?;
-                let mut lineage = output.provenance().join(condition_output.provenance());
-                if condition_output.provenance().has_hidden_content() {
-                    lineage = lineage.mark_hidden().mark_predicate_tainted();
-                }
-                Ok(output.with_provenance(lineage))
+                bail!("conditional requires a prepared plan");
             }
             ShellCommand::Info(args) => {
                 args.log.invoke(input, Level::INFO, executor.cancellation())

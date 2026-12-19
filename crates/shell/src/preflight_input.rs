@@ -6,7 +6,10 @@ use crate::stream_consumption::StreamConsumption;
 use crate::stream_input_state::StreamInputState;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::PipelineInputAuthorization;
+use cloud_terrastodon_execution::ResourceCapabilityRight;
+use cloud_terrastodon_execution::ResourceDescriptor;
 use cloud_terrastodon_execution::ResourceKind;
+use cloud_terrastodon_execution::ValueProvenance;
 use eyre::Result;
 
 /// Possible inputs at one point in a non-executing walk. No alternatives means
@@ -27,6 +30,32 @@ impl PreflightInput {
         })
     }
 
+    pub fn producer(resource: ResourceDescriptor) -> Result<Self> {
+        let mut value = Self::value(&CliOutput::none())?;
+        value.alternatives[0].resource = Some(resource);
+        Ok(value)
+    }
+    pub fn lineage(&self) -> ValueProvenance {
+        self.alternatives
+            .iter()
+            .fold(ValueProvenance::new(), |p, v| p.join(&v.provenance))
+    }
+    pub fn bind_variable(&self, stage: &mut AgentShellStage, field: &str) -> Result<()> {
+        let p = stage
+            .argument_provenance
+            .entry(cloud_terrastodon_execution::FieldProvenancePath::parse(
+                field,
+            )?)
+            .or_default();
+        *p = p.join(&self.lineage());
+        for mut r in self.alternatives.iter().filter_map(|v| v.resource.clone()) {
+            r.required_rights = vec![ResourceCapabilityRight::Read];
+            if !stage.resources.contains(&r) {
+                stage.resources.push(r);
+            }
+        }
+        Ok(())
+    }
     pub fn present(&self) -> bool {
         !self.alternatives.is_empty()
     }
@@ -131,17 +160,26 @@ impl PreflightInput {
     pub fn result(stage: &AgentShellStage, behavior: PipelineBehavior<'_>) -> Result<Self> {
         let lineage = behavior.provenance(stage.lineage());
         let mut result = Self::value(&CliOutput::none())?;
-        if lineage.has_hidden_content()
-            && !matches!(
-                behavior,
-                PipelineBehavior::Inspect | PipelineBehavior::Disclose
-            )
-            && (behavior != PipelineBehavior::Count || lineage.predicate_tainted)
+        let mut p = if behavior == PipelineBehavior::Disclose
+            || (behavior == PipelineBehavior::Count
+                && !lineage.lineage().any(|v| v.predicate_tainted))
         {
-            for input in &mut result.alternatives {
-                input.provenance = lineage.clone().mark_hidden();
+            lineage.declassified("preview")
+        } else {
+            lineage
+        };
+        if let Some(resource) = stage
+            .pipeline_input
+            .as_ref()
+            .and_then(|v| v.resource.clone())
+        {
+            if resource.kind == ResourceKind::LiveStreamHandle {
+                result.alternatives[0].resource = Some(resource);
+            } else if !p.resources.contains(&resource) {
+                p.resources.push(resource);
             }
         }
+        result.alternatives[0].provenance = p;
         Ok(result)
     }
 }

@@ -1,9 +1,18 @@
 use crate::CloudTerrastodonShellExpression;
+use crate::IfCommand;
+use crate::MapCommand;
+use crate::RunAsCommand;
+use crate::SelectCommand;
 use crate::ShellCommand;
+use crate::auth_preflight_cli::AuthPreflightArgs;
+use crate::extend_command::ExtendCommand;
+use crate::for_each_command::ForEachCommand;
 use crate::shell_children::ShellChildren;
 use crate::shell_review_step::ShellReviewStep;
 use crate::shell_stage_command::ShellStageCommand;
+use crate::where_command::WhereCommand;
 use eyre::Result;
+use facet::Facet;
 
 /// The strongest agent permission a cell can require on any executable path.
 /// A preview inspects the selected profile but cannot run the quoted expression.
@@ -18,7 +27,7 @@ impl NotebookAgentAccess {
     pub(crate) fn expression(expression: &CloudTerrastodonShellExpression) -> Result<Self> {
         let mut access = Self::None;
         for stage in &expression.commands {
-            access = access.max(Self::command(&stage.args)?);
+            access = access.max(Self::command(stage.args())?);
         }
         for next in &expression.following_statements {
             access = access.max(Self::expression(next)?);
@@ -47,16 +56,25 @@ impl NotebookAgentAccess {
         let mut access = Self::None;
         for step in pipelines.iter().flatten() {
             access = access.max(match step {
-                ShellReviewStep::Switch(..) => Self::Run,
                 ShellReviewStep::Row(_, nested) => Self::rows(nested)?,
-                ShellReviewStep::Concrete(stage) => Self::command(&stage.args)?,
-                ShellReviewStep::Deferred(command) => match command.name.as_str() {
-                    "auth preflight" => Self::Preview,
-                    "run-as" | "if" | "for-each" | "map" | "select" | "extend" | "where" => {
+                ShellReviewStep::Concrete(stage) => Self::command(stage.args())?,
+                ShellReviewStep::Deferred(command) => {
+                    let shape = command.registration.shape;
+                    if shape == AuthPreflightArgs::SHAPE {
+                        Self::Preview
+                    } else if shape == RunAsCommand::SHAPE
+                        || shape == IfCommand::SHAPE
+                        || shape == ForEachCommand::SHAPE
+                        || shape == MapCommand::SHAPE
+                        || shape == SelectCommand::SHAPE
+                        || shape == ExtendCommand::SHAPE
+                        || shape == WhereCommand::SHAPE
+                    {
                         Self::Run
+                    } else {
+                        Self::None
                     }
-                    _ => Self::None,
-                },
+                }
                 ShellReviewStep::Provider(_) => Self::None,
             });
         }
