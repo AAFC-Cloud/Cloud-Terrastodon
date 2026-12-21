@@ -51,7 +51,20 @@ pub(crate) fn show_shell_navigation(
     };
     let pane = app.tabs.active_pane();
     let mut sidebar = app.tabs.pane_resource_navigation(pane);
-    let open = show_sidebar(ui, &mut sidebar, target, &app.agent_chat, notebook);
+    let mods_badge = app
+        .nav_worker
+        .current
+        .iter()
+        .find(|item| item.entry.key == "mods")
+        .and_then(|item| item.entry.presentation.badge.as_deref());
+    let open = show_sidebar(
+        ui,
+        &mut sidebar,
+        target,
+        &app.agent_chat,
+        notebook,
+        mods_badge,
+    );
     app.tabs.set_pane_resource_navigation(pane, sidebar);
     let Some(open) = open else { return false };
     if matches!(
@@ -106,6 +119,7 @@ pub(crate) fn show_sidebar(
     target: &PortalTabTarget,
     chat: &AgentChat,
     notebook: Option<&NotebookWorkspace>,
+    mods_badge: Option<&str>,
 ) -> Option<PortalTabOpen> {
     if sidebar.collapsed_vertically {
         return None;
@@ -179,7 +193,13 @@ pub(crate) fn show_sidebar(
                         }
                         parent_link(ui, expanded, "All notebooks", PortalPage::Notebooks).or(open)
                     }
-                    _ => shell_links(ui, expanded, target, chat.awaiting_rule_review_count()),
+                    _ => shell_links(
+                        ui,
+                        expanded,
+                        target,
+                        chat.awaiting_rule_review_count(),
+                        mods_badge,
+                    ),
                 })
                 .inner
         })
@@ -191,12 +211,18 @@ fn shell_links(
     expanded: bool,
     target: &PortalTabTarget,
     awaiting_review: usize,
+    mods_badge: Option<&str>,
 ) -> Option<PortalTabOpen> {
     let mut open = None;
     for page in PortalPage::SHELL_PAGES {
         let badge;
         let label = if page == PortalPage::AgentChatTools && awaiting_review > 0 {
             badge = format!("{} ({awaiting_review})", page.title());
+            &badge
+        } else if page == PortalPage::Mods
+            && let Some(count) = mods_badge
+        {
+            badge = format!("{} ({count})", page.title());
             &badge
         } else {
             page.title()
@@ -334,7 +360,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    open = show_sidebar(ui, &mut sidebar, target, chat, book);
+                    open = show_sidebar(ui, &mut sidebar, target, chat, book, None);
                 },
             );
             output.textures_delta.clear();
@@ -366,6 +392,8 @@ mod tests {
         for (from, to) in [
             (PortalPage::AgentChat, PortalPage::ShellCommands),
             (PortalPage::ShellCommands, PortalPage::AgentChat),
+            (PortalPage::Mods, PortalPage::Registry),
+            (PortalPage::Registry, PortalPage::Mods),
         ] {
             let (labels, open) = click(&chat, None, &PortalTabTarget::Page(from), to.title());
             assert_eq!(open, PortalTabOpen::Current(PortalTabTarget::Page(to)));
@@ -377,6 +405,8 @@ mod tests {
                 "Rules & Profiles",
                 "System prompt",
                 "Commands",
+                "Registry",
+                "Mods",
             ] {
                 assert_eq!(
                     labels.iter().filter(|item| *item == title).count(),

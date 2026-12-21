@@ -99,7 +99,8 @@ field and `is null` for an explicit null. `is --present` includes null fields.
 ### Shell navigation
 
 **Shell** opens **Chats**. Its sidebar also lists **Notebooks**, **Examples**,
-**Models**, **Rules & Profiles**, **System prompt** and **Commands**.
+**Models**, **Rules & Profiles**, **System prompt**, **Commands**, **Registry**
+and **Mods**. **Add mod** opens its own page from the Mods inventory.
 Use **Group by · Family** on Commands to browse a command family. Click its
 heading to collapse the group or an individual command's arrow to read its help.
 
@@ -109,6 +110,31 @@ links. **All chats** and **All notebooks** return to the corresponding
 inventory and the shared Shell sidebar. The window navigation command accepts
 `ct agent window navigate shell` and the individual page names documented in
 `ct agent window navigate --help`.
+
+### Inspecting types and references
+
+Open **Registry** to search the linked build. **Types** includes the nested
+types reachable from registrations. **Things** lists explicitly registered
+values and their registered collection forms. **Operations** shows requests,
+results and declared effects. **Functions** includes constructors, projections
+and conversions. Loading these tables reads schemas without running the commands.
+
+In a rule, use **$request shape** for an inline field list. **Open Request Type
+in Registry View** opens the full definition. Middle-click to keep editing in
+the foreground. Select a field name to follow its payload through wrappers such
+as `Option`, or follow the declared type to inspect the wrapper itself. **Used
+by** links back to fields and contracts that refer to this type.
+
+The same metadata is available from the terminal. Use a qualified name from
+the Types table when two types share the same short name.
+
+```text
+ct registry type list
+ct registry type list --things-only
+ct registry type show OperationAuthorizationDecisionRequest
+ct registry operation list
+ct registry entry list
+```
 
 ### Managing saved chats and notebooks
 

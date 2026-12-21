@@ -12,6 +12,7 @@ use crate::portal_page::PortalPage;
 use crate::portal_resource_output_target::PortalResourceOutputTarget;
 use crate::portal_resource_scope::PortalResourceScope;
 use crate::portal_scope_view::PortalScopeView;
+use crate::registry_view::RegistryView;
 use crate::resource_output::format_label;
 use cloud_terrastodon_app::OutputFormat;
 use cloud_terrastodon_azure::AzureResourceGroupId;
@@ -52,6 +53,7 @@ pub enum PortalTabTarget {
         id: cloud_terrastodon_shell::AgentChatThreadId,
         view: crate::chat_view::ChatView,
     },
+    Registry(RegistryView),
     ModAdd,
     ModVersion(String),
     Operation {
@@ -153,6 +155,7 @@ impl PortalTabTarget {
     pub fn title(&self) -> Cow<'_, str> {
         match self {
             Self::Page(page) => Cow::Borrowed(page.title()),
+            Self::Registry(view) => view.title(),
             Self::ChatCreate => Cow::Borrowed("Create chat"),
             Self::Chat { view, .. } => Cow::Borrowed(view.label()),
             Self::ModAdd => Cow::Borrowed("Add mod"),
@@ -262,6 +265,7 @@ impl PortalTabTarget {
     pub fn page(&self) -> PortalPage {
         match self {
             Self::Page(page) => *page,
+            Self::Registry(_) => PortalPage::Registry,
             Self::RuleProfile { .. } => PortalPage::AgentChatTools,
             Self::ChatCreate | Self::Chat { .. } => PortalPage::AgentChat,
             Self::Operation { .. } | Self::ModAdd | Self::ModVersion(_) => PortalPage::Mods,

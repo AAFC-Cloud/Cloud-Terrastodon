@@ -3,6 +3,7 @@ use crate::FunctionDescriptor;
 use crate::FunctionKind;
 use crate::FunctionTraitContract;
 use crate::ReceiverMode;
+use crate::RegisteredShape;
 use crate::describe_shape;
 use facet::Facet;
 
@@ -16,6 +17,8 @@ use facet::Facet;
 pub struct RegistryFunctionEntry {
     pub input: String,
     pub output: String,
+    pub input_type: RegisteredShape,
+    pub output_type: RegisteredShape,
     pub kind: FunctionKind,
     pub effects: Vec<Effect>,
     pub receiver_mode: ReceiverMode,
@@ -30,6 +33,8 @@ impl From<&FunctionDescriptor> for RegistryFunctionEntry {
         Self {
             input: describe_shape(function.input_shape),
             output: describe_shape(function.output_shape),
+            input_type: RegisteredShape::from_shape(function.input_shape),
+            output_type: RegisteredShape::from_shape(function.output_shape),
             kind: function.kind,
             effects: function.effects().to_vec(),
             receiver_mode: function.receiver_mode,

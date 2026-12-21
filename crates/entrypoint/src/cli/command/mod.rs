@@ -136,7 +136,7 @@ pub enum CloudTerrastodonCommand {
     Pick(PickArgs),
     /// Inspect and manage the command cache
     Cache(CacheArgs),
-    /// Inspect registered operations and their declared effects.
+    /// Inspect registered types, Things, operations and functions.
     Registry(RegistryArgs),
     /// Plan cloud inventories from read-only registry operations.
     Dump(DumpArgs),

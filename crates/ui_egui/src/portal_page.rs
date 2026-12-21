@@ -47,6 +47,7 @@ pub enum PortalPage {
     AgentChatTools,
     DemoMode,
     ShellCommands,
+    Registry,
     AgentChatPrompt,
     NotebookExamples,
     AgentChat,
@@ -96,6 +97,7 @@ impl PortalPage {
             Self::AgentChatPrompt => "System prompt",
             Self::DemoMode => "Demo mode",
             Self::ShellCommands => "Commands",
+            Self::Registry => "Registry",
         }
     }
 
@@ -139,7 +141,7 @@ impl PortalPage {
     /// The main rail opens the Chats inventory. Keeping the inventory's
     /// existing target preserves saved tabs, addresses and navigation history.
     pub(crate) const SHELL_HOME: Self = Self::AgentChat;
-    pub(crate) const SHELL_PAGES: [Self; 7] = [
+    pub(crate) const SHELL_PAGES: [Self; 9] = [
         Self::AgentChat,
         Self::Notebooks,
         Self::NotebookExamples,
@@ -147,6 +149,8 @@ impl PortalPage {
         Self::AgentChatTools,
         Self::AgentChatPrompt,
         Self::ShellCommands,
+        Self::Registry,
+        Self::Mods,
     ];
 
     pub(crate) fn main_navigation_title(self) -> &'static str {

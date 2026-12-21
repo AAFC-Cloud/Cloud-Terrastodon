@@ -341,6 +341,8 @@ mod pipeline_planner;
 mod pipeline_rewrite;
 mod pipeline_stage_plan;
 mod registered_pipeline_planner;
+mod registry_type_show_cli;
+pub use registry_type_show_cli::RegistryTypeShowArgs;
 mod request_command;
 pub(crate) mod result_projection;
 mod reverse_command;

@@ -20,6 +20,7 @@ use crate::portal_page::PortalPage;
 use crate::portal_pim::show_portal_pim;
 use crate::portal_resource_scope::PortalResourceScope;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::registry_view::RegistryView;
 use crate::resource_output_ui::resource_output_ui;
 use crate::scope_detail::scope_detail_ui;
 use crate::shell_command_details::ShellCommandDetails;
@@ -265,6 +266,19 @@ impl MyApp {
             PortalTabTarget::Page(
                 page @ (PortalPage::Notebooks | PortalPage::NotebookExamples),
             ) => show_notebooks_section(self, ui, page),
+            PortalTabTarget::Page(PortalPage::Registry) | PortalTabTarget::Registry(_) => {
+                let view = match target {
+                    PortalTabTarget::Registry(view) => view,
+                    _ => RegistryView::Types,
+                };
+                if let Some(open) = CentralPanel::default()
+                    .frame(Frame::NONE.inner_margin(Margin::symmetric(16, 12)))
+                    .show(ui, |ui| view.show(ui))
+                    .inner
+                {
+                    open.apply(self);
+                }
+            }
             PortalTabTarget::Page(PortalPage::ShellCommands) => {
                 CentralPanel::default()
                     .frame(Frame::NONE.inner_margin(Margin::symmetric(16, 12)))
@@ -377,8 +391,7 @@ impl MyApp {
 pub(crate) fn target_has_resource_navigation(target: &PortalTabTarget) -> bool {
     match target {
         PortalTabTarget::Page(page) => {
-            *page == PortalPage::Mods
-                || page.is_entra()
+            page.is_entra()
                 || page.is_about_section()
                 || page.is_audit_section()
                 || page.is_pim_section()
@@ -404,6 +417,8 @@ pub(crate) fn target_has_resource_navigation(target: &PortalTabTarget) -> bool {
         | PortalTabTarget::AzureDevOpsProject { .. }
         | PortalTabTarget::AzureDevOpsPipeline { .. }
         | PortalTabTarget::HelixServer { .. }
+        | PortalTabTarget::Registry(_)
+        | PortalTabTarget::Operation { .. }
         | PortalTabTarget::ModAdd
         | PortalTabTarget::ModVersion(_)
         | PortalTabTarget::Notebook { .. } => true,

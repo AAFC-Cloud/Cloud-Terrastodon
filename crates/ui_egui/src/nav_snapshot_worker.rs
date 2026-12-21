@@ -1,6 +1,7 @@
 use crate::background_load::launch;
 use crate::background_load::receive;
 use crate::portal_navigation::NAVIGATION_PAGES;
+use crate::portal_page::PortalPage;
 use cloud_terrastodon_mods::Snapshot;
 use cloud_terrastodon_shell::NavEntryPresentation;
 use cloud_terrastodon_shell::NavEntrySnapshot;
@@ -91,7 +92,12 @@ impl NavSnapshotWorker {
                 };
                 entries.push(Self::project(entry, catalogue));
             };
-        for (page, key) in NAVIGATION_PAGES {
+        // Keep the cached Mods count available on the Shell rail. The entries
+        // for the main rail retain their indices at the front of the snapshot.
+        for (page, key) in NAVIGATION_PAGES
+            .into_iter()
+            .chain([(PortalPage::Mods, "mods")])
+        {
             let badge = if key == "mods" {
                 Some("mods active | count".into())
             } else {

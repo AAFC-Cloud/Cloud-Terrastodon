@@ -1,5 +1,12 @@
 pub mod entry;
 pub mod registry_cli;
-
+mod registry_operation_cli;
+mod registry_operation_list_cli;
+mod registry_type_cli;
+mod registry_type_list_cli;
 pub use registry_cli::RegistryArgs;
 pub use registry_cli::RegistryCommand;
+pub use registry_operation_cli::RegistryOperationArgs;
+pub use registry_operation_list_cli::RegistryOperationListArgs;
+pub use registry_type_cli::RegistryTypeArgs;
+pub use registry_type_list_cli::RegistryTypeListArgs;

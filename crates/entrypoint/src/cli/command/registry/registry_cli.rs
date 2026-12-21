@@ -1,3 +1,5 @@
+use super::RegistryOperationArgs;
+use super::RegistryTypeArgs;
 use super::entry::RegistryEntryArgs;
 use arbitrary::Arbitrary;
 use cloud_terrastodon_app::CliOutput;
@@ -5,7 +7,7 @@ use cloud_terrastodon_command::CancellationScope;
 use eyre::Result;
 use facet::Facet;
 
-/// Inspect the operations linked into this executable's registry.
+/// Inspect linked types, Things, operations, and functions.
 #[derive(Debug, Clone, Arbitrary, Facet)]
 pub struct RegistryArgs {
     #[facet(figue::subcommand)]
@@ -18,6 +20,10 @@ pub struct RegistryArgs {
 pub enum RegistryCommand {
     /// Inspect registered operations and their declared effects.
     Entry(RegistryEntryArgs),
+    /// Browse the Facet types linked into this executable.
+    Type(RegistryTypeArgs),
+    /// Inspect operation contracts and command capabilities.
+    Operation(RegistryOperationArgs),
 }
 
 impl RegistryArgs {
@@ -30,6 +36,8 @@ impl RegistryCommand {
     pub async fn invoke(self, cancellation: &CancellationScope) -> Result<CliOutput> {
         match self {
             Self::Entry(args) => Box::pin(args.invoke(cancellation)).await,
+            Self::Type(args) => args.invoke(cancellation),
+            Self::Operation(args) => args.invoke(cancellation),
         }
     }
 }

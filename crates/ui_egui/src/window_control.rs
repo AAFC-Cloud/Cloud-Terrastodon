@@ -3,6 +3,7 @@ use crate::chat_view::ChatView;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::registry_view::RegistryView;
 use crate::window_capture::WindowCapture;
 use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_shell::NotebookHostRequest;
@@ -293,6 +294,20 @@ impl MyApp {
                         }
                     };
                     PortalTabTarget::Chat { id, view }
+                } else if page == "mods/add" {
+                    PortalTabTarget::ModAdd
+                } else if let Some(route) = page.strip_prefix("registry/") {
+                    if let Some(name) = route.strip_prefix("type/") {
+                        RegistryView::Definition(name.parse()?).target()
+                    } else {
+                        match route {
+                            "types" => RegistryView::Types,
+                            "things" => RegistryView::Things,
+                            "operations" => RegistryView::Operations,
+                            "functions" => RegistryView::Functions,
+                            _ => { bail!("Unknown registry view {route}"); }
+                        }.target()
+                    }
                 } else if let Some(route) = page.strip_prefix("notebook/") {
                     use crate::notebook_view::NotebookView;
                     let (id, route) = route.split_once('/').unwrap_or((route, ""));
@@ -320,6 +335,7 @@ impl MyApp {
                         "rules" | "profiles" => PortalPage::AgentChatTools,
                         "system-prompt" => PortalPage::AgentChatPrompt,
                         "commands" => PortalPage::ShellCommands,
+                        "registry" => PortalPage::Registry,
                         "mods" => PortalPage::Mods,
                         "notebooks" => PortalPage::Notebooks,
                         _ => {

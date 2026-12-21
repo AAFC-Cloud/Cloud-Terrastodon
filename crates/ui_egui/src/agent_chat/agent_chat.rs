@@ -543,6 +543,7 @@ mod tests {
                             &PortalTabTarget::Page(PortalPage::AgentChat),
                             &chat,
                             None,
+                            None,
                         );
                         chat.show_rules_status(ui);
                     },

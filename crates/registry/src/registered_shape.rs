@@ -1,4 +1,7 @@
+use crate::AGENT_COMMAND_REGISTRATIONS;
+use crate::CONTRACT_REGISTRATION_POINTS;
 use crate::FunctionDescriptor;
+use crate::RegisteredOperation;
 use crate::RegisteredShapeIndex;
 use crate::Thing;
 use crate::describe_shape;
@@ -25,7 +28,23 @@ impl RegisteredShape {
     /// Facet shapes reachable from the linked registry, in display-name order.
     pub fn linked() -> &'static [Self] {
         static SHAPES: LazyLock<Vec<RegisteredShape>> = LazyLock::new(|| {
-            RegisteredShape::all(crate::known_function_descriptors(), crate::known_things())
+            let mut roots = crate::known_things()
+                .into_iter()
+                .map(|thing| thing.shape)
+                .collect::<Vec<_>>();
+            for function in crate::known_function_descriptors() {
+                roots.extend([function.input_shape, function.output_shape]);
+            }
+            for registration in CONTRACT_REGISTRATION_POINTS.iter() {
+                if let Some(operation) = registration.payload_ref::<RegisteredOperation>() {
+                    roots.extend([operation.operation_shape(), operation.output_shape()]);
+                }
+            }
+            for command in AGENT_COMMAND_REGISTRATIONS.iter() {
+                roots.push(command.shape);
+                roots.extend(command.output_shape);
+            }
+            RegisteredShape::reachable(roots)
         });
         &SHAPES
     }
@@ -36,6 +55,55 @@ impl RegisteredShape {
 
     pub const fn shape(self) -> &'static Shape {
         self.0
+    }
+
+    /// Include the modules of generic arguments as well. Two lists may have
+    /// the same short label but contain unrelated types named `Item`.
+    pub fn qualified_name(self) -> String {
+        Self::linked_index().qualified_name(self)
+    }
+
+    fn linked_index() -> &'static RegisteredShapeIndex {
+        static LINKED_SHAPES: LazyLock<RegisteredShapeIndex> =
+            LazyLock::new(|| RegisteredShapeIndex::new(RegisteredShape::linked().iter().copied()));
+        &LINKED_SHAPES
+    }
+
+    pub(crate) fn schema_name(self) -> String {
+        fn name(shape: &'static Shape, stack: &mut Vec<&'static Shape>) -> String {
+            let prefix = shape
+                .module_path
+                .map(|module| format!("{module}::"))
+                .unwrap_or_default();
+            // Facet exposes the integer through the transparent inner shape
+            // of NonZero instead of a generic parameter.
+            if shape.module_path.is_none()
+                && shape.type_identifier == "NonZero"
+                && let Some(integer) = shape.inner
+            {
+                return format!("NonZero<{}>", integer.type_name());
+            }
+            if (shape.type_params.is_empty() && shape.const_params.is_empty())
+                || stack.contains(&shape)
+            {
+                return format!("{prefix}{}", shape.type_name());
+            }
+            stack.push(shape);
+            let mut args = shape
+                .type_params
+                .iter()
+                .map(|param| name(param.shape(), stack))
+                .collect::<Vec<_>>();
+            args.extend(
+                shape
+                    .const_params
+                    .iter()
+                    .map(|param| param.value.to_string()),
+            );
+            stack.pop();
+            format!("{prefix}{}<{}>", shape.type_identifier, args.join(", "))
+        }
+        name(self.0, &mut Vec::new())
     }
 
     /// Collect the supplied registrations and their reflected descendants.
@@ -52,6 +120,10 @@ impl RegisteredShape {
         for function in functions {
             pending.extend([function.input_shape, function.output_shape]);
         }
+        Self::reachable(pending)
+    }
+
+    fn reachable(mut pending: Vec<&'static Shape>) -> Vec<Self> {
         let mut seen = HashSet::new();
         while let Some(shape) = pending.pop() {
             if !seen.insert(shape) {
@@ -103,9 +175,7 @@ impl FromStr for RegisteredShape {
         // planning algorithm and explicit resolution API remain catalog-driven.
         // Link-time registrations are immutable, so collect and index them only
         // once rather than traversing every shape for each parsed target name.
-        static LINKED_SHAPES: LazyLock<RegisteredShapeIndex> =
-            LazyLock::new(|| RegisteredShapeIndex::new(RegisteredShape::linked().iter().copied()));
-        LINKED_SHAPES.resolve(name)
+        Self::linked_index().resolve(name)
     }
 }
 
@@ -119,7 +189,7 @@ impl TryFrom<String> for RegisteredShape {
 
 impl From<&RegisteredShape> for String {
     fn from(shape: &RegisteredShape) -> Self {
-        shape.to_string()
+        shape.qualified_name()
     }
 }
 

@@ -5,6 +5,7 @@ use super::rule_profiles::ready;
 use crate::inventory_table::show_inventory_table;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::registry_view::request_inspector;
 use cloud_terrastodon_shell::AgentRuleDefinition;
 use cloud_terrastodon_shell::AgentRuleId;
 use cloud_terrastodon_shell::AgentRuleRecord;
@@ -55,6 +56,7 @@ pub(super) fn show_rules(
     let action = if let Some(record) = selected {
         ui.heading(record.id.as_str());
         show_revision(ui, &record.current);
+        ui.push_id("saved-request", |ui| request_inspector(ui, &mut open));
         let choice = ui.horizontal_wrapped(|ui| actions(ui, record)).inner;
         if let Some(previous) = &record.previous {
             ui.separator();
@@ -108,7 +110,8 @@ pub(super) fn show_rules(
                     .map(AgentChatShellRuleDraft::for_revision)
                     .unwrap_or_default()
             });
-        if let Some((id, expression, description)) = show_shell_rule_authoring(ui, draft, selected)
+        if let Some((id, expression, description)) =
+            show_shell_rule_authoring(ui, draft, selected, &mut open)
         {
             let target = draft.target;
             let profile = profile.clone();
@@ -367,6 +370,7 @@ fn show_shell_rule_authoring(
     ui: &mut Ui,
     draft: &mut AgentChatShellRuleDraft,
     existing: Option<&AgentRuleRecord>,
+    open: &mut Option<PortalTabOpen>,
 ) -> Option<(Option<AgentRuleId>, ShellRuleExpression, Option<String>)> {
     let mut submitted = None;
     let title = if existing.is_some() {
@@ -403,6 +407,7 @@ fn show_shell_rule_authoring(
                         .desired_width(360.0),
                 );
             });
+            ui.push_id("draft-request", |ui| request_inspector(ui, open));
             ui.label("Shell rule expression");
             ui.add(
                 TextEdit::multiline(&mut draft.expression)

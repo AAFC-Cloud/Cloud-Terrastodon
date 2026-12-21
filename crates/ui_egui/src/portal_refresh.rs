@@ -50,6 +50,7 @@ impl MyApp {
             PortalTabTarget::Operation { .. }
             | PortalTabTarget::Chat { .. }
             | PortalTabTarget::ChatCreate
+            | PortalTabTarget::Registry(_)
             | PortalTabTarget::ModAdd
             | PortalTabTarget::ModVersion(_) => false,
             PortalTabTarget::Page(PortalPage::AgentChat | PortalPage::AgentChatModels) => {
@@ -358,6 +359,7 @@ impl MyApp {
                 | PortalPage::AgentChatPrompt
                 | PortalPage::History
                 | PortalPage::NotebookExamples
+                | PortalPage::Registry
                 | PortalPage::ShellCommands,
             ) => false,
         }
@@ -381,6 +383,7 @@ impl MyApp {
             PortalTabTarget::Operation { .. }
             | PortalTabTarget::Chat { .. }
             | PortalTabTarget::ChatCreate
+            | PortalTabTarget::Registry(_)
             | PortalTabTarget::ModAdd
             | PortalTabTarget::ModVersion(_) => (),
             PortalTabTarget::Page(PortalPage::HelixServers)
@@ -630,6 +633,7 @@ impl MyApp {
                 | PortalPage::AgentChatPrompt
                 | PortalPage::History
                 | PortalPage::NotebookExamples
+                | PortalPage::Registry
                 | PortalPage::ShellCommands,
             ) => {}
         }

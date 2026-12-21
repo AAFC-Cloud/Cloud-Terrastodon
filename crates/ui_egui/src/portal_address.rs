@@ -18,6 +18,7 @@ use crate::portal_resource_output_target::PortalResourceOutputTarget;
 use crate::portal_resource_scope::PortalResourceScope;
 use crate::portal_scope_view::PortalScopeView;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::registry_view::RegistryView;
 use crate::resource_group_list_command::resource_group_list_command;
 use crate::storage_account_show_command::storage_account_show_command;
 use cloud_terrastodon_app::OutputFormat;
@@ -217,6 +218,10 @@ impl PortalAddress {
         account_alias: Option<&CloudTerrastodonAccountAlias>,
     ) -> Result<Option<String>> {
         match target {
+            PortalTabTarget::Page(PortalPage::Registry) => {
+                return RegistryView::Types.command().map(Some);
+            }
+            PortalTabTarget::Registry(view) => return view.command().map(Some),
             PortalTabTarget::ModAdd => return Ok(Some("ct mod add".into())),
             PortalTabTarget::ModVersion(key) => return Ok(Some(format!("ct mod inspect {key}"))),
             PortalTabTarget::Operation { address, .. } => return Ok(Some(address.to_string())),
@@ -622,7 +627,10 @@ impl PortalAddress {
                 .map_or_else(|| profile.to_string(), ToString::to_string),
             PortalTabTarget::Notebook { id, .. } => id.to_string(),
             PortalTabTarget::Chat { id, .. } => id.to_string(),
-            PortalTabTarget::ChatCreate | PortalTabTarget::ModAdd => return None,
+            PortalTabTarget::Registry(RegistryView::Definition(shape)) => shape.qualified_name(),
+            PortalTabTarget::Registry(_)
+            | PortalTabTarget::ChatCreate
+            | PortalTabTarget::ModAdd => return None,
             PortalTabTarget::ModVersion(key) => key.clone(),
             PortalTabTarget::Operation { owner, .. } => owner.clone(),
             PortalTabTarget::Page(_) => return None,

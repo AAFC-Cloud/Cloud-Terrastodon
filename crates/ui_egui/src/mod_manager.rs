@@ -5,6 +5,7 @@ use crate::capture_gui_failure::capture_gui_failure;
 use crate::format_timestamp;
 use crate::mod_details::ModDetails;
 use crate::portal_page::PortalPage;
+use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
@@ -290,7 +291,7 @@ impl ModManager {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, target: &PortalTabTarget) -> Option<PortalTabTarget> {
+    pub fn show(&mut self, ui: &mut Ui, target: &PortalTabTarget) -> Option<PortalTabOpen> {
         if let PortalTabTarget::ModVersion(key) = target {
             self.show_version(ui, key);
             return None;
@@ -299,7 +300,9 @@ impl ModManager {
         self.poll();
         if matches!(target, PortalTabTarget::ModAdd) {
             if std::mem::take(&mut self.added) {
-                return Some(PortalTabTarget::Page(PortalPage::Mods));
+                return Some(PortalTabOpen::Current(PortalTabTarget::Page(
+                    PortalPage::Mods,
+                )));
             }
             self.wizard.get_or_insert_with(|| AddMod::open(ui));
         } else {
@@ -321,7 +324,9 @@ impl ModManager {
             if wizard.cancelled {
                 self.wizard = None;
                 self.error = None;
-                return Some(PortalTabTarget::Page(PortalPage::Mods));
+                return Some(PortalTabOpen::Current(PortalTabTarget::Page(
+                    PortalPage::Mods,
+                )));
             } else if let Some((path, in_place, digest)) = request {
                 self.adding = true;
                 let progress = wizard.progress.clone();
@@ -331,15 +336,14 @@ impl ModManager {
             }
             return None;
         }
-        let mut add = false;
+        let mut add = None;
         let mut discover = false;
         let mut builtins = None;
         let mut edits = Vec::new();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().button_padding = Vec2::new(12.0, 6.0);
-            if ui.add_enabled(!busy, primary("Add mod")).clicked() {
-                add = true;
-            }
+            let button = ui.add_enabled(!busy, primary("Add mod"));
+            add = PortalTabOpen::from_navigation_response(&button, || PortalTabTarget::ModAdd);
             if ui
                 .add_enabled(!busy, Button::new("Refresh").corner_radius(6))
                 .clicked()
@@ -361,8 +365,8 @@ impl ModManager {
                 ));
             }
         });
-        if add {
-            return Some(PortalTabTarget::ModAdd);
+        if add.is_some() {
+            return add;
         }
         ui.add_space(5.0);
         legend(ui);
@@ -498,7 +502,8 @@ impl ModManager {
                     &mut ModDetails(snapshot),
                 );
             if activated.is_some() {
-                return activated.map(PortalTabTarget::ModVersion);
+                return activated
+                    .map(|key| PortalTabOpen::Current(PortalTabTarget::ModVersion(key)));
             }
         } else {
             self.show_catalogue_status(ui);
@@ -628,7 +633,7 @@ mod tests {
                 let target = ui
                     .data(|d| d.get_temp::<PortalTabTarget>(route))
                     .unwrap_or(PortalTabTarget::Page(PortalPage::Mods));
-                if let Some(next) = page.show(ui, &target) {
+                if let Some(PortalTabOpen::Current(next)) = page.show(ui, &target) {
                     if let PortalTabTarget::ModVersion(key) = &next {
                         ui.data_mut(|d| d.insert_temp(Id::new("opened-build"), key.clone()));
                     }

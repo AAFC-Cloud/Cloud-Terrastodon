@@ -25,7 +25,7 @@ use eframe::egui::Vec2;
 use eframe::egui::WidgetInfo;
 use eframe::egui::WidgetType;
 
-pub(crate) const NAVIGATION_PAGES: [(PortalPage, &str); 20] = [
+pub(crate) const NAVIGATION_PAGES: [(PortalPage, &str); 19] = [
     (PortalPage::Home, "home"),
     (PortalPage::Resources, "resources"),
     (PortalPage::Subscriptions, "subscriptions"),
@@ -44,7 +44,6 @@ pub(crate) const NAVIGATION_PAGES: [(PortalPage, &str); 20] = [
     (PortalPage::StartingPoints, "starting-points"),
     (PortalPage::SelectedItems, "selected-items"),
     (PortalPage::WorkDirs, "work-directories"),
-    (PortalPage::Mods, "mods"),
     (PortalPage::FileDrop, "import-files"),
 ];
 
@@ -55,7 +54,8 @@ fn navigation_order(saved: &[String]) -> Vec<(PortalPage, &'static str)> {
             .iter()
             .position(|item| {
                 item.as_str() == *key
-                    || (*key == "shell" && matches!(item.as_str(), "notebooks" | "agent-chat"))
+                    || (*key == "shell"
+                        && matches!(item.as_str(), "notebooks" | "agent-chat" | "mods"))
             })
             .unwrap_or(usize::MAX)
     });
@@ -330,11 +330,12 @@ impl MyApp {
 }
 
 #[test]
-fn shell_keeps_the_earliest_saved_chat_or_notebook_position() {
+fn shell_keeps_the_earliest_saved_chat_or_notebook_position_including_mods() {
     let saved = ["mods", "notebooks", "home", "agent-chat", "resources"].map(str::to_owned);
     let order = navigation_order(&saved);
-    assert_eq!(order[1], (PortalPage::SHELL_HOME, "shell"));
-    assert_eq!(order[2].0, PortalPage::Home);
+    assert_eq!(order[0], (PortalPage::SHELL_HOME, "shell"));
+    assert_eq!(order[1].0, PortalPage::Home);
+    assert!(!order.iter().any(|(page, _)| *page == PortalPage::Mods));
     assert_eq!(
         order
             .iter()

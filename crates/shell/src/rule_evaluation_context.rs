@@ -177,7 +177,9 @@ impl RuleEvaluationContext {
             "presented_arguments" => to_value(&request.presented_arguments)?,
             "subspace_snapshot" => to_value(&request.subspace_snapshot)?,
             "parent_permit" => to_value(&request.parent_permit)?,
-            _ => eyre::bail!("Unknown request field {field:?}"),
+            _ => {
+                eyre::bail!("Unknown request field {field:?}");
+            }
         };
         for key in tail {
             let next = if let Some(o) = value.as_object() {

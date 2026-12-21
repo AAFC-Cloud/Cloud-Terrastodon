@@ -802,6 +802,7 @@ fn chat_header_has_only_the_navigation_divider_in_both_widths() {
                     },
                     &crate::agent_chat::AgentChat::default(),
                     None,
+                    None,
                 );
             },
         );

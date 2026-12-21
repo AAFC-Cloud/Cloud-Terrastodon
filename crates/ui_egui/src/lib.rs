@@ -243,6 +243,7 @@ mod reflected_table_virtualization_tests;
 mod reflected_tree_expansion;
 mod reflected_value;
 mod reflected_value_tree;
+pub mod registry_view;
 mod resource_azure_essentials;
 mod resource_detail_header;
 mod resource_essentials;

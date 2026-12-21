@@ -152,6 +152,7 @@ pub fn page_icon(page: PortalPage) -> ImageSource<'static> {
         PortalPage::SelectedItems => i!("../assets/selected-items.svg"),
         PortalPage::WorkDirs => i!("../assets/work-directories.svg"),
         PortalPage::Mods => i!("../assets/mods.svg"),
+        PortalPage::Registry => i!("../assets/registry.svg"),
         PortalPage::FileDrop => i!("../assets/import-files.svg"),
         PortalPage::Logs => i!("../assets/logs.svg"),
         PortalPage::BackgroundWork => i!("../assets/selected-items.svg"),
