@@ -18,7 +18,7 @@ pub enum AgentWindowCommand {
     Tab(crate::AgentWindowTabArgs),
     /// List process IDs of reachable windows.
     List(crate::AgentWindowListArgs),
-    /// Open resource-groups, subscriptions, resources, home, mods, notebooks, agent-chat, chat/ID or chat/ID/context[/rich|/json]. Defaults to a new tab.
+    /// Open a portal page, Shell destination, chat or notebook. Defaults to a new tab.
     Navigate(crate::AgentWindowNavigateArgs),
     /// Move the window to screen coordinates in logical points.
     Move(crate::AgentWindowMoveArgs),

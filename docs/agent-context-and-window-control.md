@@ -33,6 +33,7 @@ ct agent repo show
 ct agent repo read crates/shell/src/agent_cli.rs --line 1 --count 30
 ct agent window list
 ct agent window navigate home
+ct agent window navigate shell --current
 ct agent window navigate notebooks --current
 ct agent window navigate "chat/$chat/context/rich" --current
 ct agent window navigate "chat/$chat/context/json" --current
@@ -350,7 +351,7 @@ Use `agent chat limits show` to inspect the effective allowance. A result that e
 
 #### Standalone controls and storage
 
-Open **Agent Chat → Chats** to create a chat or open its title. A chat has its own shell session. Opening a notebook never creates a chat. To let a notebook step a specific chat, assign it with `ct agent chat driver set $chat $notebook`, then run `agent chat step CHAT_ID` in that notebook. Use `ct agent chat driver reset $chat` to release it.
+Open **Shell → Chats** to create a chat or open its title. A chat has its own shell session. Opening a notebook never creates a chat. To let a notebook step a specific chat, assign it with `ct agent chat driver set $chat $notebook`, then run `agent chat step CHAT_ID` in that notebook. Use `ct agent chat driver reset $chat` to release it.
 
 - **Conversation** shows live text, token rates, tool stages, diagnostics and expandable logs. Review a proposed command directly under it. An input-dependent stage can pause again with the concrete arguments. Earlier completed stages stay complete. A disclosure review determines what the model receives.
 - **Drafts** lists saved messages, including attachments, and the queue. Edit a draft and save or discard to release its lock. Queue it, reorder queued messages or return one to drafts. Saving a draft does not start inference.

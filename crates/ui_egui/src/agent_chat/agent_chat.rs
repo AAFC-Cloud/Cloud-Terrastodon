@@ -26,6 +26,7 @@ use cloud_terrastodon_shell::agent_chat::ChatCallId;
 use cloud_terrastodon_shell::agent_chat::ChatDraft;
 use cloud_terrastodon_shell::agent_chat::ChatDraftLock;
 use cloud_terrastodon_shell::agent_chat::ChatMessageId;
+use cloud_terrastodon_shell::agent_chat::ChatStatus;
 use eframe::egui::Context;
 use eframe::egui::Id;
 use eframe::egui::Ui;
@@ -56,8 +57,8 @@ pub(crate) struct AgentChat {
         HashMap<(PortalTabId, AgentChatThreadId), (u64, u64, DurableReview)>,
     pub(super) composers: HashMap<AgentChatThreadId, AgentChatComposer>,
     pub(super) live: ChatUpdates,
-    pub(super) titles: HashMap<AgentChatThreadId, String>,
-    pub(super) selected: HashMap<PortalTabId, AgentChatThreadId>,
+    pub(crate) headers: HashMap<AgentChatThreadId, (String, CommandProfileId)>,
+    pub(crate) selected: HashMap<PortalTabId, AgentChatThreadId>,
     pub(super) models: AgentChatModelCatalogue,
     pub(crate) rules: Option<AgentApprovalPolicy>,
     pub(crate) rules_generation: u64,
@@ -83,8 +84,24 @@ pub(crate) struct AgentChat {
 
 impl AgentChat {
     pub(crate) fn chat_title(&self, id: AgentChatThreadId) -> Option<&str> {
-        self.titles.get(&id).map(String::as_str)
+        self.headers.get(&id).map(|(title, _)| title.as_str())
     }
+
+    pub(super) fn remember_header(&mut self, ctx: &Context, status: &ChatStatus) {
+        if self
+            .headers
+            .get(&status.chat_id)
+            .is_none_or(|(title, profile)| title != &status.title || profile != &status.profile)
+        {
+            self.headers.insert(
+                status.chat_id,
+                (status.title.clone(), status.profile.clone()),
+            );
+            // Shell draws the rail before the conversation receives its snapshot.
+            ctx.request_repaint();
+        }
+    }
+
     pub(crate) fn for_demo_account(account_id: CloudTerrastodonAccountId) -> Self {
         Self {
             scoped_store: Some(AgentApprovalStore::for_demo_scope(Some(account_id))),
@@ -305,10 +322,10 @@ impl AgentChat {
 #[cfg(test)]
 mod tests {
     use super::super::agent_chat_rule_reviews::show_rules;
-    use super::super::agent_chat_ui::show_agent_chat_navigation;
     use super::*;
     use crate::portal_page::PortalPage;
     use crate::portal_tab_open::PortalTabOpen;
+    use crate::shell_navigation::show_sidebar;
     use crate::sidebar_state::SidebarState;
     use eframe::egui::Event;
     use eframe::egui::Modifiers;
@@ -495,12 +512,12 @@ mod tests {
                     |ui| {
                         chat.poll_rules(ui.ctx(), &tracker, &scope);
                         assert!(chat.ready_rules().is_none());
-                        destination = show_agent_chat_navigation(
+                        destination = show_sidebar(
                             ui,
-                            PortalPage::AgentChat,
                             &mut sidebar,
-                            0,
                             &PortalTabTarget::Page(PortalPage::AgentChat),
+                            &chat,
+                            None,
                         );
                         chat.show_rules_status(ui);
                     },

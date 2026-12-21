@@ -77,6 +77,8 @@ use cloud_terrastodon_bmc_helix_cli::BmcHelixWorkOrderShowArgs;
 use cloud_terrastodon_cli_types::CloudTerrastodonAccountArgument;
 use cloud_terrastodon_shell::SafetyProfileShowArgs;
 use cloud_terrastodon_shell::SafetyRuleShowArgs;
+use cloud_terrastodon_shell::agent_chat::AgentChatListArgs;
+use cloud_terrastodon_shell::agent_chat::AgentChatShowArgs;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::Color32;
@@ -219,6 +221,20 @@ impl PortalAddress {
             PortalTabTarget::ModVersion(key) => return Ok(Some(format!("ct mod inspect {key}"))),
             PortalTabTarget::Operation { address, .. } => return Ok(Some(address.to_string())),
             PortalTabTarget::Page(PortalPage::Mods) => return Ok(Some("ct mod list".into())),
+            PortalTabTarget::Page(PortalPage::AgentChat) => {
+                return format_shell_command("ct agent chat list".into(), &AgentChatListArgs {})
+                    .map(Some);
+            }
+            PortalTabTarget::Chat { id, .. } => {
+                return format_shell_command(
+                    "ct agent chat show".into(),
+                    &AgentChatShowArgs {
+                        chat_id: *id,
+                        revision: None,
+                    },
+                )
+                .map(Some);
+            }
             PortalTabTarget::Page(PortalPage::Notebooks) => {
                 return Ok(Some("ct notebook list".into()));
             }
@@ -1424,6 +1440,27 @@ mod tests {
                     && clipped.clip_rect.bottom() == outline.rect.bottom()
                     && clipped.clip_rect.right() < outline.rect.right())
         }));
+    }
+
+    #[test]
+    fn shell_addresses_follow_the_selected_conversation_without_a_tenant() -> Result<()> {
+        use crate::chat_view::ChatView;
+        use cloud_terrastodon_shell::AgentChatThreadId;
+        let target = PortalTabTarget::Page(PortalPage::SHELL_HOME);
+        assert_eq!(
+            PortalAddress::cli_command(&target, None, None)?.as_deref(),
+            Some("ct agent chat list")
+        );
+        let id = AgentChatThreadId::new();
+        let target = PortalTabTarget::Chat {
+            id,
+            view: ChatView::Conversation,
+        };
+        assert_eq!(
+            PortalAddress::cli_command(&target, None, None)?,
+            Some(format!("ct agent chat show {id}"))
+        );
+        Ok(())
     }
 
     #[test]

@@ -101,7 +101,7 @@ impl NavSnapshotWorker {
                 key.into(),
                 NavEntrySource::BuiltIn,
                 key.into(),
-                page.title().into(),
+                page.main_navigation_title().into(),
                 None,
                 badge,
             );

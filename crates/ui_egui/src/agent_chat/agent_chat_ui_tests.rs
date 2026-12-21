@@ -9,8 +9,8 @@ use super::agent_chat_tool_result::AgentChatToolResult;
 use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
 use super::agent_chat_transcript::show_aligned_bubble;
 use super::agent_chat_transcript::show_message_with_pairing;
-use super::agent_chat_ui::show_agent_chat_header_bar;
 use super::estimate_text_tokens::estimate_text_tokens;
+use crate::shell_navigation::show_shell_header_bar;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_ollama_types::OllamaImage;
 use cloud_terrastodon_shell::AgentApprovalPolicy;
@@ -770,7 +770,6 @@ fn assistant_and_tool_command_entries_display_token_counts() -> eyre::Result<()>
 #[test]
 fn chat_header_has_only_the_navigation_divider_in_both_widths() {
     use crate::chat_view::ChatView;
-    use crate::portal_page::PortalPage;
     use crate::portal_tab_target::PortalTabTarget;
     use crate::sidebar_state::SidebarState;
 
@@ -784,7 +783,7 @@ fn chat_header_has_only_the_navigation_divider_in_both_widths() {
             |ui| {
                 CancellationToken::new()
                     .with_scope(|_| {
-                        show_agent_chat_header_bar(
+                        show_shell_header_bar(
                             ui,
                             Some((
                                 "Test chat",
@@ -794,15 +793,15 @@ fn chat_header_has_only_the_navigation_divider_in_both_widths() {
                         eyre::Ok(())
                     })
                     .unwrap();
-                super::agent_chat_ui::show_agent_chat_navigation(
+                crate::shell_navigation::show_sidebar(
                     ui,
-                    PortalPage::AgentChat,
                     &mut sidebar,
-                    0,
                     &PortalTabTarget::Chat {
                         id: cloud_terrastodon_shell::AgentChatThreadId::new(),
                         view: ChatView::Conversation,
                     },
+                    &crate::agent_chat::AgentChat::default(),
+                    None,
                 );
             },
         );

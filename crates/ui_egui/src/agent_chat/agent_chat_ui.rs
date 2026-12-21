@@ -8,22 +8,14 @@ use super::rule_profiles::show_profiles;
 use crate::app::MyApp;
 use crate::background_load;
 use crate::capture_gui_failure::capture_gui_failure;
-use crate::chat_view::ChatView;
 use crate::format_token_count::format_token_count;
-use crate::icons::page_icon;
 use crate::inventory_table::show_inventory_table;
 use crate::portal_page::PortalPage;
-use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_table_sort::ReflectedTableSort;
-use crate::scope_navigation::navigation_tile;
-use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
-use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
-use crate::sidebar_state::SidebarState;
 use cloud_terrastodon_ollama_types::OllamaModel;
 use cloud_terrastodon_ollama_types::OllamaModelCapability;
 use cloud_terrastodon_shell::AgentChatSettings;
-use cloud_terrastodon_shell::AgentChatThreadId;
 use cloud_terrastodon_shell::AgentModelDefaults;
 use eframe::egui::Button;
 use eframe::egui::CentralPanel;
@@ -31,11 +23,8 @@ use eframe::egui::DragValue;
 use eframe::egui::FontId;
 use eframe::egui::Frame;
 use eframe::egui::Grid;
-use eframe::egui::Image;
 use eframe::egui::Label;
 use eframe::egui::Margin;
-use eframe::egui::Panel;
-use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
@@ -147,62 +136,23 @@ fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
 
 pub(crate) fn show_agent_chat(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
     let page = target.page();
-    app.agent_chat
-        .poll_rules(ui.ctx(), &app.work_tracker, app.executor.cancellation());
-    let awaiting_review = app.agent_chat.awaiting_rule_review_count();
-    let pane = app.tabs.active_pane();
-    let mut sidebar = app.tabs.pane_resource_navigation(pane);
-    let chat = if let PortalTabTarget::Chat { id, .. } = &target {
-        Some((
-            app.agent_chat.chat_title(*id).unwrap_or("Loading chat…"),
-            *id,
-        ))
-    } else {
-        None
-    };
-    show_agent_chat_header_bar(ui, chat);
-    let destination = show_agent_chat_navigation(ui, page, &mut sidebar, awaiting_review, &target);
-    app.tabs.set_pane_resource_navigation(pane, sidebar);
-    match destination {
-        Some(PortalTabOpen::Current(target)) => {
-            app.navigate_current_tab(target);
-            return;
-        }
-        Some(PortalTabOpen::Background(
-            target @ PortalTabTarget::Page(PortalPage::AgentChatPrompt),
-        )) => {
-            let thread = app.agent_chat.selected.get(&app.tabs.active_id()).copied();
-            app.open_background_tab_with(target, move |app, tab| {
-                if let Some(thread) = thread {
-                    app.agent_chat.selected.insert(tab, thread);
-                }
-            });
-        }
-        Some(open) => {
-            if open.apply(app) {
-                return;
-            }
-        }
-        None => {}
-    }
-
-    if (page == PortalPage::AgentChatModels
+    if page == PortalPage::AgentChatModels
         || matches!(
             target,
             PortalTabTarget::ChatCreate | PortalTabTarget::Chat { .. }
-        ))
-        && !app.agent_chat.models.was_requested()
+        )
     {
-        app.load_agent_chat_models(ui.ctx(), AgentChatModelLoad::Initial);
-    }
-
-    if let Err(error) = app.agent_chat.models.load_contexts(
-        &app.executor,
-        &app.work_cache,
-        &app.work_tracker,
-        ui.ctx(),
-    ) {
-        tracing::debug!(%error, "Could not start reading Ollama model context metadata");
+        if !app.agent_chat.models.was_requested() {
+            app.load_agent_chat_models(ui.ctx(), AgentChatModelLoad::Initial);
+        }
+        if let Err(error) = app.agent_chat.models.load_contexts(
+            &app.executor,
+            &app.work_cache,
+            &app.work_tracker,
+            ui.ctx(),
+        ) {
+            tracing::debug!(%error, "Could not start reading Ollama model context metadata");
+        }
     }
     match page {
         PortalPage::AgentChat => {
@@ -238,83 +188,6 @@ pub(crate) fn show_agent_chat(app: &mut MyApp, ui: &mut Ui, target: PortalTabTar
         }
         _ => {}
     }
-}
-
-fn chat_navigation_width(expanded: bool) -> f32 {
-    if expanded { 188.0 } else { 44.0 }
-}
-
-pub(super) fn show_agent_chat_navigation(
-    ui: &mut Ui,
-    page: PortalPage,
-    sidebar: &mut SidebarState,
-    awaiting_review: usize,
-    target: &PortalTabTarget,
-) -> Option<PortalTabOpen> {
-    if sidebar.collapsed_vertically {
-        return None;
-    }
-    let show_labels = sidebar.expanded;
-    let tools = if awaiting_review == 0 {
-        "Rules & Profiles".to_owned()
-    } else {
-        format!("Rules ({awaiting_review})")
-    };
-    Panel::left(ui.make_persistent_id("agent-chat-navigation"))
-        .exact_size(chat_navigation_width(show_labels))
-        .resizable(false)
-        .frame(Frame::NONE)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            sidebar_expansion_toggle(ui, &mut sidebar.expanded, "Agent Chat navigation");
-            sidebar_vertical_collapse_toggle(
-                ui,
-                &mut sidebar.collapsed_vertically,
-                "Agent Chat navigation",
-            );
-            if let PortalTabTarget::Chat { id, view } = target {
-                let mut open = None;
-                for (tab, icon) in [
-                    (ChatView::Conversation, PortalPage::AgentChat),
-                    (ChatView::Drafts, PortalPage::AgentChatPrompt),
-                    (ChatView::Permissions, PortalPage::AgentChatTools),
-                    (ChatView::Settings, PortalPage::AgentChatPrompt),
-                    (ChatView::Limits, PortalPage::AgentChatModels),
-                ] {
-                    open = navigation_tile(
-                        ui,
-                        tab.label(),
-                        page_icon(icon),
-                        *view == tab
-                            || (*view == ChatView::History && tab == ChatView::Conversation),
-                        show_labels,
-                        || PortalTabTarget::Chat { id: *id, view: tab },
-                    )
-                    .or(open);
-                }
-                return open;
-            }
-            [
-                (PortalPage::AgentChat, "Chats"),
-                (PortalPage::AgentChatModels, "Models"),
-                (PortalPage::AgentChatTools, tools.as_str()),
-                (PortalPage::AgentChatPrompt, "System prompt"),
-                (PortalPage::ShellCommands, "Commands"),
-            ]
-            .into_iter()
-            .filter_map(|(section, label)| {
-                navigation_tile(
-                    ui,
-                    label,
-                    page_icon(section),
-                    page == section && !matches!(target, PortalTabTarget::ChatCreate),
-                    show_labels,
-                    || PortalTabTarget::Page(section),
-                )
-            })
-            .last()
-        })
-        .inner
 }
 
 fn show_chat_model_picker(
@@ -411,30 +284,6 @@ fn show_model_card(ui: &mut Ui, model: &OllamaModel, width: f32, needs_vision: b
     ui.add_enabled(unavailable.is_none(), card)
         .on_hover_text(model.name.as_str())
         .clicked()
-}
-
-pub(super) fn show_agent_chat_header_bar(ui: &mut Ui, chat: Option<(&str, AgentChatThreadId)>) {
-    Frame::NONE
-        .inner_margin(Margin::symmetric(12, 4))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.add(
-                    Image::new(page_icon(PortalPage::AgentChat))
-                        .fit_to_exact_size(Vec2::splat(30.0)),
-                );
-                ui.vertical(|ui| {
-                    let title = chat.map_or("Agent Chat", |(title, _)| title);
-                    ui.add(Label::new(RichText::new(title).strong().size(22.)).truncate())
-                        .on_hover_text(title);
-                    if let Some((_, id)) = chat {
-                        let text = id.to_string();
-                        if ui.link(&text).on_hover_text("Copy chat ID").clicked() {
-                            ui.ctx().copy_text(text);
-                        }
-                    }
-                });
-            });
-        });
 }
 
 fn show_models(ui: &mut Ui, app: &mut MyApp) {

@@ -67,7 +67,7 @@ Notebook approval defaults to one call in this cell. Choose the scope, call coun
 
 ### Voice reply notebook
 
-Open **Notebooks → Examples** and choose **Create copy** under **Voice reply**. Activate Shell, Ollama, Teamy Transcriber and Teamy TTS. Use an installation with a working speech model. Start a local server with `ollama server start` if needed. Pick an installed model from `ollama model list` and substitute its name in the draft cell.
+Open **Shell → Examples** and choose **Create copy** under **Voice reply**. Activate Shell, Ollama, Teamy Transcriber and Teamy TTS. Use an installation with a working speech model. Start a local server with `ollama server start` if needed. Pick an installed model from `ollama model list` and substitute its name in the draft cell.
 
 Run each line in a separate cell. Speak a short question when you start the first one. Inspect the saved text before drafting and read the reply before approving playback.
 

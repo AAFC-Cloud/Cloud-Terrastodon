@@ -148,10 +148,12 @@ as installed locally by the daemon. Ollama's
 disables cloud features at the daemon. Cloud Terrastodon excludes prompts,
 replies, and attachments from REST artifacts.
 
-In egui, open **Agent Chat** to start a thread, browse installed models, or
-review tool permissions. Saved chats keep a local history. Live typed tool
-results stay in the process that ran the commands.
-Select a model card to start a thread. Press Enter to send or Shift+Enter for a
+In egui, **Shell** opens **Chats**. Choose **+ Create chat** and select a model
+card to start a thread. **Models** lists installed models. Use **Notebooks** to
+open your notebooks or **Examples** to copy a template. Saved chats keep a
+local history. Live typed tool results stay in the process that ran the commands.
+
+Press Enter to send or Shift+Enter for a
 newline. Paste an image or drop a PNG or JPEG onto the chat to attach it. Use
 **Copy conversation** to export the transcript and errors. **Copy with tool
 results** includes the full JSON of retained results, including private results.
@@ -161,17 +163,20 @@ Use **Rename chat** in the thread menu, or copy its thread ID and run
 `ct agent chat rename <chat-id> "New title"` while the thread is open.
 The first turn asks models with tool support to name their own thread when
 title changes are allowed. A title chosen by the user takes priority.
-Open **System prompt** in the Agent Chat navigation to edit the template for
+Open **Shell → System prompt** to edit the template for
 new threads or preview a thread's rendered prompt. Use `ct agent prompt show`
 to read the saved template, `ct agent prompt set "<prompt>"` to update it,
 and `ct agent prompt template` to see the built-in instructions.
 
 ### Rule profiles for notebooks and Agent Chat
 
-**Rules & Profiles** lets you create a profile or fork one and review its rules.
+**Shell → Rules & Profiles** lets you create a profile or fork one and review its rules.
 New notebooks and chats follow the active workspace profile. Pin a different
 one in the notebook editor or next to the chat composer. You can switch during
-a conversation without changing earlier messages.
+a conversation without changing earlier messages. The **Profile** link in an
+open chat or notebook shows the rules it uses. A notebook with different human
+and agent profiles shows a link for each. Use **All chats** or **All notebooks**
+to return to the shared Shell navigation.
 
 **Execution** and **disclosure to the model** are separate decisions. Each
 defaults to **Ask**, including execution of human notebook commands.

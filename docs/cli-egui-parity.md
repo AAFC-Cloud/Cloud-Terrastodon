@@ -69,6 +69,21 @@ Shipped `built-in:` `ct` shell rules (`built-in:azure-explicit-identity` and
 selectors for Azure bearer auth, or an explicit account plus tenant or PAT
 selection for Azure DevOps. Both rules use `count | is >= 1` so a command
 with multiple matching authentication arguments still receives the check.
+
+### Shell navigation
+
+**Shell** opens **Chats**. Its sidebar also lists **Notebooks**, **Examples**,
+**Models**, **Rules & Profiles**, **System prompt** and **Commands**.
+Use **Group by · Family** on Commands to browse a command family. Click its
+heading to collapse the group or an individual command's arrow to read its help.
+
+In an open chat or notebook, select **Profile** to inspect the rules that
+apply to it. A notebook with separate profiles has **Human** and **Agent**
+links. **All chats** and **All notebooks** return to the corresponding
+inventory and the shared Shell sidebar. The window navigation command accepts
+`ct agent window navigate shell` and the individual page names documented in
+`ct agent window navigate --help`.
+
 ### Rule profiles
 
 Open **Rules & Profiles** to create a profile or fork an existing one. Open a
@@ -431,7 +446,7 @@ launches. This includes a background job failing while Run all is still in
 progress. **Stop run all** cancels the foreground cell and skips queued work.
 Previously launched background jobs keep running.
 
-Open **Notebooks → Examples** and select **Create copy** to start an editable
+Open **Shell → Examples** and select **Create copy** to start an editable
 notebook. Creating a copy leaves the original template intact and runs no cells.
 Use **Append example** in an existing notebook to add its cells there.
 

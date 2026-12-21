@@ -22,6 +22,8 @@ use crate::portal_resource_scope::PortalResourceScope;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::resource_output_ui::resource_output_ui;
 use crate::scope_detail::scope_detail_ui;
+use crate::shell_command_details::ShellCommandDetails;
+use crate::shell_navigation::show_shell_navigation;
 use crate::sidebar_expansion_toggle::sidebar_vertical_expand_button;
 use crate::storage_explorer_ui::storage_container_ui;
 use crate::windows::azure_devops_organizations_window::azure_devops_organizations_ui;
@@ -92,8 +94,7 @@ impl MyApp {
             && !target.page().is_about_section()
             && !target.page().is_audit_section()
             && !target.page().is_pim_section()
-            && !target.page().is_chat_section()
-            && !target.page().is_notebooks_section()
+            && !target.page().is_shell_section()
             && !matches!(
                 target,
                 PortalTabTarget::Page(PortalPage::Home)
@@ -202,6 +203,9 @@ impl MyApp {
         if self.tabs.active_id() != tab {
             return;
         }
+        if target.page().is_shell_section() && show_shell_navigation(self, ui, &target) {
+            return;
+        }
         match target {
             PortalTabTarget::Page(
                 PortalPage::Entra
@@ -259,10 +263,22 @@ impl MyApp {
                 | PortalPage::AgentChatPrompt,
             )) => show_agent_chat(self, ui, target),
             PortalTabTarget::Page(
-                page @ (PortalPage::Notebooks
-                | PortalPage::NotebookExamples
-                | PortalPage::ShellCommands),
+                page @ (PortalPage::Notebooks | PortalPage::NotebookExamples),
             ) => show_notebooks_section(self, ui, page),
+            PortalTabTarget::Page(PortalPage::ShellCommands) => {
+                CentralPanel::default()
+                    .frame(Frame::NONE.inner_margin(Margin::symmetric(16, 12)))
+                    .show(ui, |ui| {
+                        ui.heading("Shell commands");
+                        if let Some(open) = ShellCommandDetails::show_catalogue(
+                            ui,
+                            self.mods.snapshot.as_ref(),
+                            self.executor.cancellation(),
+                        ) {
+                            open.apply(self);
+                        }
+                    });
+            }
             PortalTabTarget::Notebook { id, view } => show_notebook(self, ui, id, view),
             PortalTabTarget::Page(
                 page
@@ -366,10 +382,10 @@ pub(crate) fn target_has_resource_navigation(target: &PortalTabTarget) -> bool {
                 || page.is_about_section()
                 || page.is_audit_section()
                 || page.is_pim_section()
-                || page.is_chat_section()
-                || page.is_notebooks_section()
+                || page.is_shell_section()
         }
         PortalTabTarget::Chat { .. }
+        | PortalTabTarget::RuleProfile { .. }
         | PortalTabTarget::ChatCreate
         | PortalTabTarget::ResourceGroup(_)
         | PortalTabTarget::Subscription(_)

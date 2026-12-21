@@ -291,6 +291,7 @@ mod scope_tags_ui;
 mod shell_command_catalogue;
 mod shell_command_details;
 mod shell_command_row;
+mod shell_navigation;
 mod sidebar_expansion_toggle;
 mod sidebar_state;
 #[cfg(windows)]

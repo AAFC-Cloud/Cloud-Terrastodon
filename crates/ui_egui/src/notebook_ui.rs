@@ -19,10 +19,6 @@ use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
-use crate::scope_navigation::navigation_tile;
-use crate::shell_command_details::ShellCommandDetails;
-use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
-use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
 use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_shell::NotebookId;
@@ -36,10 +32,8 @@ use eframe::egui::FontId;
 use eframe::egui::Frame;
 use eframe::egui::Id;
 use eframe::egui::Key;
-use eframe::egui::Label;
 use eframe::egui::Layout;
 use eframe::egui::Margin;
-use eframe::egui::Panel;
 use eframe::egui::Rect;
 use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
@@ -73,72 +67,11 @@ const EXAMPLES: [(&str, &str, &str); 3] = [
     ),
 ];
 
-/// Render the top-level Notebooks inventory (`PortalPage::Notebooks`) or global Commands reference.
 pub(crate) fn show_notebooks_section(app: &mut MyApp, ui: &mut Ui, page: PortalPage) {
-    let awaiting_review = app.agent_chat.awaiting_rule_review_count();
-    let rules_label = if awaiting_review == 0 {
-        "Rules & Profiles".to_owned()
-    } else {
-        format!("Rules ({awaiting_review})")
-    };
-    let pane = app.tabs.active_pane();
-    let mut sidebar = app.tabs.pane_resource_navigation(pane);
-    let navigation = if sidebar.collapsed_vertically {
-        None
-    } else {
-        let expanded = sidebar.expanded;
-        let navigation = Panel::left(ui.make_persistent_id("notebooks-section-navigation"))
-            .exact_size(if expanded { 174.0 } else { 44.0 })
-            .resizable(false)
-            .frame(Frame::NONE)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                sidebar_expansion_toggle(ui, &mut sidebar.expanded, "notebooks navigation");
-                sidebar_vertical_collapse_toggle(
-                    ui,
-                    &mut sidebar.collapsed_vertically,
-                    "notebooks navigation",
-                );
-                ScrollArea::vertical()
-                    .show(ui, |ui| {
-                        let mut navigation = None;
-                        for (section, title) in [
-                            (PortalPage::Notebooks, "Notebooks"),
-                            (PortalPage::NotebookExamples, "Examples"),
-                            (PortalPage::AgentChatModels, "Models"),
-                            (PortalPage::AgentChatTools, rules_label.as_str()),
-                            (PortalPage::AgentChatPrompt, "System prompt"),
-                            (PortalPage::ShellCommands, "Commands"),
-                        ] {
-                            if let Some(open) = navigation_tile(
-                                ui,
-                                title,
-                                page_icon(section),
-                                section == page,
-                                expanded,
-                                || PortalTabTarget::Page(section),
-                            ) {
-                                navigation = Some(open);
-                            }
-                        }
-                        navigation
-                    })
-                    .inner
-            })
-            .inner;
-        app.tabs.set_pane_resource_navigation(pane, sidebar);
-        navigation
-    };
-    if let Some(navigation) = navigation
-        && navigation.apply(app)
-    {
-        return;
-    }
     CentralPanel::default()
         .frame(Frame::NONE.inner_margin(Margin::symmetric(16, 12)))
         .show(ui, |ui| match page {
             PortalPage::NotebookExamples => show_notebook_examples(app, ui),
-            PortalPage::ShellCommands => show_commands(app, ui),
             _ => show_notebooks_list(app, ui),
         });
 }
@@ -190,7 +123,7 @@ fn show_notebook_examples(app: &mut MyApp, ui: &mut Ui) {
                     }
                 };
                 if inventory.rows.is_empty() {
-                    ui.weak("Create a chat in Agent Chat first.");
+                    ui.weak("Create a chat in Shell → Chats first.");
                 }
                 for status in &inventory.rows {
                     let id = status.chat_id;
@@ -227,8 +160,6 @@ fn show_notebook_examples(app: &mut MyApp, ui: &mut Ui) {
 
 fn show_notebooks_list(app: &mut MyApp, ui: &mut Ui) {
     app.notebooks.ensure_summaries_loaded(ui);
-    app.agent_chat
-        .poll_rules(ui.ctx(), &app.work_tracker, app.executor.cancellation());
     ui.heading("Notebooks");
     ui.weak(
         "Each notebook keeps its event history and uses a rule profile for human and agent commands.",
@@ -390,12 +321,6 @@ fn show_notebooks_list(app: &mut MyApp, ui: &mut Ui) {
 /// Render a single persisted Notebook with resource-style blades.
 pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: NotebookView) {
     let store = app.notebooks.store().clone();
-    // Compile the validated rules while the notebook opens. They stay alive
-    // with the Rules & Profiles view. Each run still reloads current policy,
-    // checks its revision, and evaluates it with its own caller and decision log.
-    app.agent_chat
-        .poll_rules(ui.ctx(), &app.work_tracker, app.executor.cancellation());
-    app.notebooks.refresh_open(ui, id);
     if !app.notebooks.open.contains_key(&id) {
         if app.notebooks.error.is_none() {
             ui.weak("Opening notebook…");
@@ -414,107 +339,7 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
     let Some(workspace) = app.notebooks.open.get(&id) else {
         return;
     };
-    let title = workspace.title.clone();
     let revision = workspace.revision;
-
-    let awaiting_review = app.agent_chat.awaiting_rule_review_count();
-    let rules_label = if awaiting_review == 0 {
-        "Rules & Profiles".to_owned()
-    } else {
-        format!("Rules ({awaiting_review})")
-    };
-    let pane = app.tabs.active_pane();
-    let mut sidebar = app.tabs.pane_resource_navigation(pane);
-    let blade_nav = if sidebar.collapsed_vertically {
-        None
-    } else {
-        let expanded = sidebar.expanded;
-        let blade_nav = Panel::left(ui.make_persistent_id("notebook-blade-navigation"))
-            .exact_size(if expanded { 174.0 } else { 44.0 })
-            .resizable(false)
-            .frame(Frame::NONE)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                sidebar_expansion_toggle(ui, &mut sidebar.expanded, "notebook blades");
-                sidebar_vertical_collapse_toggle(
-                    ui,
-                    &mut sidebar.collapsed_vertically,
-                    "notebook blades",
-                );
-                ScrollArea::vertical()
-                    .show(ui, |ui| {
-                        let mut navigation = None;
-                        if expanded {
-                            Frame::NONE
-                                .inner_margin(Margin {
-                                    left: 12,
-                                    right: 8,
-                                    top: 2,
-                                    bottom: 6,
-                                })
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        ui.add(
-                                            Label::new(RichText::new(&title).strong()).truncate(),
-                                        )
-                                        .on_hover_text(format!("{title} (r{revision})"));
-                                        ui.label(
-                                            RichText::new(format!("r{revision}"))
-                                                .monospace()
-                                                .small()
-                                                .weak(),
-                                        );
-                                    });
-                                });
-                        }
-                        for candidate in NotebookView::ALL {
-                            if let Some(open) = navigation_tile(
-                                ui,
-                                candidate.label(),
-                                candidate.icon(),
-                                candidate == view,
-                                expanded,
-                                || candidate.target(id),
-                            ) {
-                                navigation = Some(open);
-                            }
-                        }
-                        ui.add_space(6.0);
-                        ui.separator();
-                        ui.add_space(6.0);
-                        for (section, label) in [
-                            (PortalPage::Notebooks, "All notebooks"),
-                            (PortalPage::NotebookExamples, "Examples"),
-                            (PortalPage::AgentChatModels, "Models"),
-                            (PortalPage::AgentChatTools, rules_label.as_str()),
-                            (PortalPage::AgentChatPrompt, "System prompt"),
-                            (PortalPage::ShellCommands, "Commands"),
-                        ] {
-                            if let Some(open) = navigation_tile(
-                                ui,
-                                label,
-                                page_icon(section),
-                                false,
-                                expanded,
-                                || PortalTabTarget::Page(section),
-                            ) {
-                                navigation = Some(open);
-                            }
-                        }
-                        navigation
-                    })
-                    .inner
-            })
-            .inner;
-        app.tabs.set_pane_resource_navigation(pane, sidebar);
-        blade_nav
-    };
-    if let Some(navigation) = blade_nav
-        && navigation.apply(app)
-    {
-        return;
-    }
 
     CentralPanel::default()
         .frame(Frame::NONE.inner_margin(Margin::symmetric(16, 12)))
@@ -1213,18 +1038,4 @@ fn dragging_cells_hides_insertion_actions_without_moving_neighbors() {
     assert!(visible);
     assert_eq!(render(true), (height, false));
     assert_eq!(render(false), (height, true));
-}
-
-fn show_commands(app: &mut MyApp, ui: &mut Ui) {
-    ui.heading("Shell commands");
-    if ui.link("Rules & Profiles").clicked() {
-        PortalTabOpen::Current(PortalTabTarget::Page(PortalPage::AgentChatTools)).apply(app);
-    }
-    if let Some(open) = ShellCommandDetails::show_catalogue(
-        ui,
-        app.mods.snapshot.as_ref(),
-        app.executor.cancellation(),
-    ) {
-        open.apply(app);
-    }
 }

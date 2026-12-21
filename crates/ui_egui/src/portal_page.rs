@@ -89,7 +89,7 @@ impl PortalPage {
             Self::PimAzureResources => "Azure resources",
             Self::HelixServers => "Helix servers",
             Self::Notebooks => "Notebooks",
-            Self::AgentChat => "Agent Chat",
+            Self::AgentChat => "Chats",
             Self::NotebookExamples => "Examples",
             Self::AgentChatModels => "Models",
             Self::AgentChatTools => "Rules & Profiles",
@@ -136,18 +136,29 @@ impl PortalPage {
         )
     }
 
-    pub(crate) fn is_chat_section(self) -> bool {
-        matches!(
-            self,
-            Self::AgentChat | Self::AgentChatModels | Self::AgentChatTools | Self::AgentChatPrompt
-        )
+    /// The main rail opens the Chats inventory. Keeping the inventory's
+    /// existing target preserves saved tabs, addresses and navigation history.
+    pub(crate) const SHELL_HOME: Self = Self::AgentChat;
+    pub(crate) const SHELL_PAGES: [Self; 7] = [
+        Self::AgentChat,
+        Self::Notebooks,
+        Self::NotebookExamples,
+        Self::AgentChatModels,
+        Self::AgentChatTools,
+        Self::AgentChatPrompt,
+        Self::ShellCommands,
+    ];
+
+    pub(crate) fn main_navigation_title(self) -> &'static str {
+        if self == Self::SHELL_HOME {
+            "Shell"
+        } else {
+            self.title()
+        }
     }
 
-    pub(crate) fn is_notebooks_section(self) -> bool {
-        matches!(
-            self,
-            Self::Notebooks | Self::NotebookExamples | Self::ShellCommands
-        )
+    pub(crate) fn is_shell_section(self) -> bool {
+        Self::SHELL_PAGES.contains(&self)
     }
 
     pub fn resource_type(self) -> Option<ResourceType> {

@@ -25,7 +25,7 @@ use eframe::egui::Vec2;
 use eframe::egui::WidgetInfo;
 use eframe::egui::WidgetType;
 
-pub(crate) const NAVIGATION_PAGES: [(PortalPage, &str); 21] = [
+pub(crate) const NAVIGATION_PAGES: [(PortalPage, &str); 20] = [
     (PortalPage::Home, "home"),
     (PortalPage::Resources, "resources"),
     (PortalPage::Subscriptions, "subscriptions"),
@@ -40,14 +40,27 @@ pub(crate) const NAVIGATION_PAGES: [(PortalPage, &str); 21] = [
     (PortalPage::AzureDevOpsOrganizations, "devops-organizations"),
     (PortalPage::HelixServers, "helix"),
     (PortalPage::Auditing, "auditing"),
-    (PortalPage::Notebooks, "notebooks"),
-    (PortalPage::AgentChat, "agent-chat"),
+    (PortalPage::SHELL_HOME, "shell"),
     (PortalPage::StartingPoints, "starting-points"),
     (PortalPage::SelectedItems, "selected-items"),
     (PortalPage::WorkDirs, "work-directories"),
     (PortalPage::Mods, "mods"),
     (PortalPage::FileDrop, "import-files"),
 ];
+
+fn navigation_order(saved: &[String]) -> Vec<(PortalPage, &'static str)> {
+    let mut items = NAVIGATION_PAGES.to_vec();
+    items.sort_by_key(|(_, key)| {
+        saved
+            .iter()
+            .position(|item| {
+                item.as_str() == *key
+                    || (*key == "shell" && matches!(item.as_str(), "notebooks" | "agent-chat"))
+            })
+            .unwrap_or(usize::MAX)
+    });
+    items
+}
 
 impl MyApp {
     /// A compact rail can expand to show destination labels without taking content space by default.
@@ -79,13 +92,7 @@ impl MyApp {
                         .ctx()
                         .data_mut(|data| data.get_persisted(id))
                         .unwrap_or_default();
-                    let mut items = NAVIGATION_PAGES.to_vec();
-                    items.sort_by_key(|(_, key)| {
-                        saved
-                            .iter()
-                            .position(|item| item.as_str() == *key)
-                            .unwrap_or(usize::MAX)
-                    });
+                    let mut items = navigation_order(&saved);
                     let mut moved = None;
                     for (page, key) in &items {
                         if let Some((source, before)) = ui
@@ -205,8 +212,13 @@ impl MyApp {
             Vec2::new(ui.available_width(), 40.0),
             Sense::click_and_drag(),
         );
-        response
-            .widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), page.title()));
+        response.widget_info(|| {
+            WidgetInfo::labeled(
+                WidgetType::Button,
+                ui.is_enabled(),
+                page.main_navigation_title(),
+            )
+        });
         if let Some(diagnostic) = NAVIGATION_PAGES
             .iter()
             .position(|(p, _)| *p == page)
@@ -220,8 +232,7 @@ impl MyApp {
             || (page == PortalPage::Entra && current.is_entra())
             || (page == PortalPage::Auditing && current.is_audit_section())
             || (page == PortalPage::Pim && current.is_pim_section())
-            || (page == PortalPage::Notebooks && current.is_notebooks_section())
-            || (page == PortalPage::AgentChat && current.is_chat_section());
+            || (page == PortalPage::SHELL_HOME && current.is_shell_section());
         if active || response.hovered() || response.has_focus() {
             ui.painter().rect_filled(
                 response.rect,
@@ -255,7 +266,7 @@ impl MyApp {
                         None => p.label.clone(),
                     }
                 } else {
-                    page.title().to_owned()
+                    page.main_navigation_title().to_owned()
                 },
                 FontId::proportional(13.0),
                 Color32::from_rgb(50, 49, 48),
@@ -271,7 +282,7 @@ impl MyApp {
         if response.drag_started() {
             response.dnd_set_drag_payload(PortalNavigationDrag {
                 target: PortalTabTarget::Page(page),
-                title: page.title().to_owned(),
+                title: page.main_navigation_title().to_owned(),
                 icon: page_icon(page),
                 source_tab: Some(self.tabs.active_id()),
                 reorder_page: Some(page),
@@ -307,7 +318,7 @@ impl MyApp {
         let response = if DragAndDrop::has_any_payload(ui.ctx()) {
             response
         } else {
-            response.on_hover_text(page.title())
+            response.on_hover_text(page.main_navigation_title())
         };
         if let Some(action) =
             PortalTabOpen::from_navigation_response(&response, || PortalTabTarget::Page(page))
@@ -316,4 +327,19 @@ impl MyApp {
         }
         moved
     }
+}
+
+#[test]
+fn shell_keeps_the_earliest_saved_chat_or_notebook_position() {
+    let saved = ["mods", "notebooks", "home", "agent-chat", "resources"].map(str::to_owned);
+    let order = navigation_order(&saved);
+    assert_eq!(order[1], (PortalPage::SHELL_HOME, "shell"));
+    assert_eq!(order[2].0, PortalPage::Home);
+    assert_eq!(
+        order
+            .iter()
+            .filter(|(page, _)| page.is_shell_section())
+            .count(),
+        1
+    );
 }

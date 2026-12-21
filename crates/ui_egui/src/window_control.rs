@@ -314,7 +314,12 @@ impl MyApp {
                         "resource-groups" => PortalPage::ResourceGroups,
                         "subscriptions" => PortalPage::Subscriptions,
                         "resources" => PortalPage::Resources,
-                        "agent-chat" => PortalPage::AgentChat,
+                        "shell" | "agent-chat" | "chats" => PortalPage::SHELL_HOME,
+                        "examples" => PortalPage::NotebookExamples,
+                        "models" => PortalPage::AgentChatModels,
+                        "rules" | "profiles" => PortalPage::AgentChatTools,
+                        "system-prompt" => PortalPage::AgentChatPrompt,
+                        "commands" => PortalPage::ShellCommands,
                         "mods" => PortalPage::Mods,
                         "notebooks" => PortalPage::Notebooks,
                         _ => {

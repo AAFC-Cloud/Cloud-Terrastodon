@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::chat_view::ChatView;
 use crate::notebook_view::NotebookView;
 use crate::portal_azure_content::PortalAzureContent;
 use crate::portal_azure_devops_organization_view::PortalAzureDevOpsOrganizationView;
@@ -242,31 +243,31 @@ fn hierarchy_from_ancestors(
         hierarchy.push(target.clone());
         return hierarchy;
     }
-    if page.is_chat_section() {
+    if page.is_shell_section() {
         let mut hierarchy = vec![PortalTabTarget::Page(PortalPage::Home)];
-        if !matches!(target, PortalTabTarget::Page(PortalPage::AgentChat)) {
-            hierarchy.push(PortalTabTarget::Page(PortalPage::AgentChat));
-            if let PortalTabTarget::Chat { id, view } = target
-                && *view != crate::chat_view::ChatView::Conversation
-            {
+        if !matches!(target, PortalTabTarget::Page(_)) {
+            hierarchy.push(PortalTabTarget::Page(page));
+        }
+        match target {
+            PortalTabTarget::Chat { id, view } if *view != ChatView::Conversation => {
                 hierarchy.push(PortalTabTarget::Chat {
                     id: *id,
-                    view: crate::chat_view::ChatView::Conversation,
+                    view: ChatView::Conversation,
                 });
             }
-        }
-        hierarchy.push(target.clone());
-        return hierarchy;
-    }
-    if page.is_notebooks_section() {
-        let mut hierarchy = vec![PortalTabTarget::Page(PortalPage::Home)];
-        if page != PortalPage::Notebooks {
-            hierarchy.push(PortalTabTarget::Page(PortalPage::Notebooks));
-        } else if let PortalTabTarget::Notebook { id, view } = target {
-            hierarchy.push(PortalTabTarget::Page(PortalPage::Notebooks));
-            if *view != NotebookView::Editor {
+            PortalTabTarget::Notebook { id, view } if *view != NotebookView::Editor => {
                 hierarchy.push(NotebookView::Editor.target(*id));
             }
+            PortalTabTarget::RuleProfile {
+                profile,
+                rule: Some(_),
+            } => {
+                hierarchy.push(PortalTabTarget::RuleProfile {
+                    profile: profile.clone(),
+                    rule: None,
+                });
+            }
+            _ => {}
         }
         hierarchy.push(target.clone());
         return hierarchy;
@@ -681,7 +682,6 @@ mod tests {
 
     #[test]
     fn chat_resource_breadcrumbs_keep_the_same_thread() {
-        use crate::chat_view::ChatView;
         let id = cloud_terrastodon_shell::AgentChatThreadId::new();
         let chat = PortalTabTarget::Chat {
             id,

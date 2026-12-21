@@ -256,7 +256,7 @@ pub(super) fn inventory(app: &mut MyApp, ui: &mut Ui) -> Result<Option<usize>> {
         if let PortalTabTarget::Chat { id, .. } = &target
             && let Some(row) = rows.iter().find(|r| r.chat_id == *id)
         {
-            app.agent_chat.titles.insert(*id, row.title.clone());
+            app.agent_chat.remember_header(ui.ctx(), row);
             ui.data_mut(|data| data.insert_temp(egui::Id::new(("chat-archived", id)), archived));
         }
         app.navigate_current_tab(target)
@@ -434,7 +434,7 @@ pub(super) fn render(
         composer.draft_started_at = None;
         composer.blocked_enter = false;
     }
-    app.agent_chat.titles.insert(id, status.title.clone());
+    app.agent_chat.remember_header(ui.ctx(), status);
     if !status.state.blocked() {
         app.agent_chat.pending_reviews.remove(&(app.tab, id));
     }

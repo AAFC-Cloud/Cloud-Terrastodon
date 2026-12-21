@@ -14,6 +14,8 @@ use eframe::egui::Ui;
 use std::collections::HashMap;
 use std::sync::Arc;
 use teamy_cancellation::CancellationScope;
+use teamy_tracing::DiagnosticReport;
+use teamy_tracing::gui::DiagnosticReportView;
 
 /// Cache expensive Figue previews only for expanded commands. The command
 /// inventory and its help are invalidated together when the mounted mods change.
@@ -33,7 +35,7 @@ impl ShellCommandDetails<'_> {
         let mut catalogue = match ShellCommandCatalogue::for_snapshot(cached, snapshot) {
             Ok(catalogue) => catalogue,
             Err(error) => {
-                ui.colored_label(ui.visuals().error_fg_color, format!("{error:#}"));
+                DiagnosticReportView::new(&DiagnosticReport::new(error)).show(ui);
                 return None;
             }
         };
@@ -93,7 +95,7 @@ impl<'row> ReflectedTableRowDetails<'row> for ShellCommandDetails<'_> {
                     ui.ctx().request_repaint();
                 }
                 Err(e) => {
-                    ui.colored_label(ui.visuals().error_fg_color, format!("{e:#}"));
+                    DiagnosticReportView::new(&DiagnosticReport::new(e)).show(ui);
                     return None;
                 }
             }
