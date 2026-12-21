@@ -406,7 +406,8 @@ mod tests {
                 .effective_rule
         );
         assert_eq!(store.load()?.rule_records().len(), before);
-        assert!(matches!(agent.preview(&later).await?, Decision::Permit(_)));
+        // The consumed one-call grant cannot authorize a different attempt.
+        assert!(matches!(agent.preview(&later).await?, Decision::Ask(_)));
         let mut edit = ReviewSubmission::notebook();
         edit.save_rule(deny)?;
         edit.submit(&log, Some(&store))?;

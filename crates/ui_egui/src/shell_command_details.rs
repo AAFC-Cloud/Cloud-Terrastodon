@@ -145,9 +145,11 @@ mod tests {
                 let ctx = Context::default();
                 let frame = |details: &mut ShellCommandDetails| {
                     let value = ReflectedValue::new(row);
-                    let _ = ctx.run_ui(RawInput::default(), |ui| {
+                    ctx.run_ui(RawInput::default(), |ui| {
                         details.show(ui, value, details.height(value));
-                    });
+                    })
+                    .textures_delta
+                    .clear();
                     details.help.get("test").unwrap().clone()
                 };
                 let first = frame(&mut details);

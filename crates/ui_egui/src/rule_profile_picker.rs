@@ -67,7 +67,7 @@ mod tests {
         ctx.global_style_mut(|style| style.animation_time = 0.);
         let frame = |selected: &mut CommandProfileId, events| {
             let mut manage = false;
-            let output = ctx.run_ui(
+            let mut output = ctx.run_ui(
                 RawInput {
                     events,
                     ..Default::default()
@@ -78,6 +78,7 @@ mod tests {
                     });
                 },
             );
+            output.textures_delta.clear();
             (output, manage)
         };
         let click = |selected: &mut CommandProfileId, label: &str| {

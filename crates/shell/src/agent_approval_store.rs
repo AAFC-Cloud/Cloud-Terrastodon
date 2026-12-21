@@ -19,6 +19,7 @@ use std::fs::OpenOptions;
 use std::io::ErrorKind;
 use std::io::Write;
 use std::path::PathBuf;
+use std::time::Duration;
 use tempfile::NamedTempFile;
 
 /// Stores Agent Chat approval settings and active `ct` shell rules in local configuration.
@@ -445,7 +446,25 @@ impl AgentApprovalStore {
             let mut temporary = NamedTempFile::new_in(&self.directory)?;
             temporary.write_all(contents)?;
             temporary.as_file().sync_all()?;
-            temporary.persist(&path).map_err(|error| error.error)?;
+            // A Windows reader can briefly deny replacement. Retry only the
+            // atomic rename under this writer's lock. Replaying the update
+            // could duplicate the accompanying review journal entry.
+            let mut retries = 5;
+            loop {
+                match temporary.persist(&path) {
+                    Ok(_) => break,
+                    Err(error)
+                        if cfg!(windows)
+                            && retries > 0
+                            && matches!(error.error.raw_os_error(), Some(5 | 32 | 33)) =>
+                    {
+                        retries -= 1;
+                        temporary = error.file;
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => return Err(error.error).wrap_err("Replacing rule profiles"),
+                }
+            }
             let mut generations = RULES_GENERATION.lock().unwrap_or_else(|e| e.into_inner());
             let version = generations.entry(self.directory.clone()).or_default();
             *version = version.wrapping_add(1);
@@ -461,6 +480,31 @@ mod tests {
     use crate::AgentApprovalRule;
     use crate::AgentRuleState;
     use crate::CloudTerrastodonShellExpression;
+
+    #[cfg(windows)]
+    #[test]
+    fn blocked_replacement_leaves_the_previous_profile_and_generation_intact() -> Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let directory = tempfile::tempdir()?;
+        let store = AgentApprovalStore::new(directory.path().to_owned());
+        let profile = CommandProfileId::new("restricted")?;
+        let original = store.create_profile(profile.clone(), None)?;
+        let generation = store.generation();
+        let reader = OpenOptions::new()
+            .read(true)
+            .share_mode(1) // Allow readers but block Windows file replacement.
+            .open(directory.path().join("approvals.json"))?;
+        let error = store.activate_profile(&profile).unwrap_err();
+        assert!(format!("{error:#}").contains("Replacing rule profiles"));
+        assert_eq!(store.generation(), generation);
+        assert_eq!(store.load()?, original);
+        drop(reader);
+        store.activate_profile(&profile)?;
+        assert_eq!(store.load()?.active_profile_id(), &profile);
+        assert_eq!(store.generation(), generation + 1);
+        Ok(())
+    }
 
     #[test]
     fn corrupt_current_catalogue_cannot_disable_active_denials() -> Result<()> {

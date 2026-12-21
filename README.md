@@ -145,11 +145,12 @@ Use a tool-capable model with `--tools` to enable the registered `echo` and
 Use `--host` to select another loopback Ollama address. Chat uses models listed
 as installed locally by the daemon. Ollama's
 [local-only mode](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features)
-disables cloud features at the daemon. Cloud Terrastodon keeps chat history in
-memory and excludes prompts, replies, and attachments from REST artifacts.
+disables cloud features at the daemon. Cloud Terrastodon excludes prompts,
+replies, and attachments from REST artifacts.
 
 In egui, open **Agent Chat** to start a thread, browse installed models, or
-review tool permissions. Threads and attachments live for the window session.
+review tool permissions. Saved chats keep a local history. Live typed tool
+results stay in the process that ran the commands.
 Select a model card to start a thread. Press Enter to send or Shift+Enter for a
 newline. Paste an image or drop a PNG or JPEG onto the chat to attach it. Use
 **Copy conversation** to export the transcript and errors. **Copy with tool
@@ -165,75 +166,50 @@ new threads or preview a thread's rendered prompt. Use `ct agent prompt show`
 to read the saved template, `ct agent prompt set "<prompt>"` to update it,
 and `ct agent prompt template` to see the built-in instructions.
 
-The **Tools** page manages separate approvals for the Ollama tool call, shell
-commands, and result sharing. Account, tenant, and resource-group list commands
-ask by default, as does `agent prompt set`. The GUI and CLI share saved
-preferences. Command rule edits apply to the next tool call. Tool and result
-sharing settings apply when the next turn starts. Use the approval selector next
-to **Send** to apply additional restrictions for the thread's next turn.
-**Default** uses saved settings, **Always ask** asks at otherwise automatic
-approval gates, and **Read-only** blocks writes while keeping the rules for reads
-and transformations. `agent prompt show` allows by default.
+### Rule profiles for notebooks and Agent Chat
+
+**Rules & Profiles** lets you create a profile or fork one and review its rules.
+New notebooks and chats follow the active workspace profile. Pin a different
+one in the notebook editor or next to the chat composer. You can switch during
+a conversation without changing earlier messages.
+
+**Execution** and **disclosure to the model** are separate decisions. Each
+defaults to **Ask**, including execution of human notebook commands.
+A denial takes precedence. Direct human terminal commands remain available.
+To test both decisions, create a profile and enable a rule in that profile.
 
 ```pwsh
-ct ollama approvals list
-ct ollama approvals set 'azure resource-group list' ask
-ct ollama approvals set tool-result-sharing ask
-ct ollama approvals settings
-ct ollama approvals settings --max-result-bytes 32768 --unknown-context-bytes 4096 --force-approval
-ct ollama approvals settings --use-configured-rules
+ct agent profile create restricted
+ct agent rule add --profile restricted --id block-echo --target both --command echo --action deny
+ct agent rule show block-echo --profile restricted
+ct agent rule review block-echo --profile restricted --revision 1 --decision enable
 ```
 
-Agent Chat shows each pipeline stage and its approval decision inline.
-**Permit always with these arguments** matches parsed values. Named flags can
-appear in any order. Positional and repeated values retain their order. For an
-authenticated command, the approval records the resolved identity, so the
-same account and tenant match whether supplied by ID or alias.
-**Permit always with any arguments** matches the command regardless of its
-arguments.
+In a notebook, pipe a command into `test`. This cell checks two verdicts
+without executing `echo` or changing the notebook's permissions.
 
-**Permit reads for this scope in this thread** approves registered read
-commands for the resolved account, tenant, and authentication source. Azure
-DevOps grants also bind to the organization. The **Read grants** menu next to
-**Approvals** lists active grants and lets you revoke them. Deny rules and
-**Always ask** still apply, and tool and result-sharing approvals stay separate.
+```text
+run-as agent { echo hello | test --profile restricted --execute deny --disclose deny }
+```
+
+Omit `--profile` to test the current profile. Omit the expectations to inspect
+each stage's raw and effective decisions. An `abstain` becomes `ask` after
+fallback. The test itself runs under the caller's current permissions.
+See [rule profiles](docs/cli-egui-parity.md#rule-profiles) for account and
+tenant templates, reusable tests and examples of scoped grants.
+
+To revoke a saved grant, open **Permissions** in the chat or notebook.
+To disable a rule, open its profile and select the rule ID. New proposals
+require review. The previous enabled revision remains active while its
+replacement awaits review.
 
 **Refine permissions in new chat** opens a separate thread with the same model
-and the selected command. It starts with a runnable test command and generated
-help for `agent rule`. The refinement chat can test rules speculatively.
-It can propose changes for that command, and each write requires approval.
-Review the saved proposal in **Tools**, then use **Retry** in the original
-thread to recheck the pipeline.
+and the selected command. Review proposals in **Rules & Profiles**, then use
+**Retry** in the original chat to recheck the pipeline. The **Commands** table
+shows help for each command when you expand its row. Set tool result limits
+under **Models** or with `ct ollama approvals settings --max-result-tokens 4096`.
 
-List results with a known Facet row shape open as searchable, sortable tables.
-Right-click supported identity cells to switch their representation. JSON,
-Facet Pretty, and Text remain available from the format picker.
-
-Conditional rules compare all their supplied flag values. For example,
-`--account personal` and `--account <guid>` are distinct conditions. `rule test`
-checks the policy without looking up an account or executing the pipeline.
-
-A matching deny takes precedence. Exact rules take precedence over conditional
-rules, which are ranked by the number of matching conditions, with Ask winning a tie.
-When no rule matches, the command uses its fallback approval setting.
-A new rule or revision awaits review. Use **Enable** or **Keep disabled** in
-**Tools**, or review the revision from the CLI. While a replacement awaits
-review, the last enabled revision remains in force. Keeping the replacement
-disabled turns off the rule. User IDs can use lowercase ASCII letters,
-digits, hyphens, underscores, and dots. The `built-in:` prefix belongs to
-shipped rules. Legacy `command-rules.txt` entries and identity toggles are
-retained in the rule catalogue when the approval policy is next saved.
-Rules whose commands or argument conditions no longer resolve appear with a
-diagnostic in **Tools** and `ct agent rule list`. Use `agent rule add --id` with
-the existing ID to propose a corrected revision.
-
-```pwsh
-ct agent rule list
-ct agent rule add --id personal-resource-groups --command 'az resource-group list' --exact-arguments '--account personal --tenant personal' --action permit
-ct agent rule review personal-resource-groups --revision 1 --decision enable
-ct agent rule test -- az resource-group list --account personal --tenant personal
-ct agent rule test -- 'account list | select alias, namespace'
-```
+### Inspecting results and pipelines
 
 Expand a retained result to view it as JSON, Facet Pretty, or CLI text.
 With result sharing set to Ask, a result that fits the context allowance gets
@@ -249,7 +225,7 @@ Command and sharing preferences also apply to that pipeline.
 help
 help list --short
 help | select subcommands | select path
-agent rule help list
+help agent rule list
 help agent rule add --text | select -- --exact-arguments
 help az resource-group list | select arguments
 tool-result list
@@ -272,11 +248,10 @@ keys during preflight and list the fields you can use.
 
 Agent Chat can run `account list` and
 `az tenant list` with command approval to look up configured identities. Azure
-resource-group reads require both `--account` and `--tenant` by default.
-Toggle the shipped identity rules individually in Agent Chat's Tools settings.
-The CLI lists them under `built-in:azure-explicit-identity` and
-`built-in:azure-devops-explicit-identity`. Pass the selected ID and revision
-to `ct agent rule review` with `--decision enable` or `--decision keep-disabled`.
+resource-group reads by agents require both `--account` and `--tenant`.
+The mandatory rules `built-in:azure-explicit-identity` and
+`built-in:azure-devops-explicit-identity` explain missing selectors in the
+denial. Supplying the selectors still requires permission to execute.
 `az dev-ops org list` lists the local registrations visible in the current account scope.
 `az dev-ops org show <organization>` reads a locally tracked organization's URL
 and tenant association and asks for approval by default.

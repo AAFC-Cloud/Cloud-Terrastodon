@@ -361,11 +361,7 @@ impl AgentShellStage {
     }
 
     pub fn evaluate(&self, policy: &AgentApprovalPolicy) -> Result<AgentShellStageEvaluation> {
-        let command = self.built_in()?;
-        Ok(AgentShellStageEvaluation {
-            evaluation: policy.evaluate_stage(command, self)?,
-            stage: self.clone(),
-        })
+        self.evaluate_with_log(policy, &Default::default(), None, Timestamp::now())
     }
 
     /// Evaluate this stage against `policy` and an optional [`OperationAuthorizationDecisionLog`]
@@ -377,15 +373,10 @@ impl AgentShellStage {
         decision_log: Option<&OperationAuthorizationDecisionLog>,
         now: Timestamp,
     ) -> Result<AgentShellStageEvaluation> {
-        let command = self.built_in()?;
+        // Reject a saved built-in command that is no longer registered.
+        self.built_in()?;
         Ok(AgentShellStageEvaluation {
-            evaluation: policy.evaluate_stage_with_log(
-                command,
-                self,
-                scope_context,
-                decision_log,
-                now,
-            )?,
+            evaluation: policy.evaluate_stage_with_log(self, scope_context, decision_log, now)?,
             stage: self.clone(),
         })
     }

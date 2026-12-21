@@ -542,21 +542,22 @@ async fn hidden_replies_are_independent_of_values_and_predicate_matches() -> Res
                     scope,
                 );
                 // Stop at the next inference boundary. No model or network is needed.
-                for _ in 0..8 {
+                for _ in 0..24 {
                     match store.snapshot(id)?.status.state {
                         ChatState::AwaitingInference { .. } => break,
-                        ChatState::AwaitingApproval { revision, .. }
-                        | ChatState::AwaitingDisclosure { revision, .. } => {
-                            store.append(
+                        ChatState::AwaitingApproval { revision, .. } => {
+                            approve_pending_once(
+                                &store,
+                                &rules,
                                 id,
-                                None,
-                                User,
-                                ChatChange::Progress(ChatProgress::Decision {
-                                    call,
-                                    revision,
-                                    allow: true,
-                                }),
+                                call,
+                                revision,
+                                vec![],
+                                crate::AgentApprovalRule::Allow,
                             )?;
+                        }
+                        ChatState::AwaitingDisclosure { .. } => {
+                            panic!("Hidden results must stay out of disclosure review");
                         }
                         _ => {
                             store
@@ -568,6 +569,11 @@ async fn hidden_replies_are_independent_of_values_and_predicate_matches() -> Res
                 let snapshot = store.snapshot(id)?;
                 let record = snapshot.call(call)?;
 
+                assert!(
+                    matches!(snapshot.status.state, ChatState::AwaitingInference { .. }),
+                    "Did not finish the hidden call: {:?}",
+                    snapshot.status.state
+                );
                 let reply = record.model_reply.as_ref().unwrap().message.content.clone();
                 assert!(reply.contains("[[tool-result:#0]]"), "{record:?}");
                 assert!(results.preview(call, 0).is_some());

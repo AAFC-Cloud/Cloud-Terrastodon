@@ -3,7 +3,6 @@ use crate::AgentChatSettings;
 use crate::AgentCommandRuleEvaluation;
 use crate::AgentModelDefaults;
 use crate::AgentRuleRecord;
-use crate::AgentShellCommand;
 use crate::AgentShellStage;
 use crate::CommandProfile;
 use crate::CommandProfileId;
@@ -282,28 +281,10 @@ impl AgentApprovalPolicy {
         Ok(())
     }
 
-    /// Evaluate a parsed stage against active `ct` shell rules and command defaults.
-    pub(crate) fn evaluate_stage(
-        &self,
-        command: Option<&AgentShellCommand>,
-        stage: &AgentShellStage,
-    ) -> Result<AgentCommandRuleEvaluation> {
-        self.evaluate_stage_with_log(
-            command,
-            stage,
-            &OperationAuthorizationScopeContext::default(),
-            None,
-            Timestamp::now(),
-        )
-    }
-
-    /// Evaluate a parsed stage against active `ct` shell rules, an optional
-    /// event-sourced [`OperationAuthorizationDecisionLog`], and command defaults.
-    ///
-    /// Decision log inspection is read-only and does not consume permit uses.
+    /// Preview the rule decision and any recorded authorization. A live
+    /// permit is only consumed when the command is dispatched.
     pub(crate) fn evaluate_stage_with_log(
         &self,
-        _command: Option<&AgentShellCommand>,
         stage: &AgentShellStage,
         scope_context: &OperationAuthorizationScopeContext,
         decision_log: Option<&OperationAuthorizationDecisionLog>,
