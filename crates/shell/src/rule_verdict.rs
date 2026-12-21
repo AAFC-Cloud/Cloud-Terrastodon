@@ -1,7 +1,8 @@
+use crate::AgentApprovalRule;
 use cloud_terrastodon_execution::OperationAuthorizationDecision;
 use facet::Facet;
 
-/// The result of evaluating a profile without applying the interactive fallback.
+/// A profile decision. Tests can report Abstain before the interactive Ask fallback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Facet)]
 #[facet(rename_all = "kebab-case")]
 #[repr(u8)]
@@ -30,8 +31,24 @@ impl RuleVerdict {
     }
 }
 
+impl From<AgentApprovalRule> for RuleVerdict {
+    fn from(rule: AgentApprovalRule) -> Self {
+        match rule {
+            AgentApprovalRule::Allow => Self::Permit,
+            AgentApprovalRule::Deny => Self::Deny,
+            AgentApprovalRule::Ask => Self::Ask,
+        }
+    }
+}
+
 impl From<OperationAuthorizationDecision> for RuleVerdict {
     fn from(decision: OperationAuthorizationDecision) -> Self {
+        Self::from(&decision)
+    }
+}
+
+impl From<&OperationAuthorizationDecision> for RuleVerdict {
+    fn from(decision: &OperationAuthorizationDecision) -> Self {
         match decision {
             OperationAuthorizationDecision::Abstain => Self::Abstain,
             OperationAuthorizationDecision::Permit(_) => Self::Permit,

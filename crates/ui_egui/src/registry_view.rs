@@ -415,8 +415,10 @@ pub(crate) fn request_inspector(ui: &mut Ui, open: &mut Option<PortalTabOpen>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use cloud_terrastodon_auth_cli::AzureDevOpsAuthenticationArgs;
+    use cloud_terrastodon_auth_types::AuthSource;
     use cloud_terrastodon_execution::ExecutionOrigin;
     use eframe::egui::Context;
     use eframe::egui::Event;
@@ -429,7 +431,7 @@ mod tests {
     use eframe::egui::Shape;
     use eframe::egui::Vec2;
 
-    fn hit(
+    pub(crate) fn hit(
         context: &Context,
         label: &str,
         button: PointerButton,
@@ -474,6 +476,51 @@ mod tests {
             .or(open);
         }
         open
+    }
+
+    #[test]
+    fn devops_auth_source_opens_enum_variants_and_links_back_to_its_uses() -> Result<()> {
+        let ctx = Context::default();
+        let catalogue = RegistryCatalogue::linked()?;
+        let arguments = RegisteredShape::from_shape(AzureDevOpsAuthenticationArgs::SHAPE);
+        let source = RegisteredShape::from_shape(AuthSource::SHAPE);
+        let display = |shape| {
+            move |ui: &mut Ui| {
+                let view = RegistryView::Definition(shape);
+                ui.push_id(view, |ui| view.show_loaded(ui, catalogue)).inner
+            }
+        };
+        let open = hit(
+            &ctx,
+            "auth_source",
+            PointerButton::Primary,
+            display(arguments),
+        );
+        assert_eq!(open, Some(definition(source)));
+        // AuthSource serializes through a string proxy. The explorer still
+        // needs to show the actual Rust variants used in typed rules.
+        assert!(
+            hit(
+                &ctx,
+                "PersonalAccessToken",
+                PointerButton::Primary,
+                display(source)
+            )
+            .is_none()
+        );
+        let tab = format!(
+            "Used by ({})",
+            catalogue.definition(source)?.references.len()
+        );
+        assert!(hit(&ctx, &tab, PointerButton::Primary, display(source)).is_none());
+        let back = hit(
+            &ctx,
+            "AzureDevOpsAuthenticationArgs",
+            PointerButton::Primary,
+            display(source),
+        );
+        assert_eq!(back, Some(definition(arguments)));
+        Ok(())
     }
 
     #[test]

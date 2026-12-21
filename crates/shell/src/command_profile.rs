@@ -1,4 +1,7 @@
 use crate::CommandProfileId;
+use crate::RuleHistory;
+use crate::RulePhase;
+use crate::RuleVerdict;
 use crate::ShellRuleEngine;
 use crate::ShellRuleEntry;
 use crate::ShellRuleExpression;
@@ -93,6 +96,35 @@ impl CommandProfile {
                 .map(|s| s.as_str())
         }) == Some(caller)
     }
+    /// Record a manual notebook play that stops for a decision before the
+    /// command can be prepared. Permitted stages and fresh confirmations
+    /// are checked again with concrete arguments and an attempt ID.
+    pub fn review_notebook(
+        &self,
+        request: &OperationAuthorizationDecisionRequest,
+        decision_log: &OperationAuthorizationDecisionLog,
+        history: &RuleHistory,
+        now: Timestamp,
+        cancellation: &CancellationScope,
+    ) -> Result<OperationAuthorizationDecision> {
+        let (result, contributions) = futures::executor::block_on(ShellRuleEngine::explain(
+            self.evaluate_at(request, &[], Some(decision_log), false, now, cancellation),
+        ));
+        let decision = result?;
+        if matches!(&decision, OperationAuthorizationDecision::Deny(_))
+            || matches!(&decision, OperationAuthorizationDecision::Ask(ask) if !ask.requires_confirmation)
+        {
+            history.record(
+                request,
+                &self.id,
+                RulePhase::Admission,
+                RuleVerdict::from(&decision),
+                contributions,
+            );
+        }
+        Ok(decision)
+    }
+
     /// Synchronous helper for UI authorization preflight without requiring callers
     /// to depend on `futures` directly. Inspects decision-log entries without consuming uses.
     pub fn evaluate_sync(

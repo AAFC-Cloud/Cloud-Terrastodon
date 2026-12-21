@@ -255,6 +255,7 @@ impl MyApp {
             PortalTabTarget::Page(PortalPage::Home) => portal_home(self, ui),
             PortalTabTarget::Page(PortalPage::History) => self.show_portal_history(ui),
             target @ (PortalTabTarget::Chat { .. }
+            | PortalTabTarget::RuleHistory(_)
             | PortalTabTarget::RuleProfile { .. }
             | PortalTabTarget::ChatCreate
             | PortalTabTarget::Page(
@@ -398,6 +399,7 @@ pub(crate) fn target_has_resource_navigation(target: &PortalTabTarget) -> bool {
                 || page.is_shell_section()
         }
         PortalTabTarget::Chat { .. }
+        | PortalTabTarget::RuleHistory(_)
         | PortalTabTarget::RuleProfile { .. }
         | PortalTabTarget::ChatCreate
         | PortalTabTarget::ResourceGroup(_)

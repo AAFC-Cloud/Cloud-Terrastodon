@@ -55,11 +55,10 @@ impl AgentCommandPolicy {
             }
             let store = self.store.clone();
             let rules = tokio::task::spawn_blocking(move || store.load()).await??;
-            let next = Arc::new(CommandProfilePolicy::for_agent(
-                &self.profile,
-                &rules,
-                self.log.clone(),
-            )?);
+            let next = Arc::new(
+                CommandProfilePolicy::for_agent(&self.profile, &rules, self.log.clone())?
+                    .with_history(self.store.history()),
+            );
             if self.store.revision().await? == version {
                 *cached = Some((version, next.clone()));
                 return Ok(next);
@@ -79,6 +78,13 @@ impl OperationAuthorizationPolicy for AgentCommandPolicy {
         request: &'a OperationAuthorizationDecisionRequest,
     ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
         Box::pin(async move { self.current().await?.preview(request).await })
+    }
+
+    fn inspect<'a>(
+        &'a self,
+        request: &'a OperationAuthorizationDecisionRequest,
+    ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
+        Box::pin(async move { self.current().await?.inspect(request).await })
     }
 
     fn evaluate<'a>(

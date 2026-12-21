@@ -76,6 +76,7 @@ use cloud_terrastodon_bmc_helix_cli::BmcHelixTicketShowArgs;
 use cloud_terrastodon_bmc_helix_cli::BmcHelixWorkOrderListArgs;
 use cloud_terrastodon_bmc_helix_cli::BmcHelixWorkOrderShowArgs;
 use cloud_terrastodon_cli_types::CloudTerrastodonAccountArgument;
+use cloud_terrastodon_shell::SafetyHistoryArgs;
 use cloud_terrastodon_shell::SafetyProfileShowArgs;
 use cloud_terrastodon_shell::SafetyRuleShowArgs;
 use cloud_terrastodon_shell::agent_chat::AgentChatListArgs;
@@ -254,6 +255,15 @@ impl PortalAddress {
             }
             PortalTabTarget::Page(PortalPage::AgentChatTools) => {
                 return Ok(Some("ct safety profile list".into()));
+            }
+            PortalTabTarget::RuleHistory(profile) => {
+                return format_shell_command(
+                    "ct safety history".into(),
+                    &SafetyHistoryArgs {
+                        profile: profile.clone(),
+                    },
+                )
+                .map(Some);
             }
             PortalTabTarget::RuleProfile { profile, rule } => {
                 let command = match rule {
@@ -622,6 +632,7 @@ impl PortalAddress {
                 | PortalHelixServerView::FilteredTicket { id, .. } => id.to_string(),
                 _ => server.to_string(),
             },
+            PortalTabTarget::RuleHistory(profile) => profile.as_ref()?.to_string(),
             PortalTabTarget::RuleProfile { profile, rule } => rule
                 .as_ref()
                 .map_or_else(|| profile.to_string(), ToString::to_string),

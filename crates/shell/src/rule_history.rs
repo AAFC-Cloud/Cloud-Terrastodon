@@ -1,0 +1,367 @@
+use crate::AgentApprovalStore;
+use crate::CommandProfileId;
+use crate::RuleContribution;
+use crate::RuleHistoryEntry;
+use crate::RulePhase;
+use crate::RuleVerdict;
+use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
+use eyre::Result;
+use eyre::WrapErr;
+use eyre::ensure;
+use std::collections::HashMap;
+use std::fs;
+use std::fs::File;
+use std::fs::OpenOptions;
+use std::io::ErrorKind;
+use std::io::Read;
+use std::io::Seek;
+use std::io::SeekFrom;
+use std::io::Write;
+use std::path::PathBuf;
+use std::time::SystemTime;
+use tempfile::NamedTempFile;
+
+/// Recent invocation metadata for one workspace, shared by its chat and
+/// notebook hosts. This file is deliberately independent of the decision
+/// log: rotating it can never issue, consume or revoke a permit.
+#[derive(Debug, Clone)]
+pub struct RuleHistory {
+    directory: PathBuf,
+}
+
+impl AgentApprovalStore {
+    pub fn history(&self) -> RuleHistory {
+        RuleHistory {
+            directory: self.directory().to_owned(),
+        }
+    }
+}
+
+impl RuleHistory {
+    /// Bound the on-disk log independently of the number of open notebooks.
+    const MAX_BYTES: u64 = 2 * 1024 * 1024;
+    pub const LIMIT: usize = 500;
+
+    pub(crate) fn record(
+        &self,
+        request: &OperationAuthorizationDecisionRequest,
+        profile: &CommandProfileId,
+        phase: RulePhase,
+        decision: RuleVerdict,
+        contributions: Vec<RuleContribution>,
+    ) {
+        if let Some(entry) =
+            RuleHistoryEntry::from_request(request, profile, phase, decision, contributions)
+            && let Err(error) = self.append(&entry)
+        {
+            // A history write failure cannot change a live decision, including
+            // one that has already consumed a limited-use permit.
+            tracing::warn!(error = %format!("{error:#}"), "Could not save rule history");
+        }
+    }
+
+    fn append(&self, entry: &RuleHistoryEntry) -> Result<()> {
+        let mut line = facet_json::to_string(entry)?;
+        line.push('\n');
+        ensure!(
+            line.len() as u64 <= Self::MAX_BYTES / 2,
+            "Rule history entry exceeds the retention limit"
+        );
+        fs::create_dir_all(&self.directory)?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.directory.join("rule-history.lock"))?;
+        lock.lock().wrap_err("Locking rule history")?;
+        let path = self.directory.join("rule-history.ndjson");
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)?;
+        let length = file.seek(SeekFrom::End(0))?;
+        if length > 0 {
+            file.seek(SeekFrom::End(-1))?;
+            let mut last = [0_u8];
+            file.read_exact(&mut last)?;
+            if last != [b'\n'] || length + line.len() as u64 > Self::MAX_BYTES {
+                // Recover a torn tail and compact under the same lock. Publish
+                // only complete records, keeping the previous file on failure.
+                let start = length.saturating_sub(Self::MAX_BYTES / 2);
+                file.seek(SeekFrom::Start(start))?;
+                let mut recent = Vec::new();
+                file.read_to_end(&mut recent)?;
+                drop(file);
+                let mut replacement = NamedTempFile::new_in(&self.directory)?;
+                for (index, record) in recent.split_inclusive(|b| *b == b'\n').enumerate() {
+                    if (start == 0 || index != 0) && record.ends_with(b"\n") {
+                        replacement.write_all(record)?;
+                    }
+                }
+                replacement.write_all(line.as_bytes())?;
+                replacement
+                    .persist(&path)
+                    .wrap_err("Publishing compacted rule history")?;
+                return Ok(());
+            }
+        }
+        file.write_all(line.as_bytes())?;
+        Ok(())
+    }
+
+    /// Cheap change detection for open history tabs across processes.
+    /// The append length catches changes within the filesystem's clock tick.
+    pub fn revision(&self) -> Result<Option<(SystemTime, u64)>> {
+        match fs::metadata(self.directory.join("rule-history.ndjson")) {
+            Ok(metadata) => Ok(Some((metadata.modified()?, metadata.len()))),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error).wrap_err("Checking rule history for changes"),
+        }
+    }
+
+    /// Return the latest distinct checks, newest first. Admission often
+    /// inspects a prepared request more than once before consuming permission.
+    /// Preserve changes in the decision, profile, matched rules and effects.
+    pub fn recent(&self, profile: Option<&CommandProfileId>) -> Result<Vec<RuleHistoryEntry>> {
+        let lock = match File::open(self.directory.join("rule-history.lock")) {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error).wrap_err("Opening rule history lock"),
+        };
+        lock.lock_shared().wrap_err("Reading rule history")?;
+        let bytes = match fs::read(self.directory.join("rule-history.ndjson")) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error).wrap_err("Loading rule history"),
+        };
+        drop(lock);
+        let mut entries: Vec<RuleHistoryEntry> = Vec::new();
+        let mut latest = HashMap::new();
+        // A record is committed by its trailing newline. A partial final
+        // UTF-8 codepoint is harmless and is repaired on the next write.
+        let Some(end) = bytes.iter().rposition(|byte| *byte == b'\n') else {
+            return Ok(entries);
+        };
+        for line in bytes[..end].rsplit(|byte| *byte == b'\n') {
+            let entry: RuleHistoryEntry =
+                facet_json::from_slice(line).wrap_err("Reading a saved rule history entry")?;
+            let selected = profile.is_none_or(|id| *id == entry.profile);
+            if let Some(attempt) = entry.attempt_id {
+                let key = (attempt, entry.phase, entry.call, entry.run);
+                if !selected {
+                    // Do not coalesce two checks separated by a change to
+                    // another profile, even in a single-profile view.
+                    latest.remove(&key);
+                    continue;
+                }
+                if let Some(&index) = latest.get(&key) {
+                    let prior: &RuleHistoryEntry = &entries[index];
+                    if prior.profile == entry.profile
+                        && prior.decision == entry.decision
+                        && prior.origin == entry.origin
+                        && prior.operation == entry.operation
+                        && prior.argument_shapes == entry.argument_shapes
+                        && prior.contributions == entry.contributions
+                        && prior.effects == entry.effects
+                    {
+                        continue;
+                    }
+                }
+                latest.insert(key, entries.len());
+            }
+            if selected {
+                entries.push(entry);
+            }
+            if entries.len() == Self::LIMIT {
+                break;
+            }
+        }
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.checked_at));
+        Ok(entries)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CloudTerrastodonShellExpression;
+    use crate::NotebookCellId;
+    use crate::NotebookId;
+    use crate::SafetyHistoryArgs;
+    use cloud_terrastodon_execution::ExecutionOrigin;
+    use cloud_terrastodon_execution::ExpressionSurface;
+    use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
+    use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
+    use jiff::Timestamp;
+    use teamy_cancellation::CancellationToken;
+    use uuid::Uuid;
+
+    fn request(
+        notebook: NotebookId,
+        cell: NotebookCellId,
+    ) -> Result<OperationAuthorizationDecisionRequest> {
+        let mut stages = "echo private-input"
+            .parse::<CloudTerrastodonShellExpression>()?
+            .review_stages(None)?;
+        stages[0].begin_attempt();
+        Ok(stages[0].to_decision_request(
+            ExecutionOrigin::User,
+            OperationAuthorizationScopeContext::default()
+                .with_notebook_id(notebook.to_string())
+                .with_cell_id(cell.to_string())
+                .with_new_cell_run("omit-this-digest".into())
+                .with_surface(ExpressionSurface::NotebookCell),
+        ))
+    }
+
+    #[tokio::test]
+    async fn live_checks_are_private_grouped_by_attempt_and_filtered_by_resolved_profile()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = AgentApprovalStore::new(dir.path().into());
+        let profile = CommandProfileId::new("reviewer")?;
+        store.create_profile(profile.clone(), None)?;
+        let policy = store.activate_profile(&profile)?;
+        let active = policy.profile(&CommandProfileId::default())?;
+        let book = NotebookId::new();
+        let cell = NotebookCellId::new();
+        let request = request(book, cell)?;
+        let history = store.history();
+        let log = OperationAuthorizationDecisionLog::in_memory();
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let now = Timestamp::now();
+                active.evaluate_sync(&request, &[], Some(&log), now, &scope)?;
+                active
+                    .verdict(RulePhase::Admission, &request, now, &scope)
+                    .await?;
+                assert!(history.recent(None)?.is_empty());
+                for _ in 0..2 {
+                    active.review_notebook(&request, &log, &history, now, &scope)?;
+                }
+                eyre::Ok(())
+            })
+            .await?;
+        let preview = SafetyHistoryArgs {
+            profile: Some(CommandProfileId::default()),
+        };
+        let initial = preview.list(&store)?;
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0].profile, profile);
+        assert_eq!(initial[0].notebook, Some(book));
+        assert_eq!(initial[0].cell, Some(cell));
+        assert!(initial[0].run.is_some());
+        assert_eq!(initial[0].decision, RuleVerdict::Ask);
+        history.record(
+            &request,
+            &profile,
+            RulePhase::Admission,
+            RuleVerdict::Permit,
+            vec![],
+        );
+        history.record(
+            &request,
+            &profile,
+            RulePhase::Disclosure,
+            RuleVerdict::Deny,
+            vec![],
+        );
+        history.record(
+            &request,
+            &CommandProfileId::base(),
+            RulePhase::Admission,
+            RuleVerdict::Ask,
+            vec![],
+        );
+        let reopened = AgentApprovalStore::new(dir.path().into());
+        let rows = preview.list(&reopened)?;
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].phase, RulePhase::Disclosure);
+        assert_eq!(rows[1].decision, RuleVerdict::Permit);
+        assert_eq!(rows[2].decision, RuleVerdict::Ask);
+        assert_eq!(SafetyHistoryArgs::default().list(&reopened)?.len(), 4);
+        let text = fs::read_to_string(dir.path().join("rule-history.ndjson"))?;
+        for excluded in [
+            "private-input",
+            "omit-this-digest",
+            "canonical_arguments",
+            "presented_arguments",
+        ] {
+            assert!(!text.contains(excluded));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cross_chat_history_requires_the_existing_inventory_exception() -> Result<()> {
+        use crate::AgentChatThreadId;
+        use crate::ShellRuleEngine;
+        use crate::ShellRuleExpression;
+        let dir = tempfile::tempdir()?;
+        let store = AgentApprovalStore::new(dir.path().into());
+        let chat = AgentChatThreadId::new();
+        let request = "safety history"
+            .parse::<CloudTerrastodonShellExpression>()?
+            .single_stage()?
+            .to_decision_request(
+                ExecutionOrigin::Agent,
+                OperationAuthorizationScopeContext::default()
+                    .with_thread_id(chat.to_string())
+                    .with_surface(ExpressionSurface::AgentChat),
+            );
+        store.enable_shell_rules(vec!["permit".parse()?])?;
+        assert!(ShellRuleEngine::check_chat_scope(&request, Some(&store), None).is_err());
+        let rows = store.history().recent(None)?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].chat, Some(chat));
+        assert_eq!(rows[0].decision, RuleVerdict::Deny);
+        assert!(
+            rows[0]
+                .contributions
+                .iter()
+                .any(|rule| rule.id.as_str() == ShellRuleExpression::CHAT_SCOPE_ID)
+        );
+        store.enable_shell_rules(vec!["permit --chat-access".parse()?])?;
+        ShellRuleEngine::check_chat_scope(&request, Some(&store), None)?;
+        Ok(())
+    }
+
+    #[test]
+    fn rotation_and_interrupted_appends_preserve_the_most_recent_complete_records() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = AgentApprovalStore::new(dir.path().into());
+        let history = store.history();
+        let request = request(NotebookId::new(), NotebookCellId::new())?;
+        let mut row = RuleHistoryEntry::from_request(
+            &request,
+            &CommandProfileId::base(),
+            RulePhase::Admission,
+            RuleVerdict::Ask,
+            vec![],
+        )
+        .unwrap();
+        row.argument_shapes.push("synthetic_type".repeat(8000));
+        let path = dir.path().join("rule-history.ndjson");
+        for index in 1..=30 {
+            row.attempt_id = Some(Uuid::new_v4());
+            row.checked_at = Timestamp::from_second(index)?;
+            history.append(&row)?;
+        }
+        assert!(path.metadata()?.len() < RuleHistory::MAX_BYTES);
+        let mut file = OpenOptions::new().append(true).open(&path)?;
+        file.write_all(&[0xc3])?;
+        drop(file);
+        assert_eq!(history.recent(None)?[0], row);
+        row.attempt_id = Some(Uuid::new_v4());
+        row.checked_at = Timestamp::from_second(31)?;
+        history.append(&row)?;
+        let saved = history.recent(None)?;
+        assert_eq!(saved[0], row);
+        assert_eq!(saved[1].checked_at, Timestamp::from_second(30)?);
+        assert!(saved.len() < 31);
+        Ok(())
+    }
+}

@@ -54,12 +54,21 @@ impl ChatSnapshot {
         policy: &crate::AgentApprovalPolicy,
         call: &ChatToolCall,
     ) -> Result<crate::AgentApprovalRule> {
+        self.check_disclosure(policy, call, None)
+    }
+
+    pub(super) fn check_disclosure(
+        &self,
+        policy: &crate::AgentApprovalPolicy,
+        call: &ChatToolCall,
+        history: Option<&crate::RuleHistory>,
+    ) -> Result<crate::AgentApprovalRule> {
         let stages = call
             .stages
             .iter()
             .map(|entry| entry.restored().stage)
             .collect::<Vec<_>>();
-        policy.disclosure_for(&stages, &self.review_scope(call.id))
+        policy.disclosure_with_history(&stages, &self.review_scope(call.id), history)
     }
 
     pub fn model_system_prompt(&self) -> String {

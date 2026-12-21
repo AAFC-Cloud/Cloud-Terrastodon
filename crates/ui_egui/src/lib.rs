@@ -258,6 +258,8 @@ mod resource_output;
 mod resource_output_ui;
 mod resource_snapshot;
 mod review_response_draft_editor;
+mod rule_history_row;
+mod rule_history_view;
 mod rule_profile_picker;
 pub mod run_app;
 mod run_log_view;

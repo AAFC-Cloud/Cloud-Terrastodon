@@ -1,6 +1,10 @@
 use crate::AgentApprovalPolicy;
 use crate::CommandProfile;
 use crate::CommandProfileId;
+use crate::RuleHistory;
+use crate::RulePhase;
+use crate::RuleVerdict;
+use crate::ShellRuleEngine;
 use crate::ShellRuleEntry;
 use crate::agent_rule_catalog::AgentRuleCatalog;
 use cloud_terrastodon_execution::ExecutionFuture;
@@ -21,6 +25,7 @@ pub struct CommandProfilePolicy {
     baseline_valid: bool,
     enforces_agent_profile: bool,
     decision_log: OperationAuthorizationDecisionLog,
+    history: Option<RuleHistory>,
 }
 
 impl CommandProfilePolicy {
@@ -36,7 +41,14 @@ impl CommandProfilePolicy {
             profile,
             base_rules,
             decision_log,
+            history: None,
         }
+    }
+
+    /// Only live hosts opt into history. Hypothetical previews stay side-effect free.
+    pub fn with_history(mut self, history: RuleHistory) -> Self {
+        self.history = Some(history);
+        self
     }
 
     /// Apply saved agent restrictions alongside the host's chosen profile.
@@ -52,6 +64,29 @@ impl CommandProfilePolicy {
 
     pub fn profile(&self) -> &CommandProfile {
         &self.profile
+    }
+
+    fn admit<'a>(
+        &'a self,
+        request: &'a OperationAuthorizationDecisionRequest,
+        consume: bool,
+    ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
+        let Some(history) = &self.history else {
+            return self.decide(request, consume);
+        };
+        Box::pin(async move {
+            let (result, contributions) =
+                ShellRuleEngine::explain(self.decide(request, consume)).await;
+            let decision = result?;
+            history.record(
+                request,
+                &self.profile.id,
+                RulePhase::Admission,
+                RuleVerdict::from(&decision),
+                contributions,
+            );
+            Ok(decision)
+        })
     }
 
     fn decide<'a>(
@@ -96,11 +131,18 @@ impl OperationAuthorizationPolicy for CommandProfilePolicy {
         self.decide(request, false)
     }
 
+    fn inspect<'a>(
+        &'a self,
+        request: &'a OperationAuthorizationDecisionRequest,
+    ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
+        self.admit(request, false)
+    }
+
     fn evaluate<'a>(
         &'a self,
         request: &'a OperationAuthorizationDecisionRequest,
     ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
-        self.decide(request, true)
+        self.admit(request, true)
     }
 }
 #[tokio::test]

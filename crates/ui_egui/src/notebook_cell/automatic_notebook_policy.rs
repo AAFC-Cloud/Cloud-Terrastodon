@@ -19,7 +19,12 @@ impl AutomaticNotebookPolicy {
     fn admit<'a>(
         &'a self,
         request: &'a OperationAuthorizationDecisionRequest,
-        consume: bool,
+        check: impl FnOnce(
+            &'a dyn OperationAuthorizationPolicy,
+            &'a OperationAuthorizationDecisionRequest,
+        ) -> ExecutionFuture<'a, OperationAuthorizationDecision>
+        + Send
+        + 'a,
     ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
         Box::pin(async move {
             let read = ReadOnlyAuthorizationPolicy.preview(request).await?;
@@ -36,11 +41,7 @@ impl AutomaticNotebookPolicy {
                 } else {
                     &self.human
                 };
-            if consume {
-                policy.evaluate(request).await
-            } else {
-                policy.inspect(request).await
-            }
+            check(policy, request).await
         })
     }
 }
@@ -56,21 +57,21 @@ impl OperationAuthorizationPolicy for AutomaticNotebookPolicy {
         &'a self,
         request: &'a OperationAuthorizationDecisionRequest,
     ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
-        self.admit(request, false)
+        self.admit(request, |policy, request| policy.preview(request))
     }
 
     fn inspect<'a>(
         &'a self,
         request: &'a OperationAuthorizationDecisionRequest,
     ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
-        self.admit(request, false)
+        self.admit(request, |policy, request| policy.inspect(request))
     }
 
     fn evaluate<'a>(
         &'a self,
         request: &'a OperationAuthorizationDecisionRequest,
     ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
-        self.admit(request, true)
+        self.admit(request, |policy, request| policy.evaluate(request))
     }
 }
 

@@ -57,6 +57,7 @@ impl MyApp {
                 self.agent_chat.can_refresh_models()
             }
             PortalTabTarget::Page(PortalPage::AgentChatTools | PortalPage::Notebooks)
+            | PortalTabTarget::RuleHistory(_)
             | PortalTabTarget::RuleProfile { .. }
             | PortalTabTarget::Notebook { .. } => true,
             PortalTabTarget::Page(PortalPage::HelixServers)
@@ -372,6 +373,9 @@ impl MyApp {
         match target {
             PortalTabTarget::Page(PortalPage::AgentChat | PortalPage::AgentChatModels) => {
                 self.refresh_agent_chat_models(ui.ctx())
+            }
+            PortalTabTarget::RuleHistory(profile) => {
+                crate::rule_history_view::RuleHistoryView::refresh(ui, self, profile.as_ref());
             }
             PortalTabTarget::Page(PortalPage::AgentChatTools)
             | PortalTabTarget::RuleProfile { .. } => {

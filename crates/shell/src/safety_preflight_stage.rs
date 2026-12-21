@@ -38,7 +38,11 @@ impl SafetyPreflightStage {
         if !contributions.is_empty() {
             reason.push_str(&format!(
                 " · Rules evaluated in order · {}",
-                contributions.join(", ")
+                contributions
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ));
         }
         Self {

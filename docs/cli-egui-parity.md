@@ -209,6 +209,34 @@ automatically. Review any custom rule that matches a renamed command by its
 operation identifier. Use `safety rule test` to check which execution rules
 match the new name.
 
+### Rule history
+
+Select **Rule history** in **Rules & Profiles** for recent checks across
+notebooks and chats in the current workspace. The same link on a profile
+filters the view to that profile. The terminal equivalents are
+`ct safety history` and `ct safety history --profile restricted`.
+
+Search by command, rule ID or type name. Click a command for its argument
+definition. Expand a row to see which rules contributed, follow argument
+types such as `AzureAuthenticationArgs` to the Registry, or reopen the
+originating notebook or chat. Rule links open the current definition.
+Types from an unavailable build retain their recorded names.
+
+Each row describes a live policy check. **Ask** means the check required
+review. A later approval can produce a separate **Permit** for the same
+attempt. Execution and disclosure are separate. A permit alone says nothing
+about whether a command finished or a model received its result. Repeated
+identical checks on the same attempt appear once. Hypothetical stages inside
+`safety preflight` and `safety test` do not generate attempts.
+
+History starts with new checks. It retains type and command names, effects,
+identifiers, decisions and times. It excludes command arguments, rule source,
+tool output, messages and reviewer notes. Deleting a journal leaves this
+independent history intact. The view returns up to 500 recent checks from
+a rotating 2 MiB file. Rotation leaves saved grants and denials unchanged.
+History covers multiple chats. An agent needs an explicit `permit --chat-access`
+for the history command, just as it does for the chat inventory.
+
 ### Testing a profile in a notebook
 
 Pipe a command into `safety test` to evaluate its rule decisions without preparing
@@ -360,10 +388,14 @@ specific account, tenant, organization, project, or Helix server.
 | Agent Chat thread titles and system prompt template | `ct agent chat rename <chat-id> <title>` for an open thread, `ct agent prompt show`, `ct agent prompt set <prompt>` for future threads, and `ct agent prompt template` for the built-in version |
 | Rules & Profiles | `ct safety profile list`, `show <id>`, `create <id> [--from <source>]` and `use <id>` |
 | Notebook and chat profile selection | `ct notebook create <title> --profile <id>`, `ct notebook profile <book> --profile <id>`, `ct agent chat create --model <model> --profile <id>` and `ct agent chat permissions <chat> --profile <id>` |
+| Rule history in all notebooks and chats | `ct safety history [--profile <id>]` |
 | Rule detail and revision review | `ct safety rule list`, `show <id>`, `add --target both --expression <rule>` and `review <id> --revision <revision> --decision <enable\|keep-disabled\|delete>` each accept `--profile <id>`. |
 | Rule templates and tests | `ct safety rule template human-reads`, `ct safety rule test [--profile <id>] -- <command>` and the shell pipeline `<command> \| safety test [--profile <id>]` |
 | Execution plan | `ct safety preflight '<expression>'` previews the current execution policy, resources and deferred checks. |
 | Models, global tool result limits | `ct ollama approvals settings [--max-result-tokens <n>] [--unknown-context-tokens <n>]` |
+| Registry types, Things and references | `ct registry type list [--things-only]` and `ct registry type show <name>` |
+| Registry operations and functions | `ct registry operation list` and `ct registry entry list` |
+| Mods and individual builds | `ct mod list`, `ct mod inspect <key>` and `ct mod add <executable> [--in-place] [--digest <sha256>]` |
 | Commands and expanded help | `ct shell "help list --short"` and `ct shell "help <command> --text"` |
 | Read-only shell notebook code cell | `ct shell '<expression>'`. Supply explicit group IDs on the CLI in place of a GUI session variable. |
 

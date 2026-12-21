@@ -1,7 +1,10 @@
 use crate::AgentRuleId;
 use crate::CloudTerrastodonShellExpression;
 use crate::CommandProfileId;
+use crate::RuleContribution;
 use crate::RuleEvaluationContext;
+use crate::RulePhase;
+use crate::RuleVerdict;
 use crate::ShellRuleEntry;
 use crate::ShellRuleExpression;
 use cloud_terrastodon_execution::ExecutionFuture;
@@ -21,8 +24,8 @@ use teamy_cancellation::CancellationScope;
 use teamy_cancellation::CancellationToken;
 
 tokio::task_local! {
-    // Observation is local to this preview future. Never include argument values.
-    static EXPLANATION: std::cell::RefCell<Vec<String>>;
+    // Observation is local to one evaluation. Never include argument values.
+    static EXPLANATION: std::cell::RefCell<Vec<RuleContribution>>;
 }
 
 /// Evaluates ordered `ct` shell authorization rules in isolated subshells,
@@ -36,7 +39,9 @@ pub struct ShellRuleEngine {
 }
 
 impl ShellRuleEngine {
-    pub(crate) async fn explain<T>(evaluation: impl Future<Output = T>) -> (T, Vec<String>) {
+    pub(crate) async fn explain<T>(
+        evaluation: impl Future<Output = T>,
+    ) -> (T, Vec<RuleContribution>) {
         EXPLANATION
             .scope(Default::default(), async {
                 let result = evaluation.await;
@@ -91,12 +96,20 @@ impl ShellRuleEngine {
                 let active = policy.shell_rule_engine()?.with_decision_log(
                     OperationAuthorizationDecisionLog::open_shared(store.decision_log_path())?,
                 );
-                if matches!(
-                    futures::executor::block_on(active.inspect(request))?,
-                    OperationAuthorizationDecision::Permit(_)
-                ) {
+                let (result, contributions) =
+                    futures::executor::block_on(Self::explain(active.inspect(request)));
+                if matches!(result?, OperationAuthorizationDecision::Permit(_)) {
                     return Ok(());
                 }
+                // Chat scope is enforced before ChatReview can admit the
+                // proposal. Preserve the rejected attempt at that boundary.
+                store.history().record(
+                    request,
+                    policy.active_profile_id(),
+                    RulePhase::Admission,
+                    RuleVerdict::Deny,
+                    contributions,
+                );
             }
             eyre::bail!("{}", d.format_diagnostic());
         }
@@ -262,13 +275,14 @@ impl ShellRuleEngine {
             let contribution = rule_context.decision()?;
             chat_access |= rule_context.has_chat_access();
             let _ = EXPLANATION.try_with(|trace| {
-                let action = match &contribution {
-                    Some(OperationAuthorizationDecision::Permit(_)) => "permit",
-                    Some(OperationAuthorizationDecision::Deny(_)) => "deny",
-                    Some(OperationAuthorizationDecision::Ask(_)) => "require review",
-                    _ => return,
-                };
-                trace.borrow_mut().push(format!("{} ({action})", entry.id));
+                if let Some(decision) = &contribution
+                    && !matches!(decision, OperationAuthorizationDecision::Abstain)
+                {
+                    trace.borrow_mut().push(RuleContribution {
+                        id: entry.id.clone(),
+                        verdict: RuleVerdict::from(decision),
+                    });
+                }
             });
             match contribution {
                 Some(OperationAuthorizationDecision::Deny(mut deny)) => {

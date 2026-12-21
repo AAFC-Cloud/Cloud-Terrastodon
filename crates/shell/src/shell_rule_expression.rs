@@ -53,6 +53,7 @@ pub struct ShellRuleExpression(Arc<str>);
 impl ShellRuleExpression {
     pub(crate) const CHAT_SCOPE_ID: &str = "built-in:chat-scope";
     fn chat_scope() -> Result<Self> {
+        use crate::SafetyHistoryArgs;
         use crate::agent_chat::*;
         use cloud_terrastodon_registry::canonical_operation_name;
         let scoped = [
@@ -103,7 +104,7 @@ impl ShellRuleExpression {
         ]
         .map(canonical_operation_name);
         let inventory = ShellTokenStream::quote_argument(&facet_json::to_string(
-            &[AgentChatListArgs::SHAPE]
+            &[AgentChatListArgs::SHAPE, SafetyHistoryArgs::SHAPE]
                 .map(canonical_operation_name)
                 .to_vec(),
         )?);
@@ -372,7 +373,7 @@ impl ShellRuleExpression {
             ),
             (
                 Self::CHAT_SCOPE_ID,
-                6,
+                7,
                 "Protect chat ownership and private drafts",
                 Self::chat_scope()?,
             ),

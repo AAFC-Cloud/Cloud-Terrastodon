@@ -73,11 +73,12 @@ impl<'a> ChatReview<'a> {
         })
     }
     fn evaluate(&self, stage: &AgentShellStage) -> Result<AgentShellStageEvaluation> {
-        stage.evaluate_with_log(
+        stage.evaluate_with_history(
             &self.policy,
             self.executor.scope_context(),
             Some(&self.log),
             Timestamp::now(),
+            Some(&self.rules.history()),
         )
     }
     pub async fn prepare(
@@ -281,11 +282,12 @@ impl ShellInvocationApproval for ChatReview<'_> {
                 .chats()
                 .snapshot(self.thread)?
                 .policy(self.rules)?;
-            let evaluation = stage.evaluate_with_log(
+            let evaluation = stage.evaluate_with_history(
                 &policy,
                 self.executor.scope_context(),
                 Some(&self.log),
                 Timestamp::now(),
+                Some(&self.rules.history()),
             )?;
             match evaluation.evaluation.effective_rule {
                 Rule::Deny => {

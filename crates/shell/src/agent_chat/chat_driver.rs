@@ -524,7 +524,11 @@ impl ChatStore {
                     }
                 }
                 S::ReviewingOutput(cid) => {
-                    let policy = chat.disclosure_rule(&chat.policy(rules)?, chat.call(cid)?)?;
+                    let policy = chat.check_disclosure(
+                        &chat.policy(rules)?,
+                        chat.call(cid)?,
+                        Some(&rules.history()),
+                    )?;
                     let sharing = match (&chat.call(cid)?.review, policy) {
                         (_, Rule::Deny) => Rule::Deny,
                         (Some(ChatReviewChoice::Run { deferred, .. }), _)
@@ -553,7 +557,7 @@ impl ChatStore {
                 S::Replying(cid) => {
                     let c = chat.call(cid)?;
                     let policy = chat.policy(rules)?;
-                    let current = chat.disclosure_rule(&policy, c)?;
+                    let current = chat.check_disclosure(&policy, c, Some(&rules.history()))?;
                     let explicitly_shared = matches!(
                         c.review,
                         Some(ChatReviewChoice::Run {

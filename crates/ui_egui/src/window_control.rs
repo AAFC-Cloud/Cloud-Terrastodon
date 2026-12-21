@@ -294,6 +294,10 @@ impl MyApp {
                         }
                     };
                     PortalTabTarget::Chat { id, view }
+                } else if page == "rules/history" {
+                    PortalTabTarget::RuleHistory(None)
+                } else if let Some(id) = page.strip_prefix("rules/history/") {
+                    PortalTabTarget::RuleHistory(Some(id.parse()?))
                 } else if page == "mods/add" {
                     PortalTabTarget::ModAdd
                 } else if let Some(route) = page.strip_prefix("registry/") {

@@ -1289,6 +1289,13 @@ async fn chat_parity_default_approval_reviews_the_tool_command_and_result_separa
             reopened
                 .drive(id, &rules, &executor, &results, ChatDriveMode::Step)
                 .await?;
+            let history = crate::SafetyHistoryArgs::default().list(&rules)?;
+            let checks = history.iter().filter(|entry| entry.chat == Some(id) && entry.call == Some(call))
+                .collect::<Vec<_>>();
+            assert!(checks.iter().any(|row| row.phase == crate::RulePhase::Admission && row.decision == crate::RuleVerdict::Ask));
+            assert_eq!(checks.iter().filter(|row| row.phase == crate::RulePhase::Disclosure && row.decision == crate::RuleVerdict::Ask).count(), 1);
+            let metadata = std::fs::read_to_string(dir.path().join("rule-history.ndjson"))?;
+            assert!(!metadata.contains("private") && !metadata.contains("local only"));
             let chat = store.snapshot(id)?;
             let c = chat.call(call)?;
             assert!(

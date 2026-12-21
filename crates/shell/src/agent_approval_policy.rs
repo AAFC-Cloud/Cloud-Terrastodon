@@ -6,7 +6,9 @@ use crate::AgentRuleRecord;
 use crate::AgentShellStage;
 use crate::CommandProfile;
 use crate::CommandProfileId;
+use crate::RuleHistory;
 use crate::RulePhase;
+use crate::RuleVerdict;
 use crate::ShellRuleEngine;
 use crate::ShellRuleEntry;
 use crate::ShellRuleExpression;
@@ -218,21 +220,46 @@ impl AgentApprovalPolicy {
         stages: impl IntoIterator<Item = &'a AgentShellStage>,
         scope: &OperationAuthorizationScopeContext,
     ) -> Result<AgentApprovalRule> {
+        self.disclosure_with_history(stages, scope, None)
+    }
+
+    pub(crate) fn disclosure_with_history<'a>(
+        &self,
+        stages: impl IntoIterator<Item = &'a AgentShellStage>,
+        scope: &OperationAuthorizationScopeContext,
+        history: Option<&RuleHistory>,
+    ) -> Result<AgentApprovalRule> {
         let engine = ShellRuleEngine::new(self.disclosure_rules.clone());
         let mut permitted = false;
         let mut ask = false;
         let now = Timestamp::now();
         for stage in stages.into_iter().filter(|stage| stage.will_execute) {
             let request = stage.to_decision_request(ExecutionOrigin::Agent, scope.clone());
-            let decision = futures::executor::block_on(CancellationToken::new().with_async_scope(
-                async |cancel| engine.evaluate_rules(&request, now, &cancel).await,
-            ))?;
-            match decision {
-                OperationAuthorizationDecision::Deny(_) => return Ok(AgentApprovalRule::Deny),
+            let (result, contributions) = futures::executor::block_on(ShellRuleEngine::explain(
+                CancellationToken::new().with_async_scope(async |cancel| {
+                    engine.evaluate_rules(&request, now, &cancel).await
+                }),
+            ));
+            let rule = match result? {
+                OperationAuthorizationDecision::Deny(_) => AgentApprovalRule::Deny,
                 OperationAuthorizationDecision::Permit(_) if !stage.needs_pipeline_input => {
-                    permitted = true
+                    AgentApprovalRule::Allow
                 }
-                _ => ask = true,
+                _ => AgentApprovalRule::Ask,
+            };
+            if let Some(history) = history {
+                history.record(
+                    &request,
+                    self.active_profile_id(),
+                    RulePhase::Disclosure,
+                    RuleVerdict::from(rule),
+                    contributions,
+                );
+            }
+            match rule {
+                AgentApprovalRule::Deny => return Ok(rule),
+                AgentApprovalRule::Allow => permitted = true,
+                AgentApprovalRule::Ask => ask = true,
             }
         }
         Ok(if permitted && !ask {
@@ -289,6 +316,7 @@ impl AgentApprovalPolicy {
         scope_context: &OperationAuthorizationScopeContext,
         decision_log: Option<&OperationAuthorizationDecisionLog>,
         now: Timestamp,
+        history: Option<&RuleHistory>,
     ) -> Result<AgentCommandRuleEvaluation> {
         let fallback_rule = AgentApprovalRule::Ask;
         let request = stage.to_decision_request(ExecutionOrigin::Agent, scope_context.clone());
@@ -296,6 +324,15 @@ impl AgentApprovalPolicy {
             .shell_rule_engine()
             .wrap_err("Loading agent approval rules")?;
         if !AgentRuleCatalog::baseline_valid(engine.rules()) {
+            if let Some(history) = history {
+                history.record(
+                    &request,
+                    self.active_profile_id(),
+                    RulePhase::Admission,
+                    RuleVerdict::Deny,
+                    vec![],
+                );
+            }
             return Ok(AgentCommandRuleEvaluation {
                 requires_confirmation: false,
                 fallback_rule,
@@ -368,11 +405,24 @@ impl AgentApprovalPolicy {
             Some(format!(
                 "{} · {}",
                 decision_reason.as_deref().unwrap_or("Rule contributions"),
-                contributions.join(", ")
+                contributions
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ))
         } else {
             decision_reason
         };
+        if let Some(history) = history {
+            history.record(
+                &request,
+                self.active_profile_id(),
+                RulePhase::Admission,
+                RuleVerdict::from(configured_rule),
+                contributions,
+            );
+        }
         Ok(AgentCommandRuleEvaluation {
             requires_confirmation,
             fallback_rule,

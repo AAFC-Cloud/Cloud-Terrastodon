@@ -1391,6 +1391,9 @@ impl NotebookCell {
         let source = self.source.clone();
         let variables = variables.clone();
         let human_profile = human_profile.clone();
+        let history =
+            AgentApprovalStore::for_demo_scope(executor.account_scope().map(|s| s.account_id()))
+                .history();
         let decision_log = decision_log.clone();
         self.auto_run_due = None;
         self.clear_result();
@@ -1411,10 +1414,10 @@ impl NotebookCell {
                     && stage.run_as != Some(ShellRunAs::Agent)
             }) {
                 let request = stage.decision_for_executor(&authorized_executor);
-                let decision = human_profile.evaluate_sync(
+                let decision = human_profile.review_notebook(
                     &request,
-                    &[],
-                    Some(&decision_log),
+                    &decision_log,
+                    &history,
                     now,
                     authorized_executor.cancellation(),
                 )?;
@@ -1561,14 +1564,14 @@ impl NotebookCell {
             async move |scope| {
                 let result = async {
                     let executor = job_executor.with_cancellation_scope(scope);
+                    let store = AgentApprovalStore::for_demo_scope(
+                        executor.account_scope().map(|s| s.account_id()),
+                    );
                     let agent = if !executor.caller().is_human()
                         || expression.notebook_agent_access()? != NotebookAgentAccess::None
                     {
                         let id = agent_profile_id
                             .ok_or_else(|| eyre!("Missing notebook agent profile"))?;
-                        let store = AgentApprovalStore::for_demo_scope(
-                            executor.account_scope().map(|s| s.account_id()),
-                        );
                         let log = match &admission {
                             NotebookAdmission::Manual(_, log)
                             | NotebookAdmission::Automatic(_, log) => log.clone(),
@@ -1579,7 +1582,7 @@ impl NotebookCell {
                         };
                         Some(AgentCommandPolicy::new(
                             id,
-                            store,
+                            store.clone(),
                             log.for_job(executor.cancellation()),
                         ))
                     } else {
@@ -1598,7 +1601,8 @@ impl NotebookCell {
                                     profile,
                                     Vec::new(),
                                     log.for_job(executor.cancellation()),
-                                ),
+                                )
+                                .with_history(store.history()),
                                 ctx.clone(),
                                 prompts,
                                 executor.cancellation().clone(),
@@ -1614,7 +1618,8 @@ impl NotebookCell {
                                         profile,
                                         Vec::new(),
                                         log.for_job(executor.cancellation()),
-                                    ),
+                                    )
+                                    .with_history(store.history()),
                                 },
                             )),
                         #[cfg(test)]

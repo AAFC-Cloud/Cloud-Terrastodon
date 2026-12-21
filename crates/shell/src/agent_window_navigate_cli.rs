@@ -4,7 +4,7 @@ use facet::Facet;
 ///
 /// Use shell, chats or agent-chat to open Chats. Other Shell destinations
 /// include notebooks, examples, models, profiles (or rules), system-prompt,
-/// commands, registry, registry/things, registry/operations, registry/functions,
+/// rules/history[/PROFILE], commands, registry, registry/things, registry/operations, registry/functions,
 /// registry/type/NAME, mods, mods/add, chat/ID, chat/ID/context[/rich|/json] and notebook/ID.
 /// Portal pages include home, resources, resource-groups and subscriptions.
 #[derive(Debug, Facet)]

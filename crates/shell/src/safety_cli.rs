@@ -1,6 +1,8 @@
 use crate::AgentApprovalStore;
 use crate::AgentShellCommand;
+use crate::RuleHistoryEntry;
 use crate::RuleTestResult;
+use crate::SafetyHistoryArgs;
 use crate::SafetyPreflightArgs;
 use crate::SafetyPreflightReport;
 use crate::SafetyProfileArgs;
@@ -27,6 +29,8 @@ pub struct SafetyArgs {
 #[derive(Debug, Facet)]
 #[repr(u8)]
 pub enum SafetyCommand {
+    /// Inspect recent permission checks across notebooks and chats.
+    History(SafetyHistoryArgs),
     /// Manage named profiles of execution and disclosure rules.
     Profile(SafetyProfileArgs),
     /// Inspect, propose, test and review rules within a profile.
@@ -55,6 +59,7 @@ impl SafetyArgs {
         children: ShellChildren,
     ) -> Result<CliOutput> {
         match self.command {
+            SafetyCommand::History(args) => args.invoke(store),
             SafetyCommand::Profile(args) => {
                 args.invoke(executor.cancellation(), store, executor.origin())
             }
@@ -78,6 +83,7 @@ impl SafetyArgs {
         rule_change: &mut Option<ShellRuleExpression>,
     ) -> Result<&'static AgentShellCommand> {
         match &self.command {
+            SafetyCommand::History(args) => AgentShellCommand::for_args(args),
             SafetyCommand::Profile(args) => args.prepare(),
             SafetyCommand::Rule(args) => args.prepare(rule_change),
             SafetyCommand::Preflight(args) => AgentShellCommand::for_args(args),
@@ -110,12 +116,17 @@ impl SafetyArgs {
                 );
                 Ok(false)
             }
-            SafetyCommand::Profile(_) | SafetyCommand::Rule(_) => Ok(false),
+            SafetyCommand::History(_) | SafetyCommand::Profile(_) | SafetyCommand::Rule(_) => {
+                Ok(false)
+            }
         }
     }
 
     pub(crate) fn static_source_shape(&self) -> ShellPipelineShape {
         match &self.command {
+            SafetyCommand::History(_) => {
+                ShellPipelineShape::reflected(Vec::<RuleHistoryEntry>::SHAPE)
+            }
             SafetyCommand::Profile(args) => args.static_source_shape(),
             SafetyCommand::Rule(args) => args.static_source_shape(),
             SafetyCommand::Preflight(_) => {

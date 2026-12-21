@@ -222,21 +222,25 @@ mod tests {
                 .with_new_cell_run("audited".into())
                 .with_surface(ExpressionSurface::NotebookCell),
         )
-        .with_authorization_policy(Arc::new(CommandProfilePolicy::for_agent(
-            &CommandProfileId::default(),
-            // Exercise stream ownership and private-workspace restrictions
-            // after admission of the fixture's reads and local assignments.
-            &store.enable_shell_rules(vec![
-                "if { $request.read_only | is true } { permit }".parse()?,
-                ShellRuleExpression::for_operation_decision(
-                    &crate::AgentShellCommand::resolve("variable set")?.canonical_operation_name(),
-                    None,
-                    AgentApprovalRule::Allow,
-                )?,
-            ])?,
-            OperationAuthorizationDecisionLog::open_shared(store.decision_log_path())?
-                .for_job(&scope),
-        )?)))
+        .with_authorization_policy(Arc::new(
+            CommandProfilePolicy::for_agent(
+                &CommandProfileId::default(),
+                // Exercise stream ownership and private-workspace restrictions
+                // after admission of the fixture's reads and local assignments.
+                &store.enable_shell_rules(vec![
+                    "if { $request.read_only | is true } { permit }".parse()?,
+                    ShellRuleExpression::for_operation_decision(
+                        &crate::AgentShellCommand::resolve("variable set")?
+                            .canonical_operation_name(),
+                        None,
+                        AgentApprovalRule::Allow,
+                    )?,
+                ])?,
+                OperationAuthorizationDecisionLog::open_shared(store.decision_log_path())?
+                    .for_job(&scope),
+            )?
+            .with_history(store.history()),
+        )))
     }
 
     #[tokio::test]
@@ -261,6 +265,32 @@ mod tests {
                 assert!(definition.contains("$request.arguments.tenant | is unset } {\n"));
                 assert!(definition.contains("$request.arguments.account | is unset"));
                 assert!(!definition.contains("auth-source pat"));
+                let rows = crate::SafetyHistoryArgs::default().list(&store)?;
+                let check = rows
+                    .iter()
+                    .find(|row| row.command == "azure resource-group list")
+                    .unwrap();
+                assert_eq!(check.profile, crate::CommandProfileId::base());
+                assert_eq!(check.decision, crate::RuleVerdict::Deny);
+                assert_eq!(
+                    check.contributions.last().unwrap().id.as_str(),
+                    "built-in:azure-explicit-identity"
+                );
+                assert_eq!(
+                    check
+                        .operation
+                        .parse::<cloud_terrastodon_registry::RegisteredShape>()?
+                        .shape(),
+                    crate::AgentShellCommand::resolve("az rg list")?
+                        .registration
+                        .shape
+                );
+                assert!(check.argument_shapes.iter().any(|name| {
+                    name.ends_with("::AzureAuthenticationArgs")
+                        && name
+                            .parse::<cloud_terrastodon_registry::RegisteredShape>()
+                            .is_ok()
+                }));
                 eyre::Ok(())
             })
             .await
@@ -361,6 +391,10 @@ mod tests {
                 assert!(
                     report.stages.iter().any(|s| s.decision == "Deferred"),
                     "{report:?}"
+                );
+                assert!(
+                    store.history().recent(None)?.is_empty(),
+                    "A preview is not a live permission check"
                 );
                 eyre::Ok(())
             })

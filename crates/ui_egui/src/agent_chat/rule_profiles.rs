@@ -7,6 +7,7 @@ use crate::notebook_view::NotebookView;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::rule_history_view::RuleHistoryView;
 use cloud_terrastodon_shell::AgentApprovalPolicy;
 use cloud_terrastodon_shell::AgentProfileSummary;
 use cloud_terrastodon_shell::CommandProfileId;
@@ -20,6 +21,10 @@ use teamy_tracing::gui::DiagnosticReportView;
 use teamy_tracing::gui::escape_display;
 
 pub(super) fn show_profiles(ui: &mut Ui, app: &mut MyApp, target: &PortalTabTarget) {
+    if let PortalTabTarget::RuleHistory(profile) = target {
+        RuleHistoryView::show_history(ui, app, profile.as_ref());
+        return;
+    }
     let mut open = None;
     let PortalTabTarget::RuleProfile { profile, rule } = target else {
         if let Some(open) = inventory(ui, &mut app.agent_chat) {
@@ -45,6 +50,11 @@ pub(super) fn show_profiles(ui: &mut Ui, app: &mut MyApp, target: &PortalTabTarg
         } else {
             ui.strong(profile.as_str());
         }
+        ui.separator();
+        open = PortalTabOpen::from_navigation_response(&ui.link("Rule history"), || {
+            PortalTabTarget::RuleHistory(Some(profile.clone()))
+        })
+        .or(open.take());
     });
     ui.separator();
     ui.push_id((profile, rule), |ui| {
@@ -80,7 +90,18 @@ pub(super) fn ready(ui: &mut Ui, chat: &mut AgentChat) -> bool {
 }
 
 fn inventory(ui: &mut Ui, chat: &mut AgentChat) -> Option<PortalTabOpen> {
-    ui.heading("Rules & profiles");
+    let history = ui
+        .horizontal_wrapped(|ui| {
+            ui.heading("Rules & profiles");
+            ui.separator();
+            PortalTabOpen::from_navigation_response(&ui.link("Rule history"), || {
+                PortalTabTarget::RuleHistory(None)
+            })
+        })
+        .inner;
+    if history.is_some() {
+        return history;
+    }
     if !ready(ui, chat) {
         return None;
     }

@@ -591,6 +591,7 @@ mod tests {
             "account login azure",
             "agent prompt set",
             "agent prompt show",
+            "safety history",
             "safety profile list",
             "safety profile show",
             "safety rule add",
@@ -784,6 +785,7 @@ mod tests {
             "set-diff",
             "variable set",
             "variable show",
+            "safety history",
             "safety profile list",
             "safety profile show",
             "safety rule add",
@@ -809,6 +811,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 "for-each",
+                "safety history",
                 "safety profile list",
                 "safety profile show",
                 "safety rule add",
@@ -874,6 +877,7 @@ mod tests {
                 .copied()
                 .collect::<Vec<_>>(),
             [
+                "safety history",
                 "safety profile list",
                 "safety profile show",
                 "safety rule add",
@@ -951,6 +955,7 @@ mod tests {
             "account login azure",
             "agent prompt set",
             "agent prompt show",
+            "safety history",
             "safety profile list",
             "safety profile show",
             "safety rule add",
@@ -1010,6 +1015,7 @@ mod tests {
         assert_eq!(
             matching(AgentShellCommand::is_rule_command),
             [
+                "safety history",
                 "safety profile list",
                 "safety profile show",
                 "safety rule add",

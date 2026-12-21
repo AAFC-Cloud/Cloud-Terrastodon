@@ -1,6 +1,6 @@
 use facet::Facet;
 /// The authorization boundary currently being evaluated.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Facet)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Facet)]
 #[repr(u8)]
 pub enum RulePhase {
     Admission,

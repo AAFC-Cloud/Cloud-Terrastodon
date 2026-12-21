@@ -45,6 +45,7 @@ use std::path::PathBuf;
 #[repr(C)]
 pub enum PortalTabTarget {
     ChatCreate,
+    RuleHistory(Option<CommandProfileId>),
     RuleProfile {
         profile: CommandProfileId,
         rule: Option<AgentRuleId>,
@@ -244,6 +245,8 @@ impl PortalTabTarget {
             Self::LocalPath(path) => path
                 .file_name()
                 .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy()),
+            Self::RuleHistory(None) => Cow::Borrowed("Rule history"),
+            Self::RuleHistory(Some(profile)) => Cow::Owned(format!("Rule history · {profile}")),
             Self::RuleProfile {
                 profile,
                 rule: None,
@@ -266,7 +269,7 @@ impl PortalTabTarget {
         match self {
             Self::Page(page) => *page,
             Self::Registry(_) => PortalPage::Registry,
-            Self::RuleProfile { .. } => PortalPage::AgentChatTools,
+            Self::RuleHistory(_) | Self::RuleProfile { .. } => PortalPage::AgentChatTools,
             Self::ChatCreate | Self::Chat { .. } => PortalPage::AgentChat,
             Self::Operation { .. } | Self::ModAdd | Self::ModVersion(_) => PortalPage::Mods,
             Self::ResourceGroup(_) => PortalPage::ResourceGroups,

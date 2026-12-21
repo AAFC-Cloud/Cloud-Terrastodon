@@ -5,6 +5,7 @@ use crate::AgentShellCommand;
 use crate::AgentShellStageEvaluation;
 use crate::FileOpenMode;
 use crate::OpenCommand;
+use crate::RuleHistory;
 use crate::ShellCommandArgsSnapshot;
 use crate::ShellRuleExpression;
 use crate::ShellStageGlobalArgs;
@@ -373,10 +374,30 @@ impl AgentShellStage {
         decision_log: Option<&OperationAuthorizationDecisionLog>,
         now: Timestamp,
     ) -> Result<AgentShellStageEvaluation> {
+        self.evaluate_with_history(policy, scope_context, decision_log, now, None)
+    }
+
+    pub(crate) fn evaluate_with_history(
+        &self,
+        policy: &AgentApprovalPolicy,
+        scope_context: &OperationAuthorizationScopeContext,
+        decision_log: Option<&OperationAuthorizationDecisionLog>,
+        now: Timestamp,
+        history: Option<&RuleHistory>,
+    ) -> Result<AgentShellStageEvaluation> {
         // Reject a saved built-in command that is no longer registered.
         self.built_in()?;
+        let history = history.filter(|_| {
+            self.will_execute && !self.needs_pipeline_input && !self.is_caller_transition()
+        });
         Ok(AgentShellStageEvaluation {
-            evaluation: policy.evaluate_stage_with_log(self, scope_context, decision_log, now)?,
+            evaluation: policy.evaluate_stage_with_log(
+                self,
+                scope_context,
+                decision_log,
+                now,
+                history,
+            )?,
             stage: self.clone(),
         })
     }

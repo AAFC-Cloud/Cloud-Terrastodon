@@ -258,7 +258,8 @@ fn hierarchy_from_ancestors(
             PortalTabTarget::Notebook { id, view } if *view != NotebookView::Editor => {
                 hierarchy.push(NotebookView::Editor.target(*id));
             }
-            PortalTabTarget::RuleProfile {
+            PortalTabTarget::RuleHistory(Some(profile))
+            | PortalTabTarget::RuleProfile {
                 profile,
                 rule: Some(_),
             } => {
