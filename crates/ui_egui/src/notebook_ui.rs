@@ -797,9 +797,11 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
             if let Some(policy) = app.agent_chat.ready_rules() {
                 ui.separator();
                 let mut selected = workspace.human_profile_id.clone();
-                manage_profile = crate::rule_profile_picker::show_rule_profile_picker(ui,policy,&mut selected);
+                manage_profile = crate::rule_profile_picker::show_rule_profile_picker(
+                    ui, policy, &mut selected,
+                );
                 if selected != workspace.human_profile_id {
-                    mutated_store |= workspace.set_profile(&store,selected);
+                    mutated_store |= workspace.set_profile(&store, selected);
                 }
             }
             ui.menu_button("Append example", |ui| {

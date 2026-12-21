@@ -46,8 +46,9 @@ impl AgentChatRuleRefinement {
              Run this test command as written to evaluate the policy without executing the selected command.\n\n\
              {fence}\n{test_command}\n{fence}\n\n\
              Use the test result to explain which rules match. If the test fails, correct the command before interpreting the policy. \
-             Ask whether to match these arguments, a subset, or any arguments. Subset rules match every named flag and value in the rule. \
-             Once I choose a scope, use `agent rule add` to propose a change for this command. Ask me to review the saved proposal in Tools.\n\
+             To inspect execution and disclosure separately, pipe the selected command into `test` in this chat. Never run it on its own. \
+             Ask which arguments should match and whether to target execution, disclosure, or both. \
+             Once I choose a scope, use `agent rule add` to propose a change for this command. Ask me to review the saved proposal in Rules & Profiles.\n\
              Generated output from `agent rule help list`\n\n\
              {fence}\n{help}\n{fence}",
             self.command, self.invocation,

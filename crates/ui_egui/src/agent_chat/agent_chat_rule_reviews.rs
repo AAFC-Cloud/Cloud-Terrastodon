@@ -64,7 +64,9 @@ pub(super) fn show_rules(
         choice.map(|decision| (record, decision))
     } else {
         ui.heading("Rules");
-        ui.label("Execution and sharing are independent. A denial takes precedence. When no rule or grant applies, the command asks for approval.");
+        ui.label(
+            "Execution and sharing are independent. Each defaults to Ask. Denials take precedence.",
+        );
         show_rule_reviews(ui, profile, records, &mut open)
     };
     if let Some((record, decision)) = action {
@@ -311,26 +313,53 @@ fn show_rule_reviews<'a>(
 }
 
 fn template_builder(ui: &mut Ui, draft: &mut AgentChatShellRuleDraft) {
-    ui.collapsing("Use a template",|ui|{
-        ComboBox::from_id_salt("rule-template").selected_text(draft.template.label()).show_ui(ui,|ui|{
-            for template in AgentRuleTemplate::ALL {ui.selectable_value(&mut draft.template,template,template.label());}
-        });
-        if draft.template!=AgentRuleTemplate::HumanReads {
-            ui.horizontal_wrapped(|ui|{
-                ui.label("Account");
-                ui.add(TextEdit::singleline(&mut draft.account).desired_width(172.).hint_text("Alias or ID"));
-                ui.label("Tenant");
-                ui.add(TextEdit::singleline(&mut draft.tenant).desired_width(172.).hint_text("Alias or ID"));
+    ui.collapsing("Use a template", |ui| {
+        ComboBox::from_id_salt("rule-template")
+            .selected_text(draft.template.label())
+            .show_ui(ui, |ui| {
+                for template in AgentRuleTemplate::ALL {
+                    ui.selectable_value(&mut draft.template, template, template.label());
+                }
             });
-            ui.weak("Other identities get no decision from this rule. Use IDs to pin an identity independently of alias changes.");
+        if draft.template != AgentRuleTemplate::HumanReads {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Account");
+                ui.add(
+                    TextEdit::singleline(&mut draft.account)
+                        .desired_width(172.)
+                        .hint_text("Alias or ID"),
+                );
+                ui.label("Tenant");
+                ui.add(
+                    TextEdit::singleline(&mut draft.tenant)
+                        .desired_width(172.)
+                        .hint_text("Alias or ID"),
+                );
+            });
+            ui.weak("Other identities get no decision from this rule. IDs stay valid across alias changes.");
+            if draft.account.trim().is_empty() || draft.tenant.trim().is_empty() {
+                ui.weak("Enter both an account and a tenant to generate the rule.");
+                return;
+            }
         }
-        let expression=draft.template_expression();
-        let button=if draft.expression.is_empty() {"Insert expression"} else {"Replace expression"};
-        if ui.add_enabled(expression.is_ok(),Button::new(button)).clicked() && let Ok(source)=&expression {
-            draft.expression=source.diagnostic_definition();
-            if draft.description.is_empty() {draft.description=draft.template.label().into();}
+        let source = match draft.template_expression() {
+            Ok(source) => source,
+            Err(error) => {
+                ui.colored_label(ui.visuals().error_fg_color, escape_display(&error.to_string()));
+                return;
+            }
+        };
+        let button = if draft.expression.is_empty() {
+            "Insert expression"
+        } else {
+            "Replace expression"
+        };
+        if ui.button(button).clicked() {
+            draft.expression = source.diagnostic_definition();
+            if draft.description.is_empty() {
+                draft.description = draft.template.label().into();
+            }
         }
-        if let Err(error)=expression { ui.weak(escape_display(&error.to_string())); }
     });
 }
 
@@ -340,23 +369,32 @@ fn show_shell_rule_authoring(
     existing: Option<&AgentRuleRecord>,
 ) -> Option<(Option<AgentRuleId>, ShellRuleExpression, Option<String>)> {
     let mut submitted = None;
-    CollapsingHeader::new(if existing.is_some() {"Edit as new revision"} else {"Add shell rule"})
+    let title = if existing.is_some() {
+        "Edit as new revision"
+    } else {
+        "Add shell rule"
+    };
+    CollapsingHeader::new(title)
         .id_salt("agent-chat-add-shell-rule")
         .default_open(false)
         .show(ui, |ui| {
-            template_builder(ui,draft);
-            ui.horizontal_wrapped(|ui|{
+            template_builder(ui, draft);
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Applies to");
-                for target in RuleTarget::ALL {ui.selectable_value(&mut draft.target,target,target.label());}
+                for target in RuleTarget::ALL {
+                    ui.selectable_value(&mut draft.target, target, target.label());
+                }
             });
-            ui.add_enabled_ui(existing.is_none(),|ui|ui.horizontal(|ui| {
-                ui.label("Rule ID");
-                ui.add(
-                    TextEdit::singleline(&mut draft.id)
-                        .hint_text("optional (for example, allow-personal-rg)")
-                        .desired_width(240.0),
-                );
-            }));
+            ui.add_enabled_ui(existing.is_none(), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Rule ID");
+                    ui.add(
+                        TextEdit::singleline(&mut draft.id)
+                            .hint_text("optional (for example, allow-personal-rg)")
+                            .desired_width(240.0),
+                    );
+                });
+            });
             ui.horizontal(|ui| {
                 ui.label("Description");
                 ui.add(
@@ -398,9 +436,13 @@ fn show_shell_rule_authoring(
                 if (!draft.id.is_empty()
                     || !draft.description.is_empty()
                     || !draft.expression.is_empty())
-                    && ui.button(if existing.is_some() {"Reset"}else{"Clear"}).clicked()
+                    && ui.button(if existing.is_some() { "Reset" } else { "Clear" }).clicked()
                 {
-                    if let Some(record)=existing {*draft=AgentChatShellRuleDraft::for_revision(record);}else{draft.clear();}
+                    if let Some(record) = existing {
+                        *draft = AgentChatShellRuleDraft::for_revision(record);
+                    } else {
+                        draft.clear();
+                    }
                 }
             });
         });

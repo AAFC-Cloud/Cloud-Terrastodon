@@ -22,6 +22,8 @@ use cloud_terrastodon_ollama_types::OllamaToolCallFunction;
 use cloud_terrastodon_shell::AgentApprovalRule as Rule;
 use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
+use cloud_terrastodon_shell::CommandProfileId;
+use cloud_terrastodon_shell::RuleTarget;
 use cloud_terrastodon_shell::agent_chat::ChatCallId;
 use cloud_terrastodon_shell::agent_chat::ChatChange;
 use cloud_terrastodon_shell::agent_chat::ChatDelivery;
@@ -53,10 +55,18 @@ use std::time::Duration;
 use teamy_cancellation::CancellationToken;
 
 pub(super) fn pending_chat(rules: &AgentApprovalStore, command: &str) -> Result<ChatSnapshot> {
+    pending_chat_with_profile(rules, command, CommandProfileId::default())
+}
+
+fn pending_chat_with_profile(
+    rules: &AgentApprovalStore,
+    command: &str,
+    profile: CommandProfileId,
+) -> Result<ChatSnapshot> {
     let store = rules.chats();
     let model = "local".parse()?;
     let id = store
-        .create(model, "Review".into(), String::new(), User)?
+        .create_with_profile(model, "Review".into(), String::new(), User, profile)?
         .chat_id;
     let message = ChatMessage::new(User, OllamaMessage::new(OllamaMessageRole::User, "test"));
     let message_id = message.id;
@@ -97,7 +107,7 @@ pub(super) fn pending_chat(rules: &AgentApprovalStore, command: &str) -> Result<
         ids: vec![ChatCallId::default()],
         measurement: None,
     })?;
-    let policy = rules.load()?;
+    let policy = store.snapshot(id)?.policy(rules)?;
     let stages = command
         .parse::<CloudTerrastodonShellExpression>()?
         .approval_evaluations(&policy)?
@@ -310,6 +320,34 @@ fn future_permits(
 }
 
 #[tokio::test]
+async fn execution_review_uses_the_pinned_disclosure_rule() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(dir.path().into());
+    for (id, expression, expected) in [
+        ("review", None, Rule::Ask),
+        ("share", Some("permit"), Rule::Allow),
+        ("withhold", Some("deny --reason restricted"), Rule::Deny),
+    ] {
+        let profile = CommandProfileId::new(id)?;
+        rules.create_profile(profile.clone(), None)?;
+        if let Some(source) = expression {
+            let rule =
+                rules.propose_rule(&profile, None, RuleTarget::Disclose, source.parse()?, None)?;
+            rules.review_profile_rule(&profile, &rule.id, rule.current.revision, true)?;
+        }
+        let chat = pending_chat_with_profile(&rules, "echo sample", profile)?;
+        let mut page = ReviewPage::new(&rules, 820.0)?;
+        let approved = page.submit(&chat).await?;
+        assert_eq!(approved.calls[0].execution, ChatGate::Approved);
+        let Some(ChatReviewChoice::Run { sharing, .. }) = &approved.calls[0].review else {
+            panic!("Missing execution review for {id}");
+        };
+        assert_eq!(*sharing, expected, "Profile {id}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn deferred_grants_publish_with_disclosure_unless_the_reply_stops() -> Result<()> {
     for (share, stop) in [(true, false), (false, false), (false, true)] {
         let dir = tempfile::tempdir()?;
@@ -449,7 +487,9 @@ async fn stage_identity_and_drift_remain_visible_while_refining_a_pending_call()
     let dir = tempfile::tempdir()?;
     let rules = AgentApprovalStore::new(dir.path().into());
     let command = "az rg list --account personal --tenant personal";
-    let mut chat = pending_chat(&rules, command)?;
+    let profile = CommandProfileId::new("local-analysis")?;
+    rules.create_profile(profile.clone(), None)?;
+    let mut chat = pending_chat_with_profile(&rules, command, profile.clone())?;
     let review = &mut chat.calls[0].stages[0].review;
     let tenant = "00000000-0000-0000-0000-000000000001";
     review.stage.presented_arguments = Some(PresentedOperationArguments {
@@ -500,6 +540,7 @@ async fn stage_identity_and_drift_remain_visible_while_refining_a_pending_call()
         .into_iter()
         .find(|status| status.chat_id != chat.status.chat_id)
         .expect("Created refinement thread");
+    assert_eq!(refined.profile, profile);
     let prompt = &rules.chats().snapshot(refined.chat_id)?.queue[0]
         .message
         .message

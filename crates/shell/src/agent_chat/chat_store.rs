@@ -102,7 +102,9 @@ impl ChatStore {
         )
     }
 
-    pub(super) fn create_with_profile(
+    /// Start a chat with the profile selected by the user or inherited from
+    /// its source conversation. The first event records this choice for replay.
+    pub fn create_with_profile(
         &self,
         model: OllamaModelName,
         title: String,

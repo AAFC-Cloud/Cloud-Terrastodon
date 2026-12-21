@@ -99,8 +99,8 @@ impl DurableReview {
                 let mut editor = Editor::new(&request)?;
                 if output == Rule::Deny || request.has_hidden_inputs() {
                     editor.restrict_disclosure();
-                } else if output == Rule::Ask {
-                    editor.permit.output_disclosure = OutputDisclosureChoice::ReviewOutputFirst;
+                } else if output == Rule::Allow {
+                    editor.permit.output_disclosure = OutputDisclosureChoice::ShareAutomatically;
                 }
                 editors.push((index, request, editor));
             }
@@ -244,8 +244,15 @@ impl DurableReview {
         let model = chat.status.model.clone();
         let system = chat.system_prompt.clone();
         let id = chat.status.chat_id;
+        let profile = chat.status.profile.clone();
         background(ui, id, move |ctx| {
-            let thread = store.create(model, "Refine permissions".into(), system, User)?;
+            let thread = store.create_with_profile(
+                model,
+                "Refine permissions".into(),
+                system,
+                User,
+                profile,
+            )?;
             store.append(
                 thread.chat_id,
                 None,

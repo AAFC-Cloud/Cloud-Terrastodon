@@ -204,8 +204,8 @@ require review. The previous enabled revision remains active while its
 replacement awaits review.
 
 **Refine permissions in new chat** opens a separate thread with the same model
-and the selected command. Review proposals in **Rules & Profiles**, then use
-**Retry** in the original chat to recheck the pipeline. The **Commands** table
+and rule profile. Review proposals in **Rules & Profiles**, then use **Retry**
+in the original chat to recheck the pipeline. The **Commands** table
 shows help for each command when you expand its row. Set tool result limits
 under **Models** or with `ct ollama approvals settings --max-result-tokens 4096`.
 
