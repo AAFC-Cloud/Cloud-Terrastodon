@@ -1,0 +1,341 @@
+use super::*;
+use crate::notebook_variable_details::NotebookVariableDetails;
+use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_cache::WorkCache;
+use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+use eframe::egui::FullOutput;
+use eframe::egui::PointerButton;
+use eframe::egui::Pos2;
+use eframe::egui::RawInput;
+use eframe::egui::Shape;
+
+fn draw(ctx: &Context, events: Vec<Event>, ui: impl FnMut(&mut Ui)) -> FullOutput {
+    let mut output = ctx.run_ui(
+        RawInput {
+            events,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1024.0, 760.0))),
+            ..Default::default()
+        },
+        ui,
+    );
+    output.textures_delta.clear();
+    output
+}
+
+fn labels(frame: &FullOutput) -> impl Iterator<Item = (&str, Pos2)> {
+    frame.shapes.iter().filter_map(|shape| match &shape.shape {
+        Shape::Text(text) => Some((text.galley.text(), text.visual_bounding_rect().center())),
+        _ => None,
+    })
+}
+
+fn find(frame: &FullOutput, label: &str) -> Pos2 {
+    labels(frame)
+        .find(|(s, _)| *s == label)
+        .unwrap_or_else(|| {
+            panic!(
+                "Missing {label:?} in {:?}",
+                labels(frame).collect::<Vec<_>>()
+            )
+        })
+        .1
+}
+
+fn button(pos: Pos2, pressed: bool) -> Vec<Event> {
+    vec![
+        Event::PointerMoved(pos),
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn ctrl_enter_keeps_the_editor_focused_through_two_manual_runs() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            let tracker = AppWorkTracker::new();
+            let mut cell = NotebookCell::new(
+                1,
+                false,
+                "[1,2,3] | count".into(),
+                NotebookCellTrust::Trusted,
+            );
+            cell.trace_enabled = true;
+            let profile = CommandProfile::strict_ask()?;
+            let log = OperationAuthorizationDecisionLog::in_memory();
+            let ctx = Context::default();
+            let mut variables = ShellVariables::default();
+            let notebook = NotebookId::new().to_string();
+            let render = |cell: &mut NotebookCell, vars: &mut ShellVariables, events, focus| {
+                draw(&ctx, events, |ui| {
+                    ui.add_space(32.0);
+                    cell.show(
+                        ui,
+                        vars,
+                        &executor,
+                        &GuiWorkCache::CallerOwned,
+                        &tracker,
+                        &notebook,
+                        &profile,
+                        &log,
+                        focus,
+                        false,
+                        0,
+                        false,
+                        false,
+                        |_, _| {},
+                    );
+                    assert!(ui.memory(|m| m.has_focus(ui.make_persistent_id("shell-cell-editor"))));
+                })
+            };
+            render(&mut cell, &mut variables, Vec::new(), true);
+            for run in 1..=2 {
+                let keys = [true, false].map(|pressed| Event::Key {
+                    key: Key::Enter,
+                    physical_key: Some(Key::Enter),
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::CTRL | Modifiers::COMMAND,
+                });
+                render(&mut cell, &mut variables, keys.to_vec(), false);
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    while cell.checking.is_some() {
+                        tokio::task::yield_now().await;
+                        render(&mut cell, &mut variables, Vec::new(), false);
+                    }
+                    assert!(
+                        cell.pending.is_some(),
+                        "{:?}",
+                        cell.error.as_ref().map(ToString::to_string)
+                    );
+                    render(
+                        &mut cell,
+                        &mut variables,
+                        vec![Event::Text("ignored".into())],
+                        false,
+                    );
+                    while cell.pending.is_some() {
+                        cell.poll_run(&mut variables);
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await?;
+                assert_eq!(cell.output_revision, run);
+                assert_eq!(cell.source, "[1,2,3] | count");
+                assert!(
+                    cell.error.is_none(),
+                    "{:?}",
+                    cell.error.as_ref().map(ToString::to_string)
+                );
+                let frame = render(&mut cell, &mut variables, Vec::new(), false);
+                find(&frame, "Pipeline trace");
+                find(&frame, "Input");
+                find(&frame, "Final result");
+            }
+            eyre::Ok(())
+        })
+        .await
+}
+
+#[test]
+fn notebook_cell_id_moves_below_empty_logs_when_the_pane_is_narrow() {
+    use cloud_terrastodon_shell::NotebookCellOutputShowArgs;
+    let command = NotebookCellOutputShowArgs {
+        pid: None,
+        notebook: Some(NotebookId::new()),
+        cell: NotebookCellId::new(),
+    };
+    let frame = draw(&Context::default(), Vec::new(), |ui| {
+        ui.set_width(316.0);
+        NotebookCellLogs::show(None, ui, command.clone());
+    });
+    let id = find(&frame, &command.cell.to_string());
+    let message = find(&frame, "No logs emitted for this cell");
+    assert!(id.x > message.x && id.y > message.y + 10.0);
+}
+
+#[test]
+fn notebook_gutter_selects_and_drags_separately_from_the_hover_toolbar() -> Result<()> {
+    CancellationToken::new().with_scope(|scope| {
+        let executor = CloudTerrastodonExecutor::new(
+            WorkCache::temporary()?,
+            Arc::new(AnonymousAuthenticationProvider),
+            scope,
+        );
+        let tracker = AppWorkTracker::new();
+        let mut cell = NotebookCell::new(2, false, "echo hi".into(), NotebookCellTrust::Trusted);
+        let profile = CommandProfile::strict_ask()?;
+        let log = OperationAuthorizationDecisionLog::in_memory();
+        let ctx = Context::default();
+        let mut variables = ShellVariables::default();
+        let notebook = NotebookId::new().to_string();
+        let mut render = |events, selected| {
+            let mut action = None;
+            let frame = draw(&ctx, events, |ui| {
+                ui.add_space(32.0);
+                action = cell.show(
+                    ui,
+                    &mut variables,
+                    &executor,
+                    &GuiWorkCache::CallerOwned,
+                    &tracker,
+                    &notebook,
+                    &profile,
+                    &log,
+                    false,
+                    selected,
+                    1,
+                    false,
+                    false,
+                    |_, _| {},
+                );
+            });
+            (frame, action)
+        };
+        let (initial, _) = render(Vec::new(), false);
+        let code = find(&initial, "echo hi");
+        let play = find(&initial, "▶");
+        let number = find(&initial, "[2]");
+        assert!(play.x < code.x && number.y > play.y);
+        assert!(!labels(&initial).any(|(s, _)| s == "▶↑"));
+        let (hovered, _) = render(vec![Event::PointerMoved(code)], false);
+        assert_eq!(find(&hovered, "echo hi"), code);
+        let above = find(&hovered, "▶↑");
+        let below = find(&hovered, "▶↓");
+        assert!(above.y < code.y && below.x > above.x);
+        render(button(above, true), false);
+        assert!(matches!(
+            render(button(above, false), false).1,
+            Some(NotebookCellAction::RunAbove)
+        ));
+        render(button(below, true), false);
+        assert!(matches!(
+            render(button(below, false), false).1,
+            Some(NotebookCellAction::RunFromHere)
+        ));
+        render(button(number, true), false);
+        assert!(matches!(
+            render(button(number, false), false).1,
+            Some(NotebookCellAction::Select(_, _))
+        ));
+        let grip = play - vec2(24.0, 0.0);
+        render(button(grip, true), true);
+        let (_, action) = render(vec![Event::PointerMoved(grip + vec2(0.0, 35.0))], true);
+        assert!(matches!(action, Some(NotebookCellAction::BeginDrag(_))));
+        render(button(grip + vec2(0.0, 35.0), false), true);
+        let more = find(&render(vec![Event::PointerMoved(code)], true).0, "…");
+        render(button(more, true), true);
+        render(button(more, false), true);
+        let trace = find(&render(Vec::new(), true).0, "Trace pipeline");
+        render(button(trace, true), true);
+        render(button(trace, false), true);
+        assert!(cell.trace_enabled);
+        assert!(cell.pending.is_none());
+        Ok(())
+    })
+}
+
+#[test]
+fn notebook_variable_table_opens_the_value_and_shape_with_independent_tabs() -> Result<()> {
+    CancellationToken::new().with_scope(|scope| {
+        let ctx = Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        let mut variables = ShellVariables::default();
+        variables.set("example", CliOutput::facet("first".to_owned()))?;
+        variables.set("items", CliOutput::facet(vec![1, 2, 3]))?;
+        let render = |variables: &mut ShellVariables, events| {
+            draw(&ctx, events, |ui| {
+                NotebookVariableDetails::show_variables(ui, variables, false, &scope, |_, _| {});
+            })
+        };
+        let click = |variables: &mut ShellVariables, frame: &FullOutput, name| {
+            let pos = find(frame, name);
+            render(variables, button(pos, true));
+            render(variables, button(pos, false));
+            render(variables, Vec::new())
+        };
+        let initial = render(&mut variables, Vec::new());
+        let name = find(&initial, "example");
+        let data_type = find(&initial, "String");
+        assert!(data_type.x > name.x && (name.y - data_type.y).abs() < 2.0);
+        find(&initial, "first");
+        let expanded = click(&mut variables, &initial, "▸");
+        let settled = render(&mut variables, Vec::new());
+        let items = find(&settled, "items");
+        assert!(items.y > find(&settled, "Value").y && items.y < name.y + 240.0);
+        let json = click(&mut variables, &expanded, "JSON");
+        find(&json, "Copy JSON");
+        let shape = click(&mut variables, &json, "Shape");
+        assert!(!labels(&shape).any(|(s, _)| s == "Copy JSON"));
+        let pretty = click(&mut variables, &shape, "Facet Pretty");
+        find(&pretty, "Copy Facet Pretty");
+        let value = click(&mut variables, &pretty, "Value");
+        find(&value, "Copy JSON");
+        variables.set("example", CliOutput::facet("other".to_owned()))?;
+        let updated = render(&mut variables, Vec::new());
+        find(&updated, "other");
+        find(&updated, "Copy JSON");
+        assert!(labels(&updated).any(|(s, _)| s.contains("\"other\"")));
+        assert!(!labels(&updated).any(|(s, _)| s.contains("first")));
+        click(&mut variables, &updated, "Remove");
+        assert!(variables.get("example").is_none());
+        Ok(())
+    })
+}
+
+#[tokio::test]
+async fn notebook_pipeline_trace_switches_between_materialized_stage_results() -> Result<()> {
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope.clone(),
+            );
+            let plan = "[1,2,3] | where { $_ > 1 } | count"
+                .parse::<CloudTerrastodonShellExpression>()?
+                .prepare_notebook(&executor)
+                .await?;
+            let (value, trace) = ShellPipelineTrace::capture(
+                plan.invoke_with_variables(&executor, &ShellVariables::default()),
+            )
+            .await;
+            value?;
+            let ctx = Context::default();
+            let render = |events| {
+                draw(&ctx, events, |ui| {
+                    notebook_pipeline_trace::show(ui, &trace, false, &scope, |_, _| {});
+                })
+            };
+            let frame = render(Vec::new());
+            assert!(find(&frame, "Input").x < find(&frame, "Output").x);
+            let filter = find(&frame, &format!("2  {}", trace.steps[1].command));
+            render(button(filter, true));
+            let filtered = render(button(filter, false));
+            let toggle = find(&filtered, "Row links");
+            assert!(find(&filtered, "Input").x < find(&filtered, "Output").x);
+            assert!(!labels(&filtered).any(|(label, _)| label == "JSON"));
+            render(button(toggle, true));
+            let full = render(button(toggle, false));
+            assert_eq!(
+                labels(&full).filter(|(label, _)| *label == "JSON").count(),
+                2
+            );
+            let first = find(&frame, &format!("1  {}", trace.steps[0].command));
+            render(button(first, true));
+            let first_only = render(button(first, false));
+            find(&first_only, "Output");
+            assert!(!labels(&first_only).any(|(s, _)| s == "Input"));
+            Ok(())
+        })
+        .await
+}

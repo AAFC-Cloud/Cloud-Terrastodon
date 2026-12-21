@@ -1,4 +1,4 @@
-use super::NotebookCellAction;
+use super::NotebookOutputAction;
 use super::notebook_cell_error::show_cell_error;
 use super::notebook_cell_preview::show_cell_preview;
 use super::notebook_mapped_table::NotebookMappedTable;
@@ -30,7 +30,6 @@ use cloud_terrastodon_shell::ShellEntraGroupSummary;
 use cloud_terrastodon_shell::ShellMappedEntry;
 use eframe::egui::Align;
 use eframe::egui::Button;
-use eframe::egui::ComboBox;
 use eframe::egui::Id;
 use eframe::egui::Layout;
 use eframe::egui::ScrollArea;
@@ -46,7 +45,7 @@ use teamy_cancellation::CancellationScope;
 use teamy_tracing::DiagnosticReport;
 
 /// A cell's structured output and an explicitly requested text representation.
-pub(super) struct NotebookCellOutput {
+pub(crate) struct NotebookCellOutput {
     pub value: CliOutput,
     pub(super) result_items: bool,
     pub(super) arrivals: Vec<StreamArrival>,
@@ -56,7 +55,7 @@ pub(super) struct NotebookCellOutput {
 impl NotebookCellOutput {
     const DEFAULT_PREVIEW_HEIGHT: f32 = 400.0;
 
-    pub(super) fn preview(value: CliOutput, result_items: bool) -> Self {
+    pub(crate) fn preview(value: CliOutput, result_items: bool) -> Self {
         Self {
             value,
             result_items,
@@ -109,7 +108,7 @@ impl NotebookCellOutput {
         demo_mode: bool,
         scope: &CancellationScope,
         show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
-    ) -> Option<NotebookCellAction> {
+    ) -> Option<NotebookOutputAction> {
         self.show_with_diagnostic(ui, resize_id, demo_mode, scope, None, show_account)
     }
 
@@ -121,7 +120,7 @@ impl NotebookCellOutput {
         scope: &CancellationScope,
         diagnostic: Option<(&str, &DiagnosticReport)>,
         show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
-    ) -> Option<NotebookCellAction> {
+    ) -> Option<NotebookOutputAction> {
         let presentation = self.choose_presentation(ui, resize_id.with("presentation"));
         if let Some((source, report)) = diagnostic
             && presentation == OutputPresentation::Terminal(OutputFormat::Text)
@@ -135,21 +134,51 @@ impl NotebookCellOutput {
             "grip",
             Self::DEFAULT_PREVIEW_HEIGHT,
             "Drag to resize result preview",
-            |ui, height| match presentation {
-                OutputPresentation::Terminal(format) => {
-                    self.show_text(ui, height, format, scope);
-                    None
-                }
-                OutputPresentation::Tree => {
-                    if let Some(value) = self.value.peek_facet() {
-                        let payload = Self::result_payload(ui, value);
-                        Self::show_tree(ui, height, payload, demo_mode);
-                    }
-                    None
-                }
-                OutputPresentation::Rich => self.show_rich(ui, height, demo_mode, show_account),
+            |ui, height| {
+                self.show_content(ui, height, presentation, demo_mode, scope, show_account)
             },
         )
+    }
+
+    /// A fixed-height presentation inside an expandable row or a pipeline trace.
+    pub(crate) fn show_embedded(
+        &self,
+        ui: &mut Ui,
+        presentation_id: Id,
+        height: f32,
+        demo_mode: bool,
+        scope: &CancellationScope,
+        show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
+    ) -> Option<NotebookOutputAction> {
+        let top = ui.next_widget_position().y;
+        let format = self.choose_presentation(ui, presentation_id);
+        let remaining = (height - (ui.next_widget_position().y - top)).max(60.0);
+        self.show_content(ui, remaining, format, demo_mode, scope, show_account)
+    }
+
+    fn show_content(
+        &self,
+        ui: &mut Ui,
+        height: f32,
+        presentation: OutputPresentation,
+        demo_mode: bool,
+        scope: &CancellationScope,
+        show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
+    ) -> Option<NotebookOutputAction> {
+        match presentation {
+            OutputPresentation::Terminal(format) => {
+                self.show_text(ui, height, format, scope);
+                None
+            }
+            OutputPresentation::Tree => {
+                if let Some(value) = self.value.peek_facet() {
+                    let payload = Self::result_payload(ui, value);
+                    Self::show_tree(ui, height, payload, demo_mode);
+                }
+                None
+            }
+            OutputPresentation::Rich => self.show_rich(ui, height, demo_mode, show_account),
+        }
     }
 
     fn choose_presentation(&self, ui: &mut Ui, id: Id) -> OutputPresentation {
@@ -179,24 +208,35 @@ impl NotebookCellOutput {
             OutputPresentation::Tree => "Tree",
             OutputPresentation::Terminal(format) => format_label(format),
         };
-        ComboBox::from_id_salt(id)
-            .selected_text(label(selection.unwrap_or(preferred)))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut selection, None, "Use command format");
-                if structured {
-                    for choice in [OutputPresentation::Rich, OutputPresentation::Tree] {
-                        ui.selectable_value(&mut selection, Some(choice), label(choice));
-                    }
+        ui.horizontal_wrapped(|ui| {
+            for choice in [
+                OutputPresentation::Rich,
+                OutputPresentation::Tree,
+                OutputPresentation::Terminal(OutputFormat::Json),
+                OutputPresentation::Terminal(OutputFormat::FacetPretty),
+                OutputPresentation::Terminal(OutputFormat::Text),
+            ] {
+                if !structured
+                    && matches!(choice, OutputPresentation::Rich | OutputPresentation::Tree)
+                {
+                    continue;
                 }
-                for format in [
-                    OutputFormat::Json,
-                    OutputFormat::Text,
-                    OutputFormat::FacetPretty,
-                ] {
-                    let choice = OutputPresentation::Terminal(format);
-                    ui.selectable_value(&mut selection, Some(choice), label(choice));
+                if ui
+                    .selectable_label(selection.unwrap_or(preferred) == choice, label(choice))
+                    .clicked()
+                {
+                    selection = (choice != preferred).then_some(choice);
                 }
-            });
+            }
+            if selection.is_some()
+                && ui
+                    .small_button("↺")
+                    .on_hover_text("Use command format")
+                    .clicked()
+            {
+                selection = None;
+            }
+        });
         if selection != previous {
             ui.data_mut(|data| match selection {
                 Some(choice) => {
@@ -213,13 +253,7 @@ impl NotebookCellOutput {
         format: OutputFormat,
         scope: &CancellationScope,
     ) -> Result<Option<String>> {
-        Ok(value.render(Some(format), false, scope)?.map(|text| {
-            if text.contains('\x1b') {
-                strip_ansi_escapes::strip_str(text)
-            } else {
-                text
-            }
-        }))
+        value.render_styled_preview(format, scope)
     }
 
     fn show_text(&self, ui: &mut Ui, height: f32, format: OutputFormat, scope: &CancellationScope) {
@@ -270,13 +304,15 @@ impl NotebookCellOutput {
         rendered: &RenderedCellText,
     ) {
         let label = format_label(format);
+        let top = ui.next_widget_position().y;
         if ui
             .add(Button::new(format!("Copy {label}")).frame_when_inactive(false))
             .clicked()
         {
             ui.ctx().copy_text(rendered.as_str().to_owned());
         }
-        rendered.show(ui, Self::preview_scroll_area(label, height));
+        let remaining = (height - (ui.next_widget_position().y - top)).max(40.0);
+        rendered.show(ui, Self::preview_scroll_area(label, remaining));
     }
 
     fn show_tree(ui: &mut Ui, height: f32, value: Peek<'_, 'static>, demo_mode: bool) {
@@ -311,7 +347,7 @@ impl NotebookCellOutput {
         height: f32,
         demo_mode: bool,
         show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
-    ) -> Option<NotebookCellAction> {
+    ) -> Option<NotebookOutputAction> {
         if let Some(value) = self.value.peek_facet() {
             let value = Self::result_payload(ui, value);
             let inner = value.innermost_peek();
@@ -361,7 +397,7 @@ impl NotebookCellOutput {
                         navigation
                     })
                     .inner;
-                return navigation.map(NotebookCellAction::OpenDirectory);
+                return navigation.map(NotebookOutputAction::OpenDirectory);
             }
             if let Ok(group) = inner.get::<ShellEntraGroupSummary>() {
                 let navigation = Self::preview_scroll_area("group-result", height)
@@ -379,7 +415,7 @@ impl NotebookCellOutput {
                         navigation
                     })
                     .inner;
-                return navigation.map(NotebookCellAction::OpenDirectory);
+                return navigation.map(NotebookOutputAction::OpenDirectory);
             }
             if let Ok(rows) = inner.into_list_like() {
                 if (self.result_items || matches!(rows.def().t().def, Def::Result(_)))
@@ -387,12 +423,12 @@ impl NotebookCellOutput {
                 {
                     return results
                         .show(ui, height, &self.arrivals)
-                        .map(NotebookCellAction::OpenDirectory);
+                        .map(NotebookOutputAction::OpenDirectory);
                 }
                 if rows.def().t().is_type::<ShellMappedEntry>() {
                     return NotebookMappedTable { demo_mode }
                         .show(ui, height, rows, &self.arrivals)
-                        .map(NotebookCellAction::OpenDirectory);
+                        .map(NotebookOutputAction::OpenDirectory);
                 }
                 let mut row = rows.def().t();
                 while let Def::Pointer(pointer) = row.def
@@ -431,7 +467,7 @@ impl NotebookCellOutput {
                             },
                             None,
                         )
-                        .map(NotebookCellAction::OpenDirectory);
+                        .map(NotebookOutputAction::OpenDirectory);
                 }
                 if !self.arrivals.is_empty() {
                     let mut columns = ReflectedOutputTable::columns(row);
@@ -453,14 +489,14 @@ impl NotebookCellOutput {
                             },
                             None,
                         )
-                        .map(NotebookCellAction::OpenDirectory);
+                        .map(NotebookOutputAction::OpenDirectory);
                 }
             }
             if let Some(table) = ReflectedOutputTable::new(value) {
                 let id = ui.make_persistent_id("result-table");
                 return table
                     .show(ui, id, height)
-                    .map(NotebookCellAction::OpenDirectory);
+                    .map(NotebookOutputAction::OpenDirectory);
             }
             Self::show_tree(ui, height, value, demo_mode);
         }
@@ -479,7 +515,7 @@ impl NotebookCellOutput {
         ui: &mut Ui,
         sign_in: &NotebookAccountSignIn,
         show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
-    ) -> Option<NotebookCellAction> {
+    ) -> Option<NotebookOutputAction> {
         let authentication = sign_in.authentication();
         let title = if sign_in.reauthenticate {
             "Reauthenticate Azure account"
@@ -524,14 +560,14 @@ impl NotebookCellOutput {
                 );
                 if PortalTabOpen::opens_in_background(&open_button) {
                     ui.data_mut(|data| data.remove::<String>(status_id));
-                    action = Some(NotebookCellAction::OpenAccount {
+                    action = Some(NotebookOutputAction::OpenAccount {
                         authentication,
                         reauthenticate: sign_in.reauthenticate,
                         background: true,
                     });
                 } else if open_button.clicked() {
                     ui.data_mut(|data| data.remove::<String>(status_id));
-                    action = Some(NotebookCellAction::OpenAccount {
+                    action = Some(NotebookOutputAction::OpenAccount {
                         authentication,
                         reauthenticate: sign_in.reauthenticate,
                         background: false,
@@ -545,7 +581,7 @@ impl NotebookCellOutput {
                         (false, false) => "Sign in",
                     };
                     if ui.button(label).clicked() {
-                        action = Some(NotebookCellAction::StartAccountSignIn {
+                        action = Some(NotebookOutputAction::StartAccountSignIn {
                             status_id,
                             sign_in: interactive,
                         });
@@ -566,7 +602,7 @@ impl NotebookCellOutput {
         selection: &ShellEntraGroupSelection<T>,
         demo_mode: bool,
         show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
-    ) -> Option<NotebookCellAction> {
+    ) -> Option<NotebookOutputAction> {
         let account = selection.account();
         let rows = Peek::new(selection.groups()).into_list_like().ok()?;
         ui.allocate_ui_with_layout(
@@ -584,7 +620,7 @@ impl NotebookCellOutput {
         demo_mode: bool,
         account: Option<AzureBearerAuthenticationSelection>,
         arrivals: &[StreamArrival],
-    ) -> Option<NotebookCellAction> {
+    ) -> Option<NotebookOutputAction> {
         let mut columns = entra_group_columns(demo_mode);
         StreamArrival::prepend_columns(&mut columns, arrivals);
         let target = ReflectedTable::new("shell-entra-groups", &columns)
@@ -600,7 +636,7 @@ impl NotebookCellOutput {
                 },
                 None,
             )?;
-        Some(NotebookCellAction::OpenDirectory(
+        Some(NotebookOutputAction::OpenDirectory(
             target.with_directory_account(account),
         ))
     }
@@ -860,7 +896,7 @@ mod tests {
             for label in [alpha, group_id_label] {
                 assert!(matches!(
                     click(label, PointerButton::Primary),
-                    Some(NotebookCellAction::OpenDirectory(PortalTabOpen::DirectoryLink {
+                    Some(NotebookOutputAction::OpenDirectory(PortalTabOpen::DirectoryLink {
                         target,
                         background: false,
                         account: selected,
@@ -878,7 +914,7 @@ mod tests {
             for label in [member, member_id_label] {
                 assert!(matches!(
                     click(label, PointerButton::Middle),
-                    Some(NotebookCellAction::OpenDirectory(PortalTabOpen::DirectoryLink {
+                    Some(NotebookOutputAction::OpenDirectory(PortalTabOpen::DirectoryLink {
                         target,
                         background: true,
                         account: selected,
@@ -1247,7 +1283,7 @@ mod tests {
 
             assert!(matches!(
                 click(open_pos, PointerButton::Primary),
-                Some(NotebookCellAction::OpenAccount {
+                Some(NotebookOutputAction::OpenAccount {
                     authentication,
                     reauthenticate: false,
                     background: false,
@@ -1255,14 +1291,14 @@ mod tests {
             ));
             assert!(matches!(
                 click(open_pos, PointerButton::Middle),
-                Some(NotebookCellAction::OpenAccount {
+                Some(NotebookOutputAction::OpenAccount {
                     authentication,
                     reauthenticate: false,
                     background: true,
                 }) if authentication == cli_selection
             ));
             let sign_in_action = click(sign_in_pos, PointerButton::Primary);
-            let Some(NotebookCellAction::StartAccountSignIn { status_id, sign_in }) =
+            let Some(NotebookOutputAction::StartAccountSignIn { status_id, sign_in }) =
                 sign_in_action
             else {
                 panic!("expected StartAccountSignIn action");

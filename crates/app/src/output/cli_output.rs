@@ -529,6 +529,18 @@ impl CliOutput {
             .wrap_err("command output was not valid UTF-8")
     }
 
+    /// Collect a GUI preview with Facet's color spans, even when stdout is redirected.
+    /// The consumer must interpret or strip terminal escapes before display and copying.
+    /// Custom text renderers retain their own formatting. JSON remains plain.
+    pub fn render_styled_preview(
+        &self,
+        format: OutputFormat,
+        cancellation: &CancellationScope,
+    ) -> eyre::Result<Option<String>> {
+        super::write_facet::STYLED_PREVIEW
+            .sync_scope((), || self.render(Some(format), false, cancellation))
+    }
+
     /// Stream a newline-terminated value, flush, then return the command result.
     ///
     /// Cancellation is checked between bounded writes and before flushing.

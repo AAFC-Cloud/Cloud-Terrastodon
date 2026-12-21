@@ -370,8 +370,8 @@ the rows already received. Use `$heard | snapshot | ? | last 5` to see the
 latest five successful items without waiting for the stream to close.
 
 Rich results show successful and error payloads in separate tables. Text and
-tree views preserve their original order. Use **Cancel** on a running cell
-to request cancellation. Right-click **Cancel** and choose **Detach from cell**
+tree views preserve their original order. Click the stop icon in the gutter
+to request cancellation. Open **…** and choose **Detach from cell**
 to stop waiting without assuming the job has stopped. If the run has its own
 provider process and cancellation stalls, **Force terminate** in the same
 menu kills just that process. Unfinished work may be lost.
@@ -385,14 +385,39 @@ can consume it. Diagnostics stay on stderr. If the final item type is
 `Result`, even one top-level `Err` causes a failing exit status after the
 last item. Use `| ?` to keep successful payloads or `| try` to fail immediately.
 
-Click a cell's numbered header to select it. Ctrl-click toggles individual
-cells and Shift-click selects a range. Use **Move up** and **Move down** or
-Alt+Up and Alt+Down to reorder the selection. Moving preserves cell IDs and
-results. **Copy cells** and **Cut cells** copy source in notebook order.
-**Paste cells** inserts copies after the selection or appends them if no
-cells are selected. Copies start private with fresh IDs. Review pasted code
-before running it. Ctrl+C, Ctrl+X and Ctrl+V act on cells while a numbered
-header has focus and on text inside an editor.
+Click the play arrow beside the editor or press Ctrl+Enter to run the cell
+and keep typing there. Shift+Enter runs and advances. Hover over a cell or
+focus its editor to reveal the toolbar. **▶↑** runs the code cells above the
+current cell. **▶↓** starts with the current cell and runs through the end.
+Use **…** for **Auto-evaluate**, **Trace pipeline**, trust and sharing settings.
+
+Click the gutter or the number below the play arrow to select a cell.
+Ctrl-click toggles individual cells and Shift-click selects a range. Drag
+the gutter of any selected cell to the insertion line, or use Alt+Up and
+Alt+Down. Moving preserves IDs and results. The **Cells** menu shows the
+selection count. **Copy cells** and **Cut cells** copy source in notebook
+order. **Paste cells** inserts copies after the selection or appends them
+if no cells are selected. Copies start private with fresh IDs. Review pasted
+code before running it. Ctrl+C, Ctrl+X and Ctrl+V act on cells while the
+gutter has focus and on text inside an editor.
+
+Enable **Trace pipeline** before running a cell such as
+`[1,2,3] | where { $_ > 1 } | count`. Expand **Result** and select a
+stage under **Pipeline trace** to compare its input and output. For example,
+select **where** and click a surviving row to highlight its connection.
+**Row links** uses the original indices recorded by filters, maps and
+projections for up to 2,048 materialized input rows. Turn it off to inspect
+both values in detail. **Final result** returns to the normal output.
+
+Switching stages never reruns a command. The trace stays in this window and
+captures up to 64 stages from a human-initiated run. It omits per-row
+subexpressions and live handles. A hidden output clears previously captured
+values and connections.
+
+The **Variables** table shows names, data types and short previews. Expand
+a row to rename or remove the variable, inspect its **Value**, or browse its
+**Shape**. Each view has independent presentation tabs, just like a cell
+result. Copying **Facet Pretty** or **Text** strips terminal styling.
 
 Click the cell ID beside **Logs** to copy a shell command for the latest
 completed result in this session. Paste it into a later cell and run it.

@@ -557,6 +557,33 @@ impl NotebookWorkspace {
         changed
     }
 
+    /// Collect a selection at a gap in the original document. Move toward the
+    /// gap from each side so untouched cells and selections retain their order.
+    pub(crate) fn move_cells_to(
+        &mut self,
+        store: &NotebookStore,
+        selected: &HashSet<NotebookCellId>,
+        gap: usize,
+    ) -> bool {
+        if self.run_all.running() || gap > self.cells.len() {
+            return false;
+        }
+        let chosen = |i: &usize| selected.contains(&self.cells[*i].cell_uuid);
+        let above = (0..gap).rev().filter(chosen).zip((0..gap).rev());
+        let below = (gap..self.cells.len()).filter(chosen).zip(gap..);
+        let moves = above
+            .chain(below)
+            .filter(|(from, to)| from != to)
+            .collect::<Vec<_>>();
+        for &(from, to_index) in &moves {
+            let cell = self.cells.remove(from);
+            let cell_id = cell.cell_uuid;
+            self.cells.insert(to_index, cell);
+            self.persist_event(store, NotebookEventKind::CellMoved { cell_id, to_index });
+        }
+        !moves.is_empty()
+    }
+
     /// Trust the current code without scheduling any cells to run.
     pub fn trust_all_cells(&mut self) {
         for cell in self.cells.iter_mut().filter(|cell| cell.needs_review()) {

@@ -5,6 +5,8 @@ use eyre::Result;
 use eyre::ensure;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 /// Named, typed values owned by the user's shell session.
 #[derive(Clone)]
@@ -13,6 +15,7 @@ pub struct ShellVariables {
     pub notebook_outputs: Arc<NotebookSessionOutputs>,
     frames: Vec<ShellVariableFrame>,
     next_temporary: u64,
+    bindings_revision: u64,
     pub(crate) streams: crate::shell_stream::StreamIndex,
 }
 
@@ -22,11 +25,25 @@ impl Default for ShellVariables {
             notebook_outputs: Arc::default(),
             frames: vec![ShellVariableFrame::default()],
             next_temporary: 0,
+            bindings_revision: 0,
             streams: Default::default(),
         }
     }
 }
 impl ShellVariables {
+    /// Changes when bindings in this workspace are edited or replaced, including
+    /// a new value with the same name and type. Live stream arrivals are separate.
+    pub fn bindings_revision(&self) -> u64 {
+        self.bindings_revision
+    }
+
+    fn bindings_changed(&mut self) {
+        // Two snapshots can diverge after the same number of writes. A shared
+        // sequence keeps their preview cache keys distinct across clones and reopens.
+        static REVISION: AtomicU64 = AtomicU64::new(1);
+        self.bindings_revision = REVISION.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn depth(&self) -> usize {
         self.frames.len().saturating_sub(1)
     }
@@ -37,14 +54,17 @@ impl ShellVariables {
     pub fn pop_scope(&mut self) -> Result<()> {
         ensure!(self.frames.len() > 1, "cannot pop root variable scope");
         self.frames.pop();
+        self.bindings_changed();
         Ok(())
     }
     pub fn pop_to_depth(&mut self, target_depth: usize) {
         while self.depth() > target_depth {
             self.frames.pop();
+            self.bindings_changed();
         }
     }
     fn top(&mut self) -> &mut ShellVariableFrame {
+        self.bindings_changed();
         let depth = self.depth();
         &mut self.frames[depth]
     }
@@ -83,6 +103,7 @@ impl ShellVariables {
                     || call.children().any(|child| reads(child, name))
             }) || following.iter().any(|stmt| reads(stmt, name))
         }
+        self.bindings_changed();
         for frame in &mut self.frames {
             frame.values.retain(|name, value| {
                 crate::shell_stream::handle(value).is_none() || reads(plan, name)
@@ -155,6 +176,7 @@ impl ShellVariables {
     }
 
     pub fn remove(&mut self, name: &str) {
+        self.bindings_changed();
         self.frames
             .iter_mut()
             .rev()

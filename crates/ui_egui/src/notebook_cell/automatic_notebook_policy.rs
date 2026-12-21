@@ -91,6 +91,68 @@ mod tests {
     use teamy_cancellation::CancellationToken;
 
     #[tokio::test]
+    async fn notebook_agent_reads_saved_gates_after_profile_warmup() -> Result<()> {
+        use cloud_terrastodon_execution::CallerPrincipal;
+        use cloud_terrastodon_shell::AgentApprovalRule;
+        let dir = tempfile::tempdir()?;
+        let store = AgentApprovalStore::new(dir.path().into());
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let parent = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                )
+                .with_caller(CallerPrincipal::NotebookCell {
+                    notebook_id: "book".to_owned(),
+                    cell_id: "cell".to_owned(),
+                    origin: ExecutionOrigin::User,
+                    chat_id: None,
+                })
+                .with_scope_context(
+                    OperationAuthorizationScopeContext::default()
+                        .with_notebook_id("book")
+                        .with_cell_id("cell")
+                        .with_surface(ExpressionSurface::NotebookCell),
+                );
+                let vars = ShellVariables::default();
+                let log =
+                    OperationAuthorizationDecisionLog::open_shared(store.decision_log_path())?;
+                // The editor loads the rules and selected profile while opening.
+                // Each invocation still gets a fresh policy and its own job log.
+                let _rules = store.load()?;
+                let _profile = CommandProfile::read_only_core()?;
+                let run = async || {
+                    let executor =
+                        parent.with_authorization_policy(Arc::new(AutomaticNotebookPolicy {
+                            agent: Some(AgentCommandPolicy::new(
+                                CommandProfile::read_only_core()?,
+                                store.clone(),
+                                log.for_job(parent.cancellation()),
+                            )),
+                        }));
+                    "run-as agent { echo hi }"
+                        .parse::<CloudTerrastodonShellExpression>()?
+                        .prepare_notebook_with_variables(&executor, Some(&vars), true)
+                        .await?
+                        .invoke_with_variables(&executor, &vars)
+                        .await
+                };
+                let echo = "echo".parse()?;
+                assert_eq!(run().await?.peek_facet().unwrap().as_str(), Some("hi"));
+                store.set(&echo, AgentApprovalRule::Deny)?;
+                assert!(
+                    run().await.is_err(),
+                    "a new denial must take effect after a successful run"
+                );
+                store.set(&echo, AgentApprovalRule::Allow)?;
+                assert_eq!(run().await?.peek_facet().unwrap().as_str(), Some("hi"));
+                eyre::Ok(())
+            })
+            .await
+    }
+
+    #[tokio::test]
     async fn run_as_automatic_read_uses_selected_profile_for_preview_and_dispatch() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = AgentApprovalStore::new(dir.path().into());

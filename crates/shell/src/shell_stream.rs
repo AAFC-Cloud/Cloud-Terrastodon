@@ -69,6 +69,10 @@ pub(crate) async fn in_row<T>(future: impl Future<Output = T>) -> T {
     IN_ROW.scope((), future).await
 }
 
+pub(crate) fn inside_row() -> bool {
+    IN_ROW.try_with(|_| ()).is_ok()
+}
+
 pub async fn with_stream_handler<T>(
     handler: impl Fn(PublishedStream) + Send + Sync + 'static,
     future: impl Future<Output = T>,

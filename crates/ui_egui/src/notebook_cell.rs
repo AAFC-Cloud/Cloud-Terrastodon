@@ -28,6 +28,7 @@ use cloud_terrastodon_shell::NotebookCellResult;
 use cloud_terrastodon_shell::NotebookCellState;
 use cloud_terrastodon_shell::NotebookId;
 use cloud_terrastodon_shell::PublishedStream;
+use cloud_terrastodon_shell::ShellPipelineTrace;
 use cloud_terrastodon_shell::ShellRunAs;
 use cloud_terrastodon_shell::ShellVariables;
 use eframe::egui::Align;
@@ -38,9 +39,9 @@ use eframe::egui::Event;
 use eframe::egui::Frame;
 use eframe::egui::Id;
 use eframe::egui::Key;
-use eframe::egui::Layout;
 use eframe::egui::Margin;
 use eframe::egui::Modifiers;
+use eframe::egui::Rect;
 use eframe::egui::RichText;
 use eframe::egui::Sense;
 use eframe::egui::Stroke;
@@ -72,6 +73,7 @@ mod notebook_admission;
 pub(crate) mod notebook_authorization_policy;
 mod notebook_cell_action;
 mod notebook_cell_approval;
+mod notebook_cell_controls;
 mod notebook_cell_error;
 mod notebook_cell_event;
 mod notebook_cell_logs;
@@ -79,9 +81,14 @@ mod notebook_cell_output;
 mod notebook_cell_preview;
 mod notebook_cell_run;
 mod notebook_cell_trust;
+#[cfg(test)]
+mod notebook_interaction_tests;
 mod notebook_mapped_table;
+mod notebook_output_action;
+mod notebook_pipeline_trace;
 mod notebook_result_tables;
 mod notebook_review_outcome;
+mod notebook_trace_rows;
 mod rendered_cell_text;
 
 use notebook_admission::NotebookAdmission;
@@ -91,9 +98,10 @@ pub(crate) use notebook_cell_action::NotebookCellAction;
 use notebook_cell_approval::NotebookCellApproval;
 use notebook_cell_event::NotebookCellEvent;
 use notebook_cell_logs::NotebookCellLogs;
-use notebook_cell_output::NotebookCellOutput;
+pub(crate) use notebook_cell_output::NotebookCellOutput;
 use notebook_cell_run::NotebookCellRun;
 pub(crate) use notebook_cell_trust::NotebookCellTrust;
+pub(crate) use notebook_output_action::NotebookOutputAction;
 
 /// One notebook cell and the run associated with its current contents.
 #[derive(Default)]
@@ -109,6 +117,8 @@ pub(crate) struct NotebookCell {
     pub last_execution_summary: Option<NotebookCellExecutionSummary>,
     trust: NotebookCellTrust,
     auto_evaluate: bool,
+    trace_enabled: bool,
+    trace: Option<ShellPipelineTrace>,
     auto_run_due: Option<Instant>,
     evaluating_automatically: bool,
     pub(crate) review_caller: Option<CallerPrincipal>,
@@ -209,6 +219,7 @@ impl NotebookCell {
 
     pub(crate) fn has_result(&self) -> bool {
         self.error.is_some()
+            || self.trace.is_some()
             || self
                 .output
                 .as_ref()
@@ -216,6 +227,7 @@ impl NotebookCell {
     }
 
     pub(crate) fn clear_result(&mut self) {
+        self.trace = None;
         self.output = None;
         self.error = None;
         self.error_output = None;
@@ -452,6 +464,12 @@ impl NotebookCell {
     fn poll_events(&mut self, variables: &mut ShellVariables) -> Result<()> {
         while let Some(event) = self.events.as_mut().and_then(|rx| rx.try_recv().ok()) {
             match event {
+                NotebookCellEvent::Trace(trace) => {
+                    if self.trace_enabled {
+                        self.trace = Some(trace);
+                        self.last_layout = None;
+                    }
+                }
                 NotebookCellEvent::Pause { label, resume } => {
                     if !resume.is_closed() {
                         self.pause = Some((label, resume));
@@ -693,8 +711,9 @@ impl NotebookCell {
         focus: bool,
         selected: bool,
         index: usize,
+        batch_running: bool,
         demo_mode: bool,
-        show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
+        show_account: impl FnMut(&mut Ui, AzureBearerAuthenticationSelection),
     ) -> Option<NotebookCellAction> {
         let available_width = ui.available_width();
         let editor_id = ui.make_persistent_id("shell-cell-editor");
@@ -702,50 +721,35 @@ impl NotebookCell {
             ui.memory_mut(|memory| memory.request_focus(editor_id));
         }
         let (mut run, advance) = Self::take_shortcuts(ui, editor_id);
+        let area = Rect::from_min_size(
+            ui.next_widget_position(),
+            vec2(
+                available_width,
+                self.last_layout.map_or(52.0, |(_, _, h)| h),
+            ),
+        );
         let frame = Frame::NONE
-            .stroke(if selected {
-                ui.visuals().selection.stroke
+            .fill(if selected {
+                ui.visuals().selection.bg_fill.gamma_multiply(0.21)
             } else {
-                ui.visuals().widgets.noninteractive.bg_stroke
+                eframe::egui::Color32::TRANSPARENT
             })
-            .fill(ui.visuals().faint_bg_color)
-            .corner_radius(6)
-            .inner_margin(Margin::symmetric(12, 8));
+            .corner_radius(4)
+            .inner_margin(Margin {
+                left: Self::GUTTER,
+                right: 6,
+                top: 3,
+                bottom: 3,
+            });
+        let toolbar = self.show_toolbar(ui, area, variables, index, batch_running, &mut run);
+        let remove = matches!(toolbar, Some(NotebookCellAction::Remove));
+        self.show_play(ui, area, editor_id, &mut run);
         let cell = frame.show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 6.0;
-            let mut disclosure_changed = None;
-            let mut selection = None;
-            let remove = ui
-                .allocate_ui_with_layout(
-                    vec2(ui.available_width(), ui.spacing().interact_size.y),
-                    Layout::right_to_left(Align::TOP),
-                    |ui| {
-                        if !self.markdown {
-                            self.show_trust(ui);
-                            if let Some(next) = self.show_disclosure(ui) {
-                                disclosure_changed = Some(next);
-                            }
-                        }
-                        ui.with_layout(
-                            Layout::left_to_right(Align::Center).with_main_wrap(true),
-                            |ui| {
-                                let kind = if self.markdown { "Markdown" } else { "Shell" };
-                                let header = ui.selectable_label(selected, format!("[{index}] {kind}"))
-                                    .on_hover_text("Select cell · Ctrl-click to toggle · Shift-click for a range");
-                                if header.clicked() {
-                                    header.request_focus();
-                                    selection = Some(NotebookCellAction::Select(ui.input(|input| input.modifiers), header.id));
-                                }
-                                self.show_controls(ui, variables, editor_id, &mut run)
-                            },
-                        )
-                        .inner
-                    },
-                )
-                .inner;
-
+            ui.set_min_height(44.0);
+            ui.spacing_mut().item_spacing.y = 5.0;
             let source_committed = self.show_source(ui, editor_id);
+            self.show_status(ui);
             if run {
                 self.auto_run_due = None;
                 self.stop_automatic_run("shell cell started manually");
@@ -755,7 +759,7 @@ impl NotebookCell {
                 );
             }
             let mut advance_cell = false;
-            if run && self.pending.is_none() && !remove {
+            if run && self.pending.is_none() && !self.needs_response() && !remove {
                 if self.markdown {
                     self.editing = false;
                     ui.memory_mut(|memory| memory.request_focus(editor_id));
@@ -946,24 +950,22 @@ impl NotebookCell {
                     ui.ctx().request_repaint_after(Duration::from_millis(100));
                 }
             }
-            if remove && self.pending.is_none() {
-                Some(NotebookCellAction::Remove)
-            } else if let Some(disclosure) = disclosure_changed {
-                Some(NotebookCellAction::DisclosureChanged(disclosure))
-            } else if let Some(selection) = selection {
-                Some(selection)
+            if toolbar.is_some() {
+                toolbar
             } else if advance_cell {
                 Some(NotebookCellAction::Advance)
             } else if let Some(output_action) = output_action {
-                Some(output_action)
+                Some(NotebookCellAction::Output(output_action))
             } else if (source_committed || run) && self.source != self.synced_source {
                 Some(NotebookCellAction::SourceCommitted)
             } else {
                 None
             }
         });
-        if ui.memory(|memory| memory.has_focus(editor_id)) {
-            let rail = cell.response.rect.shrink2(vec2(2.0, 7.0));
+        let gutter_action =
+            self.show_gutter(ui, cell.response.rect, index, selected, batch_running);
+        if selected || ui.memory(|memory| memory.has_focus(editor_id)) {
+            let rail = cell.response.rect.shrink2(vec2(2.0, 3.0));
             ui.painter().vline(
                 rail.left(),
                 rail.y_range(),
@@ -974,7 +976,7 @@ impl NotebookCell {
             cell.response.scroll_to_me(Some(Align::Center));
         }
         self.last_layout = Some((available_width, demo_mode, cell.response.rect.height()));
-        cell.inner
+        gutter_action.or(cell.inner)
     }
 
     fn show_result(
@@ -983,23 +985,54 @@ impl NotebookCell {
         resize_id: Id,
         demo_mode: bool,
         scope: &CancellationScope,
-        show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
-    ) -> Option<NotebookCellAction> {
+        mut show_account: impl FnMut(&mut Ui, AzureBearerAuthenticationSelection),
+    ) -> Option<NotebookOutputAction> {
         let expanded = self.result_expansion.take();
         if !self.has_result() {
             return None;
         }
-        ui.separator();
         CollapsingHeader::new("Result")
             .default_open(true)
             .open(expanded)
             .show(ui, |ui| {
+                if let Some(trace) = &self.trace {
+                    let has_final = self.error_output.is_some()
+                        || self
+                            .output
+                            .as_ref()
+                            .is_some_and(NotebookCellOutput::is_visible);
+                    let view_id =
+                        ui.make_persistent_id(("trace-view", self.error_output.is_some()));
+                    let mut tracing = ui
+                        .data(|data| data.get_temp::<bool>(view_id))
+                        .unwrap_or(self.error_output.is_none());
+                    if has_final {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.selectable_value(&mut tracing, false, "Final result");
+                            ui.selectable_value(&mut tracing, true, "Pipeline trace");
+                        });
+                        ui.data_mut(|data| data.insert_temp(view_id, tracing));
+                    }
+                    if tracing || !has_final {
+                        return ui
+                            .push_id(("trace", self.output_revision), |ui| {
+                                notebook_pipeline_trace::show(
+                                    ui,
+                                    trace,
+                                    demo_mode,
+                                    scope,
+                                    &mut show_account,
+                                )
+                            })
+                            .inner;
+                    }
+                }
                 if let Some((error, output)) = &self.error_output {
                     if let Some(owner) =
                         crate::mod_manager::ModManager::disabled_owner(&error.to_string())
                         && ui.button(format!("Open Mods · {owner}")).clicked()
                     {
-                        return Some(NotebookCellAction::OpenMods(owner.to_owned()));
+                        return Some(NotebookOutputAction::OpenMods(owner.to_owned()));
                     }
                     ui.push_id(("failure", Arc::as_ptr(&error.report)), |ui| {
                         output.show_with_diagnostic(
@@ -1071,121 +1104,6 @@ impl NotebookCell {
         }
     }
 
-    fn show_controls(
-        &mut self,
-        ui: &mut Ui,
-        variables: &mut ShellVariables,
-        editor_id: Id,
-        run: &mut bool,
-    ) -> bool {
-        if let Some(name) = &self.name {
-            ui.monospace(RichText::new(name.as_str()).small());
-        }
-        ui.separator();
-        if !self.markdown
-            && ui
-                .checkbox(&mut self.auto_evaluate, "Auto-evaluate")
-                .on_hover_text("Evaluate read-only expressions after a short pause. Review pasted or imported code first.")
-                .changed()
-        {
-            if !self.auto_evaluate {
-                self.stop_automatic_run("notebook auto-evaluation disabled");
-            }
-            self.schedule_automatic_run(ui.ctx(), Instant::now());
-        }
-        if self.markdown {
-            if self.editing {
-                *run |= ui
-                    .add(Button::new("Preview").frame_when_inactive(false))
-                    .on_hover_text("Ctrl+Enter previews. Shift+Enter previews and advances.")
-                    .clicked();
-            } else if ui
-                .add(Button::new("Edit").frame_when_inactive(false))
-                .clicked()
-            {
-                self.editing = true;
-                ui.memory_mut(|memory| memory.request_focus(editor_id));
-            }
-        } else if self.detached && self.cancellation.is_some() {
-            ui.weak("Running in background");
-            if ui.button("Reattach").clicked() {
-                self.detached = false;
-            }
-        } else if self.cancellation.is_some() {
-            ui.spinner();
-            if let Some(start) = self.started_at {
-                let elapsed =
-                    crate::portal_background_work::format_elapsed_duration(start.elapsed());
-                ui.monospace(format!("{elapsed:>16}")).on_hover_text(
-                    "Total time since the cell started, including setup and final processing",
-                );
-                ui.ctx().request_repaint_after(Duration::from_millis(250));
-            }
-            let cancel = ui.add(Button::new("Cancel").frame_when_inactive(false));
-            cancel.context_menu(|ui| {
-                if let Some(value) = self.live_output.as_ref()
-                    && value.can_force_terminate()
-                    && ui.button("Force terminate")
-                        .on_hover_text("Kill only this run’s dedicated provider process. Unfinished work may be lost.")
-                        .clicked()
-                {
-                    if value.force_terminate() {
-                        self.cancel_execution("provider forcibly terminated");
-                    }
-                    ui.close();
-                }
-                if self.background_admitted && !self.detached && ui
-                    .button("Detach from cell")
-                    .on_hover_text("Stop waiting here. Background work may still be running.")
-                    .clicked()
-                {
-                    self.detach();
-                    ui.close();
-                }
-            });
-            if cancel.clicked() {
-                if self.evaluating_automatically {
-                    self.stop_automatic_run("shell cell cancelled");
-                } else {
-                    self.cancel_execution("shell cell cancelled");
-                }
-            }
-            if self.background_admitted && !self.needs_response()
-                && ui.button("Run again").on_hover_text("Release this cell’s reference and start another run. Existing readers keep their previous stream.").clicked() {
-                self.clear_runtime();
-                *run = true;
-            }
-        } else {
-            let (label, tooltip) = if self.needs_review() {
-                ("Run (Review)", self.trust.tooltip())
-            } else {
-                (
-                    "Run",
-                    "Ctrl+Enter runs this cell. Shift+Enter runs and advances.",
-                )
-            };
-            *run |= ui
-                .add_enabled(!self.source.trim().is_empty(), Button::new(label))
-                .on_hover_text(tooltip)
-                .clicked();
-            if let Some(output) = &self.output
-                && output.value.peek_facet().is_some()
-                && ui
-                    .add(Button::new("Store result as variable").frame_when_inactive(false))
-                    .clicked()
-            {
-                let name = variables.store(output.value.clone_value());
-                ui.ctx().copy_text(name);
-            }
-        }
-        ui.add_enabled(
-            self.pending.is_none(),
-            Button::new("Remove").frame_when_inactive(false),
-        )
-        .on_hover_text("Remove this cell")
-        .clicked()
-    }
-
     fn show_source(&mut self, ui: &mut Ui, editor_id: Id) -> bool {
         if self.markdown && !self.editing {
             let preview = ui.scope(|ui| {
@@ -1212,10 +1130,19 @@ impl NotebookCell {
                     .iter()
                     .any(|event| matches!(event, Event::Paste(text) if !text.is_empty()))
             });
+        // An inactive TextEdit surrenders keyboard focus. A borrowed str keeps
+        // selection and Ctrl+Enter active without allowing changes during a run.
+        let mut locked;
+        let read_only = self.pending.is_some() && !self.evaluating_automatically;
+        let source: &mut dyn eframe::egui::TextBuffer = if read_only {
+            locked = self.source.as_str();
+            &mut locked
+        } else {
+            &mut self.source
+        };
         let response = ui.add(
-            TextEdit::multiline(&mut self.source)
+            TextEdit::multiline(source)
                 .id(editor_id)
-                .interactive(self.pending.is_none() || self.evaluating_automatically)
                 .font(if self.markdown {
                     TextStyle::Body
                 } else {
@@ -1227,9 +1154,10 @@ impl NotebookCell {
                     "Enter a shell expression"
                 })
                 .desired_width(f32::INFINITY)
-                .desired_rows(2),
+                .margin(Margin::symmetric(10, 9))
+                .desired_rows(1),
         );
-        if response.changed() {
+        if !read_only && response.changed() {
             self.stop_automatic_run("shell cell source changed");
             self.review_caller = None;
             self.review = None;
@@ -1589,6 +1517,7 @@ impl NotebookCell {
         let (send, pending) = oneshot::channel();
         let (events, event_receiver) = mpsc::unbounded_channel();
         let automatic = matches!(admission, NotebookAdmission::Automatic);
+        let capture_trace = self.trace_enabled && executor.caller().is_human();
         let agent_profile_id = self.agent_profile_id.clone();
         let (prompts, receiver) = mpsc::unbounded_channel();
         let job_executor = executor.clone();
@@ -1671,45 +1600,55 @@ impl NotebookCell {
                     if background && names.len() > 1 {
                         bail!("Use a separate cell for each background assignment");
                     }
-                    let output = if !job_executor.caller().is_human() {
-                        eyre::ensure!(
-                            names.is_empty() && removals.is_empty(),
-                            "Agent runs cannot change human notebook variables"
-                        );
-                        prepared
-                            .invoke_with_variables(&job_executor, &variables)
-                            .await?
-                    } else if automatic {
-                        prepared
-                            .invoke_with_variables(&job_executor, &variables)
-                            .await?
-                    } else {
-                        let pauses = events.clone();
-                        let pause_ctx = ctx.clone();
-                        let stream_ctx = ctx.clone();
-                        let binding = names.first().cloned().filter(|_| background);
-                        let invocation =
-                            prepared.invoke_with_variables_mut(&job_executor, &mut variables);
-                        cloud_terrastodon_shell::with_pause_handler(
-                            move |label| {
-                                let (resume, response) = oneshot::channel();
-                                let _ = pauses.send(NotebookCellEvent::Pause { label, resume });
-                                pause_ctx.request_repaint();
-                                response
-                            },
-                            cloud_terrastodon_shell::with_stream_handler(
-                                move |value| {
-                                    let _ = events.send(NotebookCellEvent::Stream {
-                                        background,
-                                        binding: binding.clone(),
-                                        value,
-                                    });
-                                    stream_ctx.request_repaint();
+                    let invocation = async {
+                        if !job_executor.caller().is_human() {
+                            eyre::ensure!(
+                                names.is_empty() && removals.is_empty(),
+                                "Agent runs cannot change human notebook variables"
+                            );
+                            prepared
+                                .invoke_with_variables(&job_executor, &variables)
+                                .await
+                        } else if automatic {
+                            prepared
+                                .invoke_with_variables(&job_executor, &variables)
+                                .await
+                        } else {
+                            let pauses = events.clone();
+                            let stream_events = events.clone();
+                            let pause_ctx = ctx.clone();
+                            let stream_ctx = ctx.clone();
+                            let binding = names.first().cloned().filter(|_| background);
+                            let invocation =
+                                prepared.invoke_with_variables_mut(&job_executor, &mut variables);
+                            cloud_terrastodon_shell::with_pause_handler(
+                                move |label| {
+                                    let (resume, response) = oneshot::channel();
+                                    let _ = pauses.send(NotebookCellEvent::Pause { label, resume });
+                                    pause_ctx.request_repaint();
+                                    response
                                 },
-                                invocation,
-                            ),
-                        )
-                        .await?
+                                cloud_terrastodon_shell::with_stream_handler(
+                                    move |value| {
+                                        let _ = stream_events.send(NotebookCellEvent::Stream {
+                                            background,
+                                            binding: binding.clone(),
+                                            value,
+                                        });
+                                        stream_ctx.request_repaint();
+                                    },
+                                    invocation,
+                                ),
+                            )
+                            .await
+                        }
+                    };
+                    let output = if capture_trace {
+                        let (result, trace) = ShellPipelineTrace::capture(invocation).await;
+                        let _ = events.send(NotebookCellEvent::Trace(trace));
+                        result?
+                    } else {
+                        invocation.await?
                     };
                     let output = NotebookCellOutput::new(output, job_executor.cancellation())?;
                     job_executor.cancellation().bail_if_cancelled()?;
@@ -2851,6 +2790,7 @@ mod tests {
                                                 false,
                                                 false,
                                                 0,
+                                                false,
                                                 false,
                                                 |_, _| {},
                                             );

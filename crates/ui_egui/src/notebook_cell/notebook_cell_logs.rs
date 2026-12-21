@@ -1,8 +1,10 @@
 use crate::run_log_view::RunLogView;
 use cloud_terrastodon_shell::NotebookCellOutputShowArgs;
 use eframe::egui::Align;
+use eframe::egui::FontId;
 use eframe::egui::Layout;
 use eframe::egui::RichText;
+use eframe::egui::TextWrapMode;
 use eframe::egui::Ui;
 use eframe::egui::collapsing_header::CollapsingState;
 use std::sync::atomic::AtomicU64;
@@ -57,10 +59,18 @@ impl NotebookCellLogs {
 
     pub fn show(logs: Option<&mut Self>, ui: &mut Ui, command: NotebookCellOutputShowArgs) {
         ui.separator();
+        let id = command.cell.to_string();
+        let font = FontId::monospace(11.5);
+        let id_width = ui
+            .painter()
+            .layout_no_wrap(id.clone(), font.clone(), ui.visuals().hyperlink_color)
+            .size()
+            .x;
         let cell_link = |ui: &mut Ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.style_mut().wrap_mode = Some(TextWrapMode::Wrap);
                 if ui
-                    .link(RichText::new(command.cell.to_string()).monospace().small())
+                    .link(RichText::new(&id).font(font.clone()))
                     .on_hover_text(format!(
                         "Copy command to inspect this cell’s result\n{}",
                         command.command()
@@ -71,24 +81,37 @@ impl NotebookCellLogs {
                 }
             });
         };
+        let header = |ui: &mut Ui, label: RichText| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let inline = ui
+                    .horizontal(|ui| {
+                        ui.label(label);
+                        if ui.available_width() >= id_width {
+                            cell_link(ui);
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .inner;
+                if !inline {
+                    ui.horizontal(cell_link);
+                }
+            });
+        };
         if let Some(logs) = logs.filter(|logs| !logs.view.is_empty()) {
             CollapsingState::load_with_default_open(
                 ui.ctx(),
                 ui.make_persistent_id("cell-logs"),
                 false,
             )
-            .show_header(ui, |ui| {
-                ui.label("Logs");
-                cell_link(ui);
-            })
+            .show_header(ui, |ui| header(ui, RichText::new("Logs")))
             .body(|ui| {
                 ui.push_id(logs.run_id, |ui| logs.view.show(ui));
             });
         } else {
-            ui.horizontal(|ui| {
-                ui.weak("No logs emitted for this cell");
-                cell_link(ui);
-            });
+            header(ui, RichText::new("No logs emitted for this cell").weak());
         }
     }
 }

@@ -56,6 +56,7 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 indexmap.workspace = true
 itertools.workspace = true
 strip-ansi-escapes.workspace = true
+vte = { version = "0.14.1", default-features = false }
 tokio.workspace = true
 teamy-cancellation.workspace = true
 tracing.workspace = true

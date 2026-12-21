@@ -147,7 +147,7 @@ impl AgentChat {
         }
     }
 
-    pub(super) fn poll_rules(
+    pub(crate) fn poll_rules(
         &mut self,
         ctx: &Context,
         tracker: &AppWorkTracker,

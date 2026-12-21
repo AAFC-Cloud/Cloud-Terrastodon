@@ -3,6 +3,7 @@ use crate::background_load::receive;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::icons::page_icon;
 use crate::load_state::LoadState;
+use crate::notebook_cell::NotebookCell;
 use crate::notebook_cell::NotebookCellAction;
 use crate::notebook_cell_selection::NotebookCellSelection;
 use crate::notebook_history_ui::show_notebook_history;
@@ -10,6 +11,7 @@ use crate::notebook_permissions_ui::show_notebook_permissions;
 use crate::notebook_registry::NotebookRegistry;
 use crate::notebook_row::NotebookRow;
 use crate::notebook_run_all::NotebookRunAll;
+use crate::notebook_variable_details::NotebookVariableDetails;
 use crate::notebook_view::NotebookView;
 use crate::notebook_write_grants::NotebookWriteGrants;
 use crate::portal_page::PortalPage;
@@ -17,7 +19,6 @@ use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
-use crate::reflected_value::ReflectedValue;
 use crate::scope_navigation::navigation_tile;
 use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
 use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
@@ -25,9 +26,9 @@ use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_shell::AgentShellCommand;
 use cloud_terrastodon_shell::CloudTerrastodonShellContext;
+use cloud_terrastodon_shell::CommandProfile;
 use cloud_terrastodon_shell::NotebookId;
 use cloud_terrastodon_shell::ShellNotebookCell;
-use cloud_terrastodon_shell::ShellVariables;
 use cloud_terrastodon_shell::agent_chat::ChatChange;
 use eframe::egui::Align;
 use eframe::egui::Button;
@@ -383,6 +384,11 @@ fn show_notebooks_list(app: &mut MyApp, ui: &mut Ui) {
 /// Render a single persisted Notebook with resource-style blades.
 pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: NotebookView) {
     let store = app.notebooks.store().clone();
+    // Compile the validated rules while the notebook opens. They stay alive
+    // with the Rules & Profiles view. Each run still reloads current policy,
+    // checks its revision, and evaluates it with its own caller and decision log.
+    app.agent_chat
+        .poll_rules(ui.ctx(), &app.work_tracker, app.executor.cancellation());
     app.notebooks.refresh_open(ui, id);
     if !app.notebooks.open.contains_key(&id) {
         if app.notebooks.error.is_none() {
@@ -405,6 +411,24 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
     let title = workspace.title.clone();
     let revision = workspace.revision;
 
+    let agent_profile = workspace.agent_profile_id.clone();
+    if let Err(error) = crate::background_load::load_with_activity(
+        ui,
+        Id::new(("notebook-agent-profile", &agent_profile)),
+        0,
+        std::time::Duration::MAX,
+        Some((
+            &app.work_tracker,
+            app.executor.cancellation(),
+            "Preparing notebook agent profile",
+        )),
+        move |_| CommandProfile::resolve_built_in(&agent_profile).map(std::sync::Arc::new),
+    ) {
+        ui.colored_label(
+            ui.visuals().error_fg_color,
+            format!("Could not prepare the agent profile · {error:#}"),
+        );
+    }
     let awaiting_review = app.agent_chat.awaiting_rule_review_count();
     let rules_label = if awaiting_review == 0 {
         "Rules & Profiles".to_owned()
@@ -546,8 +570,27 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
                 NotebookView::Permissions => show_notebook_permissions(app, ui, id),
                 NotebookView::History => show_notebook_history(app, ui, id),
                 NotebookView::Variables => {
-                    if let Some(workspace) = app.notebooks.open.get_mut(&id) {
-                        show_variables(ui, &mut workspace.variables);
+                    if let Some(workspace) = app.notebooks.open.get_mut(&id)
+                        && let Some(action) = ui
+                            .push_id(("variables", id), |ui| {
+                                NotebookVariableDetails::show_variables(
+                                    ui,
+                                    &mut workspace.variables,
+                                    app.egui_config.demo_mode,
+                                    app.executor.cancellation(),
+                                    |ui, selection| {
+                                        app.account_picker.show_account_summary(
+                                            ui,
+                                            selection,
+                                            &app.account_profiles,
+                                            app.egui_config.demo_mode,
+                                        )
+                                    },
+                                )
+                            })
+                            .inner
+                    {
+                        action.apply(app, ui);
                     }
                 }
             }
@@ -807,12 +850,11 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
             {
                 workspace.trust_all_cells();
             }
+            match selection.toolbar(ui, workspace, &store, &mut app.notebooks.cell_clipboard) {
+                Ok(changed) => mutated_store |= changed,
+                Err(error) => status = Some(format!("Could not transfer cells · {error:#}")),
+            }
         });
-        match selection.toolbar(ui, workspace, &store, &mut app.notebooks.cell_clipboard) {
-            Ok(changed) => mutated_store |= changed,
-            Err(error) => status = Some(format!("Could not transfer cells · {error:#}")),
-        }
-        ui.data_mut(|data| data.insert_temp(selection_id, selection.clone()));
         if let Some(document) = &mut workspace.import {
             ui.add(
                 TextEdit::multiline(document)
@@ -858,6 +900,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
     let notebook_id_str = id.to_string();
     let mut actions = Vec::new();
     let mut insertion = None;
+    let mut dropped_at = None;
     let Some(workspace) = app.notebooks.open.get(&id) else {
         return;
     };
@@ -886,6 +929,8 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                 return;
             };
             let total = workspace.cells.len();
+            let mut rects = Vec::with_capacity(total);
+            let batch_running = workspace.run_all.running();
             for (index, cell) in workspace.cells.iter_mut().enumerate() {
                 cell.agent_profile_id = Some(workspace.agent_profile_id.clone());
                 if let Some(markdown) = ui
@@ -896,7 +941,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                 {
                     insertion = Some((index, markdown));
                 }
-                ui.push_id(cell.id, |ui| {
+                let row = ui.push_id(cell.id, |ui| {
                     cell.poll_logs(&app.log_capture, app.log_toast_cursor);
                     let cell_top = ui.next_widget_position().y - content_origin_y;
                     let editor_id = ui.make_persistent_id("shell-cell-editor");
@@ -919,6 +964,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                         focus == Some(cell.id),
                         selection.ids.contains(&cell.cell_uuid),
                         index,
+                        batch_running,
                         app.egui_config.demo_mode,
                         |ui, selection| {
                             app.account_picker.show_account_summary(
@@ -932,6 +978,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                         actions.push((index, cell_action));
                     }
                 });
+                rects.push(row.response.rect);
             }
             if let Some(markdown) = ui
                 .push_id("insert-at-end", |ui| show_cell_insertion(ui, total == 0))
@@ -939,6 +986,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
             {
                 insertion = Some((total, markdown));
             }
+            dropped_at = selection.drop_target(ui, &rects);
             // Leave enough room to scroll the last editor up even while its output is cleared.
             ui.add_space((viewport.height() - 64.0).max(0.0));
         });
@@ -948,11 +996,43 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
     let mut next_focus = None;
     for (index, action) in actions.into_iter().rev() {
         next_focus = match action {
-            NotebookCellAction::Select(modifiers, header) => {
+            NotebookCellAction::BeginDrag(gutter) => {
                 if let Some(workspace) = app.notebooks.open.get_mut(&id) {
                     workspace.commit_cell_source(&store, index);
-                    selection.select(&workspace.cells, index, modifiers, header);
-                    ui.data_mut(|data| data.insert_temp(selection_id, selection.clone()));
+                    selection.begin_drag(&workspace.cells, index, gutter);
+                    ui.ctx().request_repaint();
+                }
+                None
+            }
+            NotebookCellAction::RunAbove | NotebookCellAction::RunFromHere => {
+                if let Some(workspace) = app.notebooks.open.get_mut(&id)
+                    && !workspace.run_all.running()
+                {
+                    workspace.commit_cell_source(&store, index);
+                    workspace.remember_finished_run();
+                    let range = if matches!(action, NotebookCellAction::RunAbove) {
+                        &workspace.cells[..index]
+                    } else {
+                        &workspace.cells[index..]
+                    };
+                    if range
+                        .iter()
+                        .any(|cell| !cell.markdown && !cell.source.trim().is_empty())
+                    {
+                        workspace.run_all.start_run_all_at(
+                            range,
+                            workspace.revision,
+                            CallerPrincipal::Human,
+                        );
+                        ui.ctx().request_repaint();
+                    }
+                }
+                None
+            }
+            NotebookCellAction::Select(modifiers, gutter) => {
+                if let Some(workspace) = app.notebooks.open.get_mut(&id) {
+                    workspace.commit_cell_source(&store, index);
+                    selection.select(&workspace.cells, index, modifiers, gutter);
                     ui.ctx().request_repaint();
                 }
                 None
@@ -985,37 +1065,20 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                 }
                 None
             }
-            NotebookCellAction::OpenMods(owner) => {
-                crate::portal_tab_open::PortalTabOpen::Current(PortalTabTarget::Page(
-                    PortalPage::Mods,
-                ))
-                .open_with(app, move |app, _| app.mods.focus(owner));
-                None
-            }
-            NotebookCellAction::OpenDirectory(open) => {
-                open.apply(app);
-                None
-            }
-            NotebookCellAction::OpenAccount {
-                authentication,
-                reauthenticate,
-                background,
-            } => {
-                app.open_account_sign_in_page(authentication, reauthenticate, background);
-                None
-            }
-            NotebookCellAction::StartAccountSignIn { status_id, sign_in } => {
-                match app.start_notebook_account_sign_in(sign_in, ui.ctx()) {
-                    Ok(()) => ui.data_mut(|data| data.remove::<String>(status_id)),
-                    Err(message) => {
-                        ui.data_mut(|data| data.insert_temp(status_id, message.to_owned()));
-                    }
-                }
+            NotebookCellAction::Output(action) => {
+                action.apply(app, ui);
                 None
             }
         }
         .or(next_focus);
     }
+    if let Some(gap) = dropped_at
+        && let Some(workspace) = app.notebooks.open.get_mut(&id)
+    {
+        mutated_store |= workspace.move_cells_to(&store, &selection.ids, gap);
+        ui.ctx().request_repaint();
+    }
+    ui.data_mut(|data| data.insert_temp(selection_id, selection));
     if let Some((index, markdown)) = insertion {
         mutated_store = true;
         next_focus = app
@@ -1043,6 +1106,20 @@ fn show_cell_insertion(ui: &mut Ui, empty: bool) -> Option<bool> {
     if !empty && !ui.rect_contains_pointer(gap) {
         return None;
     }
+    // Keep the insertion targets clear of the floating cell toolbar.
+    let gap = if empty {
+        gap
+    } else {
+        gap.with_max_x((gap.right() - NotebookCell::TOOLBAR_WIDTH - 10.0).max(gap.left()))
+    };
+    if gap.width() < 60.0 || (!empty && !ui.rect_contains_pointer(gap)) {
+        return None;
+    }
+    let (code, markdown) = if gap.width() < 170.0 {
+        ("+ C", "+ M")
+    } else {
+        ("+ Code", "+ Markdown")
+    };
     let button_width = ((gap.width() - 2.0 * BUTTON_SPACING) / 2.0).clamp(0.0, 104.0);
     let controls = Rect::from_center_size(
         gap.center(),
@@ -1069,76 +1146,20 @@ fn show_cell_insertion(ui: &mut Ui, empty: bool) -> Option<bool> {
     toolbar.spacing_mut().item_spacing.x = BUTTON_SPACING;
     let button_size = vec2(button_width, controls.height());
     if toolbar
-        .add_sized(button_size, Button::new("+ Code").truncate())
+        .add_sized(button_size, Button::new(code).truncate())
         .on_hover_text("Insert a shell cell here")
         .clicked()
     {
         return Some(false);
     }
     if toolbar
-        .add_sized(button_size, Button::new("+ Markdown").truncate())
+        .add_sized(button_size, Button::new(markdown).truncate())
         .on_hover_text("Insert a Markdown cell here")
         .clicked()
     {
         return Some(true);
     }
     None
-}
-
-fn show_variables(ui: &mut Ui, variables: &mut ShellVariables) {
-    ui.heading("Variables");
-    let mut rename = None;
-    let mut remove = None;
-    let mut error = ui.data(|data| data.get_temp::<String>(ui.id().with("variable-error")));
-    ScrollArea::vertical().show(ui, |ui| {
-        for (name, value) in variables.iter() {
-            ui.push_id(name, |ui| {
-                let id = ui.id().with("variable-rename");
-                let mut draft = ui
-                    .data(|data| data.get_temp::<String>(id))
-                    .unwrap_or_else(|| name.to_owned());
-                ui.horizontal(|ui| {
-                    if ui.text_edit_singleline(&mut draft).changed() {
-                        ui.data_mut(|data| data.insert_temp(id, draft.clone()));
-                    }
-                    if ui
-                        .add_enabled(name != draft, Button::new("Rename"))
-                        .clicked()
-                    {
-                        rename = Some((name.to_owned(), draft));
-                    }
-                    if ui.button("Remove").clicked() {
-                        remove = Some(name.to_owned());
-                    }
-                });
-                if let Some(peek) = value.peek_facet() {
-                    ui.collapsing(peek.shape().to_string(), |ui| {
-                        ReflectedValue::from_peek(peek).show(ui)
-                    });
-                }
-            });
-        }
-    });
-    if let Some((old, name)) = rename {
-        error = variables
-            .rename(&old, &name)
-            .err()
-            .map(|error| format!("{error:#}"));
-    }
-    if let Some(name) = remove {
-        variables.remove(&name);
-        error = None;
-    }
-    if let Some(message) = &error {
-        ui.label(message);
-    }
-    let id = ui.id().with("variable-error");
-    ui.data_mut(|data| match error {
-        Some(error) => {
-            data.insert_temp(id, error);
-        }
-        None => data.remove::<String>(id),
-    });
 }
 
 fn show_commands(app: &mut MyApp, ui: &mut Ui) {

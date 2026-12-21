@@ -41,7 +41,8 @@ impl ShellPipelineShape {
         }
     }
 
-    pub(crate) fn from_output(output: &CliOutput) -> Option<Self> {
+    /// Inspect the same shape a shell pipeline would see, without reading a live stream.
+    pub fn from_output(output: &CliOutput) -> Option<Self> {
         if let Some(stream) = crate::shell_stream::handle(output) {
             return stream.shape.clone();
         }

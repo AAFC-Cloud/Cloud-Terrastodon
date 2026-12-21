@@ -6,6 +6,7 @@ use crate::AgentShellStageEvaluation;
 use crate::IfCommand;
 use crate::ShellCommand;
 use crate::ShellInvocationApproval;
+use crate::ShellPipelineTrace;
 use crate::ShellRuleEngine;
 use crate::ShellStageGlobalArgs;
 use crate::ShellToolResults;
@@ -554,6 +555,7 @@ impl CloudTerrastodonPreparedShellExpression {
                 }
             };
             let count = commands.len();
+            let mut previous_step = None;
             for (ordinal, call) in commands.into_iter().enumerate() {
                 let index = call.position() - 1;
                 let (mut command, mut stage, children) = call.into_parts();
@@ -691,6 +693,8 @@ impl CloudTerrastodonPreparedShellExpression {
                         pipeline.push(command, dispatch.clone())?;
                         pending = Some(pipeline);
                         crate::shell_stream::observe(&lineage);
+                        previous_step =
+                            ShellPipelineTrace::record(&stage.command, previous_step, &value, None);
                         input = Some(value.with_provenance(lineage));
                         continue;
                     }
@@ -740,6 +744,8 @@ impl CloudTerrastodonPreparedShellExpression {
                     input = action.apply(input, lineage, &mut variables, pending.as_mut())?;
                     if let Some(value) = &input {
                         crate::shell_stream::observe(value.provenance());
+                        previous_step =
+                            ShellPipelineTrace::record(&stage.command, previous_step, value, None);
                     }
                     continue;
                 }
@@ -782,6 +788,11 @@ impl CloudTerrastodonPreparedShellExpression {
                 } else {
                     None
                 };
+                // Prepared calls split off branch and block plans. The row program
+                // stays on the leaf command for materialized or streaming execution.
+                let trace_rows = previous_step.is_some()
+                    && matches!(children, ShellChildren::Leaf)
+                    && matches!(command.children()?, ShellChildren::Rows { .. });
                 let invoke = async |child: CloudTerrastodonExecutor| {
                     match children {
                         ShellChildren::Block(mut body) => {
@@ -873,14 +884,19 @@ impl CloudTerrastodonPreparedShellExpression {
                     )
                     .await
                 };
-                let output = if let Some(limit) = timeout {
-                    dispatch
-                        .with_execution_timeout(limit, stage.command.clone(), invoke)
-                        .await
+                // A row can execute another complete pipeline. Box the dispatch
+                // before tracing to keep recursive debug poll frames small on Windows.
+                let invocation: ExecutionFuture<'_, CliOutput> = if let Some(limit) = timeout {
+                    Box::pin(dispatch.with_execution_timeout(limit, stage.command.clone(), invoke))
                 } else {
-                    invoke(dispatch).await
-                }
-                .map_err(|error| {
+                    Box::pin(invoke(dispatch))
+                };
+                let (output, input_rows) = if trace_rows {
+                    ShellPipelineTrace::capture_rows(invocation).await
+                } else {
+                    (invocation.await, None)
+                };
+                let output = output.map_err(|error| {
                     ShellStageFailure::wrap(error, index + 1, &stage.command, &lineage)
                 });
                 let mut output = match output {
@@ -927,6 +943,8 @@ impl CloudTerrastodonPreparedShellExpression {
                             tool_call_id: executor.scope_context().tool_call_id.clone(),
                         });
                 let output = output.with_provenance(stamped);
+                previous_step =
+                    ShellPipelineTrace::record(&stage.command, previous_step, &output, input_rows);
                 if output.is_failure() {
                     // A deferred failure can be separated from the value by the
                     // notebook renderer. Retain restrictions on the report too.

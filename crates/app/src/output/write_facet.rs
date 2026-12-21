@@ -11,6 +11,12 @@ use std::fmt;
 use std::io::Write;
 use teamy_cancellation::CancellationScope;
 
+tokio::task_local! {
+    // A GUI preview supports styled text independently of the process stdout.
+    // Scope this to the synchronous render, never the process color settings.
+    pub(super) static STYLED_PREVIEW: ();
+}
+
 /// Render a Facet value using the shared CLI format and color policy.
 ///
 /// Custom [`super::CliOutputValue`] implementations can retain an owned value and
@@ -53,18 +59,21 @@ fn write_facet_output(
                     formatter,
                 )
             });
-            write!(
-                writer,
-                "{}",
-                plain.if_supports_color(Stream::Stdout, |_| {
-                    fmt::from_fn(|formatter| {
-                        pretty(
-                            &PrettyPrinter::new().with_colors(ColorMode::Always),
-                            formatter,
-                        )
-                    })
-                })
-            )
+            let colored = fmt::from_fn(|formatter| {
+                pretty(
+                    &PrettyPrinter::new().with_colors(ColorMode::Always),
+                    formatter,
+                )
+            });
+            if STYLED_PREVIEW.try_with(|_| ()).is_ok() {
+                write!(writer, "{colored}")
+            } else {
+                write!(
+                    writer,
+                    "{}",
+                    plain.if_supports_color(Stream::Stdout, |_| &colored)
+                )
+            }
             .wrap_err("failed to write Facet command output")
         }
         OutputFormat::Json => peek_to_writer_std_pretty(writer, value)

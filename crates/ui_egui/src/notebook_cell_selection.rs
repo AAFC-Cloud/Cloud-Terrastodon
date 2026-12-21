@@ -4,11 +4,15 @@ use cloud_terrastodon_shell::NotebookCellId;
 use cloud_terrastodon_shell::NotebookStore;
 use cloud_terrastodon_shell::ShellNotebookCell;
 use eframe::egui::Button;
+use eframe::egui::CursorIcon;
 use eframe::egui::Event;
 use eframe::egui::Id;
 use eframe::egui::Key;
 use eframe::egui::Modifiers;
+use eframe::egui::Rect;
+use eframe::egui::Stroke;
 use eframe::egui::Ui;
+use eframe::egui::vec2;
 use eyre::Result;
 use std::collections::HashSet;
 
@@ -17,7 +21,8 @@ use std::collections::HashSet;
 pub(crate) struct NotebookCellSelection {
     pub ids: HashSet<NotebookCellId>,
     anchor: Option<NotebookCellId>,
-    header_focus: Option<Id>,
+    gutter_focus: Option<Id>,
+    dragging: Option<NotebookCellId>,
 }
 
 impl NotebookCellSelection {
@@ -29,7 +34,7 @@ impl NotebookCellSelection {
         focus: Id,
     ) {
         let Some(cell) = cells.get(index) else { return };
-        self.header_focus = Some(focus);
+        self.gutter_focus = Some(focus);
         let toggle = modifiers.command || modifiers.ctrl;
         if !toggle {
             self.ids.clear();
@@ -50,7 +55,57 @@ impl NotebookCellSelection {
         }
     }
 
-    /// Use ordinary clipboard events only while a cell header owns focus.
+    pub fn begin_drag(&mut self, cells: &[NotebookCell], index: usize, focus: Id) {
+        let Some(cell) = cells.get(index) else { return };
+        if !self.ids.contains(&cell.cell_uuid) {
+            self.select(cells, index, Modifiers::NONE, focus);
+        }
+        self.gutter_focus = Some(focus);
+        self.dragging = Some(cell.cell_uuid);
+    }
+
+    /// Hit test the actual laid-out cells, including tall results and culled rows.
+    /// Return the gap only on release inside this notebook pane.
+    pub fn drop_target(&mut self, ui: &Ui, cells: &[Rect]) -> Option<usize> {
+        let dragged = self.dragging?;
+        let (pointer, held, released, escape) = ui.input(|input| {
+            (
+                input.pointer.interact_pos(),
+                input.pointer.primary_down(),
+                input.pointer.primary_released(),
+                input.key_pressed(Key::Escape),
+            )
+        });
+        if !held || escape || !self.ids.contains(&dragged) {
+            self.dragging = None;
+            if escape || !released || !self.ids.contains(&dragged) {
+                return None;
+            }
+        }
+        let viewport = ui.clip_rect();
+        let pointer = pointer.filter(|pos| viewport.contains(*pos))?;
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        let gap = cells.partition_point(|cell| cell.center().y < pointer.y);
+        let first = cells.first()?;
+        let y = cells
+            .get(gap)
+            .map_or(cells.last()?.bottom() + 6.0, |cell| cell.top() - 6.0);
+        let stroke = Stroke::new(2.5, ui.visuals().selection.bg_fill);
+        ui.painter().hline(first.x_range(), y, stroke);
+        ui.painter()
+            .circle_filled(eframe::egui::pos2(first.left() + 4.0, y), 4.0, stroke.color);
+        if held {
+            let delta = (viewport.top() + 36.0 - pointer.y).max(0.0)
+                - (pointer.y - viewport.bottom() + 36.0).max(0.0);
+            if delta != 0.0 {
+                ui.scroll_with_delta(vec2(0.0, delta * 0.5));
+                ui.ctx().request_repaint();
+            }
+        }
+        released.then_some(gap)
+    }
+
+    /// Use ordinary clipboard events only while the gutter or cell menu owns focus.
     pub fn toolbar(
         &mut self,
         ui: &mut Ui,
@@ -86,7 +141,7 @@ impl NotebookCellSelection {
         let mut paste = None;
         let mut clear = false;
         if self
-            .header_focus
+            .gutter_focus
             .is_some_and(|id| ui.memory(|memory| memory.has_focus(id)))
         {
             ui.input_mut(|input| {
@@ -104,45 +159,30 @@ impl NotebookCellSelection {
                 clear = input.consume_key(Modifiers::NONE, Key::Escape);
             });
         }
-        let selection_label = ui
-            .horizontal_wrapped(|ui| {
-                let label = ui
-                    .weak(if any {
-                        format!("{} selected", selected.len())
-                    } else {
-                        "Select cells by number".into()
-                    })
-                    .on_hover_text("Ctrl-click toggles cells. Shift-click selects a range.");
-                copy |= ui
-                    .add_enabled(any, Button::new("Copy cells"))
-                    .on_hover_text("Ctrl+C · Copy source only")
-                    .clicked();
-                cut |= ui
-                    .add_enabled(can_cut, Button::new("Cut cells"))
-                    .on_hover_text("Ctrl+X · Copy source and remove selected cells")
-                    .clicked();
-                if ui
-                    .add_enabled(idle && clipboard.is_some(), Button::new("Paste cells"))
-                    .on_hover_text("Insert copies after the selection, or append. Ctrl+V uses the system clipboard.")
-                    .clicked()
-                {
-                    paste = clipboard.clone();
-                }
-                up |= ui
-                    .add_enabled(idle && any, Button::new("↑ Move up"))
-                    .on_hover_text("Alt+Up")
-                    .clicked();
-                down |= ui
-                    .add_enabled(idle && any, Button::new("↓ Move down"))
-                    .on_hover_text("Alt+Down")
-                    .clicked();
-                clear |= ui
-                    .add_enabled(any, Button::new("Deselect"))
-                    .on_hover_text("Escape")
-                    .clicked();
-                label
-            })
-            .inner;
+        let label = if any {
+            format!("{} selected", selected.len())
+        } else {
+            "Cells".to_owned()
+        };
+        let selection_label = ui.menu_button(label, |ui| {
+            ui.weak("Click the gutter to select or drag cells");
+            ui.weak("Ctrl-click to toggle · Shift-click for a range");
+            ui.separator();
+            copy |= ui.add_enabled(any, Button::new("Copy cells").shortcut_text("Ctrl+C")).clicked();
+            cut |= ui.add_enabled(can_cut, Button::new("Cut cells").shortcut_text("Ctrl+X")).clicked();
+            if ui.add_enabled(idle && clipboard.is_some(), Button::new("Paste cells").shortcut_text("Ctrl+V"))
+                .on_hover_text("Insert copies after the selection, or append. Ctrl+V uses the system clipboard.")
+                .clicked() {
+                paste = clipboard.clone();
+            }
+            ui.separator();
+            up |= ui.add_enabled(idle && any, Button::new("Move up").shortcut_text("Alt+Up")).clicked();
+            down |= ui.add_enabled(idle && any, Button::new("Move down").shortcut_text("Alt+Down")).clicked();
+            clear |= ui.add_enabled(any, Button::new("Deselect").shortcut_text("Esc")).clicked();
+            if copy || cut || paste.is_some() || up || down || clear {
+                ui.close();
+            }
+        }).response;
         if clear {
             *self = Self::default();
         } else if copy || cut {
@@ -167,7 +207,7 @@ impl NotebookCellSelection {
                 // Keep keyboard paste available after the focused cell is gone.
                 selection_label.request_focus();
                 *self = Self {
-                    header_focus: Some(selection_label.id),
+                    gutter_focus: Some(selection_label.id),
                     ..Self::default()
                 };
                 return Ok(true);
@@ -188,7 +228,7 @@ impl NotebookCellSelection {
                 .collect();
             self.anchor = Some(workspace.cells[start].cell_uuid);
             selection_label.request_focus();
-            self.header_focus = Some(selection_label.id);
+            self.gutter_focus = Some(selection_label.id);
             return Ok(true);
         } else if idle && any && (up || down) {
             return Ok(workspace.move_cells(store, &self.ids, down));
@@ -205,6 +245,61 @@ mod tests {
     use eframe::egui::Context;
     use eframe::egui::RawInput;
     use std::time::Duration;
+
+    #[test]
+    fn notebook_selection_drops_only_at_a_gap_inside_the_pane() {
+        use crate::notebook_cell::NotebookCellTrust;
+        use eframe::egui::PointerButton;
+        use eframe::egui::pos2;
+
+        let ctx = Context::default();
+        let cells = [NotebookCell::new(
+            1,
+            false,
+            "echo hi".to_owned(),
+            NotebookCellTrust::Trusted,
+        )];
+        let mut selection = NotebookCellSelection::default();
+        let rects = [
+            Rect::from_min_size(pos2(10.0, 35.0), vec2(470.0, 80.0)),
+            Rect::from_min_size(pos2(10.0, 145.0), vec2(470.0, 300.0)),
+        ];
+        let drop_at = |selection: &mut NotebookCellSelection, y| {
+            selection.begin_drag(&cells, 0, Id::new("gutter"));
+            let mut gap = None;
+            for pressed in [true, false] {
+                let pos = pos2(20.0, if pressed { 50.0 } else { y });
+                let mut output = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(500.0, 500.0))),
+                        events: vec![
+                            Event::PointerMoved(pos),
+                            Event::PointerButton {
+                                pos,
+                                button: PointerButton::Primary,
+                                pressed,
+                                modifiers: Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ui| {
+                        gap = selection.drop_target(ui, &rects);
+                    },
+                );
+                output.textures_delta.clear();
+                if pressed {
+                    assert!(gap.is_none());
+                }
+            }
+            assert!(selection.dragging.is_none());
+            gap
+        };
+        assert_eq!(drop_at(&mut selection, 30.0), Some(0));
+        assert_eq!(drop_at(&mut selection, 255.0), Some(1));
+        assert_eq!(drop_at(&mut selection, 385.0), Some(2));
+        assert_eq!(drop_at(&mut selection, 525.0), None);
+    }
 
     #[tokio::test]
     async fn notebook_selection_moves_cuts_and_pastes_in_document_order() -> Result<()> {
@@ -247,6 +342,31 @@ mod tests {
         assert!(book.move_cells(&store, &selection.ids, true));
         assert_eq!(ids(&book), original);
 
+        // Moving a discontiguous selection gathers it at the original gap.
+        selection.begin_drag(&book.cells, 3, header);
+        assert!(book.move_cells_to(&store, &selection.ids, 0));
+        assert_eq!(
+            ids(&book),
+            [original[1], original[3], original[0], original[2]]
+        );
+        assert!(!book.move_cells_to(&store, &selection.ids, 1));
+        assert!(book.move_cells_to(&store, &selection.ids, 4));
+        assert_eq!(
+            ids(&book),
+            [original[0], original[2], original[1], original[3]]
+        );
+        assert!(book.move_cells_to(&store, &selection.ids, 1));
+        assert_eq!(
+            ids(&book),
+            [original[0], original[1], original[3], original[2]]
+        );
+        selection.begin_drag(&book.cells, 3, header);
+        assert_eq!(selection.ids.len(), 1);
+        assert!(book.move_cells_to(&store, &selection.ids, 2));
+        assert_eq!(ids(&book), original);
+        selection.select(&book.cells, 1, Modifiers::NONE, header);
+        selection.select(&book.cells, 3, Modifiers::CTRL, header);
+
         let mut clipboard = None;
         let mut frame = |event, book: &mut NotebookWorkspace| {
             let mut changed = false;
@@ -256,7 +376,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    if selection.header_focus == Some(header) {
+                    if selection.gutter_focus == Some(header) {
                         ui.memory_mut(|m| m.request_focus(header));
                     }
                     changed |= selection.toolbar(ui, book, &store, &mut clipboard).unwrap();

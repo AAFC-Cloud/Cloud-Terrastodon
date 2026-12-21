@@ -1,5 +1,6 @@
 use crate::AgentApprovalStore;
 use crate::ShellMappedEntry;
+use crate::ShellPipelineTrace;
 use crate::ShellVariables;
 use crate::shell_list_view::ShellListView;
 use crate::shell_row_output::ShellRowOutput;
@@ -222,13 +223,20 @@ impl ShellRowOperation {
                     Ok(ShellRowOutput::Value(row))
                 }
             }?;
-            eyre::Ok((result, provenance))
+            eyre::Ok((index, result, provenance))
         };
 
         let mut entries = Vec::new();
         let mut output = Vec::new();
         let mut lineage = input.provenance().clone();
-        let mut push = |(row, p)| {
+        let mut origins = (parent.is_none() && ShellPipelineTrace::track_rows(rows.len()))
+            .then(|| Vec::with_capacity(rows.len()));
+        let mut push = |(index, row, p)| {
+            if !matches!(row, ShellRowOutput::Excluded)
+                && let Some(origins) = &mut origins
+            {
+                origins.push(index);
+            }
             lineage = lineage.join(&p);
             match row {
                 ShellRowOutput::Entry(entry) => entries.push(entry),
@@ -256,6 +264,11 @@ impl ShellRowOperation {
                 executor.cancellation().bail_if_cancelled()?;
                 push(evaluate(executor, row).await?);
             }
+        }
+        if let Some(origins) = origins
+            && !lineage.has_hidden_content()
+        {
+            ShellPipelineTrace::set_input_rows(origins);
         }
         if matches!(self, Self::Filter) && lineage.has_hidden_content() {
             lineage = lineage.mark_hidden().mark_predicate_tainted();
