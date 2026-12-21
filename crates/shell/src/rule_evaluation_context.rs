@@ -8,7 +8,10 @@ use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
+use facet_value::VArray;
+use facet_value::VObject;
 use facet_value::Value;
+use facet_value::to_value;
 use jiff::Timestamp;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -93,7 +96,7 @@ impl RuleEvaluationContext {
     }
     /// A simulation has only the literal selector. During live review include
     /// equivalent names supplied by canonicalization for this exact field.
-    fn identity_selectors(&self, name: &str) -> Result<Value> {
+    fn identity_selectors(&self, name: &str) -> Value {
         let mut selectors = Vec::new();
         if let Some(canonical) = self
             .request
@@ -119,7 +122,7 @@ impl RuleEvaluationContext {
                 );
             }
         }
-        Ok(facet_json::from_str(&facet_json::to_string(&selectors)?)?)
+        Value::from(selectors.into_iter().map(Value::from).collect::<VArray>())
     }
 
     pub(crate) fn resolve(&self, path: &[&str]) -> Result<Option<Value>> {
@@ -132,35 +135,49 @@ impl RuleEvaluationContext {
         }
         let mut value = match field {
             "chat_access_granted" => Value::from(self.has_chat_access()),
-            "account_selectors" => self.identity_selectors("account")?,
-            "tenant_selectors" => self.identity_selectors("tenant")?,
+            "account_selectors" => self.identity_selectors("account"),
+            "tenant_selectors" => self.identity_selectors("tenant"),
             "read_only" => Value::from(
                 request
                     .subspace_snapshot
                     .as_ref()
                     .is_some_and(|snapshot| snapshot.is_read_only()),
             ),
-            "arguments" | "canonical_arguments"
-                if field == "arguments" || (!tail.is_empty() && tail[0] != "value") =>
-            {
+            // Keep the original { value: ... } wrapper for exact permits and
+            // legacy rules. $request.arguments directly exposes its inner value.
+            "canonical_arguments" if tail.is_empty() || tail[0] == "value" => {
+                if let Some(args) = &request.canonical_arguments {
+                    let mut fields = VObject::new();
+                    fields.insert("value", args.as_value().clone());
+                    Value::from(fields)
+                } else {
+                    Value::NULL
+                }
+            }
+            "arguments" | "canonical_arguments" => {
                 let Some(args) = &request.canonical_arguments else {
                     return Ok(None);
                 };
                 args.as_value().clone()
             }
-            "origin" => facet_json::from_str(&facet_json::to_string(&request.origin)?)?,
-            "scope_context" => {
-                facet_json::from_str(&facet_json::to_string(&request.scope_context)?)?
-            }
+            "origin" => Value::from(request.origin.to_string()),
+            "argument_shapes" => Value::from(
+                request
+                    .argument_shapes
+                    .iter()
+                    .map(|name| Value::from(name.as_str()))
+                    .collect::<VArray>(),
+            ),
+            "scope_context" => to_value(&request.scope_context)?,
             "operation" => Value::from(request.operation.as_str()),
-            "caller" => facet_json::from_str(&facet_json::to_string(&request.effective_caller())?)?,
-            _ => {
-                let root: Value = facet_json::from_str(&facet_json::to_string(request)?)?;
-                let Some(v) = root.as_object().and_then(|o| o.get(field)) else {
-                    return Ok(None);
-                };
-                v.clone()
-            }
+            "caller" => to_value(&request.effective_caller())?,
+            "argument_provenance" => to_value(&request.argument_provenance)?,
+            "pipeline_input" => to_value(&request.pipeline_input)?,
+            "resources" => to_value(&request.resources)?,
+            "presented_arguments" => to_value(&request.presented_arguments)?,
+            "subspace_snapshot" => to_value(&request.subspace_snapshot)?,
+            "parent_permit" => to_value(&request.parent_permit)?,
+            _ => eyre::bail!("Unknown request field {field:?}"),
         };
         for key in tail {
             let next = if let Some(o) = value.as_object() {
@@ -243,6 +260,7 @@ impl RuleEvaluationContext {
 mod tests {
     use super::RuleEvaluationContext;
     use cloud_terrastodon_execution::ExecutionOrigin;
+    use cloud_terrastodon_execution::OperationAuthorizationDecision;
     use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
     use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
     use cloud_terrastodon_execution::OperationAuthorizationDenyDetails;
@@ -302,6 +320,69 @@ mod tests {
             })
             .await
     }
+    #[tokio::test]
+    async fn typed_rule_conditions_and_else_preserve_legacy_decisions() -> Result<()> {
+        use crate::CloudTerrastodonShellExpression;
+        use crate::ShellRuleExpression;
+        use cloud_terrastodon_execution::CanonicalOperationArguments;
+        use teamy_cancellation::CancellationToken;
+        let mut request = sample_request();
+        request.canonical_arguments = Some(CanonicalOperationArguments::new(
+            facet_value::value!({ "auth_source": "pat", "tenant": null }),
+        ));
+        let context = RuleEvaluationContext::new(request, None, Timestamp::UNIX_EPOCH);
+        CancellationToken::new().with_async_scope(async |scope| {
+            for condition in [
+                "origin | is ExecutionOrigin::Agent",
+                "origin | is not ExecutionOrigin::User",
+                "origin | is agent",
+                r#"origin | is '"agent"'"#,
+                "arguments.tenant | is unset",
+                "arguments.account | is unset",
+                "arguments.auth_source | is PAT",
+                "arguments.auth_source | is AuthSource::PersonalAccessToken",
+                "canonical_arguments | select value.auth_source | is not azure-cli",
+                r#"canonical_arguments | from json | select value.auth_source | is '"pat"'"#,
+            ] {
+                let source = format!("$request.{condition}");
+                let expression = CloudTerrastodonShellExpression::parse_cached_rule_expression(&source)?;
+                expression.validate_for_rule_evaluation()?;
+                let result = expression.invoke_in_rule_evaluation(&scope, &mut context.seed_variables()?, &context).await?;
+                assert!(*result.peek_facet().unwrap().get::<bool>()?, "{source}");
+            }
+            let mut definitions = Vec::new();
+            for keyword in ["", "else"] {
+                let source = format!(r#"if {{ $request.arguments.auth_source | is not pat }} {{ deny --reason "not a PAT" }} {keyword} {{ if {{ $request.origin | is Agent }} {{ deny --reason "literal }} else {{ ; λ" }} }}"#);
+                let rule: ShellRuleExpression = source.parse()?;
+                let formatted = rule.diagnostic_definition();
+                assert!(formatted.contains("} else {\n    if "), "{formatted}");
+                assert!(formatted.contains(r#""literal } else { ; λ""#));
+                let expression = CloudTerrastodonShellExpression::parse_cached_rule_expression(&formatted)?;
+                let evaluation = RuleEvaluationContext::new(context.request.clone(), None, Timestamp::UNIX_EPOCH);
+                expression.invoke_in_rule_evaluation(&scope, &mut evaluation.seed_variables()?, &evaluation).await?;
+                let Some(OperationAuthorizationDecision::Deny(denial)) = evaluation.decision()? else {
+                    eyre::bail!("expected else branch for {formatted}");
+                };
+                assert_eq!(denial.reason, "literal } else { ; λ");
+                definitions.push(formatted);
+            }
+            assert_eq!(definitions[0], definitions[1]);
+            eyre::Ok(())
+        }).await?;
+        for invalid in [
+            "$request.origin | is ExecutionOrigin::Agnet",
+            "$request.origin | is AuthSource::Agent",
+            "$request.origin | is >= ExecutionOrigin::User",
+            "$request.arguments.auth_source | is not paat",
+            "if { value true } { permit } else",
+            "if { value true } { permit } else deny",
+            "if { value true } { permit } else { az rg list }",
+        ] {
+            assert!(invalid.parse::<ShellRuleExpression>().is_err(), "{invalid}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn seeds_isolated_request_variable_and_allows_single_decision() -> Result<()> {
         let now = Timestamp::UNIX_EPOCH;

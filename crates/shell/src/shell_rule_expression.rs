@@ -119,12 +119,12 @@ impl ShellRuleExpression {
         .map(canonical_operation_name);
         let private = ShellTokenStream::quote_argument(&facet_json::to_string(&private.to_vec())?);
         let scoped = ShellTokenStream::quote_argument(&facet_json::to_string(&scoped.to_vec())?);
-        format!(r#"if {{ $request.origin | is '"agent"' }} {{
+        format!(r#"if {{ $request.origin | is ExecutionOrigin::Agent }} {{
             if {{ $request.operation | is --one-of {private} }} {{ deny --reason "Unsent drafts are private" }};
-            if {{ $request.chat_access_granted | is true }} {{}} {{
+            if {{ $request.chat_access_granted | is false }} {{
                 if {{ $request.operation | is --one-of {inventory} }} {{ deny --reason "Chat inventories require an explicit grant" }};
                 if {{ $request.operation | is --one-of {scoped} }} {{
-                    if {{ $request.arguments.chat_id | is $request.caller.chat_id }} {{}} {{ deny --reason "Agents can read only their own chat" }}
+                    if {{ $request.arguments.chat_id | is $request.caller.chat_id | is false }} {{ deny --reason "Agents can read only their own chat" }}
                 }}
             }}
         }}"#).split_whitespace().collect::<Vec<_>>().join(" ").parse()
@@ -138,15 +138,15 @@ impl ShellRuleExpression {
 
     /// Shipped `ct` shell rule requiring explicit `--tenant` and `--account` on agent Azure commands.
     pub const BUILT_IN_AZURE_EXPLICIT_IDENTITY_EXPRESSION: &str = concat!(
-        r#"if { $request.origin | is '"agent"' } { "#,
+        r#"if { $request.origin | is ExecutionOrigin::Agent } { "#,
         r#"if { $request.argument_shapes | where { $_ == "cloud_terrastodon_auth_cli::azure_authentication_cli::AzureAuthenticationArgs" } | count | is >= 1 } { "#,
         r#"if { $request.canonical_arguments | is null } { "#,
         r#"deny --reason "agent Azure commands require an explicit --tenant and --account" "#,
-        r#"} { "#,
-        r#"if { $request.canonical_arguments | from json | select value | select tenant | is null } { "#,
+        r#"} else { "#,
+        r#"if { $request.arguments.tenant | is unset } { "#,
         r#"deny --reason "agent Azure commands require an explicit --tenant" "#,
         r#"}; "#,
-        r#"if { $request.canonical_arguments | from json | select value | select account | is null } { "#,
+        r#"if { $request.arguments.account | is unset } { "#,
         r#"deny --reason "agent Azure commands require an explicit --account" "#,
         r#"} "#,
         r#"} "#,
@@ -159,7 +159,7 @@ impl ShellRuleExpression {
     fn interactive_approval() -> Result<Self> {
         let operations = crate::ShellCommandContextRequirement::interactive_operations()?;
         let values = ShellTokenStream::quote_argument(&facet_json::to_string(&operations)?);
-        format!(r#"if {{ $request.origin | is '"agent"' }} {{ if {{ $request.operation | is --one-of {values} }} {{ require-review }} }}"#).parse()
+        format!(r#"if {{ $request.origin | is ExecutionOrigin::Agent }} {{ if {{ $request.operation | is --one-of {values} }} {{ require-review }} }}"#).parse()
     }
 
     /// Stable rule ID for the shipped Azure DevOps explicit-identity rule.
@@ -173,16 +173,16 @@ impl ShellRuleExpression {
     /// Shipped `ct` shell rule requiring explicit `--account` and `--tenant` or `--auth-source pat`
     /// on agent Azure DevOps commands.
     pub const BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_EXPRESSION: &str = concat!(
-        r#"if { $request.origin | is '"agent"' } { "#,
+        r#"if { $request.origin | is ExecutionOrigin::Agent } { "#,
         r#"if { $request.argument_shapes | where { $_ == "cloud_terrastodon_auth_cli::azure_devops_authentication_cli::AzureDevOpsAuthenticationArgs" } | count | is >= 1 } { "#,
         r#"if { $request.canonical_arguments | is null } { "#,
         r#"deny --reason "agent Azure DevOps commands require an explicit --account and a --tenant or --auth-source pat" "#,
-        r#"} { "#,
-        r#"if { $request.canonical_arguments | from json | select value | select account | is null } { "#,
+        r#"} else { "#,
+        r#"if { $request.arguments.account | is unset } { "#,
         r#"deny --reason "agent Azure DevOps commands require an explicit --account" "#,
         r#"}; "#,
-        r#"if { $request.canonical_arguments | from json | select value | select tenant | is null } { "#,
-        r#"if { $request.canonical_arguments | from json | select value | select auth_source | is '"pat"' } {} { "#,
+        r#"if { $request.arguments.tenant | is unset } { "#,
+        r#"if { $request.arguments.auth_source | is not pat } { "#,
         r#"deny --reason "agent Azure DevOps commands require an explicit --tenant or --auth-source pat" "#,
         r#"} "#,
         r#"} "#,
@@ -277,35 +277,54 @@ impl ShellRuleExpression {
     pub fn diagnostic_definition(&self) -> String {
         fn render(source: &str, indent: &str, output: &mut String) -> Result<()> {
             let mut tokens = ShellTokenStream::new(source);
-            let mut after_block = false;
             let mut separator = "";
+            let mut at_start = true;
+            let mut conditional = false;
+            let mut blocks = 0;
+            let mut explicit_else = false;
             loop {
                 let remaining = tokens.remainder().trim_start();
                 let Some(token) = tokens.next().transpose()? else {
                     return Ok(());
                 };
                 let spelling = &remaining[..remaining.len() - tokens.remainder().len()];
-                if matches!(token, ShellToken::Semicolon) {
-                    output.push(';');
-                    separator = indent;
-                } else {
-                    output.push_str(separator);
-                    if let ShellToken::Block(body) = &token
-                        && after_block
-                        && !body.trim().is_empty()
-                    {
+                if matches!(token, ShellToken::Semicolon | ShellToken::Pipe) {
+                    if matches!(token, ShellToken::Semicolon) {
+                        output.push(';');
+                        separator = indent;
+                    } else {
+                        output.push_str(" |");
+                        separator = " ";
+                    }
+                    at_start = true;
+                    conditional = false;
+                    blocks = 0;
+                    explicit_else = false;
+                    continue;
+                }
+                output.push_str(separator);
+                separator = " ";
+                if at_start && spelling != "ct" {
+                    conditional = spelling == "if";
+                    at_start = false;
+                }
+                if conditional && let ShellToken::Block(body) = &token {
+                    blocks += 1;
+                    if blocks == 3 && !explicit_else {
+                        output.push_str("else ");
+                    }
+                    if blocks > 1 && !body.trim().is_empty() {
                         let nested = format!("{indent}    ");
                         output.push('{');
                         output.push_str(&nested);
                         render(body, &nested, output)?;
                         output.push_str(indent);
                         output.push('}');
-                    } else {
-                        output.push_str(spelling);
+                        continue;
                     }
-                    separator = " ";
                 }
-                after_block = matches!(token, ShellToken::Block(_));
+                explicit_else = spelling == "else";
+                output.push_str(spelling);
             }
         }
 
@@ -330,7 +349,7 @@ impl ShellRuleExpression {
         let built_ins = vec![
             (
                 Self::BUILT_IN_AZURE_EXPLICIT_IDENTITY_ID,
-                2,
+                3,
                 Self::BUILT_IN_AZURE_EXPLICIT_IDENTITY_DESCRIPTION,
                 Self::BUILT_IN_AZURE_EXPLICIT_IDENTITY_EXPRESSION
                     .parse()
@@ -338,7 +357,7 @@ impl ShellRuleExpression {
             ),
             (
                 Self::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_ID,
-                2,
+                3,
                 Self::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_DESCRIPTION,
                 Self::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_EXPRESSION
                     .parse()
@@ -346,14 +365,13 @@ impl ShellRuleExpression {
             ),
             (
                 Self::CONFIRMATION_ID,
-                // The operation list now identifies `safety rule add` by its new argument type.
-                2,
+                3,
                 "Require fresh approval for interactive agent operations",
                 Self::interactive_approval()?,
             ),
             (
                 Self::CHAT_SCOPE_ID,
-                4,
+                5,
                 "Protect chat ownership and private drafts",
                 Self::chat_scope()?,
             ),
@@ -439,7 +457,7 @@ impl ShellRuleExpression {
                 ShellTokenStream::quote_argument(&facet_json::to_string(&request.operation)?);
             body = format!("if {{ $request.operation | is {operation} }} {{ {body} }}");
         }
-        format!(r#"if {{ $request.origin | is '"agent"' }} {{ {body} }}"#).parse()
+        format!(r#"if {{ $request.origin | is ExecutionOrigin::Agent }} {{ {body} }}"#).parse()
     }
 
     /// Construct a validated `ct` shell rule expression matching `operation` and optional
@@ -528,7 +546,10 @@ impl ShellRuleExpression {
 
 /// Statically verify that a single parsed shell stage is admissible inside the
 /// isolated rule-evaluation subshell, including recursive branch validation for `if`.
-pub(crate) fn validate_stage_for_rule_evaluation(stage: &ShellPipelineStage) -> Result<()> {
+pub(crate) fn validate_stage_for_rule_evaluation(
+    stage: &ShellPipelineStage,
+    request_path: Option<&[&str]>,
+) -> Result<()> {
     let Some(args) = stage.args().planning_arguments()? else {
         bail!(
             "shell stage {} (`{}`) is unavailable in the rule-evaluation context",
@@ -588,7 +609,7 @@ pub(crate) fn validate_stage_for_rule_evaluation(stage: &ShellPipelineStage) -> 
                 .wrap_err("validating if else-branch for rule evaluation")?;
         }
     } else if let Ok(is_command) = args.get::<IsCommand>() {
-        is_command.prepare_in_rule()?;
+        is_command.prepare_in_rule(request_path)?;
     } else if let Ok(where_command) = args.get::<WhereCommand>()
         && !where_command.expression.is_empty()
     {

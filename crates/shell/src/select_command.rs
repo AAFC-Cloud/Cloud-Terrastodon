@@ -34,7 +34,7 @@ use teamy_cancellation::CancellationScope;
 
 #[derive(Clone, Facet)]
 pub struct SelectCommand {
-    /// Fields such as `groups[0]`, search text, a zero-based list index, or `*`/`**` to flatten lists.
+    /// Fields such as `value.auth_source` or `groups[0].name`, search text, a zero-based list index, or `*`/`**` to flatten lists.
     #[facet(figue::positional, default)]
     pub fields: Vec<String>,
     /// Evaluate an expression on every row. A braced block is shorthand for this option.
@@ -262,9 +262,10 @@ impl SelectCommand {
             && matches!(shape.ty, Type::User(UserType::Struct(record)) if record.kind == StructKind::Struct)
             && self.selected_fields().is_ok_and(|fields| {
                 fields.iter().any(|selector| {
-                    let name =
-                        Self::indexed_field(selector).map_or(selector.as_str(), |(name, _)| name);
-                    Self::selectable_fields(shape).any(|field| field.effective_name() == name)
+                    let name = selector.split(['.', '[']).next().unwrap_or(selector);
+                    Self::selectable_fields(shape).any(|field| {
+                        field.effective_name() == selector || field.effective_name() == name
+                    })
                 })
             })
     }
@@ -330,6 +331,28 @@ impl SelectCommand {
     }
 
     fn field<'a>(value: Peek<'a, 'static>, selector: &str) -> Result<Peek<'a, 'static>> {
+        // A literal key wins over traversal for records such as work item fields.
+        if selector.contains('.') {
+            if let Some(child) = Self::named_field(value, selector) {
+                return Ok(child);
+            }
+            let mut current = value;
+            for part in selector.split('.') {
+                current = current.innermost_peek();
+                while let Ok(option) = current.into_option() {
+                    current = option
+                        .value()
+                        .ok_or_else(|| eyre::eyre!("cannot select {selector:?} through None"))?
+                        .innermost_peek();
+                }
+                current = Self::select_member(current, part)?;
+            }
+            return Ok(current);
+        }
+        Self::select_member(value, selector)
+    }
+
+    fn select_member<'a>(value: Peek<'a, 'static>, selector: &str) -> Result<Peek<'a, 'static>> {
         if let Some(child) = Self::named_field(value, selector) {
             return Ok(child);
         }
@@ -407,6 +430,44 @@ mod tests {
     use cloud_terrastodon_azure_devops_types::AzureDevOpsOrganizationUrl;
     use cloud_terrastodon_azure_devops_types::AzureDevOpsWorkItemUrl;
     use teamy_cancellation::CancellationToken;
+
+    #[test]
+    fn dotted_select_checks_nested_fields_and_prefers_literal_keys() -> Result<()> {
+        #[derive(Facet)]
+        struct Source {
+            auth_source: String,
+        }
+        #[derive(Facet)]
+        struct Row {
+            values: Vec<Source>,
+        }
+        let select = |field: &str| SelectCommand {
+            each: None,
+            fields: vec![field.to_owned()],
+            parallel: true,
+            throttle_limit: None,
+        };
+        let field = select("values[0].auth_source");
+        assert!(
+            ShellPipelineShape::reflected(Row::SHAPE)
+                .selected(&field)?
+                .is_some()
+        );
+        assert!(
+            ShellPipelineShape::reflected(Row::SHAPE)
+                .selected(&select("values[0].missing"))
+                .is_err()
+        );
+        CancellationToken::new().with_scope(|scope| {
+            let row = Row { values: vec![Source { auth_source: "pat".to_owned() }] };
+            let result = field.invoke(Some(CliOutput::facet(row)), &scope)?;
+            assert_eq!(result.peek_facet().unwrap().get::<String>()?, "pat");
+            let dynamic = facet_value::value!({ "value.auth_source": "flat", "value": { "auth_source": "nested" } });
+            let result = select("value.auth_source").invoke(Some(CliOutput::facet(dynamic)), &scope)?;
+            assert_eq!(result.peek_facet().unwrap().get::<Value>()?, &Value::from("flat"));
+            Ok(())
+        })
+    }
 
     #[test]
     fn indexes_a_typed_collection_without_materializing_its_rows() -> Result<()> {

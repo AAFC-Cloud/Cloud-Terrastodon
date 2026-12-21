@@ -632,6 +632,51 @@ mod tests {
     }
 
     #[test]
+    fn devops_identity_requires_account_and_accepts_explicit_pat_instead_of_tenant() -> Result<()> {
+        let policy = AgentApprovalPolicy::default();
+        for (args, expected) in [
+            (
+                "--account fixture --auth-source pat",
+                AgentApprovalRule::Ask,
+            ),
+            ("--account fixture --tenant fixture", AgentApprovalRule::Ask),
+            ("--account fixture", AgentApprovalRule::Deny),
+            (
+                "--account fixture --auth-source azure-cli",
+                AgentApprovalRule::Deny,
+            ),
+            ("--auth-source pat", AgentApprovalRule::Deny),
+        ] {
+            let source = format!("azdo group list --org example --project Example {args}");
+            let expression: CloudTerrastodonShellExpression = source.parse()?;
+            let stage = expression.single_stage()?;
+            assert_eq!(
+                stage.evaluate(&policy)?.evaluation.effective_rule,
+                expected,
+                "{source}"
+            );
+        }
+        let source = "azdo group list --org example --project Example";
+        let mut stage = source
+            .parse::<CloudTerrastodonShellExpression>()?
+            .single_stage()?
+            .clone();
+        for arguments in [
+            facet_value::value!({ "account": "fixture" }),
+            facet_value::value!({ "auth_source": "pat" }),
+            facet_value::value!({ "account": "fixture", "auth_source": null }),
+        ] {
+            stage.canonical_arguments =
+                Some(cloud_terrastodon_execution::CanonicalOperationArguments::new(arguments));
+            assert_eq!(
+                stage.evaluate(&policy)?.evaluation.effective_rule,
+                AgentApprovalRule::Deny
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn explicit_identity_rules_apply_to_multiple_matching_shapes() -> Result<()> {
         let mut policy = AgentApprovalPolicy::default();
         policy.reconcile_rules()?;

@@ -132,20 +132,34 @@ impl ForeignShape {
         };
         let mut projected = BTreeMap::new();
         for key in args.selected_fields()? {
-            let (field, indices) = if fields.contains_key(&key) {
-                (key.as_str(), vec![])
-            } else {
-                SelectCommand::indexed_field(&key).unwrap_or((&key, vec![]))
-            };
-            let mut id = fields
-                .get(field)
-                .ok_or_else(|| eyre!("select cannot find {key:?} on {}", self.root))?;
-            for index in indices {
-                let Some(Thing::List(item)) = self.inner(id) else {
-                    eyre::bail!("cannot select {key:?}, expected a list before index {index}");
-                };
-                id = item;
+            let mut id = fields.get(&key);
+            if id.is_none() {
+                for part in key.split('.') {
+                    let members = if let Some(parent) = id {
+                        let Some(Thing::Record(members)) = self.inner(parent) else {
+                            eyre::bail!("cannot select {key:?}, expected a record before {part:?}");
+                        };
+                        members
+                    } else {
+                        fields
+                    };
+                    let (field, indices) =
+                        SelectCommand::indexed_field(part).unwrap_or((part, vec![]));
+                    let mut member = members
+                        .get(field)
+                        .ok_or_else(|| eyre!("select cannot find {key:?} on {}", self.root))?;
+                    for index in indices {
+                        let Some(Thing::List(item)) = self.inner(member) else {
+                            eyre::bail!(
+                                "cannot select {key:?}, expected a list before index {index}"
+                            );
+                        };
+                        member = item;
+                    }
+                    id = Some(member);
+                }
             }
+            let id = id.ok_or_else(|| eyre!("missing selector"))?;
             ensure!(
                 projected.insert(key, id.clone()).is_none(),
                 "duplicate projection"

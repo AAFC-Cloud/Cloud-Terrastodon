@@ -172,7 +172,7 @@ pub enum ShellCommand {
     From(FromCommand),
     /// Show available commands, their arguments, or a short list of command paths.
     Help(HelpCommand),
-    /// Conditionally evaluate one braced shell expression branch based on a condition.
+    /// Evaluate `if { condition } { then } else { otherwise }`. The else clause is optional.
     If(IfCommand),
     /// Emit an informational log and keep the previous result.
     Info(InfoCommand),

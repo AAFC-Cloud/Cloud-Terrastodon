@@ -10,7 +10,7 @@ use facet_value::Destructured;
 use facet_value::peek_to_value;
 use std::sync::Arc;
 
-/// Conditionally execute one shell expression branch based on the truthiness of a condition.
+/// Evaluate `if { condition } { then } else { otherwise }`. The else clause is optional.
 #[derive(Debug, Clone, Facet)]
 pub struct IfCommand {
     /// Braced condition expression whose output truthiness chooses the branch.
@@ -19,12 +19,25 @@ pub struct IfCommand {
     /// Braced expression executed when the condition evaluates to a truthy value.
     #[facet(figue::positional)]
     pub then_branch: String,
-    /// Optional braced expression executed when the condition evaluates to a falsy value.
+    /// Optional `else { ... }` branch, executed when the condition is false.
     #[facet(figue::positional)]
     pub else_branch: Option<String>,
 }
 
 impl IfCommand {
+    /// Keep the saved three-block form readable. Only recognize the keyword
+    /// at the branch boundary, never inside one of the nested expressions.
+    pub(crate) fn normalize_else(args: &mut Vec<String>) -> Result<()> {
+        if args.get(3).is_some_and(|arg| arg == "else") {
+            ensure!(
+                args.len() == 5 && args[4].starts_with('{') && args[4].ends_with('}'),
+                "expected a single braced block after `else` in `if {{ condition }} {{ then }} else {{ otherwise }}`"
+            );
+            args.remove(3);
+        }
+        Ok(())
+    }
+
     /// Strip one outer `{ ... }` block wrapper if present and trim surrounding whitespace.
     pub(crate) fn strip_braces(block: &str) -> &str {
         let trimmed = block.trim();

@@ -43,6 +43,7 @@ mod agent_chat_ui;
 #[cfg(test)]
 mod agent_chat_ui_tests;
 mod estimate_text_tokens;
+mod rule_highlight;
 mod rule_profiles;
 
 pub(crate) use agent_chat_attachment::AgentChatAttachment;

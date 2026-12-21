@@ -6,6 +6,7 @@ use crate::AgentShellStageEvaluation;
 use crate::CloudTerrastodonPreparedShellExpression;
 use crate::CloudTerrastodonShellContext;
 use crate::HelpCommand;
+use crate::IfCommand;
 use crate::MapCommand;
 use crate::PipelineInput;
 use crate::PipelineStagePlan;
@@ -540,8 +541,10 @@ impl CloudTerrastodonShellExpression {
         if ShapeCommand::defaults_to_show(&stage_args[0], stage_args.get(1).map(String::as_str)) {
             stage_args.insert(1, "show".to_owned());
         }
-        if stage_args[0] == "is" {
-            IsCommand::normalize_comparison(&mut stage_args);
+        match stage_args[0].as_str() {
+            "if" => IfCommand::normalize_else(&mut stage_args)?,
+            "is" => IsCommand::normalize_comparison(&mut stage_args),
+            _ => {}
         }
         let args = stage_args.as_mut_slice();
         let name = ShellCommand::normalize_symbol(&args[0]);
@@ -738,7 +741,9 @@ impl CloudTerrastodonShellExpression {
         stage.approval()
     }
 
-    fn request_path(&self) -> Option<Vec<&str>> {
+    /// Return the request selectors and the number of stages that produced them.
+    /// One dotted select can cover several fields.
+    fn request_path(&self) -> Option<(Vec<&str>, usize)> {
         let ShellCommand::Variable(var) = self.commands.first()?.args().shell_command()? else {
             return None;
         };
@@ -759,16 +764,29 @@ impl CloudTerrastodonShellExpression {
                 }
             })
             .collect();
-        (!fields.is_empty()).then_some(fields)
+        let consumed = fields.len() + 1;
+        (!fields.is_empty()).then(|| {
+            (
+                fields
+                    .into_iter()
+                    .flat_map(|field| field.split('.'))
+                    .collect(),
+                consumed,
+            )
+        })
     }
     /// Statically verify that every stage across all statements and nested `if` branches
     /// is admissible inside the isolated rule-evaluation subshell.
     pub(crate) fn validate_for_rule_evaluation(&self) -> Result<()> {
-        if let Some(path) = self.request_path() {
-            RuleEvaluationContext::validate_path(&path)?;
+        let request = self.request_path();
+        if let Some((path, _)) = &request {
+            RuleEvaluationContext::validate_path(path)?;
         }
-        for stage in &self.commands {
-            crate::shell_rule_expression::validate_stage_for_rule_evaluation(stage)?;
+        for (index, stage) in self.commands.iter().enumerate() {
+            let path = request
+                .as_ref()
+                .and_then(|(path, consumed)| (*consumed == index).then_some(path.as_slice()));
+            crate::shell_rule_expression::validate_stage_for_rule_evaluation(stage, path)?;
         }
         for statement in &self.following_statements {
             statement.validate_for_rule_evaluation()?;
@@ -850,7 +868,7 @@ impl CloudTerrastodonShellExpression {
             let path = self.request_path();
             let mut skip = 0;
             let mut initial_input = initial_input;
-            if let Some(path) = path
+            if let Some((path, consumed)) = path
                 && (matches!(
                     path[0],
                     "arguments"
@@ -862,13 +880,12 @@ impl CloudTerrastodonShellExpression {
                 ) || path.len() > 1
                     || matches!(
                         self.commands
-                            .get(1 + path.len())
+                            .get(consumed)
                             .and_then(|s| s.args().shell_command()),
                         Some(ShellCommand::Is(_))
                     ))
             {
-                skip = 1 + path.len();
-                let actual = rule_eval.resolve(&path)?;
+                skip = consumed;
                 initial_input = Some(
                     if let Some(ShellCommand::Is(test)) = self
                         .commands
@@ -876,10 +893,12 @@ impl CloudTerrastodonShellExpression {
                         .and_then(|s| s.args().shell_command())
                     {
                         skip += 1;
-                        CliOutput::facet(test.compare(actual, rule_eval)?)
+                        CliOutput::facet(test.compare(&path, rule_eval)?)
                     } else {
                         CliOutput::facet(
-                            actual.ok_or_else(|| eyre::eyre!("Missing request field"))?,
+                            rule_eval
+                                .resolve(&path)?
+                                .ok_or_else(|| eyre::eyre!("Missing request field"))?,
                         )
                     },
                 );

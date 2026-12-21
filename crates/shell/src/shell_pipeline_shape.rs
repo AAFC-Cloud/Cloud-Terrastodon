@@ -185,11 +185,33 @@ impl ShellPipelineShape {
                 selected.push((key, shape));
                 continue;
             }
-            if let Some((field, indices)) = SelectCommand::indexed_field(&key)
-                && let Some(mut shape) = find(field)
-            {
+            let mut shape = None;
+            for part in key.split('.') {
+                let (field, indices) =
+                    SelectCommand::indexed_field(part).unwrap_or((part, Vec::new()));
+                let next = if let Some(container) = shape {
+                    let Some(container) = Self::innermost(container) else {
+                        return Ok(None);
+                    };
+                    if matches!(
+                        container.def,
+                        Def::DynamicValue(_) | Def::Map(_) | Def::Option(_) | Def::Result(_)
+                    ) || container.has_any_proxy()
+                    {
+                        return Ok(None);
+                    }
+                    SelectCommand::selectable_fields(container)
+                        .find(|f| f.effective_name() == field)
+                        .map(|f| f.shape())
+                } else {
+                    find(field)
+                };
+                let Some(mut member) = next else {
+                    shape = None;
+                    break;
+                };
                 for index in indices {
-                    let Some(container) = Self::innermost(shape) else {
+                    let Some(container) = Self::innermost(member) else {
                         return Ok(None);
                     };
                     if matches!(
@@ -204,12 +226,15 @@ impl ShellPipelineShape {
                             "cannot select {key:?} on {source}: expected a list before index {index}"
                         );
                     };
-                    shape = item;
+                    member = item;
                 }
-                selected.push((key, shape));
-                continue;
+                shape = Some(member);
             }
-            missing.push(format!("{key:?}"));
+            if let Some(shape) = shape {
+                selected.push((key, shape));
+            } else {
+                missing.push(format!("{key:?}"));
+            }
         }
         if !missing.is_empty() {
             let missing = missing.join(", ");

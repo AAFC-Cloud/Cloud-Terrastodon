@@ -1,5 +1,6 @@
 use super::agent_chat_shell_rule_draft::AgentChatShellRuleDraft;
 use super::agent_chat_state::AgentChat;
+use super::rule_highlight::rule_highlight;
 use super::rule_profiles::ready;
 use crate::inventory_table::show_inventory_table;
 use crate::portal_tab_open::PortalTabOpen;
@@ -18,7 +19,6 @@ use eframe::egui::Button;
 use eframe::egui::CollapsingHeader;
 use eframe::egui::ComboBox;
 use eframe::egui::Label;
-use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
 use eframe::egui::TextEdit;
 use eframe::egui::Ui;
@@ -152,7 +152,7 @@ fn show_revision(ui: &mut Ui, revision: &AgentRuleRevision) {
         ui.horizontal(|ui| {
             ui.strong("Rule definition");
             if ui.small_button("Copy").clicked() {
-                ui.ctx().copy_text(expression.as_str().to_owned());
+                ui.ctx().copy_text(expression.diagnostic_definition());
             }
         });
         ScrollArea::horizontal()
@@ -160,7 +160,7 @@ fn show_revision(ui: &mut Ui, revision: &AgentRuleRevision) {
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.add(
-                    Label::new(RichText::new(expression.diagnostic_definition()).monospace())
+                    Label::new(rule_highlight(ui, &expression.diagnostic_definition()))
                         .extend()
                         .selectable(true),
                 );
@@ -407,6 +407,11 @@ fn show_shell_rule_authoring(
             ui.add(
                 TextEdit::multiline(&mut draft.expression)
                     .code_editor()
+                    .layouter(&mut |ui, text, width| {
+                        let mut job = rule_highlight(ui, text.as_str());
+                        job.wrap.max_width = width;
+                        ui.painter().layout_job(job)
+                    })
                     .desired_rows(5)
                     .desired_width(f32::INFINITY)
                     .hint_text(

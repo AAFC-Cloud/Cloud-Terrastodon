@@ -1,6 +1,7 @@
 use crate::AgentShellCommand;
 use crate::RuleEvaluationContext;
 use crate::ShellComparison;
+use crate::rule_operand::RuleOperand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CanonicalOperationArguments;
 use cloud_terrastodon_execution::OperationAuthorizationArgumentMatch;
@@ -15,7 +16,8 @@ use teamy_cancellation::CancellationScope;
 
 #[derive(Clone, Facet)]
 pub struct IsCommand {
-    /// The JSON value to compare with the previous result.
+    /// Compare a JSON value. Rules also accept request references, `unset`
+    /// (missing or null), and enum literals such as ExecutionOrigin::Agent or pat.
     #[facet(figue::positional)]
     pub expected: Option<String>,
     /// Compare with ==, !=, <, <=, >, >= or not. Equality is the default.
@@ -61,12 +63,12 @@ impl IsCommand {
                 && !self.expected.as_deref().is_some_and(|s| s.starts_with('$')),
             "Presence checks and request references require rule evaluation"
         );
-        self.prepare_in_rule()?;
+        self.prepare_in_rule(None)?;
         let command = AgentShellCommand::for_args(self)?;
         Ok((command, command.name.clone(), false))
     }
 
-    pub(crate) fn prepare_in_rule(&self) -> Result<()> {
+    pub(crate) fn prepare_in_rule(&self, request_path: Option<&[&str]>) -> Result<()> {
         ensure!(
             usize::from(self.present)
                 + usize::from(self.missing)
@@ -81,6 +83,18 @@ impl IsCommand {
         );
         if let Some(path) = self.expected.as_deref().filter(|s| s.starts_with('$')) {
             RuleEvaluationContext::selectors(path)?;
+        } else if let Some(path) = request_path
+            && self.rule_operand(path)?.is_some()
+        {
+            ensure!(
+                !self.one_of
+                    && self.except_arguments.is_none()
+                    && matches!(
+                        self.comparison,
+                        None | Some(ShellComparison::Eq | ShellComparison::Ne)
+                    ),
+                "Request predicates and enum variants only support equality or `is not`"
+            );
         } else if self.expected.is_some() {
             let expected = self.expected_value()?;
             ensure!(
@@ -111,11 +125,19 @@ impl IsCommand {
         facet_json::from_str(value).wrap_err("reading the expected JSON value for is")
     }
 
-    pub(crate) fn compare(
-        &self,
-        actual: Option<Value>,
-        context: &RuleEvaluationContext,
-    ) -> Result<bool> {
+    fn rule_operand(&self, path: &[&str]) -> Result<Option<RuleOperand>> {
+        match self.expected.as_deref() {
+            Some(source) => RuleOperand::parse(path, source),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) fn compare(&self, path: &[&str], context: &RuleEvaluationContext) -> Result<bool> {
+        if let Some(operand) = self.rule_operand(path)? {
+            let matches = operand.matches(context, path)?;
+            return Ok(matches != (self.comparison == Some(ShellComparison::Ne)));
+        }
+        let actual = context.resolve(path)?;
         if self.present || self.missing {
             return Ok(actual.is_some() == self.present);
         }

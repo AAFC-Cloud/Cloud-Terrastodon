@@ -70,6 +70,32 @@ selectors for Azure bearer auth, or an explicit account plus tenant or PAT
 selection for Azure DevOps. Both rules use `count | is >= 1` so a command
 with multiple matching authentication arguments still receives the check.
 
+### Reading and writing rules
+
+The rule input `$request` is an `OperationAuthorizationDecisionRequest`.
+Its `canonical_arguments` field wraps a dynamic Facet value. Use
+`$request.arguments.auth_source` to read an argument directly. The longer
+`$request.canonical_arguments | select value.auth_source` addresses the same
+field. Exact permit comparisons still use the entire canonical wrapper.
+
+```text
+if { $request.origin | is ExecutionOrigin::Agent } {
+    if { $request.arguments.auth_source | is not pat } {
+        require-review
+    }
+} else {
+    if { $request.read_only | is true } { permit }
+}
+```
+
+The `else` clause is optional. Older saved rules with adjacent branch blocks
+still run and display with `else`. An empty block does nothing.
+Origin comparisons accept `ExecutionOrigin::Agent` and `ExecutionOrigin::User`.
+On the authentication source, `pat` means `AuthSource::PersonalAccessToken`.
+The editor checks enum names before saving, including in unselected branches.
+Use `is unset` for an absent or null argument. Use `is --missing` for an absent
+field and `is null` for an explicit null. `is --present` includes null fields.
+
 ### Shell navigation
 
 **Shell** opens **Chats**. Its sidebar also lists **Notebooks**, **Examples**,
@@ -557,6 +583,8 @@ more levels in the result.
 Inside a row block, place `shape` before any inner row operations, or inspect
 the result of the enclosing command.
 
+Use `select value.auth_source` or `select groups[0].name` to follow nested fields.
+An exact key containing a dot takes precedence when present.
 `flatten` (or `flat`) unwraps a singleton or joins one level of nested lists.
 `get *` joins one level and always returns a list. `get **` joins all levels.
 `is` compares pipeline output with a JSON value. Use `is 1` for equality,

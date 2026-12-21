@@ -77,7 +77,7 @@ mod tests {
         let rule =
             ShellRuleExpression::for_operation_decision(&operation, None, AgentApprovalRule::Deny)?;
         format!(
-            r#"if {{ $request.origin | is '"agent"' }} {{ {} }}"#,
+            r#"if {{ $request.origin | is ExecutionOrigin::Agent }} {{ {} }}"#,
             rule.as_str()
         )
         .parse()
@@ -258,8 +258,8 @@ mod tests {
                     .unwrap_or_else(|| panic!("missing rule definition in {diagnostic}"));
                 assert!(summary.contains("built-in:azure-explicit-identity"));
                 assert!(summary.contains("require an explicit --tenant"));
-                assert!(definition.contains("select tenant | is null } {\n"));
-                assert!(definition.contains("select account | is null"));
+                assert!(definition.contains("$request.arguments.tenant | is unset } {\n"));
+                assert!(definition.contains("$request.arguments.account | is unset"));
                 assert!(!definition.contains("auth-source pat"));
                 eyre::Ok(())
             })
