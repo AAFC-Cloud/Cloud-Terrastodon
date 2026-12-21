@@ -87,7 +87,7 @@ impl RuleHistory {
             file.seek(SeekFrom::End(-1))?;
             let mut last = [0_u8];
             file.read_exact(&mut last)?;
-            if last != [b'\n'] || length + line.len() as u64 > Self::MAX_BYTES {
+            if last[0] != b'\n' || length + line.len() as u64 > Self::MAX_BYTES {
                 // Recover a torn tail and compact under the same lock. Publish
                 // only complete records, keeping the previous file on failure.
                 let start = length.saturating_sub(Self::MAX_BYTES / 2);

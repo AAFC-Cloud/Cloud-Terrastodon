@@ -309,8 +309,11 @@ impl MyApp {
                             "things" => RegistryView::Things,
                             "operations" => RegistryView::Operations,
                             "functions" => RegistryView::Functions,
-                            _ => { bail!("Unknown registry view {route}"); }
-                        }.target()
+                            _ => {
+                                bail!("Unknown registry view {route}");
+                            }
+                        }
+                        .target()
                     }
                 } else if let Some(route) = page.strip_prefix("notebook/") {
                     use crate::notebook_view::NotebookView;
