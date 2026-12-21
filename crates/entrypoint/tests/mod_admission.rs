@@ -307,6 +307,7 @@ async fn exact_management_grants() -> Result<()> {
                     reason: "stop before server startup".into(),
                     scope: OperationAuthorizationScope::GlobalForOrigin(ExecutionOrigin::User),
                     rule_id: None,
+                    rule_definition: None,
                 },
             ))?;
             let error = start
@@ -429,6 +430,7 @@ async fn exact_management_grants() -> Result<()> {
                         reason: "test explicit denial".into(),
                         scope: OperationAuthorizationScope::GlobalForOrigin(origin),
                         rule_id: None,
+                        rule_definition: None,
                     },
                 ))?;
                 assert!(
@@ -910,6 +912,7 @@ async fn authorized_vox() -> Result<()> {
                 reason: "no".into(),
                 scope: good.scope.clone(),
                 rule_id: None,
+                rule_definition: None,
             });
             for executor in [
                 base.clone(),

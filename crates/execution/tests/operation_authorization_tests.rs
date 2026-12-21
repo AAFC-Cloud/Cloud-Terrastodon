@@ -649,6 +649,7 @@ async fn persisted_decision_log_reloads_global_permits_and_denies_hard_blocks_on
                         reason: "ephemeral turn deny".to_owned(),
                         scope: OperationAuthorizationScope::Turn("turn-1".to_owned()),
                         rule_id: None,
+                        rule_definition: None,
                     },
                 ))?;
             }
@@ -696,6 +697,7 @@ async fn persisted_decision_log_reloads_global_permits_and_denies_hard_blocks_on
                     reason: "grandchild explicitly forbidden".to_owned(),
                     scope: OperationAuthorizationScope::Global,
                     rule_id: Some("rule:block-grandchild".to_owned()),
+                    rule_definition: None,
                 },
             ))?;
             let blocked = op.execute(&executor).await.unwrap_err();

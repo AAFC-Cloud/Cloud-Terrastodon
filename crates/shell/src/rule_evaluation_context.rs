@@ -282,6 +282,7 @@ mod tests {
                 reason: "blocked".to_owned(),
                 scope: OperationAuthorizationScope::Global,
                 rule_id: Some("rule-1".to_owned()),
+                rule_definition: None,
             });
         context.emit_decision(deny.clone())?;
         assert!(context.has_decision());

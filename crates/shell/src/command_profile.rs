@@ -410,6 +410,7 @@ impl CommandProfile {
                     reason: format!("Profile `{}` denies non-read-only operations", self.id),
                     scope: OperationAuthorizationScope::GlobalForOrigin(request.origin),
                     rule_id: Some(self.id.as_str().to_owned()),
+                    rule_definition: None,
                 },
             ));
         }

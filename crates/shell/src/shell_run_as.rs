@@ -215,6 +215,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn run_as_azure_denial_shows_the_matching_rule_before_dispatch() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = AgentApprovalStore::new(dir.path().into());
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let exec = notebook_executor(scope, &store)?;
+                let error = "run-as agent { az rg list }"
+                    .parse::<Expression>()?
+                    .prepare_notebook(&exec)
+                    .await
+                    .err()
+                    .expect("missing tenant must fail during preparation");
+                let diagnostic = format!("{error:#}");
+                let (summary, definition) = diagnostic
+                    .split_once("\nRule definition:\n")
+                    .unwrap_or_else(|| panic!("missing rule definition in {diagnostic}"));
+                assert!(summary.contains("built-in:azure-explicit-identity"));
+                assert!(summary.contains("require an explicit --tenant"));
+                assert!(definition.contains("select tenant | is null } {\n"));
+                assert!(definition.contains("select account | is null"));
+                assert!(!definition.contains("auth-source pat"));
+                eyre::Ok(())
+            })
+            .await
+    }
+
+    #[tokio::test]
     async fn run_as_nested_switch_requires_manual_play() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = AgentApprovalStore::new(dir.path().into());

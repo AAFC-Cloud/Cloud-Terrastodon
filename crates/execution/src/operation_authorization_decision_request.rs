@@ -118,6 +118,7 @@ impl OperationAuthorizationDecisionRequest {
             reason,
             scope: OperationAuthorizationScope::GlobalForOrigin(self.origin),
             rule_id: None,
+            rule_definition: None,
         })
     }
     pub fn revoked_denial(&self, now: Timestamp) -> Option<OperationAuthorizationDecision> {

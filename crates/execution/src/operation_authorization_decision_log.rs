@@ -1685,6 +1685,7 @@ mod tests {
                         reason: "denied".into(),
                         scope: OperationAuthorizationScope::Global,
                         rule_id: None,
+                        rule_definition: None,
                     },
                 ))?;
                 assert!(
@@ -2572,6 +2573,7 @@ mod tests {
             reason: "blocked by operator".to_owned(),
             scope: OperationAuthorizationScope::Thread("thread-9".to_owned()),
             rule_id: Some("operator-deny".to_owned()),
+            rule_definition: None,
         };
         log.record_decision(OperationAuthorizationDecisionResponse::Deny(deny.clone()))?;
 
@@ -3077,6 +3079,7 @@ mod tests {
                     origin: ExecutionOrigin::Agent,
                 },
                 rule_id: None,
+                rule_definition: None,
             },
         ))?;
         assert!(matches!(

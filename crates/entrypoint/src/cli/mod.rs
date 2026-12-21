@@ -350,6 +350,7 @@ mod tests {
                                 reason: "inventory denied by reflected call policy".to_owned(),
                                 scope: OperationAuthorizationScope::Global,
                                 rule_id: Some("test:deny-inventory".to_owned()),
+                                rule_definition: None,
                             },
                         ));
                     }

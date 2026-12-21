@@ -205,6 +205,7 @@ async fn invocation_policy_rejects_unapproved_reflected_target_before_authentica
                         reason: "Unapproved Azure DevOps project".to_owned(),
                         scope: OperationAuthorizationScope::Global,
                         rule_id: Some("test:allowed-projects".to_owned()),
+                        rule_definition: None,
                     },
                 ))
             })

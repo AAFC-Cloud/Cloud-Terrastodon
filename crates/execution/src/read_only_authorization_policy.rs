@@ -49,6 +49,7 @@ impl OperationAuthorizationPolicy for ReadOnlyAuthorizationPolicy {
                         ),
                         scope: OperationAuthorizationScope::Global,
                         rule_id: Some("built-in:read-only-subshell".to_owned()),
+                        rule_definition: None,
                     })
                 }
                 None => OperationAuthorizationDecision::Deny(OperationAuthorizationDenyDetails {
@@ -60,6 +61,7 @@ impl OperationAuthorizationPolicy for ReadOnlyAuthorizationPolicy {
                     ),
                     scope: OperationAuthorizationScope::Global,
                     rule_id: Some("built-in:read-only-subshell".to_owned()),
+                    rule_definition: None,
                 }),
             };
             eyre::Ok(decision)

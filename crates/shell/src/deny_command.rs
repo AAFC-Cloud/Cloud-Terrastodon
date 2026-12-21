@@ -64,6 +64,7 @@ impl DenyCommand {
             reason: self.reason,
             scope,
             rule_id: context.rule_id.clone(),
+            rule_definition: None,
         };
         context.emit_decision(OperationAuthorizationDecisionResponse::Deny(
             details.clone(),

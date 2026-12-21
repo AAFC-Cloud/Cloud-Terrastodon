@@ -287,6 +287,51 @@ impl ShellRuleExpression {
         &self.0
     }
 
+    /// Keep conditions inline and indent the following branch blocks. Copy token
+    /// spelling from the source so quotes, JSON and literal separators survive.
+    pub(crate) fn diagnostic_definition(&self) -> String {
+        fn render(source: &str, indent: &str, output: &mut String) -> Result<()> {
+            let mut tokens = ShellTokenStream::new(source);
+            let mut after_block = false;
+            let mut separator = "";
+            loop {
+                let remaining = tokens.remainder().trim_start();
+                let Some(token) = tokens.next().transpose()? else {
+                    return Ok(());
+                };
+                let spelling = &remaining[..remaining.len() - tokens.remainder().len()];
+                if matches!(token, ShellToken::Semicolon) {
+                    output.push(';');
+                    separator = indent;
+                } else {
+                    output.push_str(separator);
+                    if let ShellToken::Block(body) = &token
+                        && after_block
+                        && !body.trim().is_empty()
+                    {
+                        let nested = format!("{indent}    ");
+                        output.push('{');
+                        output.push_str(&nested);
+                        render(body, &nested, output)?;
+                        output.push_str(indent);
+                        output.push('}');
+                    } else {
+                        output.push_str(spelling);
+                    }
+                    separator = " ";
+                }
+                after_block = matches!(token, ShellToken::Block(_));
+            }
+        }
+
+        let mut output = String::new();
+        // Formatting must never replace the original denial with a parsing error.
+        if render(self.as_str(), "\n", &mut output).is_err() {
+            return self.to_string();
+        }
+        output
+    }
+
     /// Return the shipped built-in authorization rules as `(id, revision, description, expression)`.
     pub fn shipped_built_ins() -> Result<Vec<(&'static str, u32, &'static str, Self)>> {
         type ShippedBuiltIn = (&'static str, u32, &'static str, ShellRuleExpression);

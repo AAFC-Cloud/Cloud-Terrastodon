@@ -355,7 +355,7 @@ impl ShellStageCommand {
                 .evaluate_at(&decision_request, Timestamp::now(), executor.cancellation())
                 .await?
             {
-                return Err(InvocationDenied::new(deny.reason).into());
+                return Err(InvocationDenied::new(deny.format_diagnostic()).into());
             }
         }
 

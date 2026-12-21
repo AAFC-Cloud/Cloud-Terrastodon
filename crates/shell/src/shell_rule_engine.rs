@@ -99,7 +99,7 @@ impl ShellRuleEngine {
                     return Ok(());
                 }
             }
-            eyre::bail!("{}", d.reason);
+            eyre::bail!("{}", d.format_diagnostic());
         }
         Ok(())
     }
@@ -281,7 +281,13 @@ impl ShellRuleEngine {
                 trace.borrow_mut().push(format!("{} ({action})", entry.id));
             });
             match contribution {
-                Some(OperationAuthorizationDecision::Deny(deny)) => {
+                Some(OperationAuthorizationDecision::Deny(mut deny)) => {
+                    // Chat rejections can be shared with the model. Saved rules
+                    // may contain literal values from other invocations.
+                    if request.effective_caller().chat_id().is_none() {
+                        deny.rule_definition =
+                            Some(entry.expression.diagnostic_definition().into());
+                    }
                     return Ok(OperationAuthorizationDecision::Deny(deny));
                 }
                 Some(OperationAuthorizationDecision::Permit(permit))
@@ -351,6 +357,38 @@ mod tests {
     use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse as Response;
     use cloud_terrastodon_execution::ReviewResponseDraft;
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn denial_diagnostic_preserves_rule_literals_without_copying_request_values() -> Result<()>
+    {
+        let expression = r#"if { echo true } { deny --reason "blocked {here}; still | quoted" }"#;
+        let engine = ShellRuleEngine::new(vec![ShellRuleEntry {
+            id: "saved-rule".parse()?,
+            expression: expression.parse()?,
+        }]);
+        let mut request = "echo private-input"
+            .parse::<CloudTerrastodonShellExpression>()?
+            .single_stage()?
+            .to_decision_request(ExecutionOrigin::Agent, Default::default());
+        let Decision::Deny(denial) = engine.inspect(&request).await? else {
+            eyre::bail!("expected saved rule to deny the request");
+        };
+        assert_eq!(denial.reason, "blocked {here}; still | quoted");
+        let diagnostic = denial.format_diagnostic();
+        assert!(diagnostic.contains(r#"deny --reason "blocked {here}; still | quoted""#));
+        assert!(!diagnostic.contains("private-input"));
+        assert!(!facet_json::to_string(&denial)?.contains("deny --reason"));
+
+        request.caller = Some(CallerPrincipal::AgentChat {
+            chat_id: "chat".into(),
+        });
+        let Decision::Deny(chat) = engine.inspect(&request).await? else {
+            eyre::bail!("expected the same denial for chat");
+        };
+        assert_eq!(chat.reason, denial.reason);
+        assert!(!chat.format_diagnostic().contains("deny --reason"));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn require_review_is_explicit_and_a_fresh_answer_covers_only_its_attempt() -> Result<()> {

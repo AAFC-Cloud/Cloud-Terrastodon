@@ -275,6 +275,7 @@ mod tests {
                         reason: "test denial".into(),
                         scope: OperationAuthorizationScope::GlobalForOrigin(executor.origin()),
                         rule_id: None,
+                        rule_definition: None,
                     },
                 ))?;
                 let report = run(preview, &allowed).await?;

@@ -31,6 +31,7 @@ impl DenyResponseDraft {
             reason: self.reason.clone(),
             decided_at: now,
             rule_id: None,
+            rule_definition: None,
         }
     }
 }

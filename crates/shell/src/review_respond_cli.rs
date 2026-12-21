@@ -309,7 +309,7 @@ impl ReviewRespondArgs {
                             match futures::executor::block_on(supervisor.preview(&parent))? {
                                 Decision::Permit(_) => {}
                                 Decision::Deny(denial) => {
-                                    bail!("Supervisor denied: {}", denial.reason);
+                                    bail!("Supervisor denied: {}", denial.format_diagnostic());
                                 }
                                 Decision::Ask(ask) => {
                                     bail!(
