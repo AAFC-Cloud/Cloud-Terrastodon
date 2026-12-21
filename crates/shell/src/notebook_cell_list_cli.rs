@@ -1,3 +1,5 @@
+use crate::CloudTerrastodonShellExpression;
+use crate::NotebookCellKind;
 use crate::NotebookCellState;
 use crate::NotebookId;
 use crate::NotebookRevision;
@@ -5,6 +7,7 @@ use crate::NotebookShowArgs;
 use crate::NotebookStore;
 use crate::ShellCommandContextRequirement;
 use crate::ShellContextKind;
+use crate::ShellVariables;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
@@ -27,10 +30,28 @@ impl NotebookCellListArgs {
         self,
         store: &NotebookStore,
         executor: &CloudTerrastodonExecutor,
+        variables: Option<&ShellVariables>,
     ) -> Result<CliOutput> {
         let id = NotebookShowArgs::resolve_notebook_id(self.notebook, executor)?;
         let mut snapshot = store.snapshot(id, self.revision)?;
         NotebookShowArgs::redact_for_origin(&mut snapshot, executor.origin());
+        for cell in &mut snapshot.cells {
+            executor.cancellation().bail_if_cancelled()?;
+            if cell.kind == NotebookCellKind::Code {
+                cell.output_type = cell
+                    .source
+                    .parse::<CloudTerrastodonShellExpression>()
+                    .ok()
+                    .and_then(|expr| expr.notebook_output_type(variables))
+                    .or_else(|| {
+                        cell.last_execution
+                            .as_ref()
+                            .filter(|run| run.command == cell.source && run.succeeded)?
+                            .output_shape
+                            .clone()
+                    });
+            }
+        }
         Ok(CliOutput::facet(snapshot.cells))
     }
 

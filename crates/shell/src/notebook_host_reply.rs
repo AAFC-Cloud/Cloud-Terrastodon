@@ -1,3 +1,4 @@
+use crate::NotebookCellOutputSnapshot;
 use crate::NotebookRunId;
 use crate::NotebookSessionStatus;
 use facet::Facet;
@@ -7,6 +8,10 @@ use facet::Facet;
 #[repr(u8)]
 pub enum NotebookHostReply {
     Status(NotebookSessionStatus),
+    CellOutput {
+        output: Box<NotebookCellOutputSnapshot>,
+        status: NotebookSessionStatus,
+    },
     Started {
         run: NotebookRunId,
         status: NotebookSessionStatus,
@@ -20,9 +25,10 @@ pub enum NotebookHostReply {
 impl NotebookHostReply {
     pub fn status(&self) -> &NotebookSessionStatus {
         match self {
-            Self::Status(status) | Self::Started { status, .. } | Self::Accepted { status, .. } => {
-                status
-            }
+            Self::Status(status)
+            | Self::CellOutput { status, .. }
+            | Self::Started { status, .. }
+            | Self::Accepted { status, .. } => status,
         }
     }
 }

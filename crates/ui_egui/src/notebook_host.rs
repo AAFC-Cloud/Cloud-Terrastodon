@@ -1,14 +1,18 @@
 use crate::app::MyApp;
 use crate::notebook_workspace::NotebookWorkspace;
 use cloud_terrastodon_execution::CallerPrincipal;
+use cloud_terrastodon_shell::NotebookCellId;
 use cloud_terrastodon_shell::NotebookCellKind;
+use cloud_terrastodon_shell::NotebookCellOutputSnapshot;
 use cloud_terrastodon_shell::NotebookHostReply;
 use cloud_terrastodon_shell::NotebookHostRequest;
 use cloud_terrastodon_shell::NotebookRunId;
 use cloud_terrastodon_shell::NotebookSessionStatus;
+use cloud_terrastodon_shell::NotebookSnapshot;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
+use teamy_cancellation::CancellationScope;
 
 pub(crate) fn authorize_remote(request: &NotebookHostRequest) -> Result<()> {
     ensure!(
@@ -24,17 +28,22 @@ impl MyApp {
         &mut self,
         ctx: &eframe::egui::Context,
         request: NotebookHostRequest,
-        snapshot: cloud_terrastodon_shell::NotebookSnapshot,
+        snapshot: NotebookSnapshot,
     ) -> Result<NotebookHostReply> {
         let notebook = request.notebook();
-        self.notebooks.accept(ctx, snapshot.clone());
+        if !matches!(request, NotebookHostRequest::CellOutput { .. }) {
+            self.notebooks.accept(ctx, snapshot.clone());
+        }
         let workspace = self
             .notebooks
             .open
             .get_mut(&notebook)
-            .ok_or_else(|| eyre!("could not open notebook {notebook}"))?;
+            .ok_or_else(|| eyre!("Notebook {notebook} is not open in this window"))?;
         workspace.remember_finished_run();
         let reply = match request {
+            NotebookHostRequest::CellOutput { cell, .. } => {
+                shared_cell_output(workspace, &snapshot, cell, self.executor.cancellation())?
+            }
             NotebookHostRequest::CellApprove { .. } => {
                 eyre::bail!("Approve the cell interactively in the notebook window");
             }
@@ -169,6 +178,40 @@ impl MyApp {
     }
 }
 
+// A window request never confers human access. Both the stored disclosure and
+// the current UI state must permit sharing, including while a write is queued.
+fn shared_cell_output(
+    workspace: &NotebookWorkspace,
+    snapshot: &NotebookSnapshot,
+    cell: NotebookCellId,
+    scope: &CancellationScope,
+) -> Result<NotebookHostReply> {
+    let saved = snapshot
+        .cells
+        .iter()
+        .find(|entry| entry.id == cell)
+        .ok_or_else(|| eyre!("No such cell in notebook {}", snapshot.id))?;
+    let live = workspace
+        .cells
+        .iter()
+        .find(|entry| entry.cell_uuid == cell)
+        .ok_or_else(|| eyre!("Cell {cell} is not loaded in this window"))?;
+    ensure!(
+        saved.disclosure.allows_agent_read() && live.disclosure.allows_agent_read(),
+        "Cell {cell} is Private. Select 'Shared with agent' in the notebook to allow window reads"
+    );
+    ensure!(live.source == saved.source, "Cell {cell} has unsaved edits");
+    let outcome = workspace
+        .variables
+        .notebook_outputs
+        .get(snapshot.id, cell, None, Some(&saved.source))
+        .ok_or_else(|| eyre!("No result for cell {cell} in this window. Run it first."))?;
+    Ok(NotebookHostReply::CellOutput {
+        output: Box::new(NotebookCellOutputSnapshot::capture(cell, &outcome, scope)?),
+        status: workspace.session_status(),
+    })
+}
+
 fn ensure_run_matches(
     active: Option<NotebookRunId>,
     requested: Option<NotebookRunId>,
@@ -192,6 +235,101 @@ fn accepted(message: impl Into<String>, status: NotebookSessionStatus) -> Notebo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notebook_window_shares_only_current_visible_cell_results() -> Result<()> {
+        use cloud_terrastodon_app::CliOutput;
+        use cloud_terrastodon_app::output::CommandError;
+        use cloud_terrastodon_execution::DisclosurePolicy;
+        use cloud_terrastodon_execution::ExecutionOrigin;
+        use cloud_terrastodon_shell::NotebookCellDisclosure;
+        use cloud_terrastodon_shell::NotebookCellResult;
+        use cloud_terrastodon_shell::NotebookCellState;
+        use cloud_terrastodon_shell::NotebookStore;
+        use eframe::egui::Context;
+        use teamy_cancellation::CancellationToken;
+
+        let dir = tempfile::tempdir()?;
+        let store = NotebookStore::new(dir.path().into());
+        let mut snapshot = store.create("Result inspection", ExecutionOrigin::User)?;
+        let id = NotebookCellId::new();
+        let source = "echo visible";
+        snapshot.cells.push(NotebookCellState::new(
+            id,
+            NotebookCellKind::Code,
+            None,
+            source.into(),
+            NotebookCellDisclosure::SharedWithAgent,
+        ));
+        let mut book = NotebookWorkspace::from_snapshot(&Context::default(), snapshot.clone());
+        let results = book.variables.notebook_outputs.clone();
+        let record = |source, value| results.record(snapshot.id, id, None, source, value);
+        CancellationToken::new().with_scope(|scope| {
+            let read = |book: &NotebookWorkspace| -> Result<CliOutput> {
+                let reply = shared_cell_output(book, &snapshot, id, &scope)?;
+                let text = facet_json::to_string(&reply)?;
+                let NotebookHostReply::CellOutput { output, .. } =
+                    facet_json::from_str::<NotebookHostReply>(&text)?
+                else {
+                    eyre::bail!("Expected a cell result");
+                };
+                assert_eq!(output.cell, id);
+                Ok(output.into_output())
+            };
+            assert!(read(&book).is_err());
+            record(
+                source,
+                NotebookCellResult::Success(
+                    CliOutput::facet("visible".to_owned()).with_max_share_tokens(87),
+                ),
+            );
+            let shown = read(&book)?;
+            assert_eq!(shown.max_share_tokens(), Some(87));
+            assert!(shown.peek_facet().unwrap().into_result()?.ok().is_some());
+            book.cells[0].disclosure = NotebookCellDisclosure::Private;
+            assert!(read(&book).is_err());
+            book.cells[0].disclosure = NotebookCellDisclosure::SharedWithAgent;
+            book.cells[0].source.push_str(" edited");
+            assert!(read(&book).is_err());
+            book.cells[0].source = source.into();
+            record(
+                "echo stale",
+                NotebookCellResult::Success(CliOutput::facet(1u32)),
+            );
+            assert!(read(&book).is_err());
+            record(
+                source,
+                NotebookCellResult::Success(
+                    CliOutput::facet(1u32).with_disclosure(DisclosurePolicy::Hidden),
+                ),
+            );
+            assert!(read(&book).is_err());
+
+            let error = eyre!("inner failure").wrap_err("reading row");
+            record(
+                source,
+                NotebookCellResult::Failure {
+                    error: CommandError::capture(&error, format!("{error:#}")),
+                    provenance: NotebookCellResult::failure_provenance(
+                        source,
+                        &error,
+                        &book.variables,
+                    ),
+                },
+            );
+            let failed = read(&book)?;
+            let diagnostic = failed
+                .peek_facet()
+                .unwrap()
+                .into_result()?
+                .err()
+                .unwrap()
+                .get::<CommandError>()?;
+            assert_eq!(diagnostic.causes, ["inner failure"]);
+            assert_eq!(diagnostic.message, "reading row");
+            Ok(())
+        })
+    }
 
     #[test]
     fn remote_requests_cannot_mint_cell_approvals() {

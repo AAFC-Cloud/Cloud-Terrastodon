@@ -4,6 +4,7 @@ use crate::NotebookCellAddArgs;
 use crate::NotebookCellCancelArgs;
 use crate::NotebookCellListArgs;
 use crate::NotebookCellMoveArgs;
+use crate::NotebookCellOutputArgs;
 use crate::NotebookCellRemoveArgs;
 use crate::NotebookCellRunArgs;
 use crate::NotebookCellShowArgs;
@@ -33,6 +34,8 @@ pub enum NotebookCellCommand {
     List(NotebookCellListArgs),
     /// Show a single cell by 0-based ordinal, cell name, or UUID.
     Show(NotebookCellShowArgs),
+    /// Inspect the typed result of a completed cell.
+    Output(NotebookCellOutputArgs),
     /// Add or insert a curated Code or Markdown cell.
     Add(NotebookCellAddArgs),
     /// Update an existing cell's source or name.
@@ -58,6 +61,7 @@ impl NotebookCellArgs {
         match &self.command {
             NotebookCellCommand::List(args) => AgentShellCommand::for_args(args),
             NotebookCellCommand::Show(args) => AgentShellCommand::for_args(args),
+            NotebookCellCommand::Output(args) => args.prepare(),
             NotebookCellCommand::Add(args) => AgentShellCommand::for_args(args),
             NotebookCellCommand::Update(args) => AgentShellCommand::for_args(args),
             NotebookCellCommand::Remove(args) => AgentShellCommand::for_args(args),
@@ -90,7 +94,7 @@ impl NotebookCellArgs {
             NotebookCellCommand::Move(args) => {
                 Some(ShellPipelineShape::reflected(args.static_source_shape()))
             }
-            NotebookCellCommand::Run(_) => None,
+            NotebookCellCommand::Run(_) | NotebookCellCommand::Output(_) => None,
             NotebookCellCommand::Start(args) => {
                 Some(ShellPipelineShape::reflected(args.static_source_shape()))
             }
@@ -115,11 +119,14 @@ impl NotebookCellArgs {
     ) -> ExecutionFuture<'a, CliOutput> {
         Box::pin(async move {
             match self.command {
-                NotebookCellCommand::List(args) => args.invoke(store, executor),
+                NotebookCellCommand::List(args) => args.invoke(store, executor, workspace.read()),
+                NotebookCellCommand::Output(args) => {
+                    args.invoke(store, executor, workspace.read()).await
+                }
                 NotebookCellCommand::Show(args) => args.invoke(store, executor),
                 NotebookCellCommand::Add(args) => args.invoke(store, executor),
-                NotebookCellCommand::Update(args) => args.invoke(store, executor),
-                NotebookCellCommand::Remove(args) => args.invoke(store, executor),
+                NotebookCellCommand::Update(args) => args.invoke(store, executor, workspace.read()),
+                NotebookCellCommand::Remove(args) => args.invoke(store, executor, workspace.read()),
                 NotebookCellCommand::Move(args) => args.invoke(store, executor),
                 NotebookCellCommand::Run(args) => {
                     args.invoke(store, executor, rule_store, workspace).await

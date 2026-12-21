@@ -4,6 +4,7 @@ use crate::capture_gui_failure::capture_gui_failure;
 use crate::icons::page_icon;
 use crate::load_state::LoadState;
 use crate::notebook_cell::NotebookCellAction;
+use crate::notebook_cell_selection::NotebookCellSelection;
 use crate::notebook_history_ui::show_notebook_history;
 use crate::notebook_permissions_ui::show_notebook_permissions;
 use crate::notebook_registry::NotebookRegistry;
@@ -579,6 +580,7 @@ pub(crate) fn poll_notebook_runs(app: &mut MyApp, ctx: &Context) {
             if let Some(completion) = cell.poll_run(&mut workspace.variables) {
                 completions.push((index, completion));
             }
+            cell.sync_result(workspace.id, &workspace.variables);
             cell.poll_logs(&app.log_capture, app.log_toast_cursor);
             if cell.has_task() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(250));
@@ -628,6 +630,7 @@ pub(crate) fn poll_notebook_runs(app: &mut MyApp, ctx: &Context) {
             Ok(revision) => workspace.run_all.track(cell.cell_uuid, revision),
             Err(error) => {
                 cell.error = Some(capture_gui_failure(error, "Run all could not start cell"));
+                cell.sync_result(workspace.id, &workspace.variables);
                 workspace.run_all.cancel(
                     &mut workspace.cells,
                     format!("Could not start cell {}", index + 1),
@@ -643,6 +646,10 @@ pub(crate) fn poll_notebook_runs(app: &mut MyApp, ctx: &Context) {
 
 fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
     let store = app.notebooks.store().clone();
+    let selection_id = ui.make_persistent_id(("cell-selection", id));
+    let mut selection = ui
+        .data(|data| data.get_temp::<NotebookCellSelection>(selection_id))
+        .unwrap_or_default();
     let document_status = ui.make_persistent_id(("notebook-document-status", id));
     let mut status = ui.data(|data| data.get_temp::<String>(document_status));
     let focus_id = ui.make_persistent_id(("notebook-focus-cell", id));
@@ -801,6 +808,11 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                 workspace.trust_all_cells();
             }
         });
+        match selection.toolbar(ui, workspace, &store, &mut app.notebooks.cell_clipboard) {
+            Ok(changed) => mutated_store |= changed,
+            Err(error) => status = Some(format!("Could not transfer cells · {error:#}")),
+        }
+        ui.data_mut(|data| data.insert_temp(selection_id, selection.clone()));
         if let Some(document) = &mut workspace.import {
             ui.add(
                 TextEdit::multiline(document)
@@ -844,7 +856,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
         return;
     };
     let notebook_id_str = id.to_string();
-    let mut action = None;
+    let mut actions = Vec::new();
     let mut insertion = None;
     let Some(workspace) = app.notebooks.open.get(&id) else {
         return;
@@ -905,6 +917,8 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                         &human_profile,
                         &decision_log,
                         focus == Some(cell.id),
+                        selection.ids.contains(&cell.cell_uuid),
+                        index,
                         app.egui_config.demo_mode,
                         |ui, selection| {
                             app.account_picker.show_account_summary(
@@ -915,7 +929,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                             )
                         },
                     ) {
-                        action = Some((index, cell_action));
+                        actions.push((index, cell_action));
                     }
                 });
             }
@@ -929,65 +943,68 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
             ui.add_space((viewport.height() - 64.0).max(0.0));
         });
 
-    let next_focus = if let Some((index, markdown)) = insertion {
-        mutated_store = true;
-        app.notebooks
-            .open
-            .get_mut(&id)
-            .map(|workspace| workspace.insert_cell_persisted(&store, index, markdown))
-    } else {
-        match action {
-            Some((index, NotebookCellAction::Advance)) => {
+    // Changing selection can also commit the editor that lost focus. Apply
+    // both actions, working backwards so removals preserve earlier indices.
+    let mut next_focus = None;
+    for (index, action) in actions.into_iter().rev() {
+        next_focus = match action {
+            NotebookCellAction::Select(modifiers, header) => {
+                if let Some(workspace) = app.notebooks.open.get_mut(&id) {
+                    workspace.commit_cell_source(&store, index);
+                    selection.select(&workspace.cells, index, modifiers, header);
+                    ui.data_mut(|data| data.insert_temp(selection_id, selection.clone()));
+                    ui.ctx().request_repaint();
+                }
+                None
+            }
+            NotebookCellAction::Advance => {
                 mutated_store = true;
                 app.notebooks.open.get_mut(&id).map(|workspace| {
                     workspace.commit_cell_source(&store, index);
                     workspace.next_cell_or_append_persisted(&store, index)
                 })
             }
-            Some((index, NotebookCellAction::Remove)) => {
+            NotebookCellAction::Remove => {
                 mutated_store = true;
                 app.notebooks
                     .open
                     .get_mut(&id)
                     .and_then(|workspace| workspace.remove_cell_persisted(&store, index))
             }
-            Some((index, NotebookCellAction::DisclosureChanged(disclosure))) => {
+            NotebookCellAction::DisclosureChanged(disclosure) => {
                 mutated_store = true;
                 if let Some(workspace) = app.notebooks.open.get_mut(&id) {
                     workspace.record_cell_disclosure(&store, index, disclosure);
                 }
                 None
             }
-            Some((index, NotebookCellAction::SourceCommitted)) => {
+            NotebookCellAction::SourceCommitted => {
                 mutated_store = true;
                 if let Some(workspace) = app.notebooks.open.get_mut(&id) {
                     workspace.commit_cell_source(&store, index);
                 }
                 None
             }
-            Some((_, NotebookCellAction::OpenMods(owner))) => {
+            NotebookCellAction::OpenMods(owner) => {
                 crate::portal_tab_open::PortalTabOpen::Current(PortalTabTarget::Page(
                     PortalPage::Mods,
                 ))
                 .open_with(app, move |app, _| app.mods.focus(owner));
                 None
             }
-            Some((_, NotebookCellAction::OpenDirectory(open))) => {
+            NotebookCellAction::OpenDirectory(open) => {
                 open.apply(app);
                 None
             }
-            Some((
-                _,
-                NotebookCellAction::OpenAccount {
-                    authentication,
-                    reauthenticate,
-                    background,
-                },
-            )) => {
+            NotebookCellAction::OpenAccount {
+                authentication,
+                reauthenticate,
+                background,
+            } => {
                 app.open_account_sign_in_page(authentication, reauthenticate, background);
                 None
             }
-            Some((_, NotebookCellAction::StartAccountSignIn { status_id, sign_in })) => {
+            NotebookCellAction::StartAccountSignIn { status_id, sign_in } => {
                 match app.start_notebook_account_sign_in(sign_in, ui.ctx()) {
                     Ok(()) => ui.data_mut(|data| data.remove::<String>(status_id)),
                     Err(message) => {
@@ -996,9 +1013,17 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                 }
                 None
             }
-            None => None,
         }
-    };
+        .or(next_focus);
+    }
+    if let Some((index, markdown)) = insertion {
+        mutated_store = true;
+        next_focus = app
+            .notebooks
+            .open
+            .get_mut(&id)
+            .map(|workspace| workspace.insert_cell_persisted(&store, index, markdown));
+    }
 
     if mutated_store {
         app.notebooks.refresh_summaries();

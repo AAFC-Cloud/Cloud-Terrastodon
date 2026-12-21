@@ -1,3 +1,4 @@
+use super::CliOutput;
 use super::OutputFormat;
 use facet_reflect::Peek;
 use std::io::Write;
@@ -16,6 +17,12 @@ use teamy_cancellation::CancellationScope;
 /// during computation that does not write. Already-written bytes remain written
 /// when cancelled. Do not buffer an unbounded producer before writing it.
 pub trait CliOutputValue: Send + Sync + std::any::Any {
+    /// Expose a typed success for a consumer inspecting a completed command.
+    /// Dynamically projected renderers may only have a borrowed Peek.
+    fn success(&self) -> Option<CliOutput> {
+        None
+    }
+
     /// Borrow the underlying Facet value when this renderer exposes one.
     fn peek_facet(&self) -> Option<Peek<'_, 'static>> {
         None

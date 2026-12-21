@@ -833,6 +833,7 @@ mod tests {
                 "notebook cell cancel",
                 "notebook cell list",
                 "notebook cell move",
+                "notebook cell output show",
                 "notebook cell remove",
                 "notebook cell run",
                 "notebook cell show",

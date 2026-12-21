@@ -2,6 +2,7 @@ use crate::AgentApprovalStore;
 use crate::CloudTerrastodonShellExpression;
 use crate::NotebookCellExecutionSummary;
 use crate::NotebookCellKind;
+use crate::NotebookCellResult;
 use crate::NotebookEventKind;
 use crate::NotebookId;
 use crate::NotebookShowArgs;
@@ -11,6 +12,7 @@ use crate::ShellContextKind;
 use crate::shell_variable_access::ShellVariableAccess;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::OutputFormat;
+use cloud_terrastodon_app::output::CommandError;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::ExecutionOrigin;
@@ -116,14 +118,51 @@ impl NotebookCellRunArgs {
                         assigned_variables: produces,
                         referenced_variables: consumes,
                     };
-                    store.append_event(
+                    let event = store.append_event(
                         id,
                         cell_executor.origin(),
                         NotebookEventKind::CellExecuted { cell_id, summary },
                     )?;
+                    if let Some(variables) = workspace.read() {
+                        let result = match output.failure() {
+                            Some(error) => NotebookCellResult::Failure {
+                                error: CommandError::capture(
+                                    error,
+                                    strip_ansi_escapes::strip_str(format!("{error:?}")),
+                                ),
+                                provenance: output.provenance().clone(),
+                            },
+                            None => NotebookCellResult::Success(output.clone_receipt()),
+                        };
+                        variables.notebook_outputs.record(
+                            id,
+                            cell_id,
+                            Some(event.revision),
+                            &cell.source,
+                            result,
+                        );
+                    }
                     Ok(output)
                 }
                 Err(error) => {
+                    if let Some(variables) = workspace.read() {
+                        let failure = CommandError::capture(
+                            &error,
+                            strip_ansi_escapes::strip_str(format!("{error:?}")),
+                        );
+                        variables.notebook_outputs.record(
+                            id,
+                            cell_id,
+                            None,
+                            &source,
+                            NotebookCellResult::Failure {
+                                error: failure,
+                                provenance: NotebookCellResult::failure_provenance(
+                                    &source, &error, variables,
+                                ),
+                            },
+                        );
+                    }
                     let summary = NotebookCellExecutionSummary {
                         executed_at: Timestamp::now(),
                         actor: cell_executor.origin(),

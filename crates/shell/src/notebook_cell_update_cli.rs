@@ -6,6 +6,7 @@ use crate::NotebookSnapshot;
 use crate::NotebookStore;
 use crate::ShellCommandContextRequirement;
 use crate::ShellContextKind;
+use crate::ShellVariables;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
@@ -34,11 +35,13 @@ impl NotebookCellUpdateArgs {
         self,
         store: &NotebookStore,
         executor: &CloudTerrastodonExecutor,
+        variables: Option<&ShellVariables>,
     ) -> Result<CliOutput> {
         let id = NotebookShowArgs::resolve_notebook_id(self.notebook, executor)?;
         let current = store.snapshot(id, None)?;
         let (_, cell) = current.resolve_cell(&self.selector)?;
         let cell_id = cell.id;
+        let updated_source = cell.source != self.source;
         store.append_event(
             id,
             executor.origin(),
@@ -48,6 +51,11 @@ impl NotebookCellUpdateArgs {
                 name: self.name,
             },
         )?;
+        if let Some(variables) = variables
+            && updated_source
+        {
+            variables.notebook_outputs.clear_cell(id, cell_id);
+        }
         let mut updated = store.snapshot(id, None)?;
         NotebookShowArgs::redact_for_origin(&mut updated, executor.origin());
         Ok(CliOutput::facet(updated))

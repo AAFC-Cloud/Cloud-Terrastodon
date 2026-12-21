@@ -1,7 +1,6 @@
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::gui_work_cache::GuiWorkCache;
 use crate::notebook_cell::NotebookCell;
-use crate::notebook_cell::NotebookCellRunCompletion;
 use crate::notebook_cell::NotebookCellTrust;
 use crate::notebook_permissions_cache::NotebookPermissionsCache;
 use crate::notebook_permissions_sort::NotebookPermissionsSort;
@@ -13,12 +12,12 @@ use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_shell::CommandProfile;
 use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::NotebookCellDisclosure;
+use cloud_terrastodon_shell::NotebookCellExecutionSummary;
 use cloud_terrastodon_shell::NotebookCellId;
 use cloud_terrastodon_shell::NotebookCellKind;
 use cloud_terrastodon_shell::NotebookEventKind;
 use cloud_terrastodon_shell::NotebookId;
 use cloud_terrastodon_shell::NotebookRevision;
-use cloud_terrastodon_shell::NotebookSessionOutputs;
 use cloud_terrastodon_shell::NotebookSnapshot;
 use cloud_terrastodon_shell::NotebookStore;
 use cloud_terrastodon_shell::ShellNotebookCell;
@@ -26,6 +25,7 @@ use cloud_terrastodon_shell::ShellVariables;
 use eframe::egui::Context;
 use eyre::Result;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 use teamy_tracing::DiagnosticReport;
 
@@ -49,7 +49,6 @@ pub(crate) struct NotebookWorkspace {
         cloud_terrastodon_shell::NotebookRunId,
         cloud_terrastodon_shell::NotebookSessionStatus,
     >,
-    pub session_outputs: NotebookSessionOutputs,
     pub history_selected_revision: Option<NotebookRevision>,
     pub permissions_sort: NotebookPermissionsSort,
     pub permissions_search: String,
@@ -81,7 +80,6 @@ impl Default for NotebookWorkspace {
             cells: Vec::new(),
             run_all: NotebookRunAll::default(),
             finished_runs: Default::default(),
-            session_outputs: NotebookSessionOutputs::default(),
             history_selected_revision: None,
             permissions_sort: NotebookPermissionsSort::default(),
             permissions_search: String::new(),
@@ -144,7 +142,6 @@ impl NotebookWorkspace {
             cells: Vec::with_capacity(snapshot.cells.len()),
             run_all: NotebookRunAll::default(),
             finished_runs: Default::default(),
-            session_outputs: NotebookSessionOutputs::default(),
             history_selected_revision: None,
             permissions_sort: NotebookPermissionsSort::default(),
             permissions_search: String::new(),
@@ -188,11 +185,22 @@ impl NotebookWorkspace {
         for state in &snapshot.cells {
             if let Some(mut cell) = existing_by_uuid.remove(&state.id) {
                 cell.name = state.name.clone();
-                cell.disclosure = state.disclosure;
+                if cell.disclosure != state.disclosure {
+                    self.variables.notebook_outputs.set_disclosure(
+                        self.id,
+                        state.id,
+                        state.disclosure,
+                    );
+                    cell.disclosure = state.disclosure;
+                }
                 cell.last_execution_summary = state.last_execution.clone();
                 if state.source != cell.synced_source {
                     if cell.source == cell.synced_source {
                         cell.source = state.source.clone();
+                        cell.clear_result();
+                        self.variables
+                            .notebook_outputs
+                            .clear_cell(self.id, cell.cell_uuid);
                     }
                     cell.synced_source = state.source.clone();
                 }
@@ -202,6 +210,11 @@ impl NotebookWorkspace {
                 self.cells
                     .push(NotebookCell::from_state(self.next_cell, state));
             }
+        }
+        for removed in existing_by_uuid.into_values() {
+            self.variables
+                .notebook_outputs
+                .clear_cell(self.id, removed.cell_uuid);
         }
     }
 
@@ -308,6 +321,9 @@ impl NotebookWorkspace {
             return None;
         }
         let removed = self.cells.remove(index);
+        self.variables
+            .notebook_outputs
+            .clear_cell(self.id, removed.cell_uuid);
         self.persist_event(
             store,
             NotebookEventKind::CellRemoved {
@@ -352,6 +368,9 @@ impl NotebookWorkspace {
         };
         cell.disclosure = disclosure;
         let cell_id = cell.cell_uuid;
+        self.variables
+            .notebook_outputs
+            .set_disclosure(self.id, cell_id, disclosure);
         self.persist_event(
             store,
             NotebookEventKind::CellDisclosureChanged {
@@ -365,23 +384,13 @@ impl NotebookWorkspace {
         &mut self,
         store: &NotebookStore,
         index: usize,
-        completion: NotebookCellRunCompletion,
+        summary: NotebookCellExecutionSummary,
     ) {
         let Some(cell) = self.cells.get(index) else {
             return;
         };
         let cell_id = cell.cell_uuid;
-        let live_output = completion.output;
-        if self.persist_event(
-            store,
-            NotebookEventKind::CellExecuted {
-                cell_id,
-                summary: completion.summary,
-            },
-        ) && let Some(output) = live_output
-        {
-            self.session_outputs.record(cell_id, self.revision, output);
-        }
+        self.persist_event(store, NotebookEventKind::CellExecuted { cell_id, summary });
     }
 
     pub fn next_cell_or_append_persisted(&mut self, store: &NotebookStore, index: usize) -> u64 {
@@ -481,8 +490,20 @@ impl NotebookWorkspace {
         store: &NotebookStore,
         cells: Vec<ShellNotebookCell>,
     ) {
-        for cell in cells {
-            let index = self.cells.len();
+        self.insert_sources(store, self.cells.len(), cells);
+    }
+
+    /// Paste source only. Copies have fresh identities, private disclosure and
+    /// no inherited approvals, results or automatic launches.
+    pub(crate) fn insert_sources(
+        &mut self,
+        store: &NotebookStore,
+        start: usize,
+        cells: Vec<ShellNotebookCell>,
+    ) {
+        let start = start.min(self.cells.len());
+        for (offset, cell) in cells.into_iter().enumerate() {
+            let index = start + offset;
             let (kind, cell) = match cell {
                 ShellNotebookCell::Code(source) => (
                     NotebookCellKind::Code,
@@ -496,7 +517,7 @@ impl NotebookWorkspace {
             let cell_uuid = cell.cell_uuid;
             let source = cell.source.clone();
             let disclosure = cell.disclosure;
-            self.cells.push(cell);
+            self.cells.insert(index, cell);
             self.persist_event(
                 store,
                 NotebookEventKind::CellInserted {
@@ -509,6 +530,31 @@ impl NotebookWorkspace {
                 },
             );
         }
+    }
+
+    /// Move each selected run one step, preserving its order and all live cell state.
+    pub(crate) fn move_cells(
+        &mut self,
+        store: &NotebookStore,
+        selected: &HashSet<NotebookCellId>,
+        down: bool,
+    ) -> bool {
+        if self.run_all.running() {
+            return false;
+        }
+        let mut changed = false;
+        let count = self.cells.len();
+        for offset in 1..count {
+            let from = if down { count - 1 - offset } else { offset };
+            let to_index = if down { from + 1 } else { from - 1 };
+            let cell_id = self.cells[from].cell_uuid;
+            if selected.contains(&cell_id) && !selected.contains(&self.cells[to_index].cell_uuid) {
+                self.cells.swap(from, to_index);
+                self.persist_event(store, NotebookEventKind::CellMoved { cell_id, to_index });
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Trust the current code without scheduling any cells to run.

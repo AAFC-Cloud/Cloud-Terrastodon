@@ -91,6 +91,21 @@ fn custom_text_retains_generic_json_and_facet_pretty_without_calling_the_callbac
                 Ok(())
             });
         let generic = CliOutput::facet(report.clone());
+        let success = output.success_view()?.expect("typed success");
+        let payload = success
+            .peek_facet()
+            .unwrap()
+            .into_result()?
+            .ok()
+            .unwrap()
+            .innermost_peek();
+        assert_eq!(payload.get::<Report>()?, &report);
+        assert!(
+            success
+                .render(Some(OutputFormat::Json), false, &cancellation)?
+                .unwrap()
+                .contains("sample")
+        );
 
         for format in [OutputFormat::Json, OutputFormat::FacetPretty] {
             for terminal in [true, false] {

@@ -1,6 +1,10 @@
 use crate::run_log_view::RunLogView;
-use eframe::egui::CollapsingHeader;
+use cloud_terrastodon_shell::NotebookCellOutputShowArgs;
+use eframe::egui::Align;
+use eframe::egui::Layout;
+use eframe::egui::RichText;
 use eframe::egui::Ui;
+use eframe::egui::collapsing_header::CollapsingState;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use teamy_tracing::capture::LogBuffer;
@@ -51,14 +55,40 @@ impl NotebookCellLogs {
         self.complete = complete;
     }
 
-    pub fn show(&mut self, ui: &mut Ui) {
-        if !self.view.is_empty() {
-            ui.separator();
-            CollapsingHeader::new("Logs")
-                .default_open(false)
-                .show(ui, |ui| {
-                    ui.push_id(self.run_id, |ui| self.view.show(ui));
-                });
+    pub fn show(logs: Option<&mut Self>, ui: &mut Ui, command: NotebookCellOutputShowArgs) {
+        ui.separator();
+        let cell_link = |ui: &mut Ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .link(RichText::new(command.cell.to_string()).monospace().small())
+                    .on_hover_text(format!(
+                        "Copy command to inspect this cell’s result\n{}",
+                        command.command()
+                    ))
+                    .clicked()
+                {
+                    ui.ctx().copy_text(command.command());
+                }
+            });
+        };
+        if let Some(logs) = logs.filter(|logs| !logs.view.is_empty()) {
+            CollapsingState::load_with_default_open(
+                ui.ctx(),
+                ui.make_persistent_id("cell-logs"),
+                false,
+            )
+            .show_header(ui, |ui| {
+                ui.label("Logs");
+                cell_link(ui);
+            })
+            .body(|ui| {
+                ui.push_id(logs.run_id, |ui| logs.view.show(ui));
+            });
+        } else {
+            ui.horizontal(|ui| {
+                ui.weak("No logs emitted for this cell");
+                cell_link(ui);
+            });
         }
     }
 }
@@ -73,11 +103,82 @@ mod tests {
     use teamy_tracing::capture::LogSpan;
 
     #[test]
-    fn trace_log_view_large_cell() {
-        use eframe::egui::{
-            Context, Event, Modifiers, OutputCommand, PointerButton, Pos2, RawInput, Rect, Shape,
-            vec2,
+    fn empty_logs_copy_the_address_of_the_selected_cell() {
+        use eframe::egui::Context;
+        use eframe::egui::Event;
+        use eframe::egui::Modifiers;
+        use eframe::egui::OutputCommand;
+        use eframe::egui::PointerButton;
+        use eframe::egui::Pos2;
+        use eframe::egui::RawInput;
+        use eframe::egui::Shape;
+        let ctx = Context::default();
+        let args = NotebookCellOutputShowArgs {
+            pid: None,
+            cell: Default::default(),
+            notebook: Some(Default::default()),
         };
+        let draw = |events| {
+            let mut frame = ctx.run_ui(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    NotebookCellLogs::show(None, ui, args.clone());
+                },
+            );
+            frame.textures_delta.clear();
+            frame
+        };
+        let frame = draw(vec![]);
+        let position = |label: &str| -> Pos2 {
+            frame
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let pos = position(&args.cell.to_string());
+        assert!(pos.x > position("No logs emitted for this cell").x);
+        let click = |pressed| {
+            draw(vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ])
+        };
+        click(true);
+        assert!(
+            click(false)
+                .platform_output
+                .commands
+                .iter()
+                .any(|cmd| matches!(cmd, OutputCommand::CopyText(text) if text == &args.command()))
+        );
+    }
+
+    #[test]
+    fn trace_log_view_large_cell() {
+        use eframe::egui::Context;
+        use eframe::egui::Event;
+        use eframe::egui::Modifiers;
+        use eframe::egui::OutputCommand;
+        use eframe::egui::PointerButton;
+        use eframe::egui::Pos2;
+        use eframe::egui::RawInput;
+        use eframe::egui::Rect;
+        use eframe::egui::Shape;
+        use eframe::egui::vec2;
         let capture = LogBuffer::new();
         let mut logs = NotebookCellLogs::new(0);
         logs.view.trace();

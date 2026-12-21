@@ -43,6 +43,8 @@ pub(crate) struct NotebookRegistry {
     pub open: HashMap<NotebookId, NotebookWorkspace>,
     pub active_variable_notebook: Option<NotebookId>,
     storing_variable: Option<PendingVariable>,
+    /// Source-only clipboard shared between the notebook panes in this window.
+    pub cell_clipboard: Option<String>,
     pub new_title_draft: String,
     pub error: Option<DiagnosticReport>,
 }
@@ -69,6 +71,7 @@ impl NotebookRegistry {
             open: HashMap::new(),
             active_variable_notebook: None,
             storing_variable: None,
+            cell_clipboard: None,
             new_title_draft: String::new(),
             error: None,
         }

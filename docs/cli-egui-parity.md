@@ -256,6 +256,9 @@ group table. Use `$first = $checked-groups.groups[0]` to save the first group
 and display its overview. `map groups[0]` also selects that group from the
 preceding record. An assignment stores the result of the entire
 expression on its right. `$a = 4` and `var set a 4` both store the number 4.
+Use a semicolon between statements, even on separate lines. For example,
+`$a = 5; $b = "321"` assigns both variables. A pipeline, quoted value or
+array can span several lines.
 
 Use `run-as agent { ... }` in a notebook or `ct shell` to execute a pipeline with
 agent permissions. For example, `run-as agent { az rg list --tenant badone --account supersecret }`
@@ -271,9 +274,10 @@ before dispatch. Arguments supplied by upstream output are checked when bound.
 
 Notebook runs use the notebook's agent profile and keep the cell's disclosure
 setting. A manual run does not create a chat or send the command to a model.
-Cells with a caller switch require explicit play, including switches inside
-`if`, row blocks, and `for-each` templates. Automatic `auth preflight` previews
-use the selected notebook profile. Preflight walks both branches of an `if`,
+**Auto-evaluate** can run `run-as agent { ... }` when the whole expression
+is read-only, including nested blocks. The selected agent profile and saved
+rules still apply. Automatic runs never open approval prompts. Use **Run**
+to request approval. Automatic `auth preflight` previews use the same profile. Preflight walks both branches of an `if`,
 row blocks and `for-each` templates without running them. **Deferred** means
 that a decision needs a concrete value from the pipeline. A rule that denies
 the entire command can still produce **Deny** before those values are known.
@@ -378,6 +382,35 @@ rows arrive. An open array needs its closing bracket before a document parser
 can consume it. Diagnostics stay on stderr. If the final item type is
 `Result`, even one top-level `Err` causes a failing exit status after the
 last item. Use `| ?` to keep successful payloads or `| try` to fail immediately.
+
+Click a cell's numbered header to select it. Ctrl-click toggles individual
+cells and Shift-click selects a range. Use **Move up** and **Move down** or
+Alt+Up and Alt+Down to reorder the selection. Moving preserves cell IDs and
+results. **Copy cells** and **Cut cells** copy source in notebook order.
+**Paste cells** inserts copies after the selection or appends them if no
+cells are selected. Copies start private with fresh IDs. Review pasted code
+before running it. Ctrl+C, Ctrl+X and Ctrl+V act on cells while a numbered
+header has focus and on text inside an editor.
+
+Click the cell ID beside **Logs** to copy a shell command for the latest
+completed result in this session. Paste it into a later cell and run it.
+The command includes both UUIDs, so reordering cells preserves the reference.
+
+```text
+notebook cell output show <cell-id> --notebook <notebook-id> | try
+notebook cell output show <cell-id> --notebook <notebook-id> | match Err | select message
+```
+
+Use `try` to work with the successful value. An error opens in **Text** with
+the original diagnostic. Expand **Result** and switch to **Rich**, **Tree**,
+**JSON** or **Facet Pretty** to inspect `message`, `causes`, `spans` and
+`report`. Full results stay in memory. A reopened notebook retains execution
+summaries and needs a fresh run for live values. Another shell or agent chat can
+read the result through the open window when the cell is **Shared with agent**.
+Add `--pid <window-pid>` to select a specific window. Window reads carry the
+structured value or diagnostic across processes. Hidden outputs and private
+cells remain unavailable through this interface. `notebook cell list` includes
+`output_type` when the shell can infer it or has a matching successful run.
 
 Each notebook code cell has **Auto-evaluate** enabled by default. It runs
 read-only expressions after a short pause in typing. Assignments use **Run**

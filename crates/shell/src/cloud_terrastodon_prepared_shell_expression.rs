@@ -17,6 +17,7 @@ use crate::shell_list_view::ShellListView;
 use crate::shell_pipeline_source::ShellPipelineSource;
 use crate::shell_scope_guard::ShellScopeGuard;
 use crate::shell_stage_command::ShellStageCommand;
+use crate::shell_stage_failure::ShellStageFailure;
 use crate::shell_stream::StreamSubscription;
 use crate::shell_variable_access::ShellVariableAccess;
 use crate::stream_consumption::StreamConsumption;
@@ -879,8 +880,8 @@ impl CloudTerrastodonPreparedShellExpression {
                 } else {
                     invoke(dispatch).await
                 }
-                .wrap_err_with(|| {
-                    format!("Executing shell stage {} (`{}`)", index + 1, stage.command)
+                .map_err(|error| {
+                    ShellStageFailure::wrap(error, index + 1, &stage.command, &lineage)
                 });
                 let mut output = match output {
                     Ok(output) => output,
@@ -927,7 +928,14 @@ impl CloudTerrastodonPreparedShellExpression {
                         });
                 let output = output.with_provenance(stamped);
                 if output.is_failure() {
-                    // Keep the failing command's output and deferred error for emission.
+                    // A deferred failure can be separated from the value by the
+                    // notebook renderer. Retain restrictions on the report too.
+                    if output.provenance().has_hidden_content() {
+                        let provenance = output.provenance().clone();
+                        return Ok(output.map_failure(|error| {
+                            ShellStageFailure::wrap(error, index + 1, &stage.command, &provenance)
+                        }));
+                    }
                     return Ok(output);
                 }
                 input = Some(output);

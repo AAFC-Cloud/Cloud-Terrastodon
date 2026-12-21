@@ -16,6 +16,9 @@ pub struct NotebookCellState {
     pub name: Option<NotebookCellName>,
     pub kind: NotebookCellKind,
     pub source: String,
+    /// Expected payload type for the current expression, when known without running it.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub output_type: Option<String>,
     #[facet(default)]
     pub disclosure: NotebookCellDisclosure,
     #[facet(default, skip_serializing_if = Option::is_none)]
@@ -43,6 +46,7 @@ impl NotebookCellState {
             name,
             kind,
             source,
+            output_type: None,
             disclosure,
             last_execution: None,
             produces_variables,
@@ -53,6 +57,7 @@ impl NotebookCellState {
     pub fn update_source(&mut self, source: String) {
         let (produces, consumes) = Self::extract_variable_dependencies(self.kind, &source);
         self.source = source;
+        self.output_type = None;
         self.produces_variables = produces;
         self.consumes_variables = consumes;
     }
@@ -68,8 +73,8 @@ impl NotebookCellState {
         }
         let mut produces = BTreeSet::new();
         let mut consumes = BTreeSet::new();
-        let statements = ShellTokenStream::split_top_level(source, &[';'])
-            .unwrap_or_else(|_| vec![source]);
+        let statements =
+            ShellTokenStream::split_top_level(source, &[';']).unwrap_or_else(|_| vec![source]);
         for statement in statements {
             let trimmed = statement.trim();
             if trimmed.is_empty() {
@@ -81,8 +86,8 @@ impl NotebookCellState {
             } else {
                 trimmed
             };
-            let stages = ShellTokenStream::split_top_level(rhs, &['|'])
-                .unwrap_or_else(|_| vec![rhs]);
+            let stages =
+                ShellTokenStream::split_top_level(rhs, &['|']).unwrap_or_else(|_| vec![rhs]);
             for stage in stages {
                 let words: Vec<&str> = stage.split_whitespace().collect();
                 let words = match words.as_slice() {
@@ -111,7 +116,10 @@ impl NotebookCellState {
                 }
             }
         }
-        (produces.into_iter().collect(), consumes.into_iter().collect())
+        (
+            produces.into_iter().collect(),
+            consumes.into_iter().collect(),
+        )
     }
 }
 

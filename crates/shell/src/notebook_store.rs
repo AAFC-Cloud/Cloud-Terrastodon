@@ -454,6 +454,7 @@ mod tests {
     use crate::NotebookCellExecutionSummary;
     use crate::NotebookCellId;
     use crate::NotebookCellKind;
+    use crate::NotebookCellResult;
     use crate::NotebookEventKind;
     use crate::NotebookRevision;
     use crate::NotebookSessionOutputs;
@@ -526,16 +527,22 @@ mod tests {
         let session_outputs = NotebookSessionOutputs::default();
         let heavy_payload = "x".repeat(64_000);
         session_outputs.record(
+            created.id,
             cell_a,
-            ev3.revision,
-            CliOutput::facet(heavy_payload.clone()),
+            Some(ev3.revision),
+            "$groups = echo refined",
+            NotebookCellResult::Success(CliOutput::facet(heavy_payload.clone())),
         );
         let disk_contents = std::fs::read_to_string(store.notebook_path(created.id))?;
         assert!(
             !disk_contents.contains(&heavy_payload),
             "heavy Facet outputs must never be persisted to the NDJSON event log"
         );
-        assert!(session_outputs.get(cell_a, Some(ev3.revision)).is_some());
+        assert!(
+            session_outputs
+                .get(created.id, cell_a, Some(ev3.revision), None)
+                .is_some()
+        );
 
         // Simulate a crash leaving a torn trailing NDJSON line.
         let mut raw_file = OpenOptions::new()

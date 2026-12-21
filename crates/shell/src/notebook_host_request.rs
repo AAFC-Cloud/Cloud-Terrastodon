@@ -1,3 +1,4 @@
+use crate::NotebookCellId;
 use crate::NotebookId;
 use crate::NotebookRunId;
 use cloud_terrastodon_execution::CallerPrincipal;
@@ -35,6 +36,10 @@ pub enum NotebookHostRequest {
         caller: Option<CallerPrincipal>,
         notebook: NotebookId,
     },
+    CellOutput {
+        notebook: NotebookId,
+        cell: NotebookCellId,
+    },
     CellStart {
         #[facet(default)]
         caller: Option<CallerPrincipal>,
@@ -64,6 +69,7 @@ impl NotebookHostRequest {
             | Self::Continue { notebook, .. }
             | Self::Cancel { notebook, .. }
             | Self::RunAll { notebook, .. }
+            | Self::CellOutput { notebook, .. }
             | Self::CellStart { notebook, .. }
             | Self::CellApprove { notebook, .. }
             | Self::CellCancel { notebook, .. } => *notebook,

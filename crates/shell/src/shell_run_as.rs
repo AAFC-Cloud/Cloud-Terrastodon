@@ -242,7 +242,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn run_as_nested_switch_requires_manual_play() -> Result<()> {
+    async fn run_as_nested_switch_checks_read_only_bodies() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = AgentApprovalStore::new(dir.path().into());
         CancellationToken::new().with_async_scope(async |scope| {
@@ -255,11 +255,13 @@ mod tests {
                 "value [1] | map { x = $_ | map { run-as agent { echo hi } } }",
                 "value [1] | for-each 'run-as agent { echo sample } | shape --depth={}'",
             ] {
-                let expression = source.parse::<Expression>()?;
+                let mut expression = source.parse::<Expression>()?;
                 assert_eq!(expression.notebook_agent_access()?, NotebookAgentAccess::Run, "{source}");
-                let error = expression.prepare_notebook_with_variables(&executor, Some(&vars), true)
-                    .await.err().expect("automatic play must reject nested switches");
-                assert!(format!("{error:#}").contains("explicit"), "{source}: {error:#}");
+                assert!(expression.is_read_only_with_variables(&vars)?, "{source}");
+                expression.prepare_notebook_with_variables(&executor, Some(&vars), true).await?;
+            }
+            for source in ["run-as agent { $x = 1 }", "if { echo true } { run-as agent { var unset x } }"] {
+                assert!(!source.parse::<Expression>()?.is_read_only_with_variables(&vars)?, "{source}");
             }
             let preview = "if { echo yes } { auth preflight 'run-as agent { echo hi }' }".parse::<Expression>()?;
             assert_eq!(preview.notebook_agent_access()?, NotebookAgentAccess::Preview);

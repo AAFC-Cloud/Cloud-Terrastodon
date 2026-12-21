@@ -81,7 +81,7 @@ Manual play of the inner pipeline is a **real execution**. A permit can contact
 the service. Route results and errors to the human notebook, with no automatic
 chat, model request or entry in a conversation's tool results. This does not
 sandbox the effects of an explicitly invoked command. Use an offline fixture
-for development. Keep automatic play disabled for reachable caller switches.
+for development. Apply the read-only check to every reachable body and enforce the selected agent profile during automatic play.
 
 Test the unexpected success case deliberately. Let an offline command return
 a distinctive synthetic value. The human should see the permitted result.
@@ -888,7 +888,7 @@ operand requires a new review.
 - [x] Test missing commands and variables, branch-local definitions,
   quoted command text, repeated switches, cancellation and restoration on
   error. A new executable child must be accounted for. Only the selected
-  branch may spend grants. A reachable switch prevents automatic play.
+  branch may spend grants. A reachable write or prompt prevents automatic play even inside a caller switch.
   Deep input must fail within the planner's limits without overflowing.
 - [x] Put an observable write before a later unconditional step that
   requires a known missing input. Choose an input the write cannot create.
@@ -1150,7 +1150,7 @@ cargo test --offline --locked -p cloud_terrastodon_shell `
     stream_cells_filter_match chat_runtime_review_tests `
     require_review_is_explicit `
     operation_authorization_decision_log::tests `
-    receipt_does_not_retain_lease run_as_automatic_preview `
+    receipt_does_not_retain_lease run_as_automatic_read_uses_selected_profile `
     notebook_authorization_policy review_response_draft_editor `
     long_legacy_rule_actions review_submission::tests `
     agent_approval_policy::tests `

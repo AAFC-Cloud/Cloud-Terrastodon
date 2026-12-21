@@ -1,4 +1,5 @@
 use super::NotebookCellAction;
+use super::notebook_cell_error::show_cell_error;
 use super::notebook_cell_preview::show_cell_preview;
 use super::notebook_mapped_table::NotebookMappedTable;
 use super::notebook_result_tables::NotebookResultTables;
@@ -20,6 +21,7 @@ use crate::stream_arrival::StreamArrival;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::OutputFormat;
 use cloud_terrastodon_app::OutputPresentation;
+use cloud_terrastodon_app::output::CommandError;
 use cloud_terrastodon_auth_cli::NotebookAccountSignIn;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_azure::EntraGroup;
@@ -41,6 +43,7 @@ use facet_reflect::Peek;
 use facet_reflect::PeekListLike;
 use std::sync::Arc;
 use teamy_cancellation::CancellationScope;
+use teamy_tracing::DiagnosticReport;
 
 /// A cell's structured output and an explicitly requested text representation.
 pub(super) struct NotebookCellOutput {
@@ -107,7 +110,25 @@ impl NotebookCellOutput {
         scope: &CancellationScope,
         show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
     ) -> Option<NotebookCellAction> {
+        self.show_with_diagnostic(ui, resize_id, demo_mode, scope, None, show_account)
+    }
+
+    pub fn show_with_diagnostic(
+        &self,
+        ui: &mut Ui,
+        resize_id: Id,
+        demo_mode: bool,
+        scope: &CancellationScope,
+        diagnostic: Option<(&str, &DiagnosticReport)>,
+        show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
+    ) -> Option<NotebookCellAction> {
         let presentation = self.choose_presentation(ui, resize_id.with("presentation"));
+        if let Some((source, report)) = diagnostic
+            && presentation == OutputPresentation::Terminal(OutputFormat::Text)
+        {
+            show_cell_error(ui, resize_id, source, report);
+            return None;
+        }
         show_cell_preview(
             ui,
             resize_id,
@@ -121,7 +142,8 @@ impl NotebookCellOutput {
                 }
                 OutputPresentation::Tree => {
                     if let Some(value) = self.value.peek_facet() {
-                        Self::show_tree(ui, height, value, demo_mode);
+                        let payload = Self::result_payload(ui, value);
+                        Self::show_tree(ui, height, payload, demo_mode);
                     }
                     None
                 }
@@ -265,6 +287,24 @@ impl NotebookCellOutput {
         );
     }
 
+    fn result_payload<'a>(ui: &mut Ui, value: Peek<'a, 'static>) -> Peek<'a, 'static> {
+        if let Ok(result) = value.into_result() {
+            if let Some(ok) = result.ok() {
+                ui.weak("Ok");
+                return ok
+                    .into_pointer()
+                    .ok()
+                    .and_then(|ptr| ptr.borrow_inner())
+                    .unwrap_or(ok);
+            }
+            if let Some(err) = result.err() {
+                ui.colored_label(ui.visuals().error_fg_color, "Err");
+                return err;
+            }
+        }
+        value
+    }
+
     fn show_rich(
         &self,
         ui: &mut Ui,
@@ -273,7 +313,24 @@ impl NotebookCellOutput {
         show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
     ) -> Option<NotebookCellAction> {
         if let Some(value) = self.value.peek_facet() {
+            let value = Self::result_payload(ui, value);
             let inner = value.innermost_peek();
+            if let Ok(error) = inner.get::<CommandError>() {
+                Self::preview_scroll_area("command-error", height).show(ui, |ui| {
+                    ui.colored_label(ui.visuals().error_fg_color, &error.message);
+                    for cause in &error.causes {
+                        ui.monospace(cause);
+                    }
+                    if !error.spans.is_empty()
+                        && let Some(table) = ReflectedOutputTable::new(Peek::new(&error.spans))
+                    {
+                        ui.strong("Span trace");
+                        let id = ui.make_persistent_id("command-error-spans");
+                        table.show(ui, id, height);
+                    }
+                });
+                return None;
+            }
             if let Ok(sign_in) = inner.get::<NotebookAccountSignIn>() {
                 return Self::show_account_sign_in(ui, sign_in, show_account);
             }
@@ -572,6 +629,66 @@ mod tests {
     use eframe::egui::Shape;
     use std::sync::Arc;
     use teamy_cancellation::CancellationToken;
+
+    #[test]
+    fn notebook_failure_switches_between_diagnostic_and_structured_views() -> Result<()> {
+        use cloud_terrastodon_app::output::CommandErrorSpan;
+
+        CancellationToken::new().with_scope(|scope| {
+            let report =
+                DiagnosticReport::new(eyre::eyre!("missing tenant").wrap_err("preparing stage"));
+            let mut failure = CommandError::capture(&report.report, report.to_string());
+            failure.spans.push(CommandErrorSpan {
+                name: "shell_cell".into(),
+                target: "test".into(),
+                fields: "cell_id=1".into(),
+                file: None,
+                line: None,
+            });
+            let output = NotebookCellOutput::preview(failure.into_output(), false);
+            let ctx = Context::default();
+            let id = Id::new("failure-preview");
+            for (view, label) in [
+                (None, "Copy cell and error"),
+                (Some(OutputPresentation::Rich), "Span trace"),
+                (Some(OutputPresentation::Tree), "Err"),
+                (
+                    Some(OutputPresentation::Terminal(OutputFormat::Json)),
+                    "Copy JSON",
+                ),
+                (
+                    Some(OutputPresentation::Terminal(OutputFormat::FacetPretty)),
+                    "Copy Facet Pretty",
+                ),
+                (
+                    Some(OutputPresentation::Terminal(OutputFormat::Text)),
+                    "Copy cell and error",
+                ),
+            ] {
+                let mut frame = ctx.run_ui(RawInput::default(), |ui| {
+                    if let Some(view) = view {
+                        ui.data_mut(|data| data.insert_temp(id.with("presentation"), view));
+                    }
+                    output.show_with_diagnostic(
+                        ui,
+                        id,
+                        false,
+                        &scope,
+                        Some(("run-as agent { az rg list }", &report)),
+                        |_, _| {},
+                    );
+                });
+                frame.textures_delta.clear();
+                assert!(
+                    frame.shapes.iter().any(|clipped| {
+                        matches!(&clipped.shape, Shape::Text(text) if text.galley.text() == label)
+                    }),
+                    "missing {label} in {view:?}"
+                );
+            }
+            Ok(())
+        })
+    }
 
     #[test]
     fn notebook_opens_nested_lists_and_changes_one_visible_level_at_a_time() -> Result<()> {

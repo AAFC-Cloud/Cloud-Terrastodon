@@ -1,12 +1,16 @@
+use crate::NotebookSessionOutputs;
 use crate::ShellVariableFrame;
 use cloud_terrastodon_app::CliOutput;
 use eyre::Result;
 use eyre::ensure;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// Named, typed values owned by the user's shell session.
 #[derive(Clone)]
 pub struct ShellVariables {
+    /// Cell results belong to the session, including its nested read-only scopes.
+    pub notebook_outputs: Arc<NotebookSessionOutputs>,
     frames: Vec<ShellVariableFrame>,
     next_temporary: u64,
     pub(crate) streams: crate::shell_stream::StreamIndex,
@@ -15,6 +19,7 @@ pub struct ShellVariables {
 impl Default for ShellVariables {
     fn default() -> Self {
         Self {
+            notebook_outputs: Arc::default(),
             frames: vec![ShellVariableFrame::default()],
             next_temporary: 0,
             streams: Default::default(),
@@ -54,6 +59,7 @@ impl ShellVariables {
     pub(crate) fn stream_view(&self) -> Self {
         Self {
             streams: self.streams.clone(),
+            notebook_outputs: self.notebook_outputs.clone(),
             ..Self::default()
         }
     }

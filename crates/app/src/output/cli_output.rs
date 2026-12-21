@@ -72,7 +72,7 @@ impl CliOutput {
     ) -> Self {
         Self::from_live_handle(
             FacetCliOutput {
-                value,
+                value: Arc::new(value),
                 pipeline_rows: |v: &T| v,
             },
             handle,
@@ -261,7 +261,7 @@ impl CliOutput {
         R: Facet<'static> + 'static,
     {
         Self::new(FacetCliOutput {
-            value,
+            value: Arc::new(value),
             pipeline_rows,
         })
     }
@@ -281,7 +281,19 @@ impl CliOutput {
         T: Facet<'static> + Send + Sync + 'static,
         F: Fn(&T, &mut dyn Write, &CancellationScope) -> eyre::Result<()> + Send + Sync + 'static,
     {
-        Self::new(FacetWithTextCliOutput { value, write_text })
+        Self::new(FacetWithTextCliOutput {
+            value: Arc::new(value),
+            write_text,
+        })
+    }
+
+    /// Retain the original provenance and limits while presenting a typed Ok.
+    pub fn success_view(&self) -> eyre::Result<Option<Self>> {
+        self.value
+            .as_deref()
+            .and_then(CliOutputValue::success)
+            .map(|output| self.clone_value().project_facet_output(output))
+            .transpose()
     }
 
     /// Inspect the structured output without rendering or consuming it.
@@ -436,6 +448,19 @@ impl CliOutput {
         self.retain_receipt();
         self.live_handle = None;
         Ok(self)
+    }
+
+    /// Inspect a deferred failure without taking it away from the original emitter.
+    pub fn failure(&self) -> Option<&eyre::Report> {
+        self.result.as_ref().err()
+    }
+
+    /// Add context to a deferred error without replacing the output, its
+    /// disclosure restrictions, or the requirement to finish emission.
+    #[must_use]
+    pub fn map_failure(mut self, map: impl FnOnce(eyre::Report) -> eyre::Report) -> Self {
+        self.result = self.result.map_err(map);
+        self
     }
 
     /// Report whether emission is followed by a command error.
@@ -607,7 +632,7 @@ mod lease_tests {
         registry.register(&handle);
         let output = CliOutput::from_live_handle(
             FacetCliOutput {
-                value: 1u32,
+                value: Arc::new(1u32),
                 pipeline_rows: |v: &u32| v,
             },
             handle,

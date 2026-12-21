@@ -1,6 +1,7 @@
 use crate::agent_chat::show_markdown;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::gui_work_cache::GuiWorkCache;
+use cloud_terrastodon_app::output::CommandError;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
 use cloud_terrastodon_execution::CallerPrincipal;
@@ -22,7 +23,10 @@ use cloud_terrastodon_shell::NotebookCellExecutionSummary;
 use cloud_terrastodon_shell::NotebookCellId;
 use cloud_terrastodon_shell::NotebookCellKind;
 use cloud_terrastodon_shell::NotebookCellName;
+use cloud_terrastodon_shell::NotebookCellOutputShowArgs;
+use cloud_terrastodon_shell::NotebookCellResult;
 use cloud_terrastodon_shell::NotebookCellState;
+use cloud_terrastodon_shell::NotebookId;
 use cloud_terrastodon_shell::PublishedStream;
 use cloud_terrastodon_shell::ShellRunAs;
 use cloud_terrastodon_shell::ShellVariables;
@@ -74,7 +78,6 @@ mod notebook_cell_logs;
 mod notebook_cell_output;
 mod notebook_cell_preview;
 mod notebook_cell_run;
-mod notebook_cell_run_completion;
 mod notebook_cell_trust;
 mod notebook_mapped_table;
 mod notebook_result_tables;
@@ -86,12 +89,10 @@ use notebook_authorization_policy::ApprovalPrompt;
 use notebook_authorization_policy::NotebookAuthorizationPolicy;
 pub(crate) use notebook_cell_action::NotebookCellAction;
 use notebook_cell_approval::NotebookCellApproval;
-use notebook_cell_error::show_cell_error;
 use notebook_cell_event::NotebookCellEvent;
 use notebook_cell_logs::NotebookCellLogs;
 use notebook_cell_output::NotebookCellOutput;
 use notebook_cell_run::NotebookCellRun;
-pub(crate) use notebook_cell_run_completion::NotebookCellRunCompletion;
 pub(crate) use notebook_cell_trust::NotebookCellTrust;
 
 /// One notebook cell and the run associated with its current contents.
@@ -126,6 +127,8 @@ pub(crate) struct NotebookCell {
     completed_revision: Option<u64>,
     result_expansion: Option<bool>,
     pub error: Option<DiagnosticReport>,
+    error_output: Option<(DiagnosticReport, NotebookCellOutput)>,
+    published_revision: Option<u64>,
     logs: Option<NotebookCellLogs>,
     last_log_cursor: usize,
     last_layout: Option<(f32, bool, f32)>,
@@ -205,9 +208,71 @@ impl NotebookCell {
     }
 
     pub(crate) fn has_result(&self) -> bool {
-        self.output
-            .as_ref()
-            .is_some_and(NotebookCellOutput::is_visible)
+        self.error.is_some()
+            || self
+                .output
+                .as_ref()
+                .is_some_and(NotebookCellOutput::is_visible)
+    }
+
+    pub(crate) fn clear_result(&mut self) {
+        self.output = None;
+        self.error = None;
+        self.error_output = None;
+        self.last_layout = None;
+    }
+
+    // Auto-evaluation and failures during preparation have no persisted run
+    // event. Publish them through the same session as manually completed runs.
+    pub(crate) fn sync_result(&mut self, notebook: NotebookId, variables: &ShellVariables) {
+        let results = &variables.notebook_outputs;
+        if let Some(error) = &self.error {
+            if self
+                .error_output
+                .as_ref()
+                .is_none_or(|(previous, _)| !Arc::ptr_eq(&previous.report, &error.report))
+            {
+                let failure = CommandError::capture(&error.report, error.to_string());
+                results.record(
+                    notebook,
+                    self.cell_uuid,
+                    None,
+                    &self.source,
+                    NotebookCellResult::Failure {
+                        error: failure.clone(),
+                        provenance: NotebookCellResult::failure_provenance(
+                            &self.source,
+                            &error.report,
+                            variables,
+                        ),
+                    },
+                );
+                self.error_output = Some((
+                    error.clone(),
+                    NotebookCellOutput::preview(failure.into_output(), false),
+                ));
+                self.published_revision = Some(self.output_revision);
+                self.last_layout = None;
+            }
+        } else {
+            self.error_output = None;
+            if let Some(output) = &self.output
+                && self.completed_revision == Some(self.output_revision)
+            {
+                if self.published_revision != Some(self.output_revision) {
+                    results.record(
+                        notebook,
+                        self.cell_uuid,
+                        None,
+                        &self.source,
+                        NotebookCellResult::Success(output.value.clone_receipt()),
+                    );
+                    self.published_revision = Some(self.output_revision);
+                }
+            } else if self.published_revision.take().is_some() {
+                results.clear_cell(notebook, self.cell_uuid);
+            }
+        }
     }
 
     pub(crate) fn set_result_expanded(&mut self, expanded: bool) {
@@ -249,7 +314,7 @@ impl NotebookCell {
     pub fn poll_run(
         &mut self,
         variables: &mut ShellVariables,
-    ) -> Option<NotebookCellRunCompletion> {
+    ) -> Option<NotebookCellExecutionSummary> {
         // Observe completion first so a stream admitted immediately before the task
         // returns always reaches the workspace before the final result is processed.
         let (origin, receiver) = self.pending.as_mut()?;
@@ -333,9 +398,9 @@ impl NotebookCell {
                     .output
                     .value
                     .peek_facet()
+                    .filter(|_| !run.output.value.provenance().has_hidden_content())
                     .and_then(|peek| peek.as_str())
                     .map(NotebookCellExecutionSummary::bounded_preview);
-                let live_output = run.output.value.clone_value();
                 self.output = Some(run.output);
                 self.completed_revision = Some(self.output_revision);
                 if was_automatic {
@@ -356,14 +421,9 @@ impl NotebookCell {
                     referenced_variables,
                 };
                 self.last_execution_summary = Some(summary.clone());
-                Some(NotebookCellRunCompletion {
-                    summary,
-                    output: Some(live_output),
-                })
+                Some(summary)
             }
             Err(error) => {
-                let error_summary =
-                    NotebookCellExecutionSummary::bounded_preview(&format!("{error:#}"));
                 self.error = Some(capture_gui_failure(error, "Shell cell failed"));
                 if was_automatic {
                     return None;
@@ -378,15 +438,13 @@ impl NotebookCell {
                     output_shape: None,
                     row_count: None,
                     preview: None,
-                    error_summary: Some(error_summary),
+                    // Full diagnostics can contain local paths and private arguments.
+                    error_summary: Some("Cell execution failed".into()),
                     assigned_variables,
                     referenced_variables,
                 };
                 self.last_execution_summary = Some(summary.clone());
-                Some(NotebookCellRunCompletion {
-                    summary,
-                    output: None,
-                })
+                Some(summary)
             }
         }
     }
@@ -603,7 +661,7 @@ impl NotebookCell {
         if self.pending.is_some() || self.needs_response() {
             bail!("Cell is already running or awaiting review");
         }
-        self.error = None;
+        self.clear_result();
         self.advance_after_review = false;
         Ok((
             self.output_revision + 1,
@@ -633,6 +691,8 @@ impl NotebookCell {
         human_profile: &CommandProfile,
         decision_log: &OperationAuthorizationDecisionLog,
         focus: bool,
+        selected: bool,
+        index: usize,
         demo_mode: bool,
         show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
     ) -> Option<NotebookCellAction> {
@@ -643,7 +703,11 @@ impl NotebookCell {
         }
         let (mut run, advance) = Self::take_shortcuts(ui, editor_id);
         let frame = Frame::NONE
-            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+            .stroke(if selected {
+                ui.visuals().selection.stroke
+            } else {
+                ui.visuals().widgets.noninteractive.bg_stroke
+            })
             .fill(ui.visuals().faint_bg_color)
             .corner_radius(6)
             .inner_margin(Margin::symmetric(12, 8));
@@ -651,6 +715,7 @@ impl NotebookCell {
             ui.set_min_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 6.0;
             let mut disclosure_changed = None;
+            let mut selection = None;
             let remove = ui
                 .allocate_ui_with_layout(
                     vec2(ui.available_width(), ui.spacing().interact_size.y),
@@ -664,7 +729,16 @@ impl NotebookCell {
                         }
                         ui.with_layout(
                             Layout::left_to_right(Align::Center).with_main_wrap(true),
-                            |ui| self.show_controls(ui, variables, editor_id, &mut run),
+                            |ui| {
+                                let kind = if self.markdown { "Markdown" } else { "Shell" };
+                                let header = ui.selectable_label(selected, format!("[{index}] {kind}"))
+                                    .on_hover_text("Select cell · Ctrl-click to toggle · Shift-click for a range");
+                                if header.clicked() {
+                                    header.request_focus();
+                                    selection = Some(NotebookCellAction::Select(ui.input(|input| input.modifiers), header.id));
+                                }
+                                self.show_controls(ui, variables, editor_id, &mut run)
+                            },
                         )
                         .inner
                     },
@@ -690,6 +764,7 @@ impl NotebookCell {
                 } else if self.source.trim().is_empty() {
                     advance_cell = advance;
                 } else {
+                    self.clear_result();
                     let result: Result<bool> = (|| {
                         if self.needs_review() && self.review(variables)? {
                             self.advance_after_review = advance;
@@ -826,14 +901,6 @@ impl NotebookCell {
                 }
             }
             let resize_id = ui.make_persistent_id("result-height");
-            if let Some(error) = &self.error {
-                ui.separator();
-                if let Some(owner) = crate::mod_manager::ModManager::disabled_owner(&error.to_string())
-                    && ui.button(format!("Open Mods · {owner}")).clicked() {
-                    return Some(NotebookCellAction::OpenMods(owner.to_owned()));
-                }
-                show_cell_error(ui, resize_id, &self.source, error);
-            }
             if !self.detached && let Some(value) = &self.live_output {
                 ui.monospace(cloud_terrastodon_shell::stream_progress(value));
                 let now = Instant::now();
@@ -860,12 +927,20 @@ impl NotebookCell {
                     ui.weak(error);
                 }
             }
+            let notebook = notebook_id.parse::<NotebookId>().ok();
+            if let Some(id) = notebook {
+                self.sync_result(id, variables);
+            }
             let output_action =
                 self.show_result(ui, resize_id, demo_mode, executor.cancellation(), show_account);
 
             if !demo_mode {
-                if let Some(logs) = &mut self.logs {
-                    logs.show(ui);
+                if let Some(notebook) = notebook {
+                    NotebookCellLogs::show(self.logs.as_mut(), ui, NotebookCellOutputShowArgs {
+                        pid: None,
+                        notebook: Some(notebook),
+                        cell: self.cell_uuid,
+                    });
                 }
                 if self.pending.is_some() {
                     ui.ctx().request_repaint_after(Duration::from_millis(100));
@@ -875,6 +950,8 @@ impl NotebookCell {
                 Some(NotebookCellAction::Remove)
             } else if let Some(disclosure) = disclosure_changed {
                 Some(NotebookCellAction::DisclosureChanged(disclosure))
+            } else if let Some(selection) = selection {
+                Some(selection)
             } else if advance_cell {
                 Some(NotebookCellAction::Advance)
             } else if let Some(output_action) = output_action {
@@ -909,12 +986,37 @@ impl NotebookCell {
         show_account: impl FnOnce(&mut Ui, AzureBearerAuthenticationSelection),
     ) -> Option<NotebookCellAction> {
         let expanded = self.result_expansion.take();
-        let output = self.output.as_ref().filter(|output| output.is_visible())?;
+        if !self.has_result() {
+            return None;
+        }
         ui.separator();
         CollapsingHeader::new("Result")
             .default_open(true)
             .open(expanded)
             .show(ui, |ui| {
+                if let Some((error, output)) = &self.error_output {
+                    if let Some(owner) =
+                        crate::mod_manager::ModManager::disabled_owner(&error.to_string())
+                        && ui.button(format!("Open Mods · {owner}")).clicked()
+                    {
+                        return Some(NotebookCellAction::OpenMods(owner.to_owned()));
+                    }
+                    ui.push_id(("failure", Arc::as_ptr(&error.report)), |ui| {
+                        output.show_with_diagnostic(
+                            ui,
+                            resize_id.with("failure"),
+                            demo_mode,
+                            scope,
+                            Some((&self.source, error)),
+                            |_, _| {},
+                        )
+                    });
+                    // A stream may have yielded rows before failing.
+                    if self.output.is_some() {
+                        ui.weak("Partial output");
+                    }
+                }
+                let output = self.output.as_ref().filter(|output| output.is_visible())?;
                 ui.push_id(self.output_revision, |ui| {
                     output.show(ui, resize_id, demo_mode, scope, show_account)
                 })
@@ -976,11 +1078,6 @@ impl NotebookCell {
         editor_id: Id,
         run: &mut bool,
     ) -> bool {
-        ui.label(
-            RichText::new(if self.markdown { "Markdown" } else { "Shell" })
-                .small()
-                .weak(),
-        );
         if let Some(name) = &self.name {
             ui.monospace(RichText::new(name.as_str()).small());
         }
@@ -1139,9 +1236,8 @@ impl NotebookCell {
             self.advance_after_review = false;
             self.pending_approval = None;
             self.checking = None;
-            self.output = None;
-            self.error = None;
-            self.last_layout = None;
+            self.clear_result();
+            self.logs = None;
             if self.source.trim().is_empty() {
                 self.trust = NotebookCellTrust::Trusted;
             } else if clipboard_edit {
@@ -1203,9 +1299,6 @@ impl NotebookCell {
             .source
             .parse::<CloudTerrastodonShellExpression>()
             .and_then(|mut expression| {
-                if expression.notebook_agent_access()? == NotebookAgentAccess::Run {
-                    return Ok(None);
-                }
                 let read_only = expression.is_read_only_with_variables(variables)?;
                 Ok(read_only.then_some(expression))
             });
@@ -1346,8 +1439,7 @@ impl NotebookCell {
         let human_profile = human_profile.clone();
         let decision_log = decision_log.clone();
         self.auto_run_due = None;
-        self.error = None;
-        self.last_layout = None;
+        self.clear_result();
         self.checking = Some(crate::background_load::launch_context(ctx, move || {
             let expression = source.parse::<CloudTerrastodonShellExpression>()?;
             // Agent review happens during preparation, after canonicalization but
@@ -1663,10 +1755,8 @@ impl NotebookCell {
         self.review = None;
         self.advance_after_review = false;
         self.pending_approval = None;
-        self.error = None;
-        self.output = None;
+        self.clear_result();
         self.output_revision += 1;
-        self.last_layout = None;
         Ok(())
     }
 }
@@ -1851,7 +1941,7 @@ mod tests {
         assert!(run.poll(&mut cells).is_none());
         assert_eq!(resumed.try_recv(), Err(TryRecvError::Empty));
         drop(producer);
-        assert!(!cells[1].poll_run(&mut variables).unwrap().summary.succeeded);
+        assert!(!cells[1].poll_run(&mut variables).unwrap().succeeded);
         assert!(run.poll(&mut cells).is_none());
         assert!(!run.running());
         assert_eq!(resumed.try_recv(), Err(TryRecvError::Closed));
@@ -1892,7 +1982,7 @@ mod tests {
                 }))
                 .is_ok()
         );
-        assert!(cell.poll_run(&mut variables).unwrap().summary.succeeded);
+        assert!(cell.poll_run(&mut variables).unwrap().succeeded);
         assert_eq!(
             variables
                 .get("heard")
@@ -2064,10 +2154,14 @@ mod tests {
         CancellationToken::new().with_scope(|scope| {
             let mut workspace = NotebookWorkspace::default();
             workspace.add_cell(false);
-            let labels = ["First result body", "Second result body"];
+            let labels = ["First result body", "Second result body", "Copy cell and error"];
             for (cell, label) in workspace.cells.iter_mut().zip(labels) {
                 cell.output = Some(NotebookCellOutput::new(CliOutput::facet(label), &scope)?);
             }
+            workspace.add_cell(false);
+            let failed = workspace.cells.last_mut().unwrap();
+            failed.error = Some(DiagnosticReport::new(eyre!("failed cell")));
+            failed.sync_result(workspace.id, &workspace.variables);
             let context = Context::default();
             context.global_style_mut(|style| style.animation_time = 0.0);
             let count_drawn_results = |workspace: &mut NotebookWorkspace| {
@@ -2084,11 +2178,11 @@ mod tests {
                     matches!(&clipped.shape, Shape::Text(text) if labels.contains(&text.galley.text()))
                 }).count()
             };
-            assert_eq!(count_drawn_results(&mut workspace), 2);
+            assert_eq!(count_drawn_results(&mut workspace), 3);
             workspace.set_results_expanded(false);
             assert_eq!(count_drawn_results(&mut workspace), 0);
             workspace.set_results_expanded(true);
-            assert_eq!(count_drawn_results(&mut workspace), 2);
+            assert_eq!(count_drawn_results(&mut workspace), 3);
             Ok(())
         })
     }
@@ -2611,12 +2705,45 @@ mod tests {
                 let output = cell.output.as_ref().unwrap().value.peek_facet().unwrap();
                 assert_eq!(output.as_str(), Some("latest"));
 
+                let notebook = NotebookId::new();
+                cell.sync_result(notebook, &variables);
+                let show = NotebookCellOutputShowArgs {
+                    pid: None,
+                    notebook: Some(notebook),
+                    cell: cell.cell_uuid,
+                };
+                let inspect = format!("{} | try", show.command())
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .prepare_notebook_with_variables(&executor, Some(&variables), true)
+                    .await?
+                    .invoke_with_variables(&executor, &variables)
+                    .await?;
+                assert_eq!(
+                    inspect.peek_facet().unwrap().innermost_peek().as_str(),
+                    Some("latest")
+                );
+                cell.clear_result();
+                cell.sync_result(notebook, &variables);
+                assert!(
+                    variables
+                        .notebook_outputs
+                        .get(notebook, cell.cell_uuid, None, None)
+                        .is_none()
+                );
+                cell.source = "run-as agent { echo hi }".into();
+                cell.auto_evaluate = false;
+                cell.schedule_automatic_run(&ctx, start);
+                assert!(cell.auto_run_due.is_none());
+                cell.auto_evaluate = true;
+                cell.schedule_automatic_run(&ctx, start);
+                assert!(cell.auto_run_due.is_some());
+
                 cell.source = "$x = 42".to_owned();
                 cell.schedule_automatic_run(&ctx, start);
                 check(&mut cell, start + delay, &variables);
                 assert!(cell.pending.is_none() && cell.error.is_none());
                 assert!(variables.get("x").is_none());
-                cell.source = "if { value true } { run-as agent { echo hi } }".to_owned();
+                cell.source = "if { value true } { run-as agent { var unset x } }".to_owned();
                 cell.schedule_automatic_run(&ctx, start);
                 check(&mut cell, start + delay, &variables);
                 assert!(cell.pending.is_none() && cell.error.is_none());
@@ -2722,6 +2849,8 @@ mod tests {
                                                 &human_profile,
                                                 &decision_log,
                                                 false,
+                                                false,
+                                                0,
                                                 false,
                                                 |_, _| {},
                                             );

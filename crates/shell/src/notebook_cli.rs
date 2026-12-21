@@ -171,8 +171,11 @@ mod tests {
     use crate::NotebookCellDisclosure;
     use crate::NotebookCellId;
     use crate::NotebookCellKind;
+    use crate::NotebookCellListArgs;
+    use crate::NotebookCellOutputShowArgs;
     use crate::NotebookCellRunArgs;
     use crate::NotebookCellShowView;
+    use crate::NotebookCellState;
     use crate::NotebookEvent;
     use crate::NotebookEventKind;
     use crate::NotebookEventWatchArgs;
@@ -182,6 +185,7 @@ mod tests {
     use crate::ShellVariables;
     use crate::shell_variable_access::ShellVariableAccess;
     use cloud_terrastodon_app::CliOutput;
+    use cloud_terrastodon_app::OutputFormat;
     use cloud_terrastodon_cache::WorkCache;
     use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
     use cloud_terrastodon_execution::CloudTerrastodonExecutor;
@@ -288,9 +292,21 @@ mod tests {
                     .invoke(&store, &user, &rules, ShellVariableAccess::Writable(&mut vars))
                     .await?;
                 assert!(hidden.provenance().has_hidden_content());
+                let show = NotebookCellOutputShowArgs { notebook: Some(id), cell: cell_id, pid: None };
+                assert!(show.clone().invoke(&store, &agent, Some(&vars)).await.is_err());
+                assert!(show.clone().invoke(&store, &user, Some(&vars)).await?.provenance().has_hidden_content());
                 let snapshot = store.snapshot(id, None)?;
                 let success = snapshot.cells[0].last_execution.as_ref().unwrap();
                 assert!(success.succeeded && success.preview.is_none() && success.error_summary.is_none());
+
+                // A stage can hide its output without a variable binding.
+                update("echo invalid | hide | from json")?;
+                let failure = run.clone()
+                    .invoke(&store, &user, &rules, ShellVariableAccess::Writable(&mut vars))
+                    .await.expect_err("invalid input");
+                assert!(format!("{failure:#}").contains("decoding JSON"));
+                assert!(show.clone().invoke(&store, &agent, Some(&vars)).await.is_err());
+                assert!(show.clone().invoke(&store, &user, Some(&vars)).await?.provenance().has_hidden_content());
 
                 update("$secret | from json")?;
                 let error = run
@@ -298,6 +314,15 @@ mod tests {
                     .await
                     .expect_err("hidden text is not JSON");
                 assert!(format!("{error:#}").contains("decoding JSON"), "{error:#}");
+                assert!(show.clone().invoke(&store, &agent, Some(&vars)).await.is_err());
+                assert!(show.clone().invoke(&store, &user, Some(&vars)).await?.provenance().has_hidden_content());
+                let cmd = show.command();
+                let failure = format!("{cmd} | match Err | select report")
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .prepare_notebook(&user).await?
+                    .invoke_in(&user, &rules, ShellVariableAccess::ReadOnly(&vars), None, None).await?;
+                let text = failure.render(Some(OutputFormat::Json), false, user.cancellation())?.unwrap();
+                assert!(text.contains("decoding JSON"), "{text}");
                 let log = std::fs::read_to_string(store.notebook_path(id))?;
                 assert!(!log.contains("hidden-payload"));
                 let shared = NotebookEventWatchArgs {
@@ -373,6 +398,11 @@ mod tests {
                 );
                 let cell_id = snapshot.cells[0].id;
 
+                let list = NotebookCellListArgs::default().invoke(&rule_store.notebook_store(), &user_executor, Some(&vars))?;
+                let listed = &list.peek_facet().unwrap().get::<Vec<NotebookCellState>>()?[0];
+                assert!(listed.last_execution.is_none());
+                assert_eq!(listed.output_type.as_deref(), Some("String"));
+
                 // Human updates cell (advances to revision 2) and runs it (advances to revision 3).
                 "notebook cell update greet \"echo secret-output\""
                     .parse::<CloudTerrastodonShellExpression>()?
@@ -398,6 +428,20 @@ mod tests {
                         None,
                     )
                     .await?;
+
+                let command = NotebookCellOutputShowArgs { notebook: Some(created.id), cell: cell_id, pid: None };
+                let read = async |suffix: &str| {
+                    format!("{} {suffix}", command.command())
+                        .parse::<CloudTerrastodonShellExpression>()?
+                        .prepare_notebook(&user_executor).await?
+                        .invoke_in(&user_executor, &rule_store, ShellVariableAccess::ReadOnly(&vars), None, None).await
+                };
+                let result = read("").await?;
+                assert!(result.peek_facet().unwrap().into_result()?.ok().is_some());
+                let value = read("| try").await?;
+                assert_eq!(value.peek_facet().unwrap().innermost_peek().as_str(), Some("secret-output"));
+                let blocked = command.clone().invoke(&rule_store.notebook_store(), &agent_executor, Some(&vars)).await.unwrap_err();
+                assert!(blocked.to_string().contains("Private"));
 
                 // Human can read historical revision 1 and latest revision 3 outputs.
                 let r1_view = "notebook cell show 0 --revision 1"
@@ -485,6 +529,12 @@ mod tests {
                     .expect("shared cell show returns view")
                     .get::<NotebookCellShowView>()?;
                 assert!(shared.output_summary.as_ref().is_some_and(|s| s.succeeded));
+                let shared_result = command.clone().invoke(&notebook_store, &agent_executor, Some(&vars)).await?;
+                assert!(shared_result.peek_facet().unwrap().into_result()?.ok().is_some());
+
+                vars.notebook_outputs.set_disclosure(created.id, cell_id, NotebookCellDisclosure::Private);
+                assert!(command.clone().invoke(&notebook_store, &agent_executor, Some(&vars)).await.is_err());
+                assert!(command.clone().invoke(&notebook_store, &user_executor, Some(&vars)).await.is_ok());
 
                 // Agent can curate and remove cells once granted notebook write permission
                 // (appending events without destroying history).
@@ -524,6 +574,7 @@ mod tests {
                     .expect("remove returns snapshot")
                     .get::<NotebookSnapshot>()?;
                 assert!(after_remove.cells.is_empty());
+                assert!(command.invoke(&notebook_store, &agent_executor, Some(&vars)).await.is_err());
                 assert_eq!(after_remove.revision, NotebookRevision::new(5));
 
                 // Historical revision 3 still has the removed cell intact.

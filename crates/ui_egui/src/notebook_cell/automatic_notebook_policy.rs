@@ -7,10 +7,35 @@ use cloud_terrastodon_execution::ReadOnlyAuthorizationPolicy;
 use cloud_terrastodon_shell::AgentCommandPolicy;
 use jiff::Timestamp;
 
-/// Automatic evaluation can inspect agent permissions but cannot dispatch as an
-/// agent, including when the caller switch only becomes known after row binding.
+/// Automatic evaluation requires a read-only plan and the selected agent
+/// profile's permission. It never opens an interactive approval prompt.
 pub(super) struct AutomaticNotebookPolicy {
     pub agent: Option<AgentCommandPolicy>,
+}
+
+impl AutomaticNotebookPolicy {
+    fn admit<'a>(
+        &'a self,
+        request: &'a OperationAuthorizationDecisionRequest,
+        consume: bool,
+    ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
+        Box::pin(async move {
+            let read = ReadOnlyAuthorizationPolicy.preview(request).await?;
+            if request.origin != ExecutionOrigin::Agent
+                || !matches!(read, OperationAuthorizationDecision::Abstain)
+            {
+                return Ok(read);
+            }
+            let Some(agent) = &self.agent else {
+                return Ok(request.deny(Timestamp::now(), "Missing notebook agent profile".into()));
+            };
+            if consume {
+                agent.evaluate(request).await
+            } else {
+                agent.inspect(request).await
+            }
+        })
+    }
 }
 
 impl OperationAuthorizationPolicy for AutomaticNotebookPolicy {
@@ -36,22 +61,14 @@ impl OperationAuthorizationPolicy for AutomaticNotebookPolicy {
         &'a self,
         request: &'a OperationAuthorizationDecisionRequest,
     ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
-        if request.origin == ExecutionOrigin::Agent {
-            return Box::pin(async move {
-                Ok(request.deny(
-                    Timestamp::now(),
-                    "Run as agent requires an explicit notebook play".into(),
-                ))
-            });
-        }
-        ReadOnlyAuthorizationPolicy.preview(request)
+        self.admit(request, false)
     }
 
     fn evaluate<'a>(
         &'a self,
         request: &'a OperationAuthorizationDecisionRequest,
     ) -> ExecutionFuture<'a, OperationAuthorizationDecision> {
-        self.inspect(request)
+        self.admit(request, true)
     }
 }
 
@@ -74,8 +91,7 @@ mod tests {
     use teamy_cancellation::CancellationToken;
 
     #[tokio::test]
-    async fn run_as_automatic_preview_uses_selected_profile_without_admitting_execution()
-    -> Result<()> {
+    async fn run_as_automatic_read_uses_selected_profile_for_preview_and_dispatch() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = AgentApprovalStore::new(dir.path().into());
         CancellationToken::new()
@@ -112,18 +128,27 @@ mod tests {
                         .await?;
                     let report = preview.peek_facet().unwrap().get::<AuthPreflightReport>()?;
                     assert_eq!(report.stages[1].decision, expected);
-                    // Even a late-bound expression that bypasses the editor's static
-                    // classification still meets the automatic policy at admission.
-                    let blocked = "run-as agent { echo hi }"
-                        .parse::<CloudTerrastodonShellExpression>()?
-                        .prepare(&executor)
-                        .await
-                        .err()
-                        .expect("agent dispatch must be blocked");
-                    assert!(
-                        format!("{blocked:#}").contains("explicit notebook play"),
-                        "{blocked:#}"
-                    );
+                    let mut expression =
+                        "run-as agent { echo hi }".parse::<CloudTerrastodonShellExpression>()?;
+                    assert!(expression.is_read_only_with_variables(&vars)?);
+                    let plan = expression
+                        .prepare_notebook_with_variables(&executor, Some(&vars), true)
+                        .await;
+                    if expected == "Permit" {
+                        let output = plan?.invoke_with_variables(&executor, &vars).await?;
+                        assert_eq!(output.peek_facet().unwrap().as_str(), Some("hi"));
+                        let mut azure = "run-as agent { az rg list }"
+                            .parse::<CloudTerrastodonShellExpression>()?;
+                        assert!(azure.is_read_only_with_variables(&vars)?);
+                        let denial = azure
+                            .prepare_notebook_with_variables(&executor, Some(&vars), true)
+                            .await
+                            .err()
+                            .expect("the agent rule still requires explicit identity");
+                        assert!(format!("{denial:#}").contains("built-in:azure-explicit-identity"));
+                    } else {
+                        assert!(plan.is_err(), "automatic execution cannot approve an Ask");
+                    }
                 }
                 eyre::Ok(())
             })

@@ -117,6 +117,20 @@ impl CloudTerrastodonShellExpression {
     }
 
     fn parse_single_statement(input: &str) -> Result<Self> {
+        // A newline can continue a pipeline or a quoted value. A new assignment
+        // at the start of a following line needs an explicit statement boundary.
+        if input.contains('\n') {
+            for line in ShellTokenStream::split_top_level(input, &['\n'])?
+                .into_iter()
+                .skip(1)
+            {
+                ensure!(
+                    ShellVariableReference::assignment(line)
+                        .is_none_or(|(_, rhs)| rhs.starts_with('=')),
+                    "Separate multiple shell statements with semicolons (';') before starting another assignment"
+                );
+            }
+        }
         if let Some((name, value)) = ShellVariableReference::assignment(input) {
             return Self::parse_assignment(name, value);
         }
@@ -129,7 +143,7 @@ impl CloudTerrastodonShellExpression {
                 && let Some(Ok(ShellToken::Literal(name))) = tokens.next()
             {
                 let json = tokens.remainder().trim();
-                if json.starts_with('"') && facet_json::from_str::<String>(json).is_ok() {
+                if json.starts_with('"') && Self::assignment_is_literal(json)? {
                     return Self::from_tokens(
                         [command, "set".into(), name, json.into()]
                             .into_iter()
@@ -237,12 +251,29 @@ impl CloudTerrastodonShellExpression {
         self
     }
 
+    // A JSON decoder may accept a valid prefix. Only use the literal shortcut
+    // when that one shell token consumes the entire right-hand side.
+    fn assignment_is_literal(source: &str) -> Result<bool> {
+        let mut tokens = ShellTokenStream::new(source);
+        tokens.next().transpose()?;
+        let tail = tokens.remainder();
+        let first = &source[..source.len() - tail.len()];
+        if facet_json::from_str::<Value>(first).is_err() || tail.trim_start().starts_with('|') {
+            return Ok(false);
+        }
+        ensure!(
+            tail.trim().is_empty(),
+            "Unexpected input after a literal. Separate multiple shell statements with semicolons (';')"
+        );
+        Ok(true)
+    }
+
     fn parse_assignment(name: &str, source: &str) -> Result<Self> {
         ensure!(
             !source.trim().is_empty(),
             "variable assignment requires a value"
         );
-        let mut expression = if facet_json::from_str::<Value>(source).is_ok() {
+        let mut expression = if Self::assignment_is_literal(source)? {
             Self {
                 commands: vec![Self::parse_command(
                     vec!["value".to_owned(), "--".to_owned(), source.to_owned()],
@@ -1236,10 +1267,6 @@ impl CloudTerrastodonShellExpression {
         rule_store: &AgentApprovalStore,
     ) -> Result<CloudTerrastodonPreparedShellExpression> {
         let shell_context = CloudTerrastodonShellContext::notebook();
-        ensure!(
-            !read_only || self.notebook_agent_access()? != crate::NotebookAgentAccess::Run,
-            "Run as agent requires an explicit notebook play"
-        );
         if executor.origin() == ExecutionOrigin::Agent {
             ensure!(
                 !read_only && crate::ShellRunAs::uses_notebook_policy(executor),
@@ -1642,6 +1669,42 @@ impl CloudTerrastodonShellExpression {
         })
     }
 
+    /// Infer the final statement's output without preparing or executing a command.
+    pub(crate) fn notebook_output_type(
+        &self,
+        variables: Option<&ShellVariables>,
+    ) -> Option<String> {
+        let last = self.following_statements.last().unwrap_or(self);
+        if let [only] = last.commands.as_slice()
+            && matches!(only.args().shell_command(), Some(ShellCommand::RunAs(_)))
+        {
+            return only
+                .args()
+                .children()
+                .ok()?
+                .expressions()
+                .next()?
+                .notebook_output_type(variables);
+        }
+        let (_, shape) = last.planned_output(variables, None).ok()?;
+        match shape? {
+            ShellPipelineShape::List(item) => Some(format!("Vec<{item}>")),
+            ShellPipelineShape::Projection { fields, list } => {
+                let fields = fields
+                    .iter()
+                    .map(|(name, ty)| format!("{name}: {ty}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                Some(if list {
+                    format!("Vec<{{{fields}}}>")
+                } else {
+                    format!("{{{fields}}}")
+                })
+            }
+            other => other.source_shape().map(|shape| shape.to_string()),
+        }
+    }
+
     fn preflight(
         &self,
         variables: Option<&ShellVariables>,
@@ -1907,6 +1970,39 @@ mod tests {
     use jiff::Timestamp;
     use std::sync::Arc;
     use teamy_cancellation::CancellationToken;
+
+    #[test]
+    fn assignments_need_explicit_statement_boundaries() -> Result<()> {
+        for input in [
+            "$a = 5\n$b = \"321\"",
+            "$a = echo first\r\n  $b=2",
+            "$a = 5\necho next",
+            "$a = [1,2] $b=3",
+            "var set a \"first\"\necho second",
+        ] {
+            let error = input
+                .parse::<CloudTerrastodonShellExpression>()
+                .err()
+                .expect("missing semicolon");
+            assert!(error.to_string().contains("semicolons"), "{error:#}");
+        }
+        let both = "$a = 5;\n$b = \"321\"".parse::<CloudTerrastodonShellExpression>()?;
+        assert_eq!(both.following_statements.len(), 1);
+        for source in [
+            "echo 'one\n$b = literal'",
+            "echo one\n | echo",
+            "$a = [1,\n2]",
+        ] {
+            source.parse::<CloudTerrastodonShellExpression>()?;
+        }
+        let count = "$a = [1,2]\n | count".parse::<CloudTerrastodonShellExpression>()?;
+        assert_eq!(
+            count.commands.len(),
+            3,
+            "the pipeline must run before assignment"
+        );
+        Ok(())
+    }
 
     #[test]
     fn exact_approval_pins_aliases_to_the_resolved_account_and_tenant() -> Result<()> {

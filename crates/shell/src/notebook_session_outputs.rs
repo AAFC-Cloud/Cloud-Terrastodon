@@ -1,53 +1,90 @@
+use crate::NotebookCellDisclosure;
 use crate::NotebookCellId;
+use crate::NotebookCellResult;
+use crate::NotebookId;
 use crate::NotebookRevision;
-use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_ctmp::digest;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::RwLock;
 
-/// In-memory per-session storage for full typed Facet Notebook cell outputs.
-///
-/// Heavy outputs intentionally stay out of the append-only NDJSON disk log;
-/// this store indexes live session outputs by `(NotebookCellId, NotebookRevision)`
-/// and latest revision per cell.
-#[derive(Clone, Default)]
+type Key = (NotebookId, NotebookCellId, Option<NotebookRevision>);
+type Entry = (String, Arc<NotebookCellResult>);
+
+/// A shell session retains full results in memory. Automatic evaluations replace
+/// only the latest value and never manufacture an execution revision.
+#[derive(Default)]
 pub struct NotebookSessionOutputs {
-    by_revision: Arc<RwLock<HashMap<(NotebookCellId, NotebookRevision), CliOutput>>>,
-    latest_by_cell: Arc<RwLock<HashMap<NotebookCellId, (NotebookRevision, CliOutput)>>>,
+    results: RwLock<HashMap<Key, Entry>>,
+    private_cells: RwLock<HashSet<(NotebookId, NotebookCellId)>>,
 }
 
 impl NotebookSessionOutputs {
-    pub fn record(&self, cell_id: NotebookCellId, revision: NotebookRevision, output: CliOutput) {
-        if let Ok(mut guard) = self.by_revision.write() {
-            guard.insert((cell_id, revision), output.clone_value());
+    /// A live revocation takes effect before the event log catches up. A grant
+    /// still needs the persisted disclosure check in the command handler.
+    pub fn set_disclosure(
+        &self,
+        notebook: NotebookId,
+        cell: NotebookCellId,
+        disclosure: NotebookCellDisclosure,
+    ) {
+        let mut private = self
+            .private_cells
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if disclosure.allows_agent_read() {
+            private.remove(&(notebook, cell));
+        } else {
+            private.insert((notebook, cell));
         }
-        if let Ok(mut guard) = self.latest_by_cell.write() {
-            guard.insert(cell_id, (revision, output));
+    }
+
+    pub fn allows_agent_read(&self, notebook: NotebookId, cell: NotebookCellId) -> bool {
+        !self
+            .private_cells
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&(notebook, cell))
+    }
+
+    pub fn record(
+        &self,
+        notebook: NotebookId,
+        cell: NotebookCellId,
+        revision: Option<NotebookRevision>,
+        source: &str,
+        outcome: NotebookCellResult,
+    ) {
+        let outcome = (digest(source.as_bytes()), Arc::new(outcome));
+        let mut results = self.results.write().unwrap_or_else(|e| e.into_inner());
+        if revision.is_some() {
+            results.insert((notebook, cell, revision), outcome.clone());
         }
+        results.insert((notebook, cell, None), outcome);
     }
 
     pub fn get(
         &self,
-        cell_id: NotebookCellId,
+        notebook: NotebookId,
+        cell: NotebookCellId,
         revision: Option<NotebookRevision>,
-    ) -> Option<CliOutput> {
-        match revision {
-            Some(revision) => self
-                .by_revision
-                .read()
-                .ok()
-                .and_then(|guard| guard.get(&(cell_id, revision)).map(CliOutput::clone_value)),
-            None => self
-                .latest_by_cell
-                .read()
-                .ok()
-                .and_then(|guard| guard.get(&cell_id).map(|(_, output)| output.clone_value())),
-        }
+        expected_source: Option<&str>,
+    ) -> Option<Arc<NotebookCellResult>> {
+        self.results
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(notebook, cell, revision))
+            .filter(|(hash, _)| {
+                expected_source.is_none_or(|source| digest(source.as_bytes()) == *hash)
+            })
+            .map(|(_, outcome)| outcome.clone())
     }
 
-    pub fn clear_cell(&self, cell_id: NotebookCellId) {
-        if let Ok(mut guard) = self.latest_by_cell.write() {
-            guard.remove(&cell_id);
-        }
+    pub fn clear_cell(&self, notebook: NotebookId, cell: NotebookCellId) {
+        self.results
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(notebook, cell, None));
     }
 }
