@@ -1,4 +1,5 @@
 use crate::AgentApprovalStore;
+use crate::CloudTerrastodonShellExpression;
 use crate::CommandProfileId;
 use crate::RulePhase;
 use crate::RuleTestResult;
@@ -13,9 +14,12 @@ use eyre::ensure;
 use facet::Facet;
 use jiff::Timestamp;
 
-/// Inspect the two permission decisions for the preceding pipeline without running it.
-#[derive(Facet)]
-pub struct TestCommand {
+/// Test execution and disclosure rules without running the specified commands.
+#[derive(Debug, Facet)]
+pub struct SafetyTestArgs {
+    /// Quoted command or pipeline. Omit when piping commands into `safety test`.
+    #[facet(figue::positional)]
+    pub expression: Option<String>,
     /// Profile to simulate. Defaults to this notebook, chat or shell's current profile.
     #[facet(figue::named)]
     pub profile: Option<CommandProfileId>,
@@ -27,7 +31,7 @@ pub struct TestCommand {
     pub disclose: Option<RuleVerdict>,
 }
 
-impl TestCommand {
+impl SafetyTestArgs {
     pub(crate) async fn invoke(
         self,
         executor: &CloudTerrastodonExecutor,
@@ -35,9 +39,17 @@ impl TestCommand {
         variables: Option<&ShellVariables>,
         children: ShellChildren,
     ) -> Result<CliOutput> {
-        let ShellChildren::Test(stages) = children else {
-            bail!("Pipe a command into test");
+        let mut stages = match (children, self.expression) {
+            (ShellChildren::Test(stages), None) => stages,
+            (ShellChildren::Leaf, Some(expression)) => expression
+                .parse::<CloudTerrastodonShellExpression>()?
+                .review_stages(variables)?,
+            _ => {
+                bail!("Pipe a command into safety test or supply one quoted expression");
+            }
         };
+        stages.retain(|stage| stage.will_execute && !stage.is_caller_transition());
+        ensure!(!stages.is_empty(), "No commands to test");
         let id = self
             .profile
             .or_else(|| variables.map(|v| v.rule_profile.clone()))
@@ -94,7 +106,8 @@ impl TestCommand {
         Ok(CliOutput::facet(results))
     }
 }
-cloud_terrastodon_registry::register_agent_command!(TestCommand, effects = [Read]);
+cloud_terrastodon_registry::register_thing!(SafetyTestArgs);
+cloud_terrastodon_registry::register_agent_command!(SafetyTestArgs, effects = [Read]);
 
 #[cfg(test)]
 mod tests {
@@ -118,8 +131,8 @@ mod tests {
         let store = AgentApprovalStore::new(dir.path().into());
         let restricted = CommandProfileId::new("restricted")?;
         store.create_profile(restricted.clone(), None)?;
-        let blocked = crate::AgentRuleTemplateArgs {
-            template: crate::AgentRuleTemplate::DenyAccount,
+        let blocked = crate::SafetyRuleTemplateArgs {
+            template: crate::SafetyRuleTemplate::DenyAccount,
             account: Some("sample".parse()?),
             tenant: Some("synthetic".parse()?),
         };
@@ -133,8 +146,8 @@ mod tests {
         store.review_profile_rule(&restricted, &deny.id, 1, true)?;
         let allow_sample = CommandProfileId::new("local")?;
         store.create_profile(allow_sample.clone(), None)?;
-        let template = crate::AgentRuleTemplateArgs {
-            template: crate::AgentRuleTemplate::PermitAccount,
+        let template = crate::SafetyRuleTemplateArgs {
+            template: crate::SafetyRuleTemplate::PermitAccount,
             ..blocked
         };
         let permit = store.propose_rule(
@@ -167,7 +180,7 @@ mod tests {
                     .invoke_in(&executor, &store, ShellVariableAccess::ReadOnly(&variables), None, None)
                     .await
             };
-            let command = "run-as agent { az rg list --tenant synthetic --account sample | test }";
+            let command = "run-as agent { az rg list --tenant synthetic --account sample | safety test }";
             let output = run(command).await?;
             let rows = output.peek_facet().unwrap().get::<Vec<RuleTestResult>>()?;
             assert_eq!(rows.len(), 1);
@@ -175,15 +188,17 @@ mod tests {
             assert_eq!(rows[0].profile, restricted);
             assert_eq!(rows[0].execute, RuleVerdict::Deny);
             assert_eq!(rows[0].disclose, RuleVerdict::Deny);
+            let quoted = run("safety test 'run-as agent { az rg list --tenant synthetic --account sample }'").await?;
+            assert_eq!(quoted.peek_facet().unwrap().get::<Vec<RuleTestResult>>()?, rows);
             let check = format!(r#"{command} | map {{ $_.execute | is deny && $_.disclose | is deny }} | assert "access denied""#);
             assert!(*run(&check).await?.peek_facet().unwrap().get::<bool>()?);
             assert!(run(&check.replace("disclose | is deny", "disclose | is permit")).await.is_err());
-            let output = run("run-as agent { az rg list | test --profile default --execute deny --disclose abstain }").await?;
+            let output = run("run-as agent { az rg list | safety test --profile default --execute deny --disclose abstain }").await?;
             let row = &output.peek_facet().unwrap().get::<Vec<RuleTestResult>>()?[0];
             assert_eq!(row.effective_execute, RuleVerdict::Deny);
             assert_eq!(row.effective_disclose, RuleVerdict::Ask);
-            assert!(run("echo hello | test --execute deny").await.is_err());
-            assert!(run("echo hello | test --profile missing").await.is_err());
+            assert!(run("echo hello | safety test --execute deny").await.is_err());
+            assert!(run("echo hello | safety test --profile missing").await.is_err());
             for (selector, target, expected) in [
                 ("--tenant synthetic --account other", "restricted", "abstain"),
                 ("--tenant other --account sample", "restricted", "abstain"),
@@ -191,11 +206,11 @@ mod tests {
                 ("--tenant other --account sample", "local", "abstain"),
                 ("--tenant synthetic --account sample", "local", "permit"),
             ] {
-                let test = format!("test --profile {target} --execute {expected} --disclose abstain");
+                let test = format!("safety test --profile {target} --execute {expected} --disclose abstain");
                 run(&format!("run-as agent {{ az rg list {selector} | {test} }}")).await?;
             }
-            run("run-as agent { echo hello | test --profile default --execute permit }").await?;
-            run("az rg list --tenant synthetic --account sample | test --profile local --execute abstain").await?;
+            run("run-as agent { echo hello | safety test --profile default --execute permit }").await?;
+            run("az rg list --tenant synthetic --account sample | safety test --profile local --execute abstain").await?;
             assert_eq!(store.load()?.active_profile_id(), &CommandProfileId::base());
             eyre::Ok(())
         }).await
@@ -224,7 +239,7 @@ mod tests {
                 );
                 let vars = ShellVariables::default();
                 let expression: Expression =
-                    "agent prompt set changed | as text | test --execute abstain --disclose ask"
+                    "agent prompt set changed | as text | safety test --execute abstain --disclose ask"
                         .parse()?;
                 let prepared = expression
                     .prepare_notebook_with_variables_in(&executor, Some(&vars), true, &store)
@@ -242,6 +257,27 @@ mod tests {
                         .all(|v| v.effective_execute == RuleVerdict::Ask
                             && v.effective_disclose == RuleVerdict::Ask)
                 );
+                for source in [
+                    "safety test",
+                    "agent prompt set changed | safety test 'echo other'",
+                    "agent prompt set changed | safety test | safety test",
+                    "agent prompt set changed | safety rule test -- 'echo other'",
+                    "agent prompt set changed | safety preflight 'echo other'",
+                    "agent prompt set changed | safety test --help",
+                ] {
+                    let reviewed = source.parse::<Expression>().and_then(|mut expr| expr.review_stages(Some(&vars)));
+                    assert!(reviewed.is_err(), "ambiguous or missing test target accepted in {source}");
+                }
+                for (source, replacement) in [
+                    ("agent prompt set changed | test", "| safety test"),
+                    ("agent prompt set changed | test --profile default", "| safety test"),
+                    ("auth preflight 'echo hi'", "safety preflight"),
+                    ("agent rule list", "safety rule"),
+                    ("agent profile list", "safety profile"),
+                ] {
+                    let error = source.parse::<Expression>().err().expect("the retired command must fail during parsing");
+                    assert!(format!("{error:#}").contains(replacement), "{source}: {error:#}");
+                }
                 assert_eq!(store.prompt_store().load()?, before);
                 eyre::Ok(())
             })

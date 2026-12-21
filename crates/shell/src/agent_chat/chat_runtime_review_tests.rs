@@ -176,10 +176,10 @@ fn approve_pending_once(
 
 #[tokio::test]
 async fn unprovisioned_identity_asks_before_provider_preparation_in_both_hosts() -> Result<()> {
-    use crate::AgentRuleTemplate;
-    use crate::AgentRuleTemplateArgs;
     use crate::CommandProfileId;
     use crate::CommandProfilePolicy;
+    use crate::SafetyRuleTemplate;
+    use crate::SafetyRuleTemplateArgs;
     use crate::ShellVariables;
     use cloud_terrastodon_auth_types::CloudTerrastodonAccountCredential;
     use cloud_terrastodon_auth_types::CloudTerrastodonAccountProfile;
@@ -204,8 +204,8 @@ async fn unprovisioned_identity_asks_before_provider_preparation_in_both_hosts()
     let call = propose_commands(&store, id, &[&command])?[0];
 
     // Let the human enter run-as. The inner command still needs its own answer.
-    let human = AgentRuleTemplateArgs {
-        template: AgentRuleTemplate::HumanReads,
+    let human = SafetyRuleTemplateArgs {
+        template: SafetyRuleTemplate::HumanReads,
         account: None,
         tenant: None,
     };
@@ -262,7 +262,12 @@ async fn chat_profile_tests_compare_another_profile_without_borrowing_its_permis
     rules.create_profile(local.clone(), None)?;
     rules.create_profile(other.clone(), None)?;
     for (profile, name, action, target) in [
-        (&local, "test", AgentApprovalRule::Allow, RuleTarget::Both),
+        (
+            &local,
+            "safety test",
+            AgentApprovalRule::Allow,
+            RuleTarget::Both,
+        ),
         (&local, "echo", AgentApprovalRule::Deny, RuleTarget::Execute),
         (
             &other,
@@ -292,8 +297,8 @@ async fn chat_profile_tests_compare_another_profile_without_borrowing_its_permis
         &store,
         id,
         &[
-            "echo secret | test",
-            "echo secret | test --profile other",
+            "echo secret | safety test",
+            "echo secret | safety test --profile other",
             "echo secret",
         ],
     )?;
@@ -1553,7 +1558,7 @@ async fn refinement_requires_approval_to_save_a_scoped_rule() -> Result<()> {
     let store = rules.chats();
     let id = create_chat(&store, "Refinement")?;
     let records_before = rules.load()?.rule_records().len();
-    let command = "agent rule add --command echo --exact-arguments hello --action deny";
+    let command = "safety rule add --command echo --exact-arguments hello --action deny";
     let call = propose_commands(&store, id, &[command])?[0];
     CancellationToken::new()
         .with_async_scope(async |scope| {
@@ -1566,7 +1571,7 @@ async fn refinement_requires_approval_to_save_a_scoped_rule() -> Result<()> {
             let waiting = drive_to_boundary(&store, id, &rules, &executor, &results).await?;
             let ChatState::AwaitingApproval { revision, .. } = waiting.status.state else {
                 panic!(
-                    "agent rule add must be approved before writing rules, got {:?}",
+                    "safety rule add must be approved before writing rules, got {:?}",
                     waiting.status.state
                 )
             };

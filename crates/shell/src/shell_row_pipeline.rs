@@ -1015,7 +1015,7 @@ mod tests {
         assert!(ShellRowPipeline::parse(&["echo --$_=value"]).is_err());
         assert!(ShellRowPipeline::parse(&["echo --$0=value"]).is_err());
         assert!(
-            ShellRowPipeline::parse(&["$0", "% { agent rule add --command=echo --action=allow }"])
+            ShellRowPipeline::parse(&["$0", "% { safety rule add --command=echo --action=allow }"])
                 .is_err()
         );
         Ok(())

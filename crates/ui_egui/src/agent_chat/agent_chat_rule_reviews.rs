@@ -7,12 +7,12 @@ use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_shell::AgentRuleDefinition;
 use cloud_terrastodon_shell::AgentRuleId;
 use cloud_terrastodon_shell::AgentRuleRecord;
-use cloud_terrastodon_shell::AgentRuleReviewDecision;
 use cloud_terrastodon_shell::AgentRuleRevision;
 use cloud_terrastodon_shell::AgentRuleState;
-use cloud_terrastodon_shell::AgentRuleTemplate;
 use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::RuleTarget;
+use cloud_terrastodon_shell::SafetyRuleReviewDecision;
+use cloud_terrastodon_shell::SafetyRuleTemplate;
 use cloud_terrastodon_shell::ShellRuleExpression;
 use eframe::egui::Button;
 use eframe::egui::CollapsingHeader;
@@ -73,14 +73,14 @@ pub(super) fn show_rules(
         let id = record.id.clone();
         let revision = record.current.revision;
         let profile = profile.clone();
-        if decision == AgentRuleReviewDecision::Delete && rule.is_some() {
+        if decision == SafetyRuleReviewDecision::Delete && rule.is_some() {
             open = Some(PortalTabOpen::Current(PortalTabTarget::RuleProfile {
                 profile: profile.clone(),
                 rule: None,
             }));
         }
         chat.update_rules(ui, move |store| {
-            if decision == AgentRuleReviewDecision::Delete {
+            if decision == SafetyRuleReviewDecision::Delete {
                 store.delete_profile_rule(&profile, &id, revision)?;
                 return store.load();
             }
@@ -88,7 +88,7 @@ pub(super) fn show_rules(
                 &profile,
                 &id,
                 revision,
-                decision == AgentRuleReviewDecision::Enable,
+                decision == SafetyRuleReviewDecision::Enable,
             )
         });
         return open;
@@ -168,10 +168,10 @@ fn show_revision(ui: &mut Ui, revision: &AgentRuleRevision) {
     }
 }
 
-fn actions(ui: &mut Ui, record: &AgentRuleRecord) -> Option<AgentRuleReviewDecision> {
-    use AgentRuleReviewDecision::Delete;
-    use AgentRuleReviewDecision::Enable;
-    use AgentRuleReviewDecision::KeepDisabled;
+fn actions(ui: &mut Ui, record: &AgentRuleRecord) -> Option<SafetyRuleReviewDecision> {
+    use SafetyRuleReviewDecision::Delete;
+    use SafetyRuleReviewDecision::Enable;
+    use SafetyRuleReviewDecision::KeepDisabled;
     if record.mandatory() {
         ui.weak("Built in")
             .on_hover_text("Always enforced in this profile");
@@ -203,7 +203,7 @@ fn show_rule_reviews<'a>(
     profile: &CommandProfileId,
     records: &'a [AgentRuleRecord],
     open: &mut Option<PortalTabOpen>,
-) -> Option<(&'a AgentRuleRecord, AgentRuleReviewDecision)> {
+) -> Option<(&'a AgentRuleRecord, SafetyRuleReviewDecision)> {
     let mut ordered: Vec<_> = records.iter().collect();
     ordered.sort_by_key(|record| {
         (
@@ -317,11 +317,11 @@ fn template_builder(ui: &mut Ui, draft: &mut AgentChatShellRuleDraft) {
         ComboBox::from_id_salt("rule-template")
             .selected_text(draft.template.label())
             .show_ui(ui, |ui| {
-                for template in AgentRuleTemplate::ALL {
+                for template in SafetyRuleTemplate::ALL {
                     ui.selectable_value(&mut draft.template, template, template.label());
                 }
             });
-        if draft.template != AgentRuleTemplate::HumanReads {
+        if draft.template != SafetyRuleTemplate::HumanReads {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Account");
                 ui.add(
@@ -525,7 +525,7 @@ mod tests {
         );
         let (_, _, action) = click(1100., "Delete");
         let (selected, decision) = action.expect("inactive proposals can be deleted");
-        assert_eq!(decision, AgentRuleReviewDecision::Delete);
+        assert_eq!(decision, SafetyRuleReviewDecision::Delete);
         assert!(
             store
                 .delete_profile_rule(&profile, &selected.id, selected.current.revision + 1)

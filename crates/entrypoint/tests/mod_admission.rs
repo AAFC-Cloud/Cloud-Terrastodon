@@ -9,10 +9,16 @@ use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
 use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
 use cloud_terrastodon_execution::OperationAuthorizationScope;
 use cloud_terrastodon_mods::Change;
+use cloud_terrastodon_mods::Store;
+use cloud_terrastodon_shell::AgentShellCommand;
 use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
 use cloud_terrastodon_shell::CommandProfile;
 use cloud_terrastodon_shell::CommandProfilePolicy;
+use cloud_terrastodon_shell::HelpCommand;
 use cloud_terrastodon_shell::OperationAddress;
+use cloud_terrastodon_shell::RuleTestResult;
+use cloud_terrastodon_shell::RuleVerdict;
+use cloud_terrastodon_shell::SafetyPreflightReport;
 use cloud_terrastodon_shell::ShellRuleEngine;
 use cloud_terrastodon_shell::ShellVariables;
 use cloud_terrastodon_shell::mod_store;
@@ -41,7 +47,6 @@ fn assert_isolated() -> Result<()> {
 #[tokio::test]
 #[ignore = "requires staged Transcriber, TTS, rain-gauge and CT binaries"]
 async fn live_notebook() -> Result<()> {
-    use cloud_terrastodon_shell::AgentShellCommand;
     use cloud_terrastodon_shell::CloudTerrastodonShellContext;
     use cloud_terrastodon_shell::ShellShapeType;
     use std::path::PathBuf;
@@ -196,24 +201,135 @@ async fn live_notebook() -> Result<()> {
         .await
 }
 
-#[tokio::test]
-async fn exact_management_grants() -> Result<()> {
-    // A fresh process owns both the CLI registration and the isolated profile.
+// The application catalogue and its profile are process-global. Link the complete host
+// and activate it only in a fresh child with a temporary profile.
+fn isolated_host(test: &str) -> Result<Option<&'static Store>> {
     if std::env::var_os("CTMP_CHILD_TEST").is_none() {
         let root = tempfile::tempdir()?;
         let status = std::process::Command::new(std::env::current_exe()?)
-            .args(["--exact", "exact_management_grants", "--nocapture"])
+            .args(["--exact", test, "--nocapture"])
             .env("CTMP_CHILD_TEST", root.path())
             .env("CLOUD_TERRASTODON_PROFILE", root.path())
             .env("CTMP_HOME", root.path().join("mods"))
             .status()?;
         assert!(status.success());
-        return Ok(());
+        return Ok(None);
     }
     let _ = std::any::TypeId::of::<Cli>();
     assert_isolated()?;
     use_host_catalogue();
-    let store = mod_store()?;
+    Ok(Some(mod_store()?))
+}
+
+#[tokio::test]
+async fn update_all_builtin_commands() -> Result<()> {
+    let Some(store) = isolated_host("update_all_builtin_commands")? else {
+        return Ok(());
+    };
+    let initial = store.snapshot()?;
+    let mut previous = initial.catalogue.resolve(&initial.rows[0].key)?.0.clone();
+    previous.digest = "0".repeat(64);
+    // Start with a selected older build. Only the new host's commands should
+    // participate in ownership checks after the update.
+    for descriptor in &mut previous.manifest.mods {
+        descriptor.commands.clear();
+    }
+    let old = Store::new(Store::profile(), previous)?;
+    let enable = old
+        .snapshot()?
+        .rows
+        .into_iter()
+        .filter(|row| row.present)
+        .flat_map(|row| [Change::Permit(row.key.clone()), Change::Activate(row.key)])
+        .collect::<Vec<_>>();
+    old.change(&enable)?;
+    let updates = store
+        .snapshot()?
+        .builtin_updates()
+        .flat_map(|(previous, current)| {
+            [
+                Change::Deactivate(previous.to_owned()),
+                Change::Permit(current.key.clone()),
+                Change::Activate(current.key.clone()),
+            ]
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(updates.len(), initial.rows.len() * 3);
+    let updated = store.change(&updates)?;
+    assert!(updated.has_builtin("shell"));
+    assert!(updated.has_builtin("cloud-terrastodon"));
+    for row in initial.rows {
+        updated.require_active(&row.key)?;
+    }
+
+    for path in ["test list", "test run"] {
+        assert_eq!(
+            AgentShellCommand::resolve(path)?.mod_id(),
+            "cloud-terrastodon"
+        );
+    }
+    assert!(AgentShellCommand::resolve("test").is_err());
+    assert_eq!(AgentShellCommand::resolve("safety test")?.mod_id(), "shell");
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope.clone(),
+            );
+            let help = HelpCommand {
+                command: vec!["safety".into(), "test".into()],
+                short: false,
+                text: true,
+            }
+            .preview(&scope)?;
+            assert!(
+                help.contains("--profile") && help.contains("--disclose"),
+                "{help}"
+            );
+
+            // Resolve the host's runtime test command inside a dry run. Neither
+            // that command nor its registered verification cases should execute.
+            let output = "test list | safety test --profile default"
+                .parse::<CloudTerrastodonShellExpression>()?
+                .invoke(&executor)
+                .await?;
+            let verdicts = output.peek_facet().unwrap().get::<Vec<RuleTestResult>>()?;
+            assert_eq!(verdicts.len(), 1);
+            assert_eq!(verdicts[0].command, "test list");
+            assert_eq!(verdicts[0].effective_execute, RuleVerdict::Ask);
+            assert_eq!(verdicts[0].effective_disclose, RuleVerdict::Ask);
+            let cli: Cli =
+                figue::from_slice(&["safety", "test", "--profile", "default", "test list"])
+                    .into_result()?
+                    .get();
+            let quoted = cli.invoke(&scope, &executor, None).await?;
+            assert_eq!(
+                quoted.peek_facet().unwrap().get::<Vec<RuleTestResult>>()?,
+                verdicts
+            );
+
+            let preview = "safety preflight 'safety rule list'"
+                .parse::<CloudTerrastodonShellExpression>()?
+                .invoke(&executor)
+                .await?;
+            let stages = &preview
+                .peek_facet()
+                .unwrap()
+                .get::<SafetyPreflightReport>()?
+                .stages;
+            assert_eq!(stages.len(), 1);
+            assert_eq!(stages[0].command, "safety rule list");
+            eyre::Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn exact_management_grants() -> Result<()> {
+    let Some(store) = isolated_host("exact_management_grants")? else {
+        return Ok(());
+    };
     let initial = store.snapshot()?;
     let key = |id: &str| {
         initial

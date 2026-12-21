@@ -9,7 +9,7 @@ use teamy_cancellation::CancellationScope;
 
 /// Create a rule profile with the mandatory baseline or fork a named profile.
 #[derive(Debug, Facet)]
-pub struct AgentProfileCreateArgs {
+pub struct SafetyProfileCreateArgs {
     /// New profile ID.
     #[facet(figue::positional)]
     pub id: CommandProfileId,
@@ -18,7 +18,7 @@ pub struct AgentProfileCreateArgs {
     pub from: Option<CommandProfileId>,
 }
 
-impl AgentProfileCreateArgs {
+impl SafetyProfileCreateArgs {
     pub(crate) fn invoke(
         self,
         store: &AgentApprovalStore,
@@ -36,4 +36,4 @@ impl AgentProfileCreateArgs {
     }
 }
 
-cloud_terrastodon_registry::register_thing!(AgentProfileCreateArgs);
+cloud_terrastodon_registry::register_thing!(SafetyProfileCreateArgs);

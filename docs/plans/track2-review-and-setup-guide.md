@@ -48,7 +48,7 @@ Track 2 was landed in nine coherent, spec-grounded commits on `feature/ctmp` (pl
 2. **Authorization Engine v2 (`fe5b6c42` → `d691962d`) — spec: [authorization-engine-v2-spec.md](authorization-engine-v2-spec.md):**
    - `fe5b6c42` (Slice 1b): 20 execution domain types, monotonic `CliOutput` provenance, non-owning receipts, Figue provenance bridge, SHA-256 redaction for `Hidden` audit entries.
    - `b7aa7010` (Slice 2): Authenticated `CallerPrincipal` propagation, conjunctive deny-dominant admission, anti-self-approval + monotonic delegation, fail-closed mandatory baseline rules, pre-disk secondary file-read auth.
-   - `efc3705d` (Slice 3): Figue provenance + `PipelineInputAuthorization`, `where`/`count` predicate-oracle guard, `ChatBinding` suspension survival + restart expiry, `hide`, `disclose`, `auth preflight`, bound `[[tool-result:#N]]` embeds.
+   - `efc3705d` (Slice 3): Figue provenance + `PipelineInputAuthorization`, `where`/`count` predicate-oracle guard, `ChatBinding` suspension survival + restart expiry, `hide`, `disclose`, `safety preflight`, bound `[[tool-result:#N]]` embeds.
    - `6962e2fe` (Slice 4): Executor-owned `LiveHandleRegistry`, `AttenuatedLiveHandle`, generation-bound lease enforcement, lexical `ShellVariables` frames (`scope push`/`pop`) with RAII unwinding and static analysis.
    - `d691962d` (Slice 5): Upgraded `ShellRuleExpression`, `declassify`, first-class `review respond` CLI, mandatory `built-in:chat-scope` rule with differential parity matrix, unified `ReviewResponseDraftEditor` across Agent Chat & Notebook cells, and off-render-thread notebook authorization.
 3. **Composable File I/O, `tutor`, Prompts & Context Meter (`4520d8a8`, Slice 6a) — spec: [composable-shell-io-spec.md](composable-shell-io-spec.md):**
@@ -103,7 +103,7 @@ before using a new writer on an existing profile.
 4. **Authorization Engine v2, review UI & hidden provenance:**
    - Check `agent chat context usage <CHAT_ID>` and `agent chat context auto-meter <CHAT_ID> --enabled true --threshold-percent 75`.
    - Ask an agent to read a repo file -> verify `open` pauses in `AwaitingApproval` -> test Permit ↔ Deny field preservation, `One call` followed by `Submit`, and `review respond <CHAT_ID> <CALL_ID> --revision <REV> --decision permit`.
-   - Verify `auth preflight`, `hide`, predicate-oracle guard (`$secret | where ... | count`), and bound `[[tool-result:#N]]` embeds.
+   - Verify `safety preflight`, `hide`, predicate-oracle guard (`$secret | where ... | count`), and bound `[[tool-result:#N]]` embeds.
 5. **Streaming & notebook fixes:**
    - Detach a background notebook cell -> verify `Running in background` + `Reattach` preserves `live_output` and `runtime_approvals`.
    - Confirm one-shot `ct shell "echo hello | background"` fails fast with a clear persistent-session message.

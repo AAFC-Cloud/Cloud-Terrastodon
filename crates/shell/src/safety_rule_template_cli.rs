@@ -1,4 +1,4 @@
-use crate::AgentRuleTemplate;
+use crate::SafetyRuleTemplate;
 use crate::ShellCommandContextRequirement;
 use crate::ShellContextKind;
 use crate::ShellRuleExpression;
@@ -10,12 +10,12 @@ use eyre::ensure;
 use eyre::eyre;
 use facet::Facet;
 
-/// Generate a shell rule to inspect, edit and propose with agent rule add.
+/// Generate a shell rule to inspect, edit and propose with safety rule add.
 #[derive(Debug, Facet)]
-pub struct AgentRuleTemplateArgs {
+pub struct SafetyRuleTemplateArgs {
     /// human-reads, permit-account or deny-account.
     #[facet(figue::positional)]
-    pub template: AgentRuleTemplate,
+    pub template: SafetyRuleTemplate,
     /// Account ID or alias for an account template.
     #[facet(figue::named)]
     pub account: Option<CloudTerrastodonAccountArgument>,
@@ -24,9 +24,9 @@ pub struct AgentRuleTemplateArgs {
     pub tenant: Option<AzureTenantArgument<'static>>,
 }
 
-impl AgentRuleTemplateArgs {
+impl SafetyRuleTemplateArgs {
     pub fn expression(&self) -> Result<ShellRuleExpression> {
-        if self.template == AgentRuleTemplate::HumanReads {
+        if self.template == SafetyRuleTemplate::HumanReads {
             ensure!(
                 self.account.is_none() && self.tenant.is_none(),
                 "human-reads takes no account or tenant"
@@ -44,7 +44,7 @@ impl AgentRuleTemplateArgs {
         let account = facet_json::to_string(&account.to_string())?;
         let tenant = facet_json::to_string(&tenant.to_string())?;
         let decision = match self.template {
-            AgentRuleTemplate::DenyAccount => {
+            SafetyRuleTemplate::DenyAccount => {
                 r#"deny --reason "This profile blocks the selected account and tenant""#
             }
             _ => "if { $request.read_only | is true } { permit }",
@@ -72,11 +72,11 @@ impl AgentRuleTemplateArgs {
     }
 }
 
-cloud_terrastodon_registry::register_thing!(AgentRuleTemplateArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentRuleTemplateArgs, effects = []);
+cloud_terrastodon_registry::register_thing!(SafetyRuleTemplateArgs);
+cloud_terrastodon_registry::register_agent_command!(SafetyRuleTemplateArgs, effects = []);
 crate::register_shell_command_context!(
-    AgentRuleTemplateArgs,
-    ShellCommandContextRequirement::new::<AgentRuleTemplateArgs>()
+    SafetyRuleTemplateArgs,
+    ShellCommandContextRequirement::new::<SafetyRuleTemplateArgs>()
         .with_required_contexts(&[
             ShellContextKind::ShellWorkspace,
             ShellContextKind::RuleRefinement

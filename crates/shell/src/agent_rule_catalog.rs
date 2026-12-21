@@ -280,7 +280,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn existing_identity_rules_upgrade_to_at_least_one_match() -> Result<()> {
+    fn saved_profiles_upgrade_identity_and_confirmation_rules() -> Result<()> {
         use crate::AgentApprovalPolicy;
         use crate::AgentApprovalStore;
 
@@ -290,7 +290,16 @@ mod tests {
         {
             let mut catalog = AgentRuleCatalog::default();
             for (id, _, description, expression) in &shipped {
-                if *id == ShellRuleExpression::BUILT_IN_AZURE_EXPLICIT_IDENTITY_ID
+                if *id == ShellRuleExpression::CONFIRMATION_ID {
+                    let current = crate::AgentShellCommand::resolve("safety rule add")?
+                        .canonical_operation_name();
+                    let prior = expression.as_str().replace(
+                        &current,
+                        "cloud_terrastodon_shell::agent_rule_add_cli::AgentRuleAddArgs",
+                    );
+                    assert_ne!(prior, expression.as_str());
+                    catalog.reconcile_shipped([(*id, 1, *description, prior.parse()?)])?;
+                } else if *id == ShellRuleExpression::BUILT_IN_AZURE_EXPLICIT_IDENTITY_ID
                     || *id == ShellRuleExpression::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_ID
                 {
                     let old = expression
@@ -316,6 +325,8 @@ mod tests {
         store.update_settings(|settings| settings.max_result_tokens = 128)?;
         let saved = std::fs::read_to_string(dir.path().join("approvals.json"))?;
         assert!(!saved.contains("count | is 1"));
+        assert!(!saved.contains("AgentRuleAddArgs"));
+        assert!(saved.contains("SafetyRuleAddArgs"));
         assert_eq!(loaded.rule_records(), store.load()?.rule_records());
         Ok(())
     }

@@ -10,13 +10,13 @@ use facet::Shape;
 
 /// List shipped and user rules with their revisions and review states.
 #[derive(Debug, Facet)]
-pub struct AgentRuleListArgs {
+pub struct SafetyRuleListArgs {
     /// Inspect a named profile. Omit for the active profile.
     #[facet(figue::named)]
     pub profile: Option<CommandProfileId>,
 }
 
-impl AgentRuleListArgs {
+impl SafetyRuleListArgs {
     pub fn invoke(self) -> Result<CliOutput> {
         self.invoke_with_store(&AgentApprovalStore::app_home())
     }
@@ -35,11 +35,11 @@ impl AgentRuleListArgs {
     }
 }
 
-cloud_terrastodon_registry::register_thing!(AgentRuleListArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentRuleListArgs, effects = [Read]);
+cloud_terrastodon_registry::register_thing!(SafetyRuleListArgs);
+cloud_terrastodon_registry::register_agent_command!(SafetyRuleListArgs, effects = [Read]);
 crate::register_shell_command_context!(
-    AgentRuleListArgs,
-    ShellCommandContextRequirement::new::<AgentRuleListArgs>()
+    SafetyRuleListArgs,
+    ShellCommandContextRequirement::new::<SafetyRuleListArgs>()
         .with_required_contexts(&[
             ShellContextKind::ShellWorkspace,
             ShellContextKind::RuleRefinement,

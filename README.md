@@ -179,22 +179,35 @@ A denial takes precedence. Direct human terminal commands remain available.
 To test both decisions, create a profile and enable a rule in that profile.
 
 ```pwsh
-ct agent profile create restricted
-ct agent rule add --profile restricted --id block-echo --target both --command echo --action deny
-ct agent rule show block-echo --profile restricted
-ct agent rule review block-echo --profile restricted --revision 1 --decision enable
+ct safety profile create restricted
+ct safety rule add --profile restricted --id block-echo --target both --command echo --action deny
+ct safety rule show block-echo --profile restricted
+ct safety rule review block-echo --profile restricted --revision 1 --decision enable
 ```
 
-In a notebook, pipe a command into `test`. This cell checks two verdicts
+In a notebook, pipe a command into `safety test`. This cell checks two verdicts
 without executing `echo` or changing the notebook's permissions.
 
 ```text
-run-as agent { echo hello | test --profile restricted --execute deny --disclose deny }
+run-as agent { echo hello | safety test --profile restricted --execute deny --disclose deny }
 ```
 
 Omit `--profile` to test the current profile. Omit the expectations to inspect
 each stage's raw and effective decisions. An `abstain` becomes `ask` after
 fallback. The test itself runs under the caller's current permissions.
+
+From a terminal, pass the expression in quotes. Use `safety preflight` to
+inspect execution decisions, resources and checks that need pipeline values.
+
+```pwsh
+ct safety test --profile restricted 'run-as agent { echo hello }'
+ct safety preflight 'run-as agent { echo hello }'
+```
+
+`ct safety rule test` explains which execution rules match and accepts a
+proposed rule with `--preview-rule`. The separate `ct test list` and
+`ct test run` commands work with registered runtime verification cases.
+
 See [rule profiles](docs/cli-egui-parity.md#rule-profiles) for account and
 tenant templates, reusable tests and examples of scoped grants.
 
@@ -225,8 +238,8 @@ Command and sharing preferences also apply to that pipeline.
 help
 help list --short
 help | select subcommands | select path
-help agent rule list
-help agent rule add --text | select -- --exact-arguments
+help safety rule list
+help safety rule add --text | select -- --exact-arguments
 help az resource-group list | select arguments
 tool-result list
 tool-result show 0 | shape --depth 2

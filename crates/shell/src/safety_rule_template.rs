@@ -5,14 +5,14 @@ use facet::Facet;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Facet)]
 #[repr(u8)]
 #[facet(rename_all = "kebab-case")]
-pub enum AgentRuleTemplate {
+pub enum SafetyRuleTemplate {
     #[default]
     HumanReads,
     PermitAccount,
     DenyAccount,
 }
 
-impl AgentRuleTemplate {
+impl SafetyRuleTemplate {
     pub const ALL: [Self; 3] = [Self::HumanReads, Self::PermitAccount, Self::DenyAccount];
 
     pub fn label(self) -> &'static str {
@@ -24,4 +24,4 @@ impl AgentRuleTemplate {
     }
 }
 
-cloud_terrastodon_registry::register_thing!(AgentRuleTemplate);
+cloud_terrastodon_registry::register_thing!(SafetyRuleTemplate);

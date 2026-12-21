@@ -251,9 +251,9 @@ fn linked_notebooks(
     books.ensure_summaries_loaded(ui);
     ui.heading("Notebooks using this profile");
     ui.label(
-        "Pipe a command into test to check execution and disclosure without running the command.",
+        "Pipe a command into safety test to check execution and disclosure without running the command.",
     );
-    ui.monospace("run-as agent { az rg list | test --execute deny --disclose abstain }");
+    ui.monospace("run-as agent { az rg list | safety test --execute deny --disclose abstain }");
     if ui
         .add_enabled(
             books.creating.is_none(),

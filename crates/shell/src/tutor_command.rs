@@ -31,7 +31,7 @@ Use --mode append for write --text, or --mode write for write --text TEXT --trun
                 r#"Filter incoming text with lines | find TERM. For records use where name == "example" | select name | limit 5. Use last 5 for the end."#
             }
             TutorTopic::Capabilities => {
-                r#"Preview with auth preflight 'repo show'. A location grants no access. Request only the needed open mode and release the handle with scope pop."#
+                r#"Preview with safety preflight 'repo show'. Check both permission decisions with repo show | safety test. A location grants no access. Request only the needed open mode and release the handle with scope pop."#
             }
             TutorTopic::Azure => {
                 "Start with account list. Specify --account and --tenant. For pipelines inspect help azure dev-ops build definition list and specify --org and --project."

@@ -1,6 +1,6 @@
-use cloud_terrastodon_shell::AgentRuleTestArgs;
 use cloud_terrastodon_shell::AgentShellStage;
 use cloud_terrastodon_shell::HelpCommand;
+use cloud_terrastodon_shell::SafetyRuleTestArgs;
 use eframe::egui::Button;
 use eframe::egui::Ui;
 use eyre::Result;
@@ -24,14 +24,14 @@ impl AgentChatRuleRefinement {
     }
 
     pub(super) fn initial_message(&self, scope: &CancellationScope) -> Result<String> {
-        let test_command = AgentRuleTestArgs::test_expression_command(&self.invocation);
+        let test_command = SafetyRuleTestArgs::test_expression_command(&self.invocation);
         let help = HelpCommand {
-            command: ["list", "agent", "rule"].map(str::to_owned).into(),
+            command: ["list", "safety", "rule"].map(str::to_owned).into(),
             short: false,
             text: false,
         }
         .text(scope)
-        .wrap_err("generating help for the agent rule commands")?;
+        .wrap_err("generating help for safety rule commands")?;
         let longest_backtick_run = self
             .invocation
             .split(|character| character != '`')
@@ -46,10 +46,10 @@ impl AgentChatRuleRefinement {
              Run this test command as written to evaluate the policy without executing the selected command.\n\n\
              {fence}\n{test_command}\n{fence}\n\n\
              Use the test result to explain which rules match. If the test fails, correct the command before interpreting the policy. \
-             To inspect execution and disclosure separately, pipe the selected command into `test` in this chat. Never run it on its own. \
+             To inspect execution and disclosure separately, pipe the selected command into `safety test` in this chat. Never run it on its own. \
              Ask which arguments should match and whether to target execution, disclosure, or both. \
-             Once I choose a scope, use `agent rule add` to propose a change for this command. Ask me to review the saved proposal in Rules & Profiles.\n\
-             Generated output from `agent rule help list`\n\n\
+             Once I choose a scope, use `safety rule add` to propose a change for this command. Ask me to review the saved proposal in Rules & Profiles.\n\
+             Generated output from `safety rule help list`\n\n\
              {fence}\n{help}\n{fence}",
             self.command, self.invocation,
         ))

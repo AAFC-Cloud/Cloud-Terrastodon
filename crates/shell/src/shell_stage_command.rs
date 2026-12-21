@@ -1,6 +1,8 @@
 use crate::AgentApprovalStore;
 use crate::AgentShellStage;
 use crate::PipelineInput;
+use crate::SafetyArgs;
+use crate::SafetyCommand;
 use crate::ShellCommand;
 use crate::ShellCommandArgs;
 use crate::ShellCommandArgsSnapshot;
@@ -105,7 +107,12 @@ impl ShellStageCommand {
                 crate::variable_command::VariableSubcommand::Unset(unset) if unset.name.trim() == name),
 
             // These commands receive a snapshot for an independent program.
-            Some(ShellCommand::Notebook(_) | ShellCommand::Auth(_)) => true,
+            Some(
+                ShellCommand::Notebook(_)
+                | ShellCommand::Safety(SafetyArgs {
+                    command: SafetyCommand::Preflight(_),
+                }),
+            ) => true,
             _ => self
                 .children()
                 .map_or(true, |children| children.reads(name)),

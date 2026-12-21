@@ -75,8 +75,8 @@ use cloud_terrastodon_bmc_helix_cli::BmcHelixTicketShowArgs;
 use cloud_terrastodon_bmc_helix_cli::BmcHelixWorkOrderListArgs;
 use cloud_terrastodon_bmc_helix_cli::BmcHelixWorkOrderShowArgs;
 use cloud_terrastodon_cli_types::CloudTerrastodonAccountArgument;
-use cloud_terrastodon_shell::AgentProfileShowArgs;
-use cloud_terrastodon_shell::AgentRuleShowArgs;
+use cloud_terrastodon_shell::SafetyProfileShowArgs;
+use cloud_terrastodon_shell::SafetyRuleShowArgs;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::Color32;
@@ -232,16 +232,16 @@ impl PortalAddress {
                 return Ok(Some("ct ollama model list".into()));
             }
             PortalTabTarget::Page(PortalPage::AgentChatTools) => {
-                return Ok(Some("ct agent profile list".into()));
+                return Ok(Some("ct safety profile list".into()));
             }
             PortalTabTarget::RuleProfile { profile, rule } => {
                 let command = match rule {
-                    Some(id) => AgentRuleShowArgs {
+                    Some(id) => SafetyRuleShowArgs {
                         id: id.clone(),
                         profile: Some(profile.clone()),
                     }
                     .command(),
-                    None => AgentProfileShowArgs {
+                    None => SafetyProfileShowArgs {
                         id: profile.clone(),
                     }
                     .command(),

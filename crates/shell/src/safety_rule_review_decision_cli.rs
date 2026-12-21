@@ -4,7 +4,7 @@ use facet::Facet;
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Facet)]
 #[facet(rename_all = "kebab-case")]
 #[repr(u8)]
-pub enum AgentRuleReviewDecision {
+pub enum SafetyRuleReviewDecision {
     Enable,
     KeepDisabled,
     Delete,

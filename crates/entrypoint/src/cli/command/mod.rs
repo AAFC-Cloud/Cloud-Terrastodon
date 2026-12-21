@@ -62,9 +62,11 @@ use cloud_terrastodon_bmc_helix_cli::BmcHelixArgs;
 use cloud_terrastodon_command::CancellationScope;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_ollama_cli::OllamaArgs;
+use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::EchoCommand;
 use cloud_terrastodon_shell::ModArgs;
 use cloud_terrastodon_shell::NotebookArgs;
+use cloud_terrastodon_shell::SafetyArgs;
 use eyre::Result;
 
 /// Top-level commands defined by the host.
@@ -117,8 +119,10 @@ pub enum CloudTerrastodonCommand {
     Helix(BmcHelixArgs),
     /// List installed Ollama models and run local conversations.
     Ollama(OllamaArgs),
-    /// Manage and test Agent Chat command approval rules.
+    /// Manage Agent Chat conversations, windows and instructions.
     Agent(AgentArgs),
+    /// Manage profiles and inspect command execution and disclosure permissions.
+    Safety(SafetyArgs),
     /// Inspect, curate, and run event-sourced Notebooks.
     #[facet(figue::alias = "nb")]
     Notebook(NotebookArgs),
@@ -199,7 +203,16 @@ impl CloudTerrastodonCommand {
                 return Box::pin(args.invoke(executor)).await;
             }
             CloudTerrastodonCommand::Agent(args) => {
-                return Box::pin(args.invoke_with_executor(executor,&cloud_terrastodon_shell::AgentApprovalStore::for_demo_scope(executor.account_scope().map(|scope|scope.account_id())))).await;
+                let store = AgentApprovalStore::for_demo_scope(
+                    executor.account_scope().map(|scope| scope.account_id()),
+                );
+                return Box::pin(args.invoke_with_executor(executor, &store)).await;
+            }
+            CloudTerrastodonCommand::Safety(args) => {
+                let store = AgentApprovalStore::for_demo_scope(
+                    executor.account_scope().map(|scope| scope.account_id()),
+                );
+                return Box::pin(args.invoke(executor, &store)).await;
             }
             CloudTerrastodonCommand::Notebook(args) => {
                 return Box::pin(args.invoke(executor)).await;

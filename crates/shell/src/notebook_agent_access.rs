@@ -2,9 +2,11 @@ use crate::CloudTerrastodonShellExpression;
 use crate::IfCommand;
 use crate::MapCommand;
 use crate::RunAsCommand;
+use crate::SafetyArgs;
+use crate::SafetyCommand;
+use crate::SafetyPreflightArgs;
 use crate::SelectCommand;
 use crate::ShellCommand;
-use crate::auth_preflight_cli::AuthPreflightArgs;
 use crate::extend_command::ExtendCommand;
 use crate::for_each_command::ForEachCommand;
 use crate::shell_children::ShellChildren;
@@ -38,7 +40,9 @@ impl NotebookAgentAccess {
     fn command(command: &ShellStageCommand) -> Result<Self> {
         match command.shell_command() {
             Some(ShellCommand::RunAs(_)) => return Ok(Self::Run),
-            Some(ShellCommand::Auth(_)) => return Ok(Self::Preview),
+            Some(ShellCommand::Safety(SafetyArgs {
+                command: SafetyCommand::Preflight(_),
+            })) => return Ok(Self::Preview),
             _ => {}
         }
         let children = command.children()?;
@@ -60,7 +64,7 @@ impl NotebookAgentAccess {
                 ShellReviewStep::Concrete(stage) => Self::command(stage.args())?,
                 ShellReviewStep::Deferred(command) => {
                     let shape = command.registration.shape;
-                    if shape == AuthPreflightArgs::SHAPE {
+                    if shape == SafetyPreflightArgs::SHAPE {
                         Self::Preview
                     } else if shape == RunAsCommand::SHAPE
                         || shape == IfCommand::SHAPE

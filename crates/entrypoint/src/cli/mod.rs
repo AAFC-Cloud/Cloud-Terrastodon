@@ -107,9 +107,43 @@ mod tests {
     use super::*;
     use cloud_terrastodon_shell::AgentApprovalRule;
     use cloud_terrastodon_shell::AgentApprovalStore;
-    use cloud_terrastodon_shell::AgentRuleAddArgs;
     use cloud_terrastodon_shell::AgentShellCommand;
     use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
+    use cloud_terrastodon_shell::SafetyCommand;
+    use cloud_terrastodon_shell::SafetyRuleAddArgs;
+    use cloud_terrastodon_shell::SafetyRuleCommand;
+
+    #[test]
+    fn rule_test_preserves_underlying_command_arguments() -> eyre::Result<()> {
+        let command = [
+            "az",
+            "resource-group",
+            "list",
+            "--account",
+            "personal account",
+            "--tenant",
+            "personal",
+            "|",
+            "select",
+            "name, location",
+        ];
+        let argv = ["safety", "rule", "test", "--"]
+            .into_iter()
+            .chain(command)
+            .collect::<Vec<_>>();
+        let parsed: Cli = figue::from_slice(&argv).into_result()?.get();
+        let Some(CloudTerrastodonCommand::Safety(safety)) = parsed.command else {
+            panic!("expected the safety command");
+        };
+        let SafetyCommand::Rule(rule) = safety.command else {
+            panic!("expected the rule command");
+        };
+        let SafetyRuleCommand::Test(args) = rule.command else {
+            panic!("expected the rule test command");
+        };
+        assert_eq!(args.arguments, command);
+        Ok(())
+    }
 
     #[test]
     fn primary_cli_routes_share_shell_invocations_and_saved_rules() -> eyre::Result<()> {
@@ -223,7 +257,7 @@ mod tests {
                     .shape()
                     .is_shape(AgentShellCommand::resolve(alias)?.registration.shape)
             );
-            let rule = figue::from_slice::<AgentRuleAddArgs>(&[
+            let rule = figue::from_slice::<SafetyRuleAddArgs>(&[
                 "--command",
                 alias,
                 "--exact-arguments",

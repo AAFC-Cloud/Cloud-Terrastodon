@@ -591,13 +591,13 @@ mod tests {
             "account login azure",
             "agent prompt set",
             "agent prompt show",
-            "agent profile list",
-            "agent profile show",
-            "agent rule add",
-            "agent rule list",
-            "agent rule show",
-            "agent rule template",
-            "agent rule test",
+            "safety profile list",
+            "safety profile show",
+            "safety rule add",
+            "safety rule list",
+            "safety rule show",
+            "safety rule template",
+            "safety rule test",
             "agent chat rename",
             "as",
             "azure dev-ops build definition folder prune",
@@ -784,13 +784,13 @@ mod tests {
             "set-diff",
             "variable set",
             "variable show",
-            "agent profile list",
-            "agent profile show",
-            "agent rule add",
-            "agent rule list",
-            "agent rule show",
-            "agent rule template",
-            "agent rule test",
+            "safety profile list",
+            "safety profile show",
+            "safety rule add",
+            "safety rule list",
+            "safety rule show",
+            "safety rule template",
+            "safety rule test",
             "agent chat rename",
             "account login azure",
             "debug",
@@ -808,14 +808,14 @@ mod tests {
                 .copied()
                 .collect::<Vec<_>>(),
             [
-                "agent profile list",
-                "agent profile show",
-                "agent rule add",
-                "agent rule list",
-                "agent rule show",
-                "agent rule template",
-                "agent rule test",
                 "for-each",
+                "safety profile list",
+                "safety profile show",
+                "safety rule add",
+                "safety rule list",
+                "safety rule show",
+                "safety rule template",
+                "safety rule test",
                 "scope pop",
                 "scope push",
                 "set-diff",
@@ -872,13 +872,13 @@ mod tests {
                 .copied()
                 .collect::<Vec<_>>(),
             [
-                "agent profile list",
-                "agent profile show",
-                "agent rule add",
-                "agent rule list",
-                "agent rule show",
-                "agent rule template",
-                "agent rule test"
+                "safety profile list",
+                "safety profile show",
+                "safety rule add",
+                "safety rule list",
+                "safety rule show",
+                "safety rule template",
+                "safety rule test"
             ]
         );
         assert_eq!(
@@ -949,13 +949,13 @@ mod tests {
             "account login azure",
             "agent prompt set",
             "agent prompt show",
-            "agent profile list",
-            "agent profile show",
-            "agent rule add",
-            "agent rule list",
-            "agent rule show",
-            "agent rule template",
-            "agent rule test",
+            "safety profile list",
+            "safety profile show",
+            "safety rule add",
+            "safety rule list",
+            "safety rule show",
+            "safety rule template",
+            "safety rule test",
             "agent chat rename",
             "azure entra group list",
             "azure tenant list",
@@ -1007,15 +1007,23 @@ mod tests {
 
         assert_eq!(
             matching(AgentShellCommand::is_rule_command),
-            ["agent rule add", "agent rule list", "agent rule test"]
+            [
+                "safety profile list",
+                "safety profile show",
+                "safety rule add",
+                "safety rule list",
+                "safety rule show",
+                "safety rule template",
+                "safety rule test"
+            ]
         );
         assert_eq!(
             matching(AgentShellCommand::writes_approval_rules),
-            ["agent rule add"]
+            ["safety rule add"]
         );
         assert_eq!(
             matching(AgentShellCommand::requires_interactive_approval),
-            ["account login azure", "agent rule add"]
+            ["account login azure", "safety rule add"]
         );
         assert_eq!(
             matching(AgentShellCommand::renames_chat_thread),
@@ -1030,12 +1038,12 @@ mod tests {
         assert!(error.contains("for-each"), "{error}");
         assert!(error.contains("shell-workspace"), "{error}");
 
-        let rule_add = AgentShellCommand::resolve("agent rule add")?;
+        let rule_add = AgentShellCommand::resolve("safety rule add")?;
         let error = rule_add
             .require_context(&CloudTerrastodonShellContext::agent_chat(true, false))
             .unwrap_err()
             .to_string();
-        assert!(error.contains("agent rule add"), "{error}");
+        assert!(error.contains("safety rule add"), "{error}");
         assert!(error.contains("rule-refinement"), "{error}");
 
         let thread_rename = AgentShellCommand::resolve("agent chat rename")?;

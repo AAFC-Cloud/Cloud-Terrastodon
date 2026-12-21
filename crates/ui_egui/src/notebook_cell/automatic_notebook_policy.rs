@@ -29,9 +29,8 @@ impl AutomaticNotebookPolicy {
             let policy: &dyn OperationAuthorizationPolicy =
                 if request.origin == ExecutionOrigin::Agent {
                     let Some(agent) = &self.agent else {
-                        return Ok(
-                            request.deny(Timestamp::now(), "Missing notebook agent profile".into())
-                        );
+                        return Ok(request
+                            .deny(Timestamp::now(), "Missing notebook safety profile".into()));
                     };
                     agent
                 } else {
@@ -85,8 +84,8 @@ mod tests {
     use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
     use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
     use cloud_terrastodon_shell::AgentApprovalStore;
-    use cloud_terrastodon_shell::AuthPreflightReport;
     use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
+    use cloud_terrastodon_shell::SafetyPreflightReport;
     use cloud_terrastodon_shell::ShellVariables;
     use eyre::Result;
     use std::sync::Arc;
@@ -199,13 +198,16 @@ mod tests {
                             )),
                         }));
                     let vars = ShellVariables::default();
-                    let preview = "if { echo yes } { auth preflight 'run-as agent { echo hi }' }"
+                    let preview = "if { echo yes } { safety preflight 'run-as agent { echo hi }' }"
                         .parse::<CloudTerrastodonShellExpression>()?
                         .prepare_notebook_with_variables_in(&executor, Some(&vars), true, &store)
                         .await?
                         .invoke_with_variables_in(&executor, &vars, &store)
                         .await?;
-                    let report = preview.peek_facet().unwrap().get::<AuthPreflightReport>()?;
+                    let report = preview
+                        .peek_facet()
+                        .unwrap()
+                        .get::<SafetyPreflightReport>()?;
                     assert_eq!(report.stages[1].decision, expected);
                     let mut expression =
                         "run-as agent { echo hi }".parse::<CloudTerrastodonShellExpression>()?;

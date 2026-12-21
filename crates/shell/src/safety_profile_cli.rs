@@ -1,9 +1,9 @@
 use crate::AgentApprovalStore;
-use crate::AgentProfileCreateArgs;
-use crate::AgentProfileListArgs;
-use crate::AgentProfileShowArgs;
-use crate::AgentProfileUseArgs;
 use crate::AgentShellCommand;
+use crate::SafetyProfileCreateArgs;
+use crate::SafetyProfileListArgs;
+use crate::SafetyProfileShowArgs;
+use crate::SafetyProfileUseArgs;
 use crate::shell_pipeline_shape::ShellPipelineShape;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::ExecutionOrigin;
@@ -15,25 +15,25 @@ use teamy_cancellation::CancellationScope;
 
 /// Manage named execution and disclosure rules for notebooks and chats.
 #[derive(Debug, Facet)]
-pub struct AgentProfileArgs {
+pub struct SafetyProfileArgs {
     #[facet(figue::subcommand)]
-    pub command: AgentProfileCommand,
+    pub command: SafetyProfileCommand,
 }
 
 #[derive(Debug, Facet)]
 #[repr(u8)]
-pub enum AgentProfileCommand {
+pub enum SafetyProfileCommand {
     /// List available profiles and the active selection.
-    List(AgentProfileListArgs),
+    List(SafetyProfileListArgs),
     /// Inspect a profile's revisions and associated notebooks.
-    Show(AgentProfileShowArgs),
+    Show(SafetyProfileShowArgs),
     /// Create a profile or fork another profile with --from.
-    Create(AgentProfileCreateArgs),
+    Create(SafetyProfileCreateArgs),
     /// Set the default for notebooks and chats following the active profile.
-    Use(AgentProfileUseArgs),
+    Use(SafetyProfileUseArgs),
 }
 
-impl AgentProfileArgs {
+impl SafetyProfileArgs {
     pub(crate) fn invoke(
         self,
         scope: &CancellationScope,
@@ -44,23 +44,23 @@ impl AgentProfileArgs {
             origin == ExecutionOrigin::User
                 || matches!(
                     self.command,
-                    AgentProfileCommand::List(_) | AgentProfileCommand::Show(_)
+                    SafetyProfileCommand::List(_) | SafetyProfileCommand::Show(_)
                 ),
             "Only a user can create or activate rule profiles"
         );
         match self.command {
-            AgentProfileCommand::List(args) => args.invoke(store),
-            AgentProfileCommand::Show(args) => args.invoke(store),
-            AgentProfileCommand::Create(args) => args.invoke(store, scope),
-            AgentProfileCommand::Use(args) => args.invoke(store, scope),
+            SafetyProfileCommand::List(args) => args.invoke(store),
+            SafetyProfileCommand::Show(args) => args.invoke(store),
+            SafetyProfileCommand::Create(args) => args.invoke(store, scope),
+            SafetyProfileCommand::Use(args) => args.invoke(store, scope),
         }
     }
 
     pub(crate) fn prepare(&self) -> Result<&'static AgentShellCommand> {
         match &self.command {
-            AgentProfileCommand::List(args) => AgentShellCommand::for_args(args),
-            AgentProfileCommand::Show(args) => AgentShellCommand::for_args(args),
-            AgentProfileCommand::Create(_) | AgentProfileCommand::Use(_) => {
+            SafetyProfileCommand::List(args) => AgentShellCommand::for_args(args),
+            SafetyProfileCommand::Show(args) => AgentShellCommand::for_args(args),
+            SafetyProfileCommand::Create(_) | SafetyProfileCommand::Use(_) => {
                 bail!("Manage profiles in Rules & Profiles or from the standalone CLI");
             }
         }
@@ -68,10 +68,10 @@ impl AgentProfileArgs {
 
     pub(crate) fn static_source_shape(&self) -> ShellPipelineShape {
         ShellPipelineShape::reflected(match &self.command {
-            AgentProfileCommand::List(args) => args.static_source_shape(),
-            AgentProfileCommand::Show(args) => args.static_source_shape(),
-            AgentProfileCommand::Create(args) => args.static_source_shape(),
-            AgentProfileCommand::Use(args) => args.static_source_shape(),
+            SafetyProfileCommand::List(args) => args.static_source_shape(),
+            SafetyProfileCommand::Show(args) => args.static_source_shape(),
+            SafetyProfileCommand::Create(args) => args.static_source_shape(),
+            SafetyProfileCommand::Use(args) => args.static_source_shape(),
         })
     }
 }
@@ -80,15 +80,16 @@ impl AgentProfileArgs {
 mod tests {
     use super::*;
     use crate::AgentApprovalRule;
-    use crate::AgentArgs;
     use crate::AgentProfileDetails;
     use crate::AgentShellStageEvaluation;
     use crate::CommandProfileId;
     use crate::NotebookEventKind;
     use crate::NotebookId;
     use crate::RuleTarget;
+    use crate::SafetyArgs;
     use crate::ShellRuleExpression;
     use crate::ShellVariables;
+    use crate::shell_children::ShellChildren;
     use cloud_terrastodon_cache::WorkCache;
     use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
     use cloud_terrastodon_execution::CloudTerrastodonExecutor;
@@ -113,10 +114,15 @@ mod tests {
                 let mut variables = ShellVariables::default();
                 variables.rule_profile = id.clone();
                 let invoke = async |arguments: &[&str]| {
-                    figue::from_slice::<AgentArgs>(arguments)
+                    figue::from_slice::<SafetyArgs>(arguments)
                         .into_result()?
                         .get()
-                        .invoke_in_workspace(&executor, &store, Some(&variables))
+                        .invoke_in_workspace(
+                            &executor,
+                            &store,
+                            Some(&variables),
+                            ShellChildren::Leaf,
+                        )
                         .await
                 };
                 invoke(&["profile", "create", "restricted"]).await?;

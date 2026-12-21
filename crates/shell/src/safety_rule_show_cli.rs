@@ -11,7 +11,7 @@ use facet::Shape;
 
 /// Inspect a rule's definition, status and revisions.
 #[derive(Debug, Facet)]
-pub struct AgentRuleShowArgs {
+pub struct SafetyRuleShowArgs {
     /// Rule ID.
     #[facet(figue::positional)]
     pub id: AgentRuleId,
@@ -20,9 +20,9 @@ pub struct AgentRuleShowArgs {
     pub profile: Option<CommandProfileId>,
 }
 
-impl AgentRuleShowArgs {
+impl SafetyRuleShowArgs {
     pub fn command(&self) -> String {
-        let mut command = format!("agent rule show {}", self.id);
+        let mut command = format!("safety rule show {}", self.id);
         if let Some(profile) = &self.profile {
             command.push_str(&format!(" --profile {profile}"));
         }
@@ -50,11 +50,11 @@ impl AgentRuleShowArgs {
     }
 }
 
-cloud_terrastodon_registry::register_thing!(AgentRuleShowArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentRuleShowArgs, effects = [Read]);
+cloud_terrastodon_registry::register_thing!(SafetyRuleShowArgs);
+cloud_terrastodon_registry::register_agent_command!(SafetyRuleShowArgs, effects = [Read]);
 crate::register_shell_command_context!(
-    AgentRuleShowArgs,
-    ShellCommandContextRequirement::new::<AgentRuleShowArgs>()
+    SafetyRuleShowArgs,
+    ShellCommandContextRequirement::new::<SafetyRuleShowArgs>()
         .with_required_contexts(&[
             ShellContextKind::ShellWorkspace,
             ShellContextKind::RuleRefinement

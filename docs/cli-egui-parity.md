@@ -96,12 +96,12 @@ and temporary read presets no longer grant access.
 For example, create a profile and inspect the editable template for human reads.
 
 ```powershell
-ct agent profile create local
-ct agent rule template human-reads
-ct agent rule template permit-account --tenant sample --account personal
-ct agent rule template deny-account --tenant sample --account restricted
-ct agent profile create analysis --from local
-ct agent profile use local
+ct safety profile create local
+ct safety rule template human-reads
+ct safety rule template permit-account --tenant sample --account personal
+ct safety rule template deny-account --tenant sample --account restricted
+ct safety profile create analysis --from local
+ct safety profile use local
 ```
 
 **Add shell rule** offers the same templates. The account templates match
@@ -111,9 +111,18 @@ rule. Use canonical IDs when a rule must be independent of alias changes.
 The human template uses `$request.read_only`, which checks the effects of the
 whole operation including its declared children.
 
+### Updating saved commands
+
+In saved cells and custom prompts, change `| test` to `| safety test`,
+`auth preflight` to `safety preflight`, `agent rule` to `safety rule` and
+`agent profile` to `safety profile`. The built-in approval rule upgrades
+automatically. Review any custom rule that matches a renamed command by its
+operation identifier. Use `safety rule test` to check which execution rules
+match the new name.
+
 ### Testing a profile in a notebook
 
-Pipe a command into `test` to evaluate its rule decisions without preparing
+Pipe a command into `safety test` to evaluate its rule decisions without preparing
 or executing the preceding stages. The shell evaluates the supplied selectors
 literally without resolving accounts, loading credentials or consuming grants
 for the commands under test. The test command and any subsequent stages run
@@ -121,8 +130,8 @@ under the caller's actual permissions. Use the same aliases or IDs as the rule
 when testing offline. The simulation never changes the selected profile.
 
 ```text
-run-as agent { az rg list | test --execute deny --disclose abstain }
-run-as agent { az rg list --tenant sample --account restricted | test --profile analysis }
+run-as agent { az rg list | safety test --execute deny --disclose abstain }
+run-as agent { az rg list --tenant sample --account restricted | safety test --profile analysis }
 ```
 
 Each stage reports `execute` and `disclose` as `permit`, `deny`, `ask` or
@@ -131,11 +140,16 @@ fields substitute `ask` for `abstain`. Optional expectations check each
 stage's raw verdict. Omitting `--profile` tests the current selection.
 Save cells in a notebook to rerun them with **Run all**.
 
+In a terminal, use `ct safety test --profile analysis 'run-as agent { echo hi }'`
+to test a quoted expression. Use a single quoted target or a pipeline into
+`safety test`. The shell rejects a command that combines both forms.
+`ct test list` and `ct test run` are for registered runtime verification cases.
+
 If the profile has a **Both** denial for the pair above, the following cell
 checks both decisions and reports a custom failure message.
 
 ```text
-run-as agent { az rg list --tenant sample --account restricted | test } |
+run-as agent { az rg list --tenant sample --account restricted | safety test } |
     map { $_.execute | is deny && $_.disclose | is deny } |
     assert "Agent access to the restricted account must be denied"
 ```
@@ -255,10 +269,11 @@ specific account, tenant, organization, project, or Helix server.
 | Helix Shared Ticket Console and ticket details | `ct helix ticket list` and `ct helix ticket show <record-id>` |
 | Agent Chat model inventory and metadata, local conversation, and server startup | `ct ollama model list`, `ct ollama model show <model>`, `ct ollama run <model>`, and `ct ollama server start` |
 | Agent Chat thread titles and system prompt template | `ct agent chat rename <chat-id> <title>` for an open thread, `ct agent prompt show`, `ct agent prompt set <prompt>` for future threads, and `ct agent prompt template` for the built-in version |
-| Rules & Profiles | `ct agent profile list`, `show <id>`, `create <id> [--from <source>]` and `use <id>` |
+| Rules & Profiles | `ct safety profile list`, `show <id>`, `create <id> [--from <source>]` and `use <id>` |
 | Notebook and chat profile selection | `ct notebook create <title> --profile <id>`, `ct notebook profile <book> --profile <id>`, `ct agent chat create --model <model> --profile <id>` and `ct agent chat permissions <chat> --profile <id>` |
-| Rule detail and revision review | `ct agent rule list`, `show <id>`, `add --target both --expression <rule>` and `review <id> --revision <revision> --decision <enable\|keep-disabled\|delete>` each accept `--profile <id>`. |
-| Rule templates and tests | `ct agent rule template human-reads`, `ct agent rule test [--profile <id>] -- <command>` and the shell pipeline `<command> \| test [--profile <id>]` |
+| Rule detail and revision review | `ct safety rule list`, `show <id>`, `add --target both --expression <rule>` and `review <id> --revision <revision> --decision <enable\|keep-disabled\|delete>` each accept `--profile <id>`. |
+| Rule templates and tests | `ct safety rule template human-reads`, `ct safety rule test [--profile <id>] -- <command>` and the shell pipeline `<command> \| safety test [--profile <id>]` |
+| Execution plan | `ct safety preflight '<expression>'` previews the current execution policy, resources and deferred checks. |
 | Models, global tool result limits | `ct ollama approvals settings [--max-result-tokens <n>] [--unknown-context-tokens <n>]` |
 | Commands and expanded help | `ct shell "help list --short"` and `ct shell "help <command> --text"` |
 | Read-only shell notebook code cell | `ct shell '<expression>'`. Supply explicit group IDs on the CLI in place of a GUI session variable. |
@@ -338,8 +353,8 @@ Use `run-as agent { ... }` in a notebook or `ct shell` to execute a pipeline wit
 agent permissions. For example, `run-as agent { az rg list --tenant badone --account supersecret }`
 checks the selected tenant and account against saved agent rules. **This is a real
 run.** If permitted, the command executes. To preview the pipeline without
-running it or opening an approval dialog, use
-`auth preflight 'run-as agent { az rg list --tenant badone --account supersecret }'`.
+running the target, use
+`safety preflight 'run-as agent { az rg list --tenant badone --account supersecret }'`.
 
 The block receives the incoming pipeline value and returns its last result. Every statement inside the braces runs with agent permissions. An agent keeps its existing identity. In
 `run-as agent { echo hi }; echo human`, the second `echo` runs as the original caller.
@@ -351,7 +366,7 @@ setting. A manual run does not create a chat or send the command to a model.
 **Auto-evaluate** can run `run-as agent { ... }` when the whole expression
 is read-only, including nested blocks. The selected agent profile and saved
 rules still apply. Automatic runs never open approval prompts. Use **Run**
-to request approval. Automatic `auth preflight` previews use the same profile. Preflight walks both branches of an `if`,
+to request approval. Automatic `safety preflight` previews use the same profile. Preflight walks both branches of an `if`,
 row blocks and `for-each` templates without running them. **Deferred** means
 that a decision needs a concrete value from the pipeline. A rule that denies
 the entire command can still produce **Deny** before those values are known.
@@ -368,7 +383,7 @@ chat call to compare the stored decision with today's policy. The CLI can
 test a proposed expression against a command without saving or running it.
 
 ```text
-agent rule test --preview-rule 'require-review' -- 'echo example'
+safety rule test --preview-rule 'require-review' -- 'echo example'
 ```
 
 The evaluator distinguishes an explicit `require-review` from an unmatched
@@ -376,7 +391,7 @@ rule. A matching denial wins. For explicit review, use **One call** and
 **Submit**. A reusable grant alone cannot answer that prompt.
 **Save for future agent calls** changes policy and leaves the historical
 call closed. The CLI equivalent for proposing a
-change is `agent rule add --expression '<rule>'` followed by rule review.
+change is `safety rule add --expression '<rule>'` followed by rule review.
 The running policy controls who can make that change.
 
 For a reusable permit, select the fields that must match. All selected paths

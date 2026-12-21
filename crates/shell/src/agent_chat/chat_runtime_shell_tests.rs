@@ -120,12 +120,12 @@ async fn notebook_iteration_binds_values_and_rejects_nested_writes() -> Result<(
             );
 
             let expression: CloudTerrastodonShellExpression =
-                r#"["echo","time"] | for-each --keep-errors 'agent rule add --command={} --action deny'"#.parse()?;
+                r#"["echo","time"] | for-each --keep-errors 'safety rule add --command={} --action deny'"#.parse()?;
             let Err(error) = expression.prepare_read_only(&executor, None).await else {
                 panic!("a known write must be rejected before the first iteration");
             };
             assert!(
-                format!("{error:#}").contains("agent rule add is unavailable in read-only mode"),
+                format!("{error:#}").contains("safety rule add is unavailable in read-only mode"),
                 "{error:#}"
             );
             Ok(())
@@ -161,9 +161,9 @@ async fn row_pipelines_project_filter_and_extend_explicit_records() -> Result<()
         let json = run(r#"["one | echo two"] | project { echo $_ } | as json"#).await?;
         assert_eq!(facet_json::from_str::<Vec<String>>(&json)?, ["one | echo two"]);
         for request in [
-            "[1] | map { agent rule add --command=echo --action=deny }",
-            "[1] | extend value = agent rule add --command=echo --action=deny",
-            "[1] | where { agent rule add --command=echo --action=deny }",
+            "[1] | map { safety rule add --command=echo --action=deny }",
+            "[1] | extend value = safety rule add --command=echo --action=deny",
+            "[1] | where { safety rule add --command=echo --action=deny }",
         ] {
             let expression = request.parse::<CloudTerrastodonShellExpression>()?;
             assert!(format!("{:#}", expression.review_read_only().unwrap_err()).contains("unavailable in a read-only row pipeline"));

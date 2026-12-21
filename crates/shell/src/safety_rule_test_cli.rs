@@ -11,9 +11,9 @@ use eyre::Result;
 use facet::Facet;
 use facet::Shape;
 
-/// Review how current rules apply to a command or pipeline without running it.
+/// Explain execution rule matches for a command, optionally including a proposed rule.
 #[derive(Debug, Facet)]
-pub struct AgentRuleTestArgs {
+pub struct SafetyRuleTestArgs {
     /// Profile to test. Defaults to the current notebook, chat or workspace profile.
     #[facet(figue::named)]
     pub profile: Option<CommandProfileId>,
@@ -25,11 +25,11 @@ pub struct AgentRuleTestArgs {
     pub arguments: Vec<String>,
 }
 
-impl AgentRuleTestArgs {
+impl SafetyRuleTestArgs {
     /// Render a shell command that tests the supplied expression as a single argument.
     pub fn test_expression_command(expression: &str) -> String {
         format!(
-            "agent rule test -- {}",
+            "safety rule test -- {}",
             ShellTokenStream::quote_argument(expression)
         )
     }
@@ -58,11 +58,11 @@ impl AgentRuleTestArgs {
     }
 }
 
-cloud_terrastodon_registry::register_thing!(AgentRuleTestArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentRuleTestArgs, effects = [Read]);
+cloud_terrastodon_registry::register_thing!(SafetyRuleTestArgs);
+cloud_terrastodon_registry::register_agent_command!(SafetyRuleTestArgs, effects = [Read]);
 crate::register_shell_command_context!(
-    AgentRuleTestArgs,
-    ShellCommandContextRequirement::new::<AgentRuleTestArgs>()
+    SafetyRuleTestArgs,
+    ShellCommandContextRequirement::new::<SafetyRuleTestArgs>()
         .with_required_contexts(&[
             ShellContextKind::ShellWorkspace,
             ShellContextKind::RuleRefinement,

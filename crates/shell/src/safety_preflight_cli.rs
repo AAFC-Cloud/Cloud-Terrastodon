@@ -1,34 +1,37 @@
 use crate::AgentApprovalStore;
-use crate::scope_command::ScopeSubcommand;
-use crate::variable_command::VariableSubcommand;
-use cloud_terrastodon_execution::ResourceCapabilityRight;
-use cloud_terrastodon_execution::ResourceDescriptor;
-use cloud_terrastodon_execution::ResourceKind;
-use std::collections::BTreeMap;
-type Bindings = Vec<BTreeMap<String, Option<PreflightInput>>>;
 use crate::AgentShellStage;
-use crate::AuthPreflightReport;
-use crate::AuthPreflightStage;
 use crate::CloudTerrastodonShellExpression;
+use crate::SafetyPreflightReport;
+use crate::SafetyPreflightStage;
 use crate::ShellCommand;
 use crate::ShellVariables;
 use crate::pipeline_behavior::PipelineBehavior;
 use crate::preflight_input::PreflightInput;
+use crate::scope_command::ScopeSubcommand;
 use crate::shell_children::ShellChildren;
 use crate::shell_review_step::ShellReviewStep;
 use crate::shell_stage_command::ShellStageCommand;
 use crate::stream_consumption::StreamConsumption;
+use crate::variable_command::VariableSubcommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+use cloud_terrastodon_execution::ResourceCapabilityRight;
+use cloud_terrastodon_execution::ResourceDescriptor;
+use cloud_terrastodon_execution::ResourceKind;
 use eyre::Result;
 use facet::Facet;
-#[derive(Facet)]
-pub struct AuthPreflightArgs {
+use std::collections::BTreeMap;
+
+type Bindings = Vec<BTreeMap<String, Option<PreflightInput>>>;
+
+/// Inspect the execution plan without running the quoted expression.
+#[derive(Debug, Facet)]
+pub struct SafetyPreflightArgs {
     /// Shell expression to inspect.
     #[facet(figue::positional)]
     pub expression: String,
 }
-impl AuthPreflightArgs {
+impl SafetyPreflightArgs {
     pub(crate) async fn invoke(
         self,
         executor: &CloudTerrastodonExecutor,
@@ -49,7 +52,7 @@ impl AuthPreflightArgs {
             rule_store,
         )
         .await?;
-        Ok(CliOutput::facet(AuthPreflightReport { stages }))
+        Ok(CliOutput::facet(SafetyPreflightReport { stages }))
     }
 
     #[allow(
@@ -62,7 +65,7 @@ impl AuthPreflightArgs {
         variables: Option<&ShellVariables>,
         mut inherited: PreflightInput,
         path: &str,
-        stages: &mut Vec<AuthPreflightStage>,
+        stages: &mut Vec<SafetyPreflightStage>,
         bindings: &mut Bindings,
         rule_store: &AgentApprovalStore,
     ) -> Result<PreflightInput> {
@@ -107,7 +110,7 @@ impl AuthPreflightArgs {
         prior: PreflightInput,
         last: bool,
         path: &str,
-        stages: &mut Vec<AuthPreflightStage>,
+        stages: &mut Vec<SafetyPreflightStage>,
         bindings: &mut Bindings,
         rule_store: &AgentApprovalStore,
     ) -> Result<PreflightInput> {
@@ -133,7 +136,7 @@ impl AuthPreflightArgs {
         if consumption == Some(StreamConsumption::Bind) {
             let read = crate::stream_read::StreamRead::request(&stage, executor)?;
             stages.push(
-                AuthPreflightStage::preview(executor, "stream read", read, false, false, path)
+                SafetyPreflightStage::preview(executor, "stream read", read, false, false, path)
                     .await,
             );
         }
@@ -325,10 +328,10 @@ impl AuthPreflightArgs {
         executor: &CloudTerrastodonExecutor,
         deferred: bool,
         path: &str,
-        stages: &mut Vec<AuthPreflightStage>,
+        stages: &mut Vec<SafetyPreflightStage>,
     ) -> Result<()> {
         stages.push(
-            AuthPreflightStage::preview(
+            SafetyPreflightStage::preview(
                 executor,
                 &stage.command,
                 stage.decision_for_executor(executor),
@@ -350,7 +353,7 @@ impl AuthPreflightArgs {
         parent: &CloudTerrastodonExecutor,
         variables: Option<&ShellVariables>,
         path: &str,
-        stages: &mut Vec<AuthPreflightStage>,
+        stages: &mut Vec<SafetyPreflightStage>,
         outer: &PreflightInput,
         bindings: &Bindings,
         rule_store: &AgentApprovalStore,
@@ -410,5 +413,5 @@ impl AuthPreflightArgs {
         Ok(outputs)
     }
 }
-cloud_terrastodon_registry::register_thing!(AuthPreflightArgs);
-cloud_terrastodon_registry::register_agent_command!(AuthPreflightArgs, effects = []);
+cloud_terrastodon_registry::register_thing!(SafetyPreflightArgs);
+cloud_terrastodon_registry::register_agent_command!(SafetyPreflightArgs, effects = []);

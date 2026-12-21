@@ -17,6 +17,7 @@ use crate::RepoCommand;
 use crate::RepoLocationRecord;
 use crate::RequestCommand;
 use crate::RuleEvaluationContext;
+use crate::SafetyArgs;
 use crate::ShellRuleExpression;
 use crate::ShellToolResults;
 use crate::ShellVariables;
@@ -25,8 +26,6 @@ use crate::TutorCommand;
 use crate::WriteCommand;
 use crate::as_command::AsCommand;
 use crate::assert_command::AssertCommand;
-use crate::auth_command::AuthCommand;
-use crate::auth_command::AuthSubcommand;
 use crate::chars_command::CharsCommand;
 use crate::count_command::CountCommand;
 use crate::debug_command::DebugCommand;
@@ -57,7 +56,6 @@ use crate::shell_row_operation::ShellRowOperation;
 use crate::shell_variable_access::ShellVariableAccess;
 use crate::sort_command::SortCommand;
 use crate::substring_command::SubstringCommand;
-use crate::test_command::TestCommand;
 use crate::tool_result_command::ToolResultCommand;
 use crate::trace_command::TraceCommand;
 use crate::try_command::TryCommand;
@@ -122,7 +120,7 @@ pub enum ShellCommand {
     Stream(crate::stream_command::StreamCommand),
     /// Inspect and sign in to Cloud Terrastodon accounts.
     Account(AccountCommand),
-    /// Manage Agent Chat threads and command approval rules.
+    /// Manage Agent Chat conversations, windows and instructions.
     Agent(AgentArgs),
     /// Choose how to display the previous result.
     #[facet(
@@ -143,8 +141,8 @@ pub enum ShellCommand {
     Disclose(DiscloseCommand),
     Declassify(crate::declassify_command::DeclassifyCommand),
     Review(crate::review_command::ReviewCommand),
-    /// Inspect authorization policy.
-    Auth(AuthCommand),
+    /// Manage profiles and inspect command execution and disclosure permissions.
+    Safety(SafetyArgs),
     /// Emit a debug log and keep the previous result.
     Debug(DebugCommand),
     /// Emit an authorization denial inside rule evaluation.
@@ -180,8 +178,6 @@ pub enum ShellCommand {
     Info(InfoCommand),
     /// Compare the previous result with a JSON value, e.g. is >= 1 or is not null.
     Is(IsCommand),
-    /// Evaluate the profile's execution and disclosure rules without running the preceding commands.
-    Test(TestCommand),
     /// Fail unless the previous result is true or a nonempty list of true values.
     Assert(AssertCommand),
     /// Take the last N rows in their original order, defaulting to one.
@@ -288,6 +284,7 @@ impl ShellCommandArgs {
             ShellCommand::Open(_) => Some(ShellPipelineShape::reflected(ResourceDescriptor::SHAPE)),
             ShellCommand::Account(args) => args.static_source_shape(),
             ShellCommand::Agent(args) => args.static_source_shape(),
+            ShellCommand::Safety(args) => Some(args.static_source_shape()),
             ShellCommand::RequireReview(_) => Some(ShellPipelineShape::reflected(<()>::SHAPE)),
             ShellCommand::Deny(_) => Some(ShellPipelineShape::reflected(
                 OperationAuthorizationDenyDetails::SHAPE,
@@ -349,7 +346,7 @@ impl ShellCommandArgs {
             }
             ShellCommand::Account(args) => args.prepare(approval_notes),
             ShellCommand::Agent(args) => {
-                let command = args.prepare(rule_change)?;
+                let command = args.prepare()?;
                 Ok((command, command.name.clone(), false))
             }
             ShellCommand::As(args) => args.prepare(),
@@ -389,10 +386,8 @@ impl ShellCommandArgs {
                 let command = AgentShellCommand::for_args(args)?;
                 Ok((command, command.name.clone(), false))
             }
-            ShellCommand::Auth(AuthCommand {
-                command: AuthSubcommand::Preflight(args),
-            }) => {
-                let command = AgentShellCommand::for_args(args)?;
+            ShellCommand::Safety(args) => {
+                let command = args.prepare(rule_change)?;
                 Ok((command, command.name.clone(), false))
             }
             ShellCommand::Debug(args) => args.log.prepare(args),
@@ -418,10 +413,6 @@ impl ShellCommandArgs {
             ShellCommand::If(args) => args.prepare(),
             ShellCommand::Info(args) => args.log.prepare(args),
             ShellCommand::Is(args) => args.prepare(),
-            ShellCommand::Test(args) => {
-                let command = AgentShellCommand::for_args(args)?;
-                Ok((command, command.name.clone(), false))
-            }
             ShellCommand::Assert(args) => {
                 let command = AgentShellCommand::for_args(args)?;
                 Ok((command, command.name.clone(), false))
@@ -545,9 +536,9 @@ impl ShellCommandArgs {
                         format!("{actor} in notebook {notebook_id}, cell {cell_id}")
                     }
                 })),
-            ShellCommand::Auth(AuthCommand {
-                command: AuthSubcommand::Preflight(a),
-            }) => a.invoke(executor, variables, rule_store).await,
+            ShellCommand::Safety(args) => {
+                Box::pin(args.invoke_in_workspace(executor, rule_store, variables, children)).await
+            }
             ShellCommand::Count(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Debug(args) => {
                 args.log
@@ -595,9 +586,6 @@ impl ShellCommandArgs {
                 args.log.invoke(input, Level::INFO, executor.cancellation())
             }
             ShellCommand::Is(args) => args.invoke(input, executor.cancellation()),
-            ShellCommand::Test(args) => {
-                args.invoke(executor, rule_store, variables, children).await
-            }
             ShellCommand::Assert(args) => args.invoke(input),
             ShellCommand::Last(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Limit(args) => args.invoke(input, executor.cancellation()),
@@ -767,14 +755,13 @@ impl ShellCommandArgs {
                     bail!("shape must be resolved during pipeline planning");
                 }
                 ShellCommand::Account(_)
-                | ShellCommand::Test(_)
                 | ShellCommand::Assert(_)
                 | ShellCommand::RunAs(_)
                 | ShellCommand::Repo(_)
                 | ShellCommand::Open(_)
                 | ShellCommand::Read(_)
                 | ShellCommand::Write(_)
-                | ShellCommand::Auth(_)
+                | ShellCommand::Safety(_)
                 | ShellCommand::Disclose(_)
                 | ShellCommand::Hide(_)
                 | ShellCommand::Background(_)

@@ -346,7 +346,8 @@ impl ShellRuleExpression {
             ),
             (
                 Self::CONFIRMATION_ID,
-                1,
+                // The operation list now identifies `safety rule add` by its new argument type.
+                2,
                 "Require fresh approval for interactive agent operations",
                 Self::interactive_approval()?,
             ),

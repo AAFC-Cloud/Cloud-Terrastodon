@@ -158,8 +158,8 @@ impl AgentShellStage {
 
 #[cfg(test)]
 mod tests {
-    use crate::AuthPreflightReport;
     use crate::CloudTerrastodonShellExpression;
+    use crate::SafetyPreflightReport;
     use crate::ShellVariables;
     use cloud_terrastodon_app::CliOutput;
     use cloud_terrastodon_cache::WorkCache;
@@ -206,7 +206,7 @@ mod tests {
 
                 let source =
                     r#"echo '{"name":"secret-alpha"}' | from json | hide | select name | disclose"#;
-                let preview = "auth preflight 'echo data | hide | disclose'";
+                let preview = "safety preflight 'echo data | hide | disclose'";
                 assert!(run(source, &executor).await.is_err());
                 let log = Arc::new(OperationAuthorizationDecisionLog::in_memory());
                 let permit_id = OperationAuthorizationPermitDetails::new_permit_id();
@@ -247,7 +247,10 @@ mod tests {
                 let allowed = executor.with_authorization_policy(log.clone());
                 for (exec, expected) in [(&executor, "Ask"), (&allowed, "Permit")] {
                     let report = run(preview, exec).await?;
-                    let report = report.peek_facet().unwrap().get::<AuthPreflightReport>()?;
+                    let report = report
+                        .peek_facet()
+                        .unwrap()
+                        .get::<SafetyPreflightReport>()?;
                     let last = report.stages.last().unwrap();
                     assert_eq!(last.decision, expected);
                     assert!(last.has_hidden_inputs);
@@ -279,7 +282,10 @@ mod tests {
                     },
                 ))?;
                 let report = run(preview, &allowed).await?;
-                let report = report.peek_facet().unwrap().get::<AuthPreflightReport>()?;
+                let report = report
+                    .peek_facet()
+                    .unwrap()
+                    .get::<SafetyPreflightReport>()?;
                 assert_eq!(report.stages.last().unwrap().decision, "Deny");
                 Ok(())
             })

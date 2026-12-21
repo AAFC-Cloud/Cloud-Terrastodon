@@ -43,7 +43,7 @@ without giving a model the result if the policy is wrong. Start with inspection
 in the notebook, using synthetic names here.
 
 ```text
-auth preflight 'run-as agent { az rg list --tenant badone --account supersecret }'
+safety preflight 'run-as agent { az rg list --tenant badone --account supersecret }'
 ```
 
 Inspection should identify the effective principal, the resolved target or the
@@ -133,7 +133,7 @@ is unknown.
    using [registered planners](../../crates/shell/src/registered_pipeline_planner.rs)
    and a fallback command match. A shape query can replace earlier invocations
    with inspection.
-5. Preparation derives callers and checks known inputs. [`auth preflight`](../../crates/shell/src/auth_preflight_cli.rs)
+5. Preparation derives callers and checks known inputs. [`safety preflight`](../../crates/shell/src/safety_preflight_cli.rs)
    separately walks branches, row templates and possible inputs.
    [Notebook analysis](../../crates/shell/src/notebook_agent_access.rs) walks
    executable paths again. [Execution](../../crates/shell/src/cloud_terrastodon_prepared_shell_expression.rs)

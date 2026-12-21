@@ -254,7 +254,7 @@ async fn nested_notebook_tests_use_the_saved_selection_and_restore_the_caller() 
             index: 0,
             name: None,
             kind: NotebookCellKind::Code,
-            source: "echo private | test --execute deny --disclose deny".into(),
+            source: "echo private | safety test --execute deny --disclose deny".into(),
             disclosure: NotebookCellDisclosure::Private,
         },
     )?;

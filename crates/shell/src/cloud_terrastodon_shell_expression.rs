@@ -505,6 +505,19 @@ impl CloudTerrastodonShellExpression {
             "grep" => Some("Use lines | find TERM. Run 'tutor search'."),
             "head" => Some("Use limit 5. Run 'tutor pipes'."),
             "tail" => Some("Use last 5. Run 'tutor pipes'."),
+            "test" if position > 1 => {
+                Some("Use `| safety test` to check execution and disclosure rules.")
+            }
+            "auth" if stage_args.get(1).is_some_and(|arg| arg == "preflight") => {
+                Some("Use `safety preflight` to preview a quoted command.")
+            }
+            "agent"
+                if stage_args
+                    .get(1)
+                    .is_some_and(|arg| matches!(arg.as_str(), "rule" | "profile")) =>
+            {
+                Some("Use `safety rule` or `safety profile` to manage permissions.")
+            }
             _ => None,
         };
 
@@ -654,6 +667,16 @@ impl CloudTerrastodonShellExpression {
             Ok(parsed) => parsed,
             Err(error) => {
                 if let Some(help) = HelpCommand::normalize_request(args)? {
+                    // Converting a dry run into an ordinary help stage would execute its prefix.
+                    ensure!(
+                        position == 1
+                            || !matches!(
+                                command_path.as_str(),
+                                "safety test" | "safety preflight" | "safety rule test"
+                            ),
+                        "Open `{}` separately to avoid running the preceding commands",
+                        help.join(" ")
+                    );
                     return Self::parse_command(help, position);
                 }
                 return Err(error).wrap_err_with(|| {
@@ -1923,26 +1946,29 @@ impl CloudTerrastodonShellExpression {
                     ensure!(has_input, "flatten requires input from a previous command");
                     None
                 }
-                ShellCommand::Test(_) => {
-                    ensure!(index > 0, "Pipe a command into test");
-                    ensure!(
-                        rewrite.is_none(),
-                        "Test a pipeline before applying shape or another test"
-                    );
-                    let mut stages = Vec::new();
-                    for (offset, previous) in self.commands[..index].iter().enumerate() {
-                        stages.push(previous.review(None, None)?);
-                        Self::expand_children(previous, variables, offset > 0, None, &mut stages)?;
+                ShellCommand::Safety(args) => {
+                    if args.tests_pipeline(index > 0)? {
+                        ensure!(
+                            rewrite.is_none(),
+                            "Use safety test before shape and only once per pipeline"
+                        );
+                        let mut stages = Vec::new();
+                        for (offset, previous) in self.commands[..index].iter().enumerate() {
+                            stages.push(previous.review(None, None)?);
+                            Self::expand_children(
+                                previous,
+                                variables,
+                                offset > 0,
+                                None,
+                                &mut stages,
+                            )?;
+                        }
+                        rewrite = Some(PipelineRewrite::Test {
+                            position: stage.position,
+                            stages,
+                        });
                     }
-                    stages.retain(|stage| stage.will_execute && !stage.is_caller_transition());
-                    ensure!(!stages.is_empty(), "No commands to test");
-                    rewrite = Some(PipelineRewrite::Test {
-                        position: stage.position,
-                        stages,
-                    });
-                    Some(ShellPipelineShape::reflected(
-                        Vec::<crate::RuleTestResult>::SHAPE,
-                    ))
+                    Some(args.static_source_shape())
                 }
                 ShellCommand::Assert(_) => {
                     ensure!(has_input, "assert requires input from a previous command");
@@ -1994,6 +2020,8 @@ mod tests {
     use super::*;
     use crate::AgentApprovalRule;
     use crate::AgentChatThreadId;
+    use crate::SafetyArgs;
+    use crate::SafetyCommand;
     use crate::ShellRuleEngine;
     use crate::ShellRuleEntry;
     use crate::ShellRuleExpression;
@@ -2269,18 +2297,18 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn shell_rule_test_checks_a_proposed_edit_without_saving_it() -> Result<()> {
+    #[test]
+    fn shell_rule_test_checks_a_proposed_edit_without_saving_it() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let store = AgentApprovalStore::new(directory.path().to_path_buf());
         let policy =
             store.enable_shell_rules(vec![crate::ShellRuleExpression::for_operation_decision(
-                &AgentShellCommand::resolve("agent rule add")?.canonical_operation_name(),
+                &AgentShellCommand::resolve("safety rule add")?.canonical_operation_name(),
                 None,
                 AgentApprovalRule::Deny,
             )?])?;
         let expression: CloudTerrastodonShellExpression =
-            r#"agent rule test -- "agent rule add --command echo --action deny""#.parse()?;
+            r#"safety rule test -- "safety rule add --command echo --action deny""#.parse()?;
         let evaluation = expression.single_stage()?.evaluate(&policy)?;
         assert_eq!(evaluation.evaluation.effective_rule, AgentApprovalRule::Ask);
 
@@ -2288,20 +2316,19 @@ mod tests {
             .commands
             .try_into()
             .unwrap_or_else(|_| panic!("expected one policy test stage"));
-        let ShellCommand::Agent(args) = stage.into_args().into_shell_command().unwrap() else {
-            panic!("expected an agent shell command");
+        let ShellCommand::Safety(SafetyArgs {
+            command: SafetyCommand::Rule(args),
+        }) = stage.into_args().into_shell_command().unwrap()
+        else {
+            panic!("expected a safety rule command");
         };
         let output = CancellationToken::new()
-            .with_async_scope(async |scope| {
-                args.invoke_with_store(&scope, &store, ExecutionOrigin::User)
-                    .await
-            })
-            .await?;
+            .with_scope(|scope| args.invoke_with_store(&scope, &store, ExecutionOrigin::User))?;
         let value = output.peek_facet().unwrap();
         let [evaluation] = value.get::<Vec<AgentShellStageEvaluation>>()?.as_slice() else {
             panic!("expected one speculative review");
         };
-        assert_eq!(evaluation.stage.command, "agent rule add");
+        assert_eq!(evaluation.stage.command, "safety rule add");
         assert_eq!(
             evaluation.evaluation.effective_rule,
             AgentApprovalRule::Deny
@@ -2507,34 +2534,40 @@ mod tests {
             assert!(help("help list --short --text").is_err());
 
             for input in [
-                "help list agent rule",
-                "agent rule help list",
-                "agent rule --help",
+                "help list safety rule",
+                "safety rule help list",
+                "safety rule --help",
             ] {
                 let output = help(input)?;
                 let tree = output.peek_facet().unwrap().get::<ShellHelpCommand>()?;
-                assert_eq!(tree.path, "agent rule");
-                assert_eq!(tree.subcommands.len(), 3);
+                assert_eq!(tree.path, "safety rule");
+                assert_eq!(tree.subcommands.len(), 5);
                 let text = render_text(&output)?;
-                assert!(text.contains("agent rule add"));
-                assert!(text.contains("agent rule list"));
-                assert!(text.contains("agent rule test"));
+                assert!(text.contains("safety rule add"));
+                assert!(text.contains("safety rule list"));
+                assert!(text.contains("safety rule test"));
                 assert!(!text.contains("azure resource-group list"));
             }
-            let output = help("agent rule help list --short")?;
+            let output = help("safety rule help list --short")?;
             assert_eq!(
                 output.peek_facet().unwrap().get::<Vec<String>>()?,
-                &["agent rule add", "agent rule list", "agent rule test"]
+                &[
+                    "safety rule add",
+                    "safety rule list",
+                    "safety rule show",
+                    "safety rule template",
+                    "safety rule test"
+                ]
             );
-            let output = help("agent rule add --help")?;
+            let output = help("safety rule add --help")?;
             let leaf = output.peek_facet().unwrap().get::<ShellHelpCommand>()?;
-            assert_eq!(leaf.path, "agent rule add");
+            assert_eq!(leaf.path, "safety rule add");
             let text = render_text(&output)?;
             assert!(text.contains("--exact-arguments"));
-            assert!(!text.contains("agent rule test"));
-            let output = help("help agent rule list")?;
+            assert!(!text.contains("safety rule test"));
+            let output = help("help safety rule list")?;
             let text = render_text(&output)?;
-            assert!(text.contains("agent rule list"));
+            assert!(text.contains("safety rule list"));
             assert!(!text.contains("--exact-arguments"));
             let output = help("--help")?;
             let text = render_text(&output)?;
@@ -2589,7 +2622,7 @@ mod tests {
         use crate::shell_help_argument::ShellHelpArgument;
 
         CancellationToken::new().with_scope(|scope| {
-            let invocation = "agent rule add --help | select arguments";
+            let invocation = "safety rule add --help | select arguments";
             let valid: CloudTerrastodonShellExpression = format!("{invocation} | shape").parse()?;
             let rewrite = valid.preflight(None, None)?.unwrap();
             let described = rewrite.evaluate(&scope)?;
@@ -2774,7 +2807,7 @@ mod tests {
     #[test]
     fn searches_scoped_help_for_a_literal_flag() -> Result<()> {
         CancellationToken::new().with_scope(|scope| {
-            let invocation = "help agent rule add --text | select -- --exact-arguments";
+            let invocation = "help safety rule add --text | select -- --exact-arguments";
             let schema: CloudTerrastodonShellExpression =
                 format!("{invocation} | shape").parse()?;
             let rewrite = schema.preflight(None, None)?.unwrap();
@@ -3250,13 +3283,13 @@ mod tests {
 
     #[test]
     fn read_only_review_rejects_a_write_after_an_unresolved_service_read() -> Result<()> {
-        let command = "az resource-group list | agent rule add --command echo --action allow";
+        let command = "az resource-group list | safety rule add --command echo --action allow";
         let expression: CloudTerrastodonShellExpression = command.parse()?;
         let error = expression.review_read_only().unwrap_err();
         assert!(
             error
                 .to_string()
-                .contains("agent rule add is unavailable in read-only mode")
+                .contains("safety rule add is unavailable in read-only mode")
         );
 
         // Shape inspection uses the registered read's schema without running it.
@@ -3266,11 +3299,11 @@ mod tests {
         assert_eq!(stages.iter().filter(|stage| stage.will_execute).count(), 1);
 
         // Manual notebook review admits write commands available in the notebook context.
-        let notebook_stages = "agent rule add --command echo --action allow"
+        let notebook_stages = "safety rule add --command echo --action allow"
             .parse::<CloudTerrastodonShellExpression>()?
             .review_notebook()?;
         assert_eq!(notebook_stages.len(), 1);
-        assert_eq!(notebook_stages[0].command, "agent rule add");
+        assert_eq!(notebook_stages[0].command, "safety rule add");
         Ok(())
     }
 
@@ -3426,7 +3459,7 @@ r#"permit --scope thread --message "allowed by rule-two" "#,
         for invalid in [
             "az rg list",
             "for-each 'echo {}'",
-            "agent rule add --command echo --action permit",
+            "safety rule add --command echo --action permit",
             r#"if { value false } { az rg list } { permit --any-args }"#,
             r#"if { value true } { permit --any-args } { az tenant list }"#,
             r#"if { value true } { permit --any-args --equivalent-args }"#,

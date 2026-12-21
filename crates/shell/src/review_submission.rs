@@ -357,9 +357,9 @@ mod tests {
     async fn previewing_and_saving_a_future_rule_leaves_the_completed_attempt_alone() -> Result<()>
     {
         use crate::AgentCommandPolicy;
-        use crate::AgentRuleTestArgs;
         use crate::AgentShellStageEvaluation;
         use crate::CommandProfileId;
+        use crate::SafetyRuleTestArgs;
         use cloud_terrastodon_execution::OperationAuthorizationPolicy;
         let temp = tempfile::tempdir()?;
         let store = AgentApprovalStore::new(temp.path().into());
@@ -386,7 +386,7 @@ mod tests {
         let stage = expression.review_stages(None)?.remove(0);
         let deny = stage.exact_shell_rule(Rule::Deny)?;
         let before = store.load()?.rule_records().len();
-        let from_cli = AgentRuleTestArgs {
+        let from_cli = SafetyRuleTestArgs {
             profile: None,
             preview_rule: Some(deny.clone()),
             arguments: vec!["echo hello".into()],

@@ -1,8 +1,8 @@
 use cloud_terrastodon_shell::AgentRuleId;
 use cloud_terrastodon_shell::AgentRuleRecord;
-use cloud_terrastodon_shell::AgentRuleTemplate;
-use cloud_terrastodon_shell::AgentRuleTemplateArgs;
 use cloud_terrastodon_shell::RuleTarget;
+use cloud_terrastodon_shell::SafetyRuleTemplate;
+use cloud_terrastodon_shell::SafetyRuleTemplateArgs;
 use cloud_terrastodon_shell::ShellRuleExpression;
 use eyre::Result;
 
@@ -13,7 +13,7 @@ pub(super) struct AgentChatShellRuleDraft {
     pub description: String,
     pub expression: String,
     pub target: RuleTarget,
-    pub template: AgentRuleTemplate,
+    pub template: SafetyRuleTemplate,
     pub account: String,
     pub tenant: String,
 }
@@ -34,8 +34,8 @@ impl AgentChatShellRuleDraft {
     }
 
     pub fn template_expression(&self) -> Result<ShellRuleExpression> {
-        let needs_pair = self.template != AgentRuleTemplate::HumanReads;
-        AgentRuleTemplateArgs {
+        let needs_pair = self.template != SafetyRuleTemplate::HumanReads;
+        SafetyRuleTemplateArgs {
             template: self.template,
             account: needs_pair
                 .then(|| self.account.trim().parse())

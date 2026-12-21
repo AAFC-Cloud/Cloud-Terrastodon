@@ -214,7 +214,7 @@ mod tests {
     async fn unavailable_reviewer_cannot_authorize_a_policy_edit() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = AgentApprovalStore::new(dir.path().into());
-        let request = agent_request("agent rule add --command echo --action permit")?;
+        let request = agent_request("safety rule add --command echo --action permit")?;
         let log = OperationAuthorizationDecisionLog::in_memory();
         let proposal = cloud_terrastodon_shell::ShellRuleExpression::for_agent_fields(
             &request,
@@ -399,7 +399,7 @@ mod tests {
                 )
                 .with_scope_context(context)
                 .with_authorization_policy(Arc::new(policy));
-                let preview = "auth preflight 'run-as agent { echo first }; echo second'"
+                let preview = "safety preflight 'run-as agent { echo first }; echo second'"
                     .parse::<CloudTerrastodonShellExpression>()?
                     .prepare_notebook(&exec)
                     .await?;
@@ -411,7 +411,7 @@ mod tests {
                 let report = output
                     .peek_facet()
                     .unwrap()
-                    .get::<cloud_terrastodon_shell::AuthPreflightReport>()?;
+                    .get::<cloud_terrastodon_shell::SafetyPreflightReport>()?;
                 assert_eq!(report.stages[1].decision, "Ask");
                 assert_eq!(report.stages[2].decision, "Permit");
                 assert!(prompts.try_recv().is_err());

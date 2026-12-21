@@ -9,9 +9,9 @@ use facet::Shape;
 
 /// List named rule profiles and the active selection.
 #[derive(Debug, Facet)]
-pub struct AgentProfileListArgs {}
+pub struct SafetyProfileListArgs {}
 
-impl AgentProfileListArgs {
+impl SafetyProfileListArgs {
     pub(crate) fn invoke(self, store: &AgentApprovalStore) -> Result<CliOutput> {
         let policy = store.load()?;
         let rows = policy
@@ -26,11 +26,11 @@ impl AgentProfileListArgs {
     }
 }
 
-cloud_terrastodon_registry::register_thing!(AgentProfileListArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentProfileListArgs, effects = [Read]);
+cloud_terrastodon_registry::register_thing!(SafetyProfileListArgs);
+cloud_terrastodon_registry::register_agent_command!(SafetyProfileListArgs, effects = [Read]);
 crate::register_shell_command_context!(
-    AgentProfileListArgs,
-    ShellCommandContextRequirement::new::<AgentProfileListArgs>()
+    SafetyProfileListArgs,
+    ShellCommandContextRequirement::new::<SafetyProfileListArgs>()
         .with_required_contexts(&[
             ShellContextKind::ShellWorkspace,
             ShellContextKind::RuleRefinement

@@ -82,10 +82,10 @@ mod tests {
         )
         .parse()
     }
-    use crate::AuthPreflightReport;
     use crate::CloudTerrastodonShellExpression as Expression;
     use crate::CommandProfilePolicy;
     use crate::NotebookAgentAccess;
+    use crate::SafetyPreflightReport;
     use crate::ShellRuleExpression;
     use crate::ShellVariables;
     use cloud_terrastodon_cache::WorkCache;
@@ -288,7 +288,7 @@ mod tests {
             for source in ["run-as agent { $x = 1 }", "if { echo true } { run-as agent { var unset x } }"] {
                 assert!(!source.parse::<Expression>()?.is_read_only_with_variables(&vars)?, "{source}");
             }
-            let preview = "if { echo yes } { auth preflight 'run-as agent { echo hi }' }".parse::<Expression>()?;
+            let preview = "if { echo yes } { safety preflight 'run-as agent { echo hi }' }".parse::<Expression>()?;
             assert_eq!(preview.notebook_agent_access()?, NotebookAgentAccess::Preview);
             let literal = "echo 'run-as agent { echo hi }'".parse::<Expression>()?;
             assert_eq!(literal.notebook_agent_access()?, NotebookAgentAccess::None);
@@ -372,8 +372,8 @@ mod tests {
         executor: &CloudTerrastodonExecutor,
         vars: &ShellVariables,
         store: &AgentApprovalStore,
-    ) -> Result<crate::AuthPreflightReport> {
-        let output = crate::auth_preflight_cli::AuthPreflightArgs {
+    ) -> Result<crate::SafetyPreflightReport> {
+        let output = crate::SafetyPreflightArgs {
             expression: source.into(),
         }
         .invoke(executor, Some(vars), store)
@@ -381,7 +381,7 @@ mod tests {
         Ok(output
             .peek_facet()
             .unwrap()
-            .get::<crate::AuthPreflightReport>()?
+            .get::<crate::SafetyPreflightReport>()?
             .clone())
     }
 
@@ -926,7 +926,7 @@ mod tests {
                     [cloud_terrastodon_execution::ResourceCapabilityRight::Control]
                 );
                 let source = "$heard | run-as agent { count }";
-                let preview = format!("auth preflight '{source}'")
+                let preview = format!("safety preflight '{source}'")
                     .parse::<Expression>()?
                     .prepare_notebook_with_variables(&executor, Some(&vars), false)
                     .await?;
@@ -936,7 +936,7 @@ mod tests {
                 let count = &report
                     .peek_facet()
                     .unwrap()
-                    .get::<AuthPreflightReport>()?
+                    .get::<SafetyPreflightReport>()?
                     .stages[2];
                 assert_eq!(count.decision, "Ask");
                 assert_eq!(count.resources.len(), 1);
@@ -1145,29 +1145,29 @@ mod tests {
                     .await;
                 let error = denied.err().expect("must fail before dispatch");
                 assert!(format!("{error:#}").contains("Denied"), "{error:#}");
-                let preview = "auth preflight 'run-as agent { echo blocked }; echo blocked'"
+                let preview = "safety preflight 'run-as agent { echo blocked }; echo blocked'"
                     .parse::<Expression>()?
                     .prepare_notebook(&exec)
                     .await?
                     .invoke_with_variables(&exec, &vars)
                     .await?;
-                let report = preview.peek_facet().unwrap().get::<AuthPreflightReport>()?;
+                let report = preview.peek_facet().unwrap().get::<SafetyPreflightReport>()?;
                 assert_eq!(report.stages[1].decision, "Deny");
                 assert_eq!(report.stages[2].decision, "Permit");
-                let preview = "auth preflight 'if { echo yes } { if { echo yes } { run-as agent { echo blocked } } } { echo blocked }'"
+                let preview = "safety preflight 'if { echo yes } { if { echo yes } { run-as agent { echo blocked } } } { echo blocked }'"
                     .parse::<Expression>()?.prepare_notebook(&exec).await?
                     .invoke_with_variables(&exec, &vars).await?;
-                let report = preview.peek_facet().unwrap().get::<AuthPreflightReport>()?;
+                let report = preview.peek_facet().unwrap().get::<SafetyPreflightReport>()?;
                 assert_eq!(report.stages[5].decision, "Deny");
                 assert!(report.stages[5].reason.starts_with("if then / if then / "));
                 assert_eq!(report.stages[6].decision, "Permit");
-                let preview = "auth preflight 'echo data | hide | run-as agent { echo }; echo clean'"
+                let preview = "safety preflight 'echo data | hide | run-as agent { echo }; echo clean'"
                     .parse::<Expression>()?
                     .prepare_notebook(&exec)
                     .await?
                     .invoke_with_variables(&exec, &vars)
                     .await?;
-                let report = preview.peek_facet().unwrap().get::<AuthPreflightReport>()?;
+                let report = preview.peek_facet().unwrap().get::<SafetyPreflightReport>()?;
                 assert!(report.stages[3].has_hidden_inputs);
                 assert!(!report.stages[4].has_hidden_inputs);
                 assert!(

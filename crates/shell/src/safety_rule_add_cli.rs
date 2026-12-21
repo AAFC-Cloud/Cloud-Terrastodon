@@ -20,7 +20,7 @@ use teamy_cancellation::CancellationScope;
 
 /// Propose a `ct` shell authorization rule or replacement revision for human review.
 #[derive(Debug, Facet)]
-pub struct AgentRuleAddArgs {
+pub struct SafetyRuleAddArgs {
     /// Rule profile to edit. Omit for the active profile.
     #[facet(figue::named)]
     pub profile: Option<CommandProfileId>,
@@ -47,7 +47,7 @@ pub struct AgentRuleAddArgs {
     pub action: Option<AgentApprovalRule>,
 }
 
-impl AgentRuleAddArgs {
+impl SafetyRuleAddArgs {
     /// Resolve and statically validate the `ct` shell rule expression proposed by these arguments.
     pub fn into_shell_rule(self) -> Result<ShellRuleExpression> {
         self.shell_rule()
@@ -102,7 +102,7 @@ impl AgentRuleAddArgs {
         _origin: ExecutionOrigin,
     ) -> Result<CliOutput> {
         let expression = self.shell_rule()?;
-        let record = scope.with_deferral("saving an Agent Chat shell rule proposal", |_| {
+        let record = scope.with_deferral("saving a shell rule proposal", |_| {
             store.propose_rule(
                 &self.profile.unwrap_or_default(),
                 self.id.as_ref(),
@@ -127,11 +127,11 @@ impl AgentRuleAddArgs {
     }
 }
 
-cloud_terrastodon_registry::register_thing!(AgentRuleAddArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentRuleAddArgs, effects = [Read, Write]);
+cloud_terrastodon_registry::register_thing!(SafetyRuleAddArgs);
+cloud_terrastodon_registry::register_agent_command!(SafetyRuleAddArgs, effects = [Read, Write]);
 crate::register_shell_command_context!(
-    AgentRuleAddArgs,
-    ShellCommandContextRequirement::new::<AgentRuleAddArgs>()
+    SafetyRuleAddArgs,
+    ShellCommandContextRequirement::new::<SafetyRuleAddArgs>()
         .with_required_contexts(&[
             ShellContextKind::ShellWorkspace,
             ShellContextKind::RuleRefinement,
@@ -147,7 +147,7 @@ mod tests {
 
     #[test]
     fn rejects_a_typo_in_a_shorthand_rule() {
-        let args = AgentRuleAddArgs {
+        let args = SafetyRuleAddArgs {
             profile: None,
             target: RuleTarget::Execute,
             id: None,
@@ -167,13 +167,13 @@ mod tests {
 
     #[test]
     fn exact_arguments_cannot_redirect_a_rule_to_help() {
-        let args = AgentRuleAddArgs {
+        let args = SafetyRuleAddArgs {
             profile: None,
             target: RuleTarget::Execute,
             id: None,
             expression: None,
             description: None,
-            command: Some("agent rule add".to_owned()),
+            command: Some("safety rule add".to_owned()),
             exact_arguments: Some("--help".to_owned()),
             action: Some(AgentApprovalRule::Allow),
         };
@@ -181,7 +181,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("exact arguments must invoke agent rule add")
+                .contains("exact arguments must invoke safety rule add")
         );
     }
 }

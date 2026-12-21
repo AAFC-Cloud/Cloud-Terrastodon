@@ -9,13 +9,13 @@ use teamy_cancellation::CancellationScope;
 
 /// Select the profile followed by unpinned chats and notebooks.
 #[derive(Debug, Facet)]
-pub struct AgentProfileUseArgs {
+pub struct SafetyProfileUseArgs {
     /// Name an existing profile to make active.
     #[facet(figue::positional)]
     pub id: CommandProfileId,
 }
 
-impl AgentProfileUseArgs {
+impl SafetyProfileUseArgs {
     pub(crate) fn invoke(
         self,
         store: &AgentApprovalStore,
@@ -33,4 +33,4 @@ impl AgentProfileUseArgs {
     }
 }
 
-cloud_terrastodon_registry::register_thing!(AgentProfileUseArgs);
+cloud_terrastodon_registry::register_thing!(SafetyProfileUseArgs);

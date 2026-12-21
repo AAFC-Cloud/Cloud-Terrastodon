@@ -361,7 +361,7 @@ Open **Agent Chat → Chats** to create a chat or open its title. A chat has its
 ```powershell
 ct agent chat rename $chat 'Pipeline review'
 ct agent chat model $chat $model
-ct agent profile create analysis
+ct safety profile create analysis
 ct agent chat create --model $model --profile analysis
 ct agent chat permissions $chat --profile analysis
 ct agent chat permissions $chat --profile built-in:active

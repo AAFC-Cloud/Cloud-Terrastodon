@@ -11,15 +11,15 @@ use facet::Shape;
 
 /// Show profile rules and the notebooks that use them.
 #[derive(Debug, Facet)]
-pub struct AgentProfileShowArgs {
+pub struct SafetyProfileShowArgs {
     /// Named rule profile to inspect.
     #[facet(figue::positional)]
     pub id: CommandProfileId,
 }
 
-impl AgentProfileShowArgs {
+impl SafetyProfileShowArgs {
     pub fn command(&self) -> String {
-        format!("agent profile show {}", self.id)
+        format!("safety profile show {}", self.id)
     }
 
     pub(crate) fn invoke(self, store: &AgentApprovalStore) -> Result<CliOutput> {
@@ -46,11 +46,11 @@ impl AgentProfileShowArgs {
     }
 }
 
-cloud_terrastodon_registry::register_thing!(AgentProfileShowArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentProfileShowArgs, effects = [Read]);
+cloud_terrastodon_registry::register_thing!(SafetyProfileShowArgs);
+cloud_terrastodon_registry::register_agent_command!(SafetyProfileShowArgs, effects = [Read]);
 crate::register_shell_command_context!(
-    AgentProfileShowArgs,
-    ShellCommandContextRequirement::new::<AgentProfileShowArgs>()
+    SafetyProfileShowArgs,
+    ShellCommandContextRequirement::new::<SafetyProfileShowArgs>()
         .with_required_contexts(&[
             ShellContextKind::ShellWorkspace,
             ShellContextKind::RuleRefinement

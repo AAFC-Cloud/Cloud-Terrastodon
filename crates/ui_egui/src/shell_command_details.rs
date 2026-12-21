@@ -133,7 +133,7 @@ mod tests {
         let row = catalog
             .rows
             .iter()
-            .find(|row| row.path() == "test")
+            .find(|row| row.path() == "safety test")
             .unwrap();
         assert!(catalog.help.is_empty());
         CancellationToken::new()
@@ -150,7 +150,7 @@ mod tests {
                     })
                     .textures_delta
                     .clear();
-                    details.help.get("test").unwrap().clone()
+                    details.help.get("safety test").unwrap().clone()
                 };
                 let first = frame(&mut details);
                 assert!(first.as_str().contains("--profile"));
