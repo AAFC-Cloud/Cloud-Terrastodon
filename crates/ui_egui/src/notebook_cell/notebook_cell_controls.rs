@@ -14,8 +14,12 @@ use eframe::egui::Popup;
 use eframe::egui::Rect;
 use eframe::egui::RichText;
 use eframe::egui::Sense;
+use eframe::egui::Stroke;
+use eframe::egui::StrokeKind;
 use eframe::egui::Ui;
 use eframe::egui::UiBuilder;
+use eframe::egui::WidgetInfo;
+use eframe::egui::WidgetType;
 use eframe::egui::pos2;
 use eframe::egui::vec2;
 use std::time::Duration;
@@ -23,7 +27,55 @@ use std::time::Instant;
 
 impl NotebookCell {
     pub(super) const GUTTER: i8 = 58;
+    pub(crate) const TOOLBAR_LEFT: f32 = Self::GUTTER as f32;
     pub(crate) const TOOLBAR_WIDTH: f32 = 166.0;
+
+    fn toolbar_preference() -> Id {
+        Id::new("notebook-cell-toolbar-left")
+    }
+
+    pub(crate) fn toolbar_on_left(ui: &Ui) -> bool {
+        ui.data_mut(|data| {
+            data.get_persisted::<bool>(Self::toolbar_preference())
+                .unwrap_or_default()
+        })
+    }
+
+    /// Draw the bin with strokes so it is available without a platform emoji font.
+    fn delete_button(ui: &mut Ui, enabled: bool) -> bool {
+        let response = ui
+            .add_enabled(
+                enabled,
+                Button::new("")
+                    .min_size(vec2(29.0, 21.0))
+                    .frame_when_inactive(false),
+            )
+            .on_hover_text("Delete cell");
+        response.widget_info(|| {
+            WidgetInfo::labeled(WidgetType::Button, response.enabled(), "Delete cell")
+        });
+        let center = response.rect.center();
+        let mut color = ui.style().interact(&response).fg_stroke.color;
+        if !response.enabled() {
+            color = ui.visuals().weak_text_color();
+        } else if response.hovered() {
+            color = ui.visuals().error_fg_color;
+        }
+        let stroke = Stroke::new(1.35, color);
+        let painter = ui.painter();
+        painter.hline(center.x - 6.0..=center.x + 6.0, center.y - 4.5, stroke);
+        painter.hline(center.x - 2.0..=center.x + 2.0, center.y - 6.5, stroke);
+        painter.rect_stroke(
+            Rect::from_center_size(center + vec2(0.0, 1.5), vec2(10.0, 10.0)),
+            1.5,
+            stroke,
+            StrokeKind::Inside,
+        );
+        for x in [-1.5, 1.5] {
+            painter.vline(center.x + x, center.y - 1.0..=center.y + 4.0, stroke);
+        }
+        response.clicked()
+    }
 
     /// The play target and the selection surface are disjoint. A click on the
     /// cell number, grip, or margin below the button always selects the cell.
@@ -92,7 +144,7 @@ impl NotebookCell {
         let mut controls = ui.new_child(UiBuilder::new().id_salt("cell-play").max_rect(target));
         let (icon, hint) = if self.detached {
             ("↩", "Reattach to background run")
-        } else if self.cancellation.is_some() {
+        } else if self.has_task() {
             ("■", "Cancel execution")
         } else if self.markdown && !self.editing {
             ("✎", "Edit Markdown")
@@ -114,7 +166,7 @@ impl NotebookCell {
             .frame_when_inactive(false);
         let play = controls
             .add_enabled(
-                self.cancellation.is_some()
+                self.has_task()
                     || self.markdown
                     || (!self.needs_response() && !self.source.trim().is_empty()),
                 button,
@@ -123,9 +175,9 @@ impl NotebookCell {
         if play.clicked() {
             if self.detached {
                 self.detached = false;
-            } else if self.evaluating_automatically {
+            } else if self.is_automatic() {
                 self.stop_automatic_run("shell cell cancelled");
-            } else if self.cancellation.is_some() {
+            } else if self.has_task() {
                 self.cancel_execution("shell cell cancelled");
             } else if self.markdown && !self.editing {
                 self.editing = true;
@@ -147,10 +199,13 @@ impl NotebookCell {
         run: &mut bool,
     ) -> Option<NotebookCellAction> {
         let popup = ui.make_persistent_id("cell-actions");
-        let bar = Rect::from_min_size(
-            rect.right_top() - vec2(Self::TOOLBAR_WIDTH + 5.0, 28.0),
-            vec2(Self::TOOLBAR_WIDTH, 27.0),
-        );
+        let on_left = Self::toolbar_on_left(ui);
+        let position = if on_left {
+            rect.left_top() + vec2(Self::TOOLBAR_LEFT, -28.0)
+        } else {
+            rect.right_top() - vec2(Self::TOOLBAR_WIDTH + 5.0, 28.0)
+        };
+        let bar = Rect::from_min_size(position, vec2(Self::TOOLBAR_WIDTH, 27.0));
         let focused = ui.memory(|memory| {
             memory.has_focus(ui.make_persistent_id("shell-cell-editor"))
                 || memory.has_focus(ui.make_persistent_id("cell-gutter"))
@@ -186,6 +241,12 @@ impl NotebookCell {
             }
             let more = ui.add(icon("…")).on_hover_text("More cell actions");
             Popup::menu(&more).id(popup).show(|ui| {
+                let direction = if on_left { "right" } else { "left" };
+                if ui.button(format!("Move cell toolbar to the {direction}")).clicked() {
+                    ui.data_mut(|data| data.insert_persisted(Self::toolbar_preference(), !on_left));
+                    ui.close();
+                }
+                ui.separator();
                 if self.markdown {
                     if ui.button(if self.editing { "Preview Markdown" } else { "Edit Markdown" }).clicked() {
                         self.editing = !self.editing;
@@ -237,8 +298,7 @@ impl NotebookCell {
                     }
                 }
             });
-            if ui.add_enabled(!batch_running && self.pending.is_none(), icon("×"))
-                .on_hover_text("Remove this cell").clicked() {
+            if Self::delete_button(ui, !batch_running && !self.has_task() && !self.needs_response()) {
                 action = Some(NotebookCellAction::Remove);
             }
         });
@@ -247,7 +307,7 @@ impl NotebookCell {
 
     pub(super) fn show_status(&self, ui: &mut Ui) {
         if self.name.is_none()
-            && self.cancellation.is_none()
+            && !self.has_task()
             && !self.needs_review()
             && !self.disclosure.allows_agent_read()
             && !self.trace_enabled
@@ -268,12 +328,21 @@ impl NotebookCell {
             if self.trace_enabled && self.trace.is_none() {
                 ui.weak("Trace enabled");
             }
-            if self.detached {
+            if self.pause.is_some() {
+                ui.weak("Paused");
+            } else if self.needs_response() {
+                ui.weak("Waiting for approval");
+            } else if self.detached {
                 ui.weak("Running in background");
-            } else if let Some(start) = self.started_at {
+            } else if let Some(job) = &self.pending {
                 ui.spinner();
+                if job.cancellation.is_cancelled() {
+                    ui.weak("Cancelling");
+                } else if job.automatic {
+                    ui.weak("Auto-evaluating");
+                }
                 ui.monospace(crate::portal_background_work::format_elapsed_duration(
-                    start.elapsed(),
+                    job.started_at.elapsed(),
                 ))
                 .on_hover_text(
                     "Total time since the cell started, including setup and final processing",

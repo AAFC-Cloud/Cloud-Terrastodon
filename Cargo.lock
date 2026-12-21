@@ -924,6 +924,7 @@ dependencies = [
  "color-eyre",
  "eyre",
  "linkme",
+ "strip-ansi-escapes",
  "teamy-cancellation",
  "teamy-facet",
  "teamy-facet-json",

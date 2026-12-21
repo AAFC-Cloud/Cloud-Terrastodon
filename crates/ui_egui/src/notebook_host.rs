@@ -309,6 +309,7 @@ mod tests {
             record(
                 source,
                 NotebookCellResult::Failure {
+                    styled_report: None,
                     error: CommandError::capture(&error, format!("{error:#}")),
                     provenance: NotebookCellResult::failure_provenance(
                         source,

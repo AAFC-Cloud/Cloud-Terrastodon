@@ -54,6 +54,102 @@ fn button(pos: Pos2, pressed: bool) -> Vec<Event> {
 }
 
 #[tokio::test]
+async fn notebook_replayed_error_keeps_styles_and_plain_inspectable_text() -> Result<()> {
+    use cloud_terrastodon_app::OutputFormat;
+    use cloud_terrastodon_shell::NotebookCellOutputSnapshot;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope.clone(),
+            );
+            let mut cell = NotebookCell::new(
+                1,
+                false,
+                "run-as agent { az rg list }".into(),
+                NotebookCellTrust::Trusted,
+            );
+            // Use explicit SGR so the diagnostic has color even without a terminal
+            // or global color-eyre hook in this test process.
+            let diagnostic = DiagnosticReport::new(eyre!(
+                "Denied\n\x1b[91mLocation:\x1b[0m example.rs:12\n\x1b[38;5;81mSPANTRACE\x1b[0m"
+            ));
+            let styled = diagnostic.styled().to_string();
+            let plain = diagnostic.to_string();
+            assert_ne!(styled, plain);
+            cell.error = Some(diagnostic);
+            let notebook = NotebookId::new();
+            let mut vars = ShellVariables::default();
+            cell.sync_result(notebook, &vars);
+            let command = NotebookCellOutputShowArgs {
+                notebook: Some(notebook),
+                cell: cell.cell_uuid,
+                pid: None,
+            }
+            .command();
+            let local = command
+                .parse::<CloudTerrastodonShellExpression>()?
+                .prepare_notebook_with_variables(&executor, Some(&vars), false)
+                .await?
+                .invoke_with_variables_mut(&executor, &mut vars)
+                .await?;
+            let stored = vars
+                .notebook_outputs
+                .get(notebook, cell.cell_uuid, None, None)
+                .unwrap();
+            let snapshot = NotebookCellOutputSnapshot::capture(cell.cell_uuid, &stored, &scope)?;
+            let remote = facet_json::from_str::<NotebookCellOutputSnapshot>(
+                &facet_json::to_string(&snapshot)?,
+            )?
+            .into_output();
+            for output in [local, remote] {
+                assert_eq!(
+                    output
+                        .render(Some(OutputFormat::Text), false, &scope)?
+                        .unwrap(),
+                    plain
+                );
+                let json = output
+                    .render(Some(OutputFormat::Json), false, &scope)?
+                    .unwrap();
+                assert!(json.contains("SPANTRACE") && !json.contains("001b"));
+                assert_eq!(
+                    output
+                        .render_styled_preview(OutputFormat::Text, &scope)?
+                        .unwrap(),
+                    styled
+                );
+                let cell = NotebookCellOutput::new(output, &scope)?;
+                let frame = draw(&Context::default(), Vec::new(), |ui| {
+                    cell.show(ui, Id::new("replay"), false, &scope, |_, _| {});
+                });
+                let text = frame
+                    .shapes
+                    .iter()
+                    .find_map(|clip| match &clip.shape {
+                        Shape::Text(text) if text.galley.text().contains("SPANTRACE") => Some(text),
+                        _ => None,
+                    })
+                    .unwrap();
+                assert_eq!(text.galley.text(), plain);
+                let mut colors = text
+                    .galley
+                    .job
+                    .sections
+                    .iter()
+                    .map(|s| s.format.color)
+                    .collect::<Vec<_>>();
+                colors.sort_by_key(|c| c.to_array());
+                colors.dedup();
+                assert!(colors.len() >= 3);
+            }
+            eyre::Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn ctrl_enter_keeps_the_editor_focused_through_two_manual_runs() -> Result<()> {
     CancellationToken::new()
         .with_async_scope(async |scope| {
@@ -140,6 +236,11 @@ async fn ctrl_enter_keeps_the_editor_focused_through_two_manual_runs() -> Result
                 find(&frame, "Pipeline trace");
                 find(&frame, "Input");
                 find(&frame, "Final result");
+                let status = draw(&Context::default(), Vec::new(), |ui| cell.show_status(ui));
+                assert!(
+                    labels(&status).next().is_none(),
+                    "an idle traced cell retained its timer"
+                );
             }
             eyre::Ok(())
         })
@@ -238,6 +339,23 @@ fn notebook_gutter_selects_and_drags_separately_from_the_hover_toolbar() -> Resu
         let trace = find(&render(Vec::new(), true).0, "Trace pipeline");
         render(button(trace, true), true);
         render(button(trace, false), true);
+        render(vec![Event::PointerMoved(code)], true);
+        render(button(more, true), true);
+        render(button(more, false), true);
+        let popup = render(Vec::new(), true).0;
+        let toggle = find(&popup, "Move cell toolbar to the left");
+        render(button(toggle, true), true);
+        render(button(toggle, false), true);
+        let shifted = render(vec![Event::PointerMoved(code)], true).0;
+        let new_more = find(&shifted, "…");
+        assert!(new_more.x < more.x);
+        assert_eq!(find(&shifted, "echo hi"), code);
+        let delete = new_more + vec2(31.0, 0.0);
+        render(button(delete, true), true);
+        assert!(matches!(
+            render(button(delete, false), true).1,
+            Some(NotebookCellAction::Remove)
+        ));
         assert!(cell.trace_enabled);
         assert!(cell.pending.is_none());
         Ok(())

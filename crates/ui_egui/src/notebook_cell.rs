@@ -6,6 +6,7 @@ use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
 use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
+#[cfg(test)]
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::ExpressionSurface;
 use cloud_terrastodon_execution::OperationAuthorizationDecision;
@@ -58,6 +59,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 use teamy_cancellation::CancellationScope;
+#[cfg(test)]
 use teamy_cancellation::CancellationToken;
 use teamy_tracing::DiagnosticReport;
 use teamy_tracing::capture::LogBuffer;
@@ -76,6 +78,7 @@ mod notebook_cell_approval;
 mod notebook_cell_controls;
 mod notebook_cell_error;
 mod notebook_cell_event;
+mod notebook_cell_execution;
 mod notebook_cell_logs;
 mod notebook_cell_output;
 mod notebook_cell_preview;
@@ -97,6 +100,7 @@ use notebook_authorization_policy::NotebookAuthorizationPolicy;
 pub(crate) use notebook_cell_action::NotebookCellAction;
 use notebook_cell_approval::NotebookCellApproval;
 use notebook_cell_event::NotebookCellEvent;
+use notebook_cell_execution::NotebookCellExecution;
 use notebook_cell_logs::NotebookCellLogs;
 pub(crate) use notebook_cell_output::NotebookCellOutput;
 use notebook_cell_run::NotebookCellRun;
@@ -120,7 +124,6 @@ pub(crate) struct NotebookCell {
     trace_enabled: bool,
     trace: Option<ShellPipelineTrace>,
     auto_run_due: Option<Instant>,
-    evaluating_automatically: bool,
     pub(crate) review_caller: Option<CallerPrincipal>,
     pub(crate) agent_profile_id: Option<CommandProfileId>,
     pub review: Option<Vec<String>>,
@@ -142,7 +145,7 @@ pub(crate) struct NotebookCell {
     logs: Option<NotebookCellLogs>,
     last_log_cursor: usize,
     last_layout: Option<(f32, bool, f32)>,
-    pending: Option<(ExecutionOrigin, oneshot::Receiver<Result<NotebookCellRun>>)>,
+    pending: Option<NotebookCellExecution>,
     events: Option<mpsc::UnboundedReceiver<NotebookCellEvent>>,
     pause: Option<(String, oneshot::Sender<()>)>,
     live_output: Option<PublishedStream>,
@@ -151,8 +154,6 @@ pub(crate) struct NotebookCell {
     published_binding: Option<String>,
     next_preview: Option<Instant>,
     preview_error: Option<String>,
-    pub cancellation: Option<CancellationToken>,
-    started_at: Option<Instant>,
 }
 
 impl NotebookCell {
@@ -245,12 +246,14 @@ impl NotebookCell {
                 .is_none_or(|(previous, _)| !Arc::ptr_eq(&previous.report, &error.report))
             {
                 let failure = CommandError::capture(&error.report, error.to_string());
+                let styled = error.styled().to_string();
                 results.record(
                     notebook,
                     self.cell_uuid,
                     None,
                     &self.source,
                     NotebookCellResult::Failure {
+                        styled_report: (failure.report != styled).then_some(styled),
                         error: failure.clone(),
                         provenance: NotebookCellResult::failure_provenance(
                             &self.source,
@@ -329,9 +332,10 @@ impl NotebookCell {
     ) -> Option<NotebookCellExecutionSummary> {
         // Observe completion first so a stream admitted immediately before the task
         // returns always reaches the workspace before the final result is processed.
-        let (origin, receiver) = self.pending.as_mut()?;
-        let actor = *origin;
-        let completion = receiver.try_recv();
+        let job = self.pending.as_mut()?;
+        let actor = job.origin;
+        let was_automatic = job.automatic;
+        let completion = job.completion.try_recv();
         let mut result = match self.poll_events(variables) {
             Ok(()) => match completion {
                 Ok(result) => result,
@@ -341,13 +345,10 @@ impl NotebookCell {
                 }
             },
             Err(error) => {
-                if let Some(cancellation) = &self.cancellation {
-                    cancellation.request_cancel("could not publish notebook stream");
-                }
+                self.cancel_execution("could not publish notebook stream");
                 Err(error)
             }
         };
-        let was_automatic = self.evaluating_automatically;
         let published = self.published_binding.take();
         let result_items = self
             .live_output
@@ -369,7 +370,6 @@ impl NotebookCell {
             run.output.set_arrivals(handle);
         }
         self.clear_runtime();
-        self.evaluating_automatically = false;
         self.last_layout = None;
         match result {
             Ok(mut run) => {
@@ -500,7 +500,6 @@ impl NotebookCell {
     // Keep polling events, approvals and completion while the session owns the job.
     fn detach(&mut self) {
         self.detached = true;
-        self.evaluating_automatically = false;
     }
     fn clear_runtime(&mut self) {
         self.pending = None;
@@ -512,13 +511,12 @@ impl NotebookCell {
         self.background_admitted = false;
         self.detached = false;
         self.published_binding = None;
-        self.cancellation = None;
         self.cancel_runtime_approvals();
     }
 
     fn cancel_execution(&mut self, reason: &'static str) {
-        if let Some(cancel) = &self.cancellation {
-            cancel.request_cancel(reason);
+        if let Some(job) = &self.pending {
+            job.cancellation.request_cancel(reason);
         }
         self.pause = None;
         self.cancel_runtime_approvals();
@@ -615,6 +613,22 @@ impl NotebookCell {
 
     pub(crate) fn has_task(&self) -> bool {
         self.pending.is_some()
+    }
+
+    fn is_automatic(&self) -> bool {
+        self.pending.as_ref().is_some_and(|job| job.automatic)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn begin_test_run(&mut self) -> CancellationToken {
+        let cancellation = CancellationToken::new();
+        self.pending = Some(NotebookCellExecution::new(
+            ExecutionOrigin::User,
+            oneshot::channel().1,
+            cancellation.clone(),
+            false,
+        ));
+        cancellation
     }
 
     pub(crate) fn needs_response(&self) -> bool {
@@ -1133,7 +1147,7 @@ impl NotebookCell {
         // An inactive TextEdit surrenders keyboard focus. A borrowed str keeps
         // selection and Ctrl+Enter active without allowing changes during a run.
         let mut locked;
-        let read_only = self.pending.is_some() && !self.evaluating_automatically;
+        let read_only = self.pending.as_ref().is_some_and(|job| !job.automatic);
         let source: &mut dyn eframe::egui::TextBuffer = if read_only {
             locked = self.source.as_str();
             &mut locked
@@ -1189,12 +1203,9 @@ impl NotebookCell {
     }
 
     fn stop_automatic_run(&mut self, reason: &'static str) {
-        if self.evaluating_automatically {
-            if let Some(cancellation) = self.cancellation.take() {
-                cancellation.request_cancel(reason);
-            }
+        if self.is_automatic() {
+            self.cancel_execution(reason);
             self.clear_runtime();
-            self.evaluating_automatically = false;
         }
     }
 
@@ -1218,7 +1229,7 @@ impl NotebookCell {
             return;
         }
         self.auto_run_due = None;
-        if self.pending.is_some() {
+        if self.pending.is_some() || self.needs_response() {
             return;
         }
         // Check the plan before scheduling work. Parsing failures while editing
@@ -1527,7 +1538,7 @@ impl NotebookCell {
         let command = self.source.clone();
         let logs = NotebookCellLogs::new(self.last_log_cursor);
         let span = logs.span(self.id);
-        self.cancellation = Some(tracker.spawn_cancellable(
+        let cancellation = tracker.spawn_cancellable(
             executor.cancellation(),
             &Handle::current(),
             "Run shell cell".to_owned(),
@@ -1680,16 +1691,19 @@ impl NotebookCell {
                 ctx.request_repaint();
                 Ok(())
             },
-        )?);
+        )?;
         self.logs = Some(logs);
         self.runtime_approval = None;
         self.runtime_approvals = Some(receiver);
         self.events = Some(event_receiver);
         self.last_execution_summary = None;
-        self.pending = Some((executor.origin(), pending));
-        self.started_at = Some(Instant::now());
+        self.pending = Some(NotebookCellExecution::new(
+            executor.origin(),
+            pending,
+            cancellation,
+            automatic,
+        ));
         self.auto_run_due = None;
-        self.evaluating_automatically = automatic;
         self.review_caller = None;
         self.review = None;
         self.advance_after_review = false;
@@ -1814,8 +1828,12 @@ mod tests {
         run.start(&cells);
         assert_eq!(run.poll(&mut cells), Some(0));
         let (_producer, completion) = oneshot::channel();
-        cells[0].pending = Some((ExecutionOrigin::User, completion));
-        cells[0].cancellation = Some(CancellationToken::new());
+        cells[0].pending = Some(NotebookCellExecution::new(
+            ExecutionOrigin::User,
+            completion,
+            CancellationToken::new(),
+            false,
+        ));
         cells[0].background_admitted = true;
         assert!(!include_str!("../assets/live-voice.notebook.json").contains("ornith-1.5:9b"));
         cells[0].live_output = Some(published_stream().await.unwrap());
@@ -1826,12 +1844,19 @@ mod tests {
         run.track(cells[0].cell_uuid, 0);
         run.start(&cells);
         assert_eq!(run.poll(&mut cells), Some(1));
-        cells[1].cancellation = Some(CancellationToken::new());
+        let foreground = cells[1].begin_test_run();
         run.track(cells[1].cell_uuid, 0);
         run.stop(&mut cells, "Stop".into(), true);
         assert!(!run.running());
-        assert!(cells[1].cancellation.as_ref().unwrap().is_cancelled());
-        assert!(!cells[0].cancellation.as_ref().unwrap().is_cancelled());
+        assert!(foreground.is_cancelled());
+        assert!(
+            !cells[0]
+                .pending
+                .as_ref()
+                .unwrap()
+                .cancellation
+                .is_cancelled()
+        );
     }
 
     #[tokio::test]
@@ -1852,7 +1877,12 @@ mod tests {
         run.start(&cells);
         assert_eq!(run.poll(&mut cells), Some(1));
         let (producer, completion) = oneshot::channel();
-        cells[1].pending = Some((ExecutionOrigin::User, completion));
+        cells[1].pending = Some(NotebookCellExecution::new(
+            ExecutionOrigin::User,
+            completion,
+            CancellationToken::new(),
+            false,
+        ));
         cells[1].output_revision = 1;
         run.track(cells[1].cell_uuid, 1);
         assert!(run.poll(&mut cells).is_none());
@@ -1871,9 +1901,13 @@ mod tests {
         assert!(variables.get("heard").is_some());
         assert_eq!(run.poll(&mut cells), Some(2));
         let (_wait, response) = oneshot::channel();
-        cells[2].pending = Some((ExecutionOrigin::User, response));
+        cells[2].pending = Some(NotebookCellExecution::new(
+            ExecutionOrigin::User,
+            response,
+            CancellationToken::new(),
+            false,
+        ));
         cells[2].output_revision = 1;
-        cells[2].cancellation = Some(CancellationToken::new());
         let (resume, mut resumed) = oneshot::channel();
         cells[2].pause = Some(("Continue".into(), resume));
         run.track(cells[2].cell_uuid, 1);
@@ -1884,7 +1918,14 @@ mod tests {
         assert!(run.poll(&mut cells).is_none());
         assert!(!run.running());
         assert_eq!(resumed.try_recv(), Err(TryRecvError::Closed));
-        assert!(cells[2].cancellation.as_ref().unwrap().is_cancelled());
+        assert!(
+            cells[2]
+                .pending
+                .as_ref()
+                .unwrap()
+                .cancellation
+                .is_cancelled()
+        );
     }
 
     #[tokio::test]
@@ -1899,7 +1940,12 @@ mod tests {
         let (events, rx) = mpsc::unbounded_channel();
         let (producer, completion) = oneshot::channel();
         cell.events = Some(rx);
-        cell.pending = Some((ExecutionOrigin::User, completion));
+        cell.pending = Some(NotebookCellExecution::new(
+            ExecutionOrigin::User,
+            completion,
+            CancellationToken::new(),
+            false,
+        ));
         assert!(
             events
                 .send(NotebookCellEvent::Stream {
@@ -2622,9 +2668,9 @@ mod tests {
                 check(&mut cell, start, &variables);
                 assert!(cell.pending.is_none());
                 check(&mut cell, start + delay, &variables);
-                assert!(cell.evaluating_automatically);
+                assert!(cell.is_automatic());
 
-                let old = cell.cancellation.clone().unwrap();
+                let old = cell.pending.as_ref().unwrap().cancellation.clone();
                 cell.stop_automatic_run("test edit");
                 assert!(old.is_cancelled());
                 cell.source = "echo latest".to_owned();

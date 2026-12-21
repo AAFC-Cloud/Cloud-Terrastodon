@@ -17,11 +17,22 @@ pub enum NotebookCellResult {
     Success(CliOutput),
     Failure {
         error: CommandError,
+        styled_report: Option<String>,
         provenance: ValueProvenance,
     },
 }
 
 impl NotebookCellResult {
+    pub fn failure(report: &Report, provenance: ValueProvenance) -> Self {
+        let styled = format!("{report:?}");
+        let plain = strip_ansi_escapes::strip_str(&styled);
+        Self::Failure {
+            styled_report: (plain != styled).then_some(styled),
+            error: CommandError::capture(report, plain),
+            provenance,
+        }
+    }
+
     pub fn failure_provenance(
         source: &str,
         report: &Report,
@@ -49,9 +60,13 @@ impl NotebookCellResult {
 
     pub fn view(&self, scope: &CancellationScope) -> Result<CliOutput> {
         match self {
-            Self::Failure { error, provenance } => Ok(error
+            Self::Failure {
+                error,
+                styled_report,
+                provenance,
+            } => Ok(error
                 .clone()
-                .into_output()
+                .into_output_with_styling(styled_report.clone())
                 .with_provenance(provenance.clone())),
             Self::Success(value) => {
                 if let Some(success) = value.success_view()? {

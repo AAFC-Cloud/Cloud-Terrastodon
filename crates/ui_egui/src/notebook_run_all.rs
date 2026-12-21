@@ -357,7 +357,6 @@ mod tests {
     use super::*;
     use crate::notebook_cell::NotebookCellTrust;
     use cloud_terrastodon_shell::NotebookId;
-    use teamy_cancellation::CancellationToken;
 
     #[test]
     fn agent_run_keeps_caller_across_pause() {
@@ -397,14 +396,9 @@ mod tests {
         run.resume();
         assert_eq!(run.poll(&mut cells), Some(0));
         run.track(cells[0].cell_uuid, 0);
-        cells[0].cancellation = Some(CancellationToken::new());
+        let cancellation = cells[0].begin_test_run();
         run.cancel(&mut cells, "test");
         assert!(!run.running());
-        assert!(
-            cells[0]
-                .cancellation
-                .as_ref()
-                .is_some_and(|cancel| cancel.is_cancelled())
-        );
+        assert!(cancellation.is_cancelled());
     }
 }

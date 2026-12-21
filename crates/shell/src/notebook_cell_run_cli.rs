@@ -12,7 +12,6 @@ use crate::ShellContextKind;
 use crate::shell_variable_access::ShellVariableAccess;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::OutputFormat;
-use cloud_terrastodon_app::output::CommandError;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::ExecutionOrigin;
@@ -125,13 +124,9 @@ impl NotebookCellRunArgs {
                     )?;
                     if let Some(variables) = workspace.read() {
                         let result = match output.failure() {
-                            Some(error) => NotebookCellResult::Failure {
-                                error: CommandError::capture(
-                                    error,
-                                    strip_ansi_escapes::strip_str(format!("{error:?}")),
-                                ),
-                                provenance: output.provenance().clone(),
-                            },
+                            Some(error) => {
+                                NotebookCellResult::failure(error, output.provenance().clone())
+                            }
                             None => NotebookCellResult::Success(output.clone_receipt()),
                         };
                         variables.notebook_outputs.record(
@@ -146,21 +141,15 @@ impl NotebookCellRunArgs {
                 }
                 Err(error) => {
                     if let Some(variables) = workspace.read() {
-                        let failure = CommandError::capture(
-                            &error,
-                            strip_ansi_escapes::strip_str(format!("{error:?}")),
-                        );
                         variables.notebook_outputs.record(
                             id,
                             cell_id,
                             None,
                             &source,
-                            NotebookCellResult::Failure {
-                                error: failure,
-                                provenance: NotebookCellResult::failure_provenance(
-                                    &source, &error, variables,
-                                ),
-                            },
+                            NotebookCellResult::failure(
+                                &error,
+                                NotebookCellResult::failure_provenance(&source, &error, variables),
+                            ),
                         );
                     }
                     let summary = NotebookCellExecutionSummary {

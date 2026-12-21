@@ -34,6 +34,7 @@ impl NotebookCellSelection {
         focus: Id,
     ) {
         let Some(cell) = cells.get(index) else { return };
+        self.dragging = None;
         self.gutter_focus = Some(focus);
         let toggle = modifiers.command || modifiers.ctrl;
         if !toggle {
@@ -53,6 +54,10 @@ impl NotebookCellSelection {
                 self.ids.remove(&cell.cell_uuid);
             }
         }
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.dragging.is_some()
     }
 
     pub fn begin_drag(&mut self, cells: &[NotebookCell], index: usize, focus: Id) {
@@ -127,8 +132,8 @@ impl NotebookCellSelection {
                 .collect();
         }
         let any = !selected.is_empty();
-        let idle = !workspace.run_all.running();
-        let can_cut = idle
+        let idle = !workspace.run_all.running() && !self.is_dragging();
+        let can_remove = idle
             && any
             && selected.iter().all(|&i| {
                 let cell = &workspace.cells[i];
@@ -136,6 +141,7 @@ impl NotebookCellSelection {
             });
         let mut copy = false;
         let mut cut = false;
+        let mut delete = false;
         let mut up = false;
         let mut down = false;
         let mut paste = None;
@@ -148,12 +154,13 @@ impl NotebookCellSelection {
                 input.events.retain(|event| {
                     match event {
                         Event::Copy if any => copy = true,
-                        Event::Cut if can_cut => cut = true,
+                        Event::Cut if can_remove => cut = true,
                         Event::Paste(text) if idle => paste = Some(text.clone()),
                         _ => return true,
                     }
                     false
                 });
+                delete = can_remove && input.consume_key(Modifiers::NONE, Key::Delete);
                 up = input.consume_key(Modifiers::ALT, Key::ArrowUp);
                 down = input.consume_key(Modifiers::ALT, Key::ArrowDown);
                 clear = input.consume_key(Modifiers::NONE, Key::Escape);
@@ -169,7 +176,7 @@ impl NotebookCellSelection {
             ui.weak("Ctrl-click to toggle · Shift-click for a range");
             ui.separator();
             copy |= ui.add_enabled(any, Button::new("Copy cells").shortcut_text("Ctrl+C")).clicked();
-            cut |= ui.add_enabled(can_cut, Button::new("Cut cells").shortcut_text("Ctrl+X")).clicked();
+            cut |= ui.add_enabled(can_remove, Button::new("Cut cells").shortcut_text("Ctrl+X")).clicked();
             if ui.add_enabled(idle && clipboard.is_some(), Button::new("Paste cells").shortcut_text("Ctrl+V"))
                 .on_hover_text("Insert copies after the selection, or append. Ctrl+V uses the system clipboard.")
                 .clicked() {
@@ -178,29 +185,32 @@ impl NotebookCellSelection {
             ui.separator();
             up |= ui.add_enabled(idle && any, Button::new("Move up").shortcut_text("Alt+Up")).clicked();
             down |= ui.add_enabled(idle && any, Button::new("Move down").shortcut_text("Alt+Down")).clicked();
+            delete |= ui.add_enabled(can_remove, Button::new("Delete cells").shortcut_text("Delete")).clicked();
             clear |= ui.add_enabled(any, Button::new("Deselect").shortcut_text("Esc")).clicked();
-            if copy || cut || paste.is_some() || up || down || clear {
+            if copy || cut || delete || paste.is_some() || up || down || clear {
                 ui.close();
             }
         }).response;
         if clear {
             *self = Self::default();
-        } else if copy || cut {
-            let cells = selected
-                .iter()
-                .map(|&i| {
-                    let cell = &workspace.cells[i];
-                    if cell.markdown {
-                        ShellNotebookCell::Markdown(cell.source.clone())
-                    } else {
-                        ShellNotebookCell::Code(cell.source.clone())
-                    }
-                })
-                .collect::<Vec<_>>();
-            let text = facet_json::to_string(&cells)?;
-            ui.ctx().copy_text(text.clone());
-            *clipboard = Some(text);
-            if cut && can_cut {
+        } else if copy || cut || delete {
+            if copy || cut {
+                let cells = selected
+                    .iter()
+                    .map(|&i| {
+                        let cell = &workspace.cells[i];
+                        if cell.markdown {
+                            ShellNotebookCell::Markdown(cell.source.clone())
+                        } else {
+                            ShellNotebookCell::Code(cell.source.clone())
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let text = facet_json::to_string(&cells)?;
+                ui.ctx().copy_text(text.clone());
+                *clipboard = Some(text);
+            }
+            if (cut || delete) && can_remove {
                 for &index in selected.iter().rev() {
                     workspace.remove_cell_persisted(store, index);
                 }
@@ -403,6 +413,19 @@ mod tests {
                 .iter()
                 .all(|c| !original.contains(&c.cell_uuid))
         );
+        let (changed, preserved) = frame(
+            Event::Key {
+                key: Key::Delete,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            },
+            &mut book,
+        );
+        assert!(changed);
+        assert_eq!(preserved, copied);
+        assert_eq!(ids(&book), [original[0], original[2]]);
         let expected = ids(&book);
         tokio::time::timeout(Duration::from_secs(10), async {
             while !book.writes.is_empty() {

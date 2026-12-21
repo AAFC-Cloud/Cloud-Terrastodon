@@ -17,6 +17,9 @@ use teamy_cancellation::CancellationScope;
 pub struct NotebookCellOutputSnapshot {
     pub cell: NotebookCellId,
     pub result: Result<Value, CommandError>,
+    /// Presentation metadata kept outside the value exposed to shell queries.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub styled_report: Option<String>,
     pub provenance: ValueProvenance,
     pub max_share_tokens: Option<u64>,
 }
@@ -32,8 +35,12 @@ impl NotebookCellOutputSnapshot {
             !outcome.provenance().has_hidden_content(),
             "Cell output is hidden"
         );
-        let (result, max_share_tokens) = match outcome {
-            NotebookCellResult::Failure { error, .. } => (Err(error.clone()), None),
+        let (result, styled_report, max_share_tokens) = match outcome {
+            NotebookCellResult::Failure {
+                error,
+                styled_report,
+                ..
+            } => (Err(error.clone()), styled_report.clone(), None),
             NotebookCellResult::Success(output) => {
                 let value = match output.peek_facet() {
                     Some(peek) => peek_to_value(peek)?,
@@ -41,12 +48,13 @@ impl NotebookCellOutputSnapshot {
                         .render(Some(OutputFormat::Text), false, scope)?
                         .map_or(Value::NULL, Value::from),
                 };
-                (Ok(value), output.max_share_tokens())
+                (Ok(value), None, output.max_share_tokens())
             }
         };
         Ok(Self {
             cell,
             result,
+            styled_report,
             provenance: outcome.provenance().clone(),
             max_share_tokens,
         })
@@ -55,7 +63,7 @@ impl NotebookCellOutputSnapshot {
     pub fn into_output(self) -> CliOutput {
         let mut output = match self.result {
             Ok(value) => CliOutput::facet(Ok::<_, CommandError>(value)),
-            Err(error) => error.into_output(),
+            Err(error) => error.into_output_with_styling(self.styled_report),
         }
         .with_provenance(self.provenance);
         if let Some(limit) = self.max_share_tokens {

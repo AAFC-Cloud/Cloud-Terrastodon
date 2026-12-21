@@ -456,28 +456,6 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
                 ScrollArea::vertical()
                     .show(ui, |ui| {
                         let mut navigation = None;
-                        for (section, label) in [
-                            (PortalPage::Notebooks, "All notebooks"),
-                            (PortalPage::NotebookExamples, "Examples"),
-                            (PortalPage::AgentChatModels, "Models"),
-                            (PortalPage::AgentChatTools, rules_label.as_str()),
-                            (PortalPage::AgentChatPrompt, "System prompt"),
-                            (PortalPage::ShellCommands, "Commands"),
-                        ] {
-                            if let Some(open) = navigation_tile(
-                                ui,
-                                label,
-                                page_icon(section),
-                                false,
-                                expanded,
-                                || PortalTabTarget::Page(section),
-                            ) {
-                                navigation = Some(open);
-                            }
-                        }
-                        ui.add_space(6.0);
-                        ui.separator();
-                        ui.add_space(6.0);
                         if expanded {
                             Frame::NONE
                                 .inner_margin(Margin {
@@ -510,6 +488,28 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
                                 candidate == view,
                                 expanded,
                                 || candidate.target(id),
+                            ) {
+                                navigation = Some(open);
+                            }
+                        }
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        for (section, label) in [
+                            (PortalPage::Notebooks, "All notebooks"),
+                            (PortalPage::NotebookExamples, "Examples"),
+                            (PortalPage::AgentChatModels, "Models"),
+                            (PortalPage::AgentChatTools, rules_label.as_str()),
+                            (PortalPage::AgentChatPrompt, "System prompt"),
+                            (PortalPage::ShellCommands, "Commands"),
+                        ] {
+                            if let Some(open) = navigation_tile(
+                                ui,
+                                label,
+                                page_icon(section),
+                                false,
+                                expanded,
+                                || PortalTabTarget::Page(section),
                             ) {
                                 navigation = Some(open);
                             }
@@ -935,7 +935,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                 cell.agent_profile_id = Some(workspace.agent_profile_id.clone());
                 if let Some(markdown) = ui
                     .push_id(("insert-above", cell.id), |ui| {
-                        show_cell_insertion(ui, false)
+                        show_cell_insertion(ui, false, selection.is_dragging())
                     })
                     .inner
                 {
@@ -981,7 +981,9 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                 rects.push(row.response.rect);
             }
             if let Some(markdown) = ui
-                .push_id("insert-at-end", |ui| show_cell_insertion(ui, total == 0))
+                .push_id("insert-at-end", |ui| {
+                    show_cell_insertion(ui, total == 0, selection.is_dragging())
+                })
                 .inner
             {
                 insertion = Some((total, markdown));
@@ -1099,16 +1101,21 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
 }
 
 /// Keep each gap the same size when its insertion controls appear.
-fn show_cell_insertion(ui: &mut Ui, empty: bool) -> Option<bool> {
+fn show_cell_insertion(ui: &mut Ui, empty: bool, dragging: bool) -> Option<bool> {
     const GAP_HEIGHT: f32 = 30.0;
     const BUTTON_SPACING: f32 = 6.0;
     let (gap, _) = ui.allocate_exact_size(vec2(ui.available_width(), GAP_HEIGHT), Sense::hover());
-    if !empty && !ui.rect_contains_pointer(gap) {
+    if dragging || ui.ctx().dragged_id().is_some() || (!empty && !ui.rect_contains_pointer(gap)) {
         return None;
     }
     // Keep the insertion targets clear of the floating cell toolbar.
     let gap = if empty {
         gap
+    } else if NotebookCell::toolbar_on_left(ui) {
+        gap.with_min_x(
+            (gap.left() + NotebookCell::TOOLBAR_LEFT + NotebookCell::TOOLBAR_WIDTH + 5.0)
+                .min(gap.right()),
+        )
     } else {
         gap.with_max_x((gap.right() - NotebookCell::TOOLBAR_WIDTH - 10.0).max(gap.left()))
     };
@@ -1160,6 +1167,41 @@ fn show_cell_insertion(ui: &mut Ui, empty: bool) -> Option<bool> {
         return Some(true);
     }
     None
+}
+
+#[test]
+fn dragging_cells_hides_insertion_actions_without_moving_neighbors() {
+    use eframe::egui::Event;
+    use eframe::egui::RawInput;
+    use eframe::egui::Shape;
+    use eframe::egui::pos2;
+
+    let ctx = Context::default();
+    let render = |dragging| {
+        let mut end = 0.0;
+        let mut frame = ctx.run_ui(
+            RawInput {
+                events: vec![Event::PointerMoved(pos2(120.0, 20.0))],
+                ..Default::default()
+            },
+            |ui| {
+                show_cell_insertion(ui, false, dragging);
+                end = ui.cursor().top();
+            },
+        );
+        frame.textures_delta.clear();
+        (
+            end,
+            frame
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == "+ Code")),
+        )
+    };
+    let (height, visible) = render(false);
+    assert!(visible);
+    assert_eq!(render(true), (height, false));
+    assert_eq!(render(false), (height, true));
 }
 
 fn show_commands(app: &mut MyApp, ui: &mut Ui) {

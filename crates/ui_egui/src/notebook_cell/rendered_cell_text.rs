@@ -45,20 +45,8 @@ impl Perform for RenderedCellText {
         while let Some(code) = params.next() {
             let color = match code {
                 0 | 39 => None,
-                30..=37 | 90..=97 => {
-                    let palette = [
-                        [120, 128, 148],
-                        [245, 105, 115],
-                        [130, 205, 110],
-                        [233, 188, 95],
-                        [108, 159, 239],
-                        [198, 144, 241],
-                        [101, 199, 208],
-                        [205, 212, 234],
-                    ];
-                    let [r, g, b] = palette[usize::from(code % 10)];
-                    Some(Color32::from_rgb(r, g, b))
-                }
+                30..=37 => Some(Self::indexed_color((code - 30) as u8)),
+                90..=97 => Some(Self::indexed_color((code - 90 + 8) as u8)),
                 38 | 48 => {
                     let mut byte = || params.next().and_then(|n| u8::try_from(n).ok());
                     match byte() {
@@ -72,8 +60,11 @@ impl Perform for RenderedCellText {
                             Some(Color32::from_rgb(r, g, b))
                         }
                         Some(5) => {
-                            let _ = byte();
-                            continue;
+                            let Some(index) = byte() else { return };
+                            if code == 48 {
+                                continue;
+                            }
+                            Some(Self::indexed_color(index))
                         }
                         _ => return,
                     }
@@ -93,6 +84,40 @@ impl Perform for RenderedCellText {
 
 impl RenderedCellText {
     const VIRTUALIZE_LINE_THRESHOLD: usize = 64;
+
+    // ANSI's default and bright colors, the 6×6×6 cube and the gray ramp.
+    fn indexed_color(index: u8) -> Color32 {
+        match index {
+            0..=15 => {
+                const COLORS: [[u8; 3]; 16] = [
+                    [0, 0, 0],
+                    [205, 49, 49],
+                    [13, 188, 121],
+                    [229, 229, 16],
+                    [36, 114, 200],
+                    [188, 63, 188],
+                    [17, 168, 205],
+                    [229, 229, 229],
+                    [102, 102, 102],
+                    [241, 76, 76],
+                    [35, 209, 139],
+                    [245, 245, 67],
+                    [59, 142, 234],
+                    [214, 112, 214],
+                    [41, 184, 219],
+                    [255, 255, 255],
+                ];
+                let [r, g, b] = COLORS[usize::from(index)];
+                Color32::from_rgb(r, g, b)
+            }
+            16..=231 => {
+                let i = usize::from(index - 16);
+                let steps = [0, 95, 135, 175, 215, 255];
+                Color32::from_rgb(steps[i / 36], steps[(i / 6) % 6], steps[i % 6])
+            }
+            232..=255 => Color32::from_gray(8 + (index - 232) * 10),
+        }
+    }
 
     pub fn new(text: String) -> Self {
         let mut rendered = Self::default();
