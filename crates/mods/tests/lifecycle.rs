@@ -155,7 +155,10 @@ fn atomic_selection_replacement_and_racing_writers() -> Result<()> {
         .unwrap_err()
         .to_string();
     assert!(
-        rejected.contains("shell") && rejected.contains("other") && rejected.contains("get"),
+        rejected.contains("ct::shell")
+            && rejected.contains("sensors::other")
+            && rejected.contains("\"get\" is an alias of \"select\"")
+            && rejected.contains("\"get\" is an alias of \"custom\""),
         "{rejected}"
     );
     fs::write(root.join("mods/interrupted.tmp"), b"not a catalogue")?;

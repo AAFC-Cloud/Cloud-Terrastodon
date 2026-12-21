@@ -2,13 +2,13 @@ use crate::Build;
 use crate::Catalogue;
 use crate::InventoryRow;
 use crate::Origin;
+use crate::command_claim::CommandClaim;
 use cloud_terrastodon_ctmp::ModDescriptor;
 use cloud_terrastodon_ctmp::Thing;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 
 #[derive(Debug, Clone)]
 pub struct Snapshot {
@@ -101,6 +101,7 @@ impl Snapshot {
 
     pub(crate) fn observe(
         catalogue: Catalogue,
+        builtin_commands: &dyn Fn(&str, &str) -> Vec<String>,
         mut verify: impl FnMut(&Build) -> Result<()>,
     ) -> Result<Self> {
         let mut rows = Vec::new();
@@ -135,7 +136,7 @@ impl Snapshot {
         }
         // Later successful selections keep their names if an older suspended
         // build reappears. A proposed change must preserve all active owners.
-        let mut names = BTreeMap::new();
+        let mut names: BTreeMap<&str, CommandClaim<'_>> = BTreeMap::new();
         let mut types: BTreeMap<&str, (&Thing, &str)> = BTreeMap::new();
         for owner in catalogue.order.iter().rev() {
             let Some(row) = rows
@@ -144,18 +145,32 @@ impl Snapshot {
             else {
                 continue;
             };
-            let (_, descriptor) = catalogue.resolve(&row.key)?;
+            let (build, descriptor) = catalogue.resolve(&row.key)?;
             let roots = descriptor
                 .commands
                 .iter()
-                .flat_map(|c| c.spellings())
-                .collect::<BTreeSet<_>>();
-            if let Some((name, previous)) = roots
+                .flat_map(|command| {
+                    command.spellings().map(move |name| {
+                        (
+                            name,
+                            CommandClaim {
+                                build,
+                                owner,
+                                command,
+                            },
+                        )
+                    })
+                })
+                .collect::<BTreeMap<_, _>>();
+            if let Some((name, previous, current)) = roots
                 .iter()
-                .find_map(|n| names.get(n).map(|other| (n, other)))
+                .find_map(|(&name, claim)| names.get(name).map(|other| (name, other, claim)))
             {
                 row.issue = Some(format!(
-                    "command {name:?} claimed by {previous} and {owner}"
+                    "command {name:?} claimed by {} and {owner}\n{}\n{}",
+                    previous.owner,
+                    previous.describe(name, builtin_commands),
+                    current.describe(name, builtin_commands),
                 ));
                 continue;
             }
@@ -168,9 +183,7 @@ impl Snapshot {
                 ));
                 continue;
             }
-            for name in roots {
-                names.insert(name, owner);
-            }
+            names.extend(roots);
             for (name, thing) in &descriptor.things {
                 types.insert(name, (thing, owner));
             }

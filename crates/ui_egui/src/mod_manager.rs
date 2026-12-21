@@ -1,4 +1,7 @@
 use crate::add_mod::AddMod;
+use crate::background_load::launch;
+use crate::background_load::receive;
+use crate::capture_gui_failure::capture_gui_failure;
 use crate::format_timestamp;
 use crate::mod_details::ModDetails;
 use crate::portal_page::PortalPage;
@@ -17,6 +20,7 @@ use eframe::egui::RichText;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
 use eyre::Result;
+use eyre::WrapErr;
 use jiff::Timestamp;
 use std::collections::HashMap;
 use std::sync::mpsc;
@@ -24,6 +28,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 #[cfg(test)]
 use std::time::Instant;
+use teamy_tracing::DiagnosticReport;
+use teamy_tracing::gui::DiagnosticReportView;
 
 /// UI selections are keyed by the full mod and build identity. Sorting and
 /// external upgrades can never transfer a checkmark to a different build.
@@ -39,7 +45,7 @@ pub(crate) struct ModManager {
     adding: bool,
     added: bool,
     background: Option<mpsc::Receiver<Result<Snapshot>>>,
-    error: Option<String>,
+    error: Option<DiagnosticReport>,
     pending: Option<mpsc::Receiver<Result<Snapshot>>>,
     refreshed: bool,
     replace: Option<String>,
@@ -62,27 +68,39 @@ impl ModManager {
     fn start(
         &self,
         ui: &Ui,
+        action: &'static str,
         task: impl FnOnce(&Store) -> Result<Snapshot> + Send + 'static,
     ) -> mpsc::Receiver<Result<Snapshot>> {
         #[cfg(test)]
         let isolated = self.test_store.clone();
+        // Create the span on the caller's thread so the blocking worker
+        // retains the GUI action and its parent in the color-eyre report.
+        let span = tracing::info_span!("mod_catalogue", action);
         launch(ui, move || {
-            #[cfg(test)]
-            if let Some(store) = isolated {
-                return task(&store);
-            }
-            mod_store().and_then(task)
+            span.in_scope(|| {
+                #[cfg(test)]
+                if let Some(store) = isolated {
+                    return task(&store);
+                }
+                mod_store().and_then(task)
+            })
+            .wrap_err_with(|| format!("Could not {action}"))
         })
     }
 
-    fn submit(&mut self, ui: &Ui, task: impl FnOnce(&Store) -> Result<Snapshot> + Send + 'static) {
+    fn submit(
+        &mut self,
+        ui: &Ui,
+        action: &'static str,
+        task: impl FnOnce(&Store) -> Result<Snapshot> + Send + 'static,
+    ) {
         if self.pending.is_some() {
             return;
         }
         // A read started before the edit must never overwrite its result.
         self.background = None;
         self.error = None;
-        self.pending = Some(self.start(ui, task));
+        self.pending = Some(self.start(ui, action, task));
     }
 
     fn accept(&mut self, result: Result<Snapshot>) {
@@ -93,7 +111,9 @@ impl ModManager {
                     .retain(|id, _| snapshot.rows.iter().any(|row| Id::new(&row.key) == *id));
                 self.snapshot = Some(std::sync::Arc::new(snapshot));
             }
-            Err(error) => self.error = Some(format!("{error:#}")),
+            Err(error) => {
+                self.error = Some(capture_gui_failure(error, "Mod catalogue operation failed"))
+            }
         }
     }
 
@@ -122,13 +142,13 @@ impl ModManager {
             && (!self.refreshed || self.generation != generation)
         {
             self.generation = generation;
-            self.background = Some(self.start(ui, Store::snapshot));
+            self.background = Some(self.start(ui, "load the mod catalogue", Store::snapshot));
         }
     }
 
     pub(crate) fn show_catalogue_status(&self, ui: &mut Ui) {
         if let Some(error) = &self.error {
-            ui.colored_label(ui.visuals().error_fg_color, error);
+            DiagnosticReportView::new(error).show(ui);
         } else if !cloud_terrastodon_shell::host_catalogue_enabled() {
             ui.weak("Provider catalogue disabled.");
         } else {
@@ -144,7 +164,12 @@ impl ModManager {
         self.snapshot.as_deref()
     }
 
-    fn update_builtins(ui: &mut Ui, snapshot: &Snapshot, busy: bool, edits: &mut Vec<Change>) {
+    fn update_builtins(
+        ui: &mut Ui,
+        snapshot: &Snapshot,
+        busy: bool,
+    ) -> Option<(&'static str, Vec<Change>)> {
+        let mut edits = Vec::new();
         let updates = snapshot.builtin_updates().collect::<Vec<_>>();
         if updates.is_empty() {
             let shipped: Vec<_> = snapshot
@@ -178,8 +203,9 @@ impl ModManager {
                             Change::Activate(row.key.clone()),
                         ]);
                     }
+                    return Some(("enable built-ins", edits));
                 }
-                return;
+                return None;
             }
         }
         let update = ui.add_enabled(
@@ -206,8 +232,11 @@ impl ModManager {
                 edits.push(Change::Permit(current.key.clone()));
                 edits.push(Change::Activate(current.key.clone()));
             }
+            return Some(("update built-ins", edits));
         }
+        None
     }
+
     /// Sending requires the same active help route that the model uses for discovery.
     pub(crate) fn chat_ready(&mut self, ui: &mut Ui) -> (bool, bool) {
         if !cloud_terrastodon_shell::host_catalogue_enabled() {
@@ -230,23 +259,23 @@ impl ModManager {
             self.show_catalogue_status(ui);
             return (false, false);
         }
-        let mut edits = vec![];
+        if let Some(error) = &self.error {
+            DiagnosticReportView::new(error).show(ui);
+        }
+        let mut builtins = None;
         let mut open = false;
         ui.horizontal_wrapped(|ui| {
-            if let Some(error) = &self.error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-            }
             if let Some(snapshot) = &self.snapshot {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
                     "No active mod provides help. Enable the shipped shell mod before sending.",
                 );
-                Self::update_builtins(ui, snapshot, busy, &mut edits);
+                builtins = Self::update_builtins(ui, snapshot, busy);
             }
             open = ui.button("Go to Mods").clicked();
         });
-        if !edits.is_empty() {
-            self.submit(ui, move |store| store.change(&edits));
+        if let Some((action, edits)) = builtins {
+            self.submit(ui, action, move |store| store.change(&edits));
         }
         (false, open)
     }
@@ -280,7 +309,7 @@ impl ModManager {
         if let Some(error) = &self.error
             && (self.snapshot.is_some() || matches!(target, PortalTabTarget::ModAdd))
         {
-            ui.colored_label(ui.visuals().error_fg_color, error);
+            DiagnosticReportView::new(error).show(ui);
             if ui.button("Dismiss").clicked() {
                 self.error = None;
             }
@@ -296,7 +325,7 @@ impl ModManager {
             } else if let Some((path, in_place, digest)) = request {
                 self.adding = true;
                 let progress = wizard.progress.clone();
-                self.submit(ui, move |store| {
+                self.submit(ui, "add the mod build", move |store| {
                     store.add_with_progress(&path, in_place, Some(&digest), |p| progress.update(p))
                 });
             }
@@ -304,6 +333,7 @@ impl ModManager {
         }
         let mut add = false;
         let mut discover = false;
+        let mut builtins = None;
         let mut edits = Vec::new();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().button_padding = Vec2::new(12.0, 6.0);
@@ -323,7 +353,7 @@ impl ModManager {
                 .on_hover_text("Inspect known sources and matching names on PATH")
                 .clicked();
             if let Some(snapshot) = &self.snapshot {
-                Self::update_builtins(ui, snapshot, busy, &mut edits);
+                builtins = Self::update_builtins(ui, snapshot, busy);
                 let active = snapshot.rows.iter().filter(|row| row.active).count();
                 ui.weak(format!(
                     "{active} active   /   {} builds",
@@ -474,9 +504,13 @@ impl ModManager {
             self.show_catalogue_status(ui);
         }
         if discover {
-            self.submit(ui, Store::discover);
+            self.submit(ui, "check for mod updates", Store::discover);
+        } else if let Some((action, edits)) = builtins {
+            self.submit(ui, action, move |store| store.change(&edits));
         } else if !edits.is_empty() {
-            self.submit(ui, move |store| store.change(&edits));
+            self.submit(ui, "apply the selected mod changes", move |store| {
+                store.change(&edits)
+            });
         }
         None
     }
@@ -559,8 +593,6 @@ fn legend(ui: &mut Ui) {
         });
 }
 
-use crate::background_load::launch;
-use crate::background_load::receive;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -568,6 +600,7 @@ mod tests {
     use eframe::egui::Context;
     use eframe::egui::Event;
     use eframe::egui::Modifiers;
+    use eframe::egui::OutputCommand;
     use eframe::egui::PointerButton;
     use eframe::egui::Pos2;
     use eframe::egui::RawInput;
@@ -874,6 +907,113 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mods_page_shows_builtin_conflict_report() -> Result<()> {
+        use cloud_terrastodon_ctmp::Command;
+        use cloud_terrastodon_ctmp::digest;
+        use std::path::Path;
+        use std::sync::Arc;
+        use tracing::Level;
+
+        // Both app hooks are process-global. A fresh test process also ensures
+        // that no earlier eyre error has already installed the default handler.
+        const CHILD: &str = "CT_MOD_REPORT_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "mod_manager::tests::mods_page_shows_builtin_conflict_report",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("RUST_SPANTRACE", "1")
+                .env("RUST_LIB_BACKTRACE", "0")
+                .env("RUST_LOG", "info")
+                .status()?;
+            assert!(result.success());
+            return Ok(());
+        }
+        cloud_terrastodon_app::install_error_hook()?;
+        cloud_terrastodon_tracing::init_tracing(Level::INFO, None::<Level>, None::<&Path>, None)?;
+        let root = tempfile::tempdir()?;
+        let mut host = fixture_host();
+        let mut family = Command::new("test", &[]);
+        family.children.push(Command::new("list", &[]));
+        family.children.push(Command::new("run", &[]));
+        host.manifest.mods[1].commands = vec![family];
+        let old = Store::new(root.path().into(), host.clone())?;
+        for name in ["standard", "alternate"] {
+            old.change(&[
+                Change::Permit(host.key(name)),
+                Change::Activate(host.key(name)),
+            ])?;
+        }
+
+        host.digest = digest(b"rebuilt");
+        host.manifest.mods[0].commands = vec![Command::new("test", &[])];
+        let store = Arc::new(Store::new(root.path().into(), host)?);
+        let mut page = ModManager {
+            test_store: Some(store.clone()),
+            ..Default::default()
+        };
+        let before = store.snapshot()?;
+        page.accept(Ok(before.clone()));
+        let ctx = Context::default();
+        tracing::info_span!("synthetic_window").in_scope(|| {
+            click_row(&mut page, &ctx, "Update built-ins", Modifiers::NONE);
+        });
+        assert_eq!(store.snapshot()?.catalogue, before.catalogue);
+        let report = page.error.as_ref().expect("rejected update");
+        let plain = report.to_string();
+        for detail in [
+            "Could not update built-ins",
+            "command \"test\"",
+            "host::standard",
+            "host::alternate",
+            "test list",
+            "test run",
+            "Location:",
+            "snapshot.rs",
+            "SPANTRACE",
+            "change_mods",
+            "mod_catalogue",
+            "synthetic_window",
+        ] {
+            assert!(plain.contains(detail), "missing {detail} in {plain}");
+        }
+        assert!(!plain.contains('\x1b'));
+        let frame = draw_page(&mut page, &ctx, vec![], Modifiers::NONE);
+        assert!(frame.shapes.iter().any(|shape| matches!(&shape.shape,
+            Shape::Text(t) if t.galley.text() == plain && t.galley.job.sections.windows(2).any(|s| s[0].format.color != s[1].format.color)
+        )));
+        let pos = text_pos(&frame, "Copy error");
+        let mut copy = |pressed| {
+            draw_page(
+                &mut page,
+                &ctx,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+                Modifiers::NONE,
+            )
+        };
+        copy(true);
+        assert!(
+            copy(false).platform_output.commands.iter().any(|command| {
+                matches!(command, OutputCommand::CopyText(text) if text == &plain)
+            })
+        );
+        click_row(&mut page, &ctx, "Dismiss", Modifiers::NONE);
+        assert!(page.error.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn mods_page_rejects_conflicts_and_replaces_atomically() -> Result<()> {
         let root = tempfile::tempdir()?;
         let host = fixture_host();
@@ -920,7 +1060,9 @@ mod tests {
         select(&mut page, "alternate");
         click(&mut page, "Permit and activate");
         assert!(
-            page.error.as_deref().is_some_and(|e| e.contains("select")),
+            page.error
+                .as_ref()
+                .is_some_and(|e| e.to_string().contains("select")),
             "{:?}",
             page.error
         );

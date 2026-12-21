@@ -81,6 +81,23 @@ fn nested_fields_and_shared_ids_are_stable_across_source_moves() -> Result<()> {
 }
 
 #[test]
+fn ambiguous_subcommand_names_identify_the_namespace_and_both_claimants() -> Result<()> {
+    use cloud_terrastodon_ctmp::Command;
+    let mut manifest = fixture()?;
+    let mut parent = Command::new("clips", &[]);
+    parent.children = vec![
+        Command::new("list", &["ls"]),
+        Command::new("listen", &["ls"]),
+    ];
+    manifest.mods[0].commands.push(parent);
+    let error = format!("{:#}", manifest.validate().unwrap_err());
+    for text in ["studio::audio", "clips", "\"ls\"", "\"list\"", "\"listen\""] {
+        assert!(error.contains(text), "missing {text} in {error}");
+    }
+    Ok(())
+}
+
+#[test]
 fn ambiguous_types_and_dangling_edges_are_rejected() -> Result<()> {
     let mut types = TypeGraph::new("audio");
     types.export(original::ClipId::SHAPE)?;

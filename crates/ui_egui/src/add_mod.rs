@@ -1,5 +1,6 @@
 use crate::background_load::launch;
 use crate::background_load::receive;
+use crate::capture_gui_failure::capture_gui_failure;
 use crate::mod_manager::primary;
 use crate::mod_progress::ModProgress;
 use crate::path_executable::PathExecutable;
@@ -19,6 +20,8 @@ use eyre::Result;
 use eyre::WrapErr;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
+use teamy_tracing::DiagnosticReport;
+use teamy_tracing::gui::DiagnosticReportView;
 
 #[derive(Default)]
 pub(crate) struct AddMod {
@@ -31,7 +34,7 @@ pub(crate) struct AddMod {
     inspection: Option<Receiver<Result<Build>>>,
     review: Option<Build>,
     in_place: bool,
-    error: Option<String>,
+    error: Option<DiagnosticReport>,
 }
 
 impl AddMod {
@@ -46,7 +49,9 @@ impl AddMod {
         if let Some(result) = receive(&mut self.scan) {
             match result {
                 Ok(rows) => self.paths = rows,
-                Err(error) => self.error = Some(format!("{error:#}")),
+                Err(error) => {
+                    self.error = Some(capture_gui_failure(error, "Could not list executables"))
+                }
             }
         }
         if let Some(result) = receive(&mut self.picker) {
@@ -56,13 +61,23 @@ impl AddMod {
                     self.error = None;
                 }
                 Ok(None) => (),
-                Err(error) => self.error = Some(format!("{error:#}")),
+                Err(error) => {
+                    self.error = Some(capture_gui_failure(
+                        error,
+                        "Could not select a mod executable",
+                    ))
+                }
             }
         }
         if let Some(result) = receive(&mut self.inspection) {
             match result {
                 Ok(build) => self.review = Some(build),
-                Err(error) => self.error = Some(format!("{error:#}")),
+                Err(error) => {
+                    self.error = Some(capture_gui_failure(
+                        error,
+                        "Could not inspect the mod build",
+                    ))
+                }
             }
         }
 
@@ -168,7 +183,10 @@ impl AddMod {
                 if ui.button("Browse…").clicked() {
                     match open_picker(ui) {
                         Ok(receiver) => self.picker = Some(receiver),
-                        Err(error) => self.error = Some(format!("{error:#}")),
+                        Err(error) => {
+                            self.error =
+                                Some(capture_gui_failure(error, "Could not open the file picker"))
+                        }
                     }
                 }
                 let enter = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
@@ -177,7 +195,7 @@ impl AddMod {
                     ui.add_enabled(ready, primary("Review build")).clicked() || (ready && enter);
             });
             if let Some(error) = &self.error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
+                DiagnosticReportView::new(error).show(ui);
             }
             ui.add_space(8.0);
             ui.strong("Executables on PATH");
@@ -212,7 +230,9 @@ impl AddMod {
             let input = self.path.clone();
             self.progress = Default::default();
             let progress = self.progress.clone();
+            let span = tracing::info_span!("inspect_mod");
             self.inspection = Some(launch(ui, move || {
+                let _entered = span.enter();
                 let path = PathExecutable::resolve(&input)?;
                 Build::inspect_with_progress(&path, "Checking source files", &mut |p| {
                     progress.update(p)

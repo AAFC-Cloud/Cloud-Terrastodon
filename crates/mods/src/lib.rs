@@ -4,6 +4,7 @@ pub use add_progress::AddProgress;
 mod build;
 mod catalogue;
 mod change;
+mod command_claim;
 mod inventory_row;
 mod origin;
 mod snapshot;

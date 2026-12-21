@@ -74,6 +74,7 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [dev-dependencies]
+cloud_terrastodon_tracing.workspace = true
 tempfile.workspace = true
 async-trait.workspace = true
 

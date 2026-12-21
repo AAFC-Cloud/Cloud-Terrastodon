@@ -25,6 +25,8 @@ For example, replacing a tracked executable can leave the old build selected but
 
 After rebuilding Cloud Terrastodon, open **Mods → Mod list** in the new build. Hover over **Update built-ins** to see which previously selected mods have replacements in the running executable. One click permits and activates those replacements together, even if the version number stayed the same. This applies across the whole profile regardless of table filters. Disabled mods, external providers and old permits stay unchanged. If any replacement conflicts or a selection changed since the list loaded, the entire update fails.
 
+For a command conflict, the Mods page identifies both owners as `provider::mod` and shows the disputed name or alias. It lists up to eight matching paths per owner, with the Rust operation names for built-ins or input contracts for external commands when available. The error report includes the source location and any captured span trace. **Copy error** copies the report as plain text. Dismiss the report after resolving the conflict and retry the update.
+
 Sort by **Added on** to compare builds with the same version number. The UTC timestamp records when CT first registered that exact mod build in this profile. Refreshing or adding the same registration again preserves it. Removing and adding it again starts a new registration.
 
 On upgrade, CT discards undated registrations and their version permits and selections. It registers the current built-ins again without permission. Add any undated external builds again from their executables, then review and activate the versions you want. The migration leaves executable files in place.

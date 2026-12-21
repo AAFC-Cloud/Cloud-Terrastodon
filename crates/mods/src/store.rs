@@ -21,6 +21,7 @@ use std::time::SystemTime;
 use tempfile::NamedTempFile;
 use tokio::sync::watch;
 
+type BuiltinCommands = dyn Fn(&str, &str) -> Vec<String> + Send + Sync;
 type VerifiedFiles = Vec<(PathBuf, u64, SystemTime)>;
 type VerifiedMod = (cloud_terrastodon_ctmp::Manifest, VerifiedFiles);
 type VerifiedMods = BTreeMap<String, VerifiedMod>;
@@ -29,6 +30,7 @@ type VerifiedMods = BTreeMap<String, VerifiedMod>;
 pub struct Store {
     directory: PathBuf,
     host: Build,
+    builtin_commands: Box<BuiltinCommands>,
     // Positive observations only. Admission always rehashes the selected
     // executable and DLLs independent of these discovery hints.
     verified: Mutex<VerifiedMods>,
@@ -60,8 +62,19 @@ impl Store {
         Ok(Self {
             directory,
             host,
+            builtin_commands: Box::new(|_, _| Vec::new()),
             verified: Mutex::default(),
         })
+    }
+
+    /// Look up linked command paths only when a root conflicts. The on-disk
+    /// host manifest reserves roots and does not carry the linked Rust schema.
+    pub fn with_builtin_commands(
+        mut self,
+        lookup: impl Fn(&str, &str) -> Vec<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.builtin_commands = Box::new(lookup);
+        self
     }
 
     // Writers publish by atomic replacement. Discovery can read one complete
@@ -130,7 +143,7 @@ impl Store {
     }
 
     fn observe(&self, catalogue: Catalogue) -> Result<Snapshot> {
-        Snapshot::observe(catalogue, |build| {
+        Snapshot::observe(catalogue, self.builtin_commands.as_ref(), |build| {
             let Some(stamps) = Self::stamps(build)? else {
                 return build.verify(&self.host.digest);
             };
@@ -342,6 +355,7 @@ impl Store {
         })
     }
 
+    #[tracing::instrument(name = "change_mods", skip_all, fields(edits = changes.len()))]
     pub fn change(&self, changes: &[Change]) -> Result<Snapshot> {
         self.transaction(|catalogue| {
             let current = self.observe(catalogue.clone())?;

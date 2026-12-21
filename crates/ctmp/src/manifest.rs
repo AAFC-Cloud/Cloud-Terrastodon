@@ -4,6 +4,8 @@ use crate::Output;
 use crate::PROTOCOL;
 use crate::Thing;
 use eyre::Result;
+use eyre::WrapErr;
+use eyre::bail;
 use eyre::ensure;
 use facet::Facet;
 use std::collections::BTreeMap;
@@ -102,7 +104,13 @@ impl Manifest {
                 &descriptor.things,
                 0,
                 &mut BTreeSet::new(),
-            )?;
+            )
+            .wrap_err_with(|| {
+                format!(
+                    "Validating commands in {}::{}",
+                    self.provider, descriptor.id
+                )
+            })?;
         }
         Ok(())
     }
@@ -124,13 +132,20 @@ fn validate_commands(
     pages: &mut BTreeSet<String>,
 ) -> Result<()> {
     ensure!(depth <= 32, "command nesting exceeds CTMP limit");
-    let mut names = BTreeSet::new();
+    let mut names = BTreeMap::new();
     for command in commands {
         for name in command.spellings() {
             ensure!(
-                !name.is_empty() && !name.contains(char::is_whitespace) && names.insert(name),
-                "invalid or ambiguous command {name:?}"
+                !name.is_empty() && !name.contains(char::is_whitespace),
+                "invalid spelling {name:?} for command {:?}",
+                command.name
             );
+            if let Some(previous) = names.insert(name, &command.name) {
+                bail!(
+                    "duplicate spelling {name:?} claimed by commands {previous:?} and {:?}",
+                    command.name
+                );
+            }
         }
         if let Some(id) = &command.summary_type {
             ensure!(types.contains_key(id), "undeclared summary type {id}");
@@ -198,7 +213,8 @@ fn validate_commands(
                 "page must reference a typed read operation"
             );
         }
-        validate_commands(&command.children, types, depth + 1, pages)?;
+        validate_commands(&command.children, types, depth + 1, pages)
+            .wrap_err_with(|| format!("Checking subcommands of {:?}", command.name))?;
     }
     Ok(())
 }
