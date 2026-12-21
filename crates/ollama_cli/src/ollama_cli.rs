@@ -18,7 +18,7 @@ pub struct OllamaArgs {
 #[derive(Debug, Facet)]
 #[repr(u8)]
 pub enum OllamaCommand {
-    /// Manage saved Agent Chat approvals.
+    /// Manage Agent Chat tool result limits.
     Approvals(OllamaApprovalsArgs),
     /// Browse locally installed models.
     Model(OllamaModelArgs),

@@ -32,6 +32,8 @@ use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_azure_devops::AzureDevOpsProjectId;
 use cloud_terrastodon_azure_devops::AzureDevOpsWorkItemId;
 use cloud_terrastodon_bmc_helix_types::BmcHelixServerName;
+use cloud_terrastodon_shell::AgentRuleId;
+use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::NotebookId;
 use facet::Facet;
 use std::borrow::Cow;
@@ -42,6 +44,10 @@ use std::path::PathBuf;
 #[repr(C)]
 pub enum PortalTabTarget {
     ChatCreate,
+    RuleProfile {
+        profile: CommandProfileId,
+        rule: Option<AgentRuleId>,
+    },
     Chat {
         id: cloud_terrastodon_shell::AgentChatThreadId,
         view: crate::chat_view::ChatView,
@@ -235,6 +241,14 @@ impl PortalTabTarget {
             Self::LocalPath(path) => path
                 .file_name()
                 .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy()),
+            Self::RuleProfile {
+                profile,
+                rule: None,
+            } => Cow::Owned(format!("Profile {profile}")),
+            Self::RuleProfile {
+                profile,
+                rule: Some(id),
+            } => Cow::Owned(format!("{profile} · {id}")),
             Self::Notebook { id, view } => {
                 if *view == NotebookView::Editor {
                     Cow::Owned(format!("Notebook {id}"))
@@ -248,6 +262,7 @@ impl PortalTabTarget {
     pub fn page(&self) -> PortalPage {
         match self {
             Self::Page(page) => *page,
+            Self::RuleProfile { .. } => PortalPage::AgentChatTools,
             Self::ChatCreate | Self::Chat { .. } => PortalPage::AgentChat,
             Self::Operation { .. } | Self::ModAdd | Self::ModVersion(_) => PortalPage::Mods,
             Self::ResourceGroup(_) => PortalPage::ResourceGroups,

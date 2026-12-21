@@ -127,6 +127,12 @@ impl ShellReviewStep {
     }
 
     fn expression(expr: &ShellRowExpression, pipelines: &mut Vec<Vec<Self>>) -> Result<()> {
+        if let ShellRowExpression::All(terms) = expr {
+            for term in terms {
+                Self::expression(term, pipelines)?;
+            }
+            return Ok(());
+        }
         let ShellRowExpression::Pipeline(pipeline) = expr else {
             return Ok(());
         };

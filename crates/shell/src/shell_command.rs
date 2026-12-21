@@ -24,6 +24,7 @@ use crate::TimeCommand;
 use crate::TutorCommand;
 use crate::WriteCommand;
 use crate::as_command::AsCommand;
+use crate::assert_command::AssertCommand;
 use crate::auth_command::AuthCommand;
 use crate::auth_command::AuthSubcommand;
 use crate::chars_command::CharsCommand;
@@ -56,6 +57,7 @@ use crate::shell_row_operation::ShellRowOperation;
 use crate::shell_variable_access::ShellVariableAccess;
 use crate::sort_command::SortCommand;
 use crate::substring_command::SubstringCommand;
+use crate::test_command::TestCommand;
 use crate::tool_result_command::ToolResultCommand;
 use crate::trace_command::TraceCommand;
 use crate::try_command::TryCommand;
@@ -178,6 +180,10 @@ pub enum ShellCommand {
     Info(InfoCommand),
     /// Compare the previous result with a JSON value, e.g. is >= 1 or is not null.
     Is(IsCommand),
+    /// Evaluate the profile's execution and disclosure rules without running the preceding commands.
+    Test(TestCommand),
+    /// Fail unless the previous result is true or a nonempty list of true values.
+    Assert(AssertCommand),
     /// Take the last N rows in their original order, defaulting to one.
     #[facet(figue::alias = "tail")]
     Last(LastCommand),
@@ -412,6 +418,14 @@ impl ShellCommandArgs {
             ShellCommand::If(args) => args.prepare(),
             ShellCommand::Info(args) => args.log.prepare(args),
             ShellCommand::Is(args) => args.prepare(),
+            ShellCommand::Test(args) => {
+                let command = AgentShellCommand::for_args(args)?;
+                Ok((command, command.name.clone(), false))
+            }
+            ShellCommand::Assert(args) => {
+                let command = AgentShellCommand::for_args(args)?;
+                Ok((command, command.name.clone(), false))
+            }
             ShellCommand::Last(args) => args.prepare(),
             ShellCommand::Limit(args) => args.prepare(),
             ShellCommand::Find(args) => args.prepare(),
@@ -581,6 +595,10 @@ impl ShellCommandArgs {
                 args.log.invoke(input, Level::INFO, executor.cancellation())
             }
             ShellCommand::Is(args) => args.invoke(input, executor.cancellation()),
+            ShellCommand::Test(args) => {
+                args.invoke(executor, rule_store, variables, children).await
+            }
+            ShellCommand::Assert(args) => args.invoke(input),
             ShellCommand::Last(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Limit(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Find(args) => args.invoke(input, executor.cancellation()),
@@ -749,6 +767,8 @@ impl ShellCommandArgs {
                     bail!("shape must be resolved during pipeline planning");
                 }
                 ShellCommand::Account(_)
+                | ShellCommand::Test(_)
+                | ShellCommand::Assert(_)
                 | ShellCommand::RunAs(_)
                 | ShellCommand::Repo(_)
                 | ShellCommand::Open(_)

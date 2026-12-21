@@ -4,6 +4,8 @@ use crate::AgentRuleId;
 use crate::AgentRuleRecord;
 use crate::AgentShellCommand;
 use crate::CloudTerrastodonShellExpression;
+use crate::CommandProfileId;
+use crate::RuleTarget;
 use crate::ShellCommandContextRequirement;
 use crate::ShellContextKind;
 use crate::ShellRuleExpression;
@@ -19,6 +21,12 @@ use teamy_cancellation::CancellationScope;
 /// Propose a `ct` shell authorization rule or replacement revision for human review.
 #[derive(Debug, Facet)]
 pub struct AgentRuleAddArgs {
+    /// Rule profile to edit. Omit for the active profile.
+    #[facet(figue::named)]
+    pub profile: Option<CommandProfileId>,
+    /// Apply to execute, disclose or both. Defaults to execution only.
+    #[facet(figue::named, default)]
+    pub target: RuleTarget,
     /// Stable user rule ID. Omit to reuse a matching rule or generate an ID.
     #[facet(figue::named)]
     pub id: Option<AgentRuleId>,
@@ -51,16 +59,15 @@ impl AgentRuleAddArgs {
         }
         if let Some(expression) = &self.expression {
             ensure!(
-                self.command.is_none()
-                    && self.exact_arguments.is_none()
-                    && self.action.is_none(),
+                self.command.is_none() && self.exact_arguments.is_none() && self.action.is_none(),
                 "--expression cannot be combined with --command, --exact-arguments, or --action"
             );
             return Ok(expression.clone());
         }
-        let command_name = self.command.as_deref().ok_or_else(|| {
-            eyre::eyre!("provide either --expression or --command with --action")
-        })?;
+        let command_name = self
+            .command
+            .as_deref()
+            .ok_or_else(|| eyre::eyre!("provide either --expression or --command with --action"))?;
         let action = self
             .action
             .ok_or_else(|| eyre::eyre!("--command requires --action (permit, deny, or ask)"))?;
@@ -96,7 +103,13 @@ impl AgentRuleAddArgs {
     ) -> Result<CliOutput> {
         let expression = self.shell_rule()?;
         let record = scope.with_deferral("saving an Agent Chat shell rule proposal", |_| {
-            store.propose_shell_rule(self.id.as_ref(), expression, self.description)
+            store.propose_rule(
+                &self.profile.unwrap_or_default(),
+                self.id.as_ref(),
+                self.target,
+                expression,
+                self.description,
+            )
         })?;
         Ok(CliOutput::facet(record))
     }
@@ -135,6 +148,8 @@ mod tests {
     #[test]
     fn rejects_a_typo_in_a_shorthand_rule() {
         let args = AgentRuleAddArgs {
+            profile: None,
+            target: RuleTarget::Execute,
             id: None,
             expression: None,
             description: None,
@@ -153,6 +168,8 @@ mod tests {
     #[test]
     fn exact_arguments_cannot_redirect_a_rule_to_help() {
         let args = AgentRuleAddArgs {
+            profile: None,
+            target: RuleTarget::Execute,
             id: None,
             expression: None,
             description: None,

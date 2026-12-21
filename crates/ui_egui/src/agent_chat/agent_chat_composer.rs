@@ -8,14 +8,11 @@ use crate::load_state::LoadState;
 use crate::portal_tab_open::PortalTabOpen;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
-use cloud_terrastodon_shell::CommandProfile;
-use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::agent_chat::ChatChange;
 use cloud_terrastodon_shell::agent_chat::ChatSnapshot;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::Color32;
-use eframe::egui::ComboBox;
 use eframe::egui::CursorIcon;
 use eframe::egui::Event;
 use eframe::egui::Frame;
@@ -402,62 +399,35 @@ fn show_composer_with_limit(
     (send, desired_card_height)
 }
 
-pub(super) fn show_permissions(
+pub(super) fn profile_picker(
     ui: &mut Ui,
     app: &mut DurablePage<'_>,
     chat: &ChatSnapshot,
-) -> Result<Option<ChatChange>> {
-    let mut edit = None;
-    let now = Timestamp::now();
-    let mut profile = chat.profile.clone();
-    let active = CommandProfile::resolve_built_in(&profile)?
-        .ok_or_else(|| eyre::eyre!("Unknown profile"))?;
-    let profiles = CommandProfile::built_in_agent_profiles()?;
-    ui.strong("Command profile");
-    ComboBox::from_id_salt("agent-chat-command-profile")
-        .selected_text(&active.name)
-        .show_ui(ui, |ui| {
-            for p in profiles {
-                if ui
-                    .selectable_value(&mut profile, p.id, &p.name)
-                    .on_hover_text(p.description)
-                    .changed()
-                {
-                    edit = Some(ChatChange::Permissions {
-                        profile: profile.clone(),
-                        reads_until: None,
-                    });
-                }
-            }
-        });
-    ui.weak(&active.description);
-    if profile == CommandProfileId::manual() {
-        ui.weak("Only action trees containing exclusively read effects qualify. Explicit prompts, denials and output sharing rules still apply.");
-        if let Some(end) = chat.reads_until.filter(|end| *end > now) {
-            ui.label(format!(
-                "Reads permitted until {}",
-                end.strftime("%Y-%m-%d %H:%M UTC")
-            ));
-            if ui.button("Revoke read access").clicked() {
-                edit = Some(ChatChange::Permissions {
-                    profile,
-                    reads_until: None,
-                });
-            }
-        } else if ui.button("Permit reads for 15 minutes").clicked() {
-            edit = Some(ChatChange::Permissions {
-                profile,
-                reads_until: Some(now + std::time::Duration::from_secs(900)),
-            });
-        }
-    }
-    if ui.button("All rules and profiles").clicked() {
+) -> Option<ChatChange> {
+    let Some(policy) = app.agent_chat.ready_rules() else {
+        app.agent_chat.show_rules_status(ui);
+        return None;
+    };
+    let mut selected = chat.status.profile.clone();
+    if crate::rule_profile_picker::show_rule_profile_picker(ui, policy, &mut selected) {
         app.navigation = Some(PortalTabOpen::Current(
             crate::portal_tab_target::PortalTabTarget::Page(
                 crate::portal_page::PortalPage::AgentChatTools,
             ),
         ));
     }
+    (selected != chat.status.profile).then_some(ChatChange::Permissions { profile: selected })
+}
+
+pub(super) fn show_permissions(
+    ui: &mut Ui,
+    app: &mut DurablePage<'_>,
+    chat: &ChatSnapshot,
+) -> Result<Option<ChatChange>> {
+    let edit = ui
+        .horizontal_wrapped(|ui| profile_picker(ui, app, chat))
+        .inner;
+    let now = Timestamp::now();
     let path = app.rules.decision_log_path();
     let id = chat.status.chat_id;
     let key = Id::new(("chat-permits", id, &path));

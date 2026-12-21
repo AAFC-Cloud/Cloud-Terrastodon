@@ -41,7 +41,10 @@ impl DurableGrantPromotion {
         index: usize,
     ) -> Result<bool> {
         let stage = &call.stages[index];
-        if stage.arguments.is_none() || Self::requires_confirmation(&stage.review.stage)? {
+        if stage.arguments.is_none()
+            || stage.review.evaluation.requires_confirmation
+            || Self::requires_confirmation(&stage.review.stage)?
+        {
             ui.weak("Confirmation is required for each run.");
             return Ok(true);
         }
@@ -102,7 +105,8 @@ impl DurableGrantPromotion {
         }
         let valid = self.show(ui, chat, call, index)?;
         if matches!(self, Self::Editing { .. }) && ReviewResponseDraftEditor::submit(ui, valid) {
-            let mut submission = ReviewSubmission::notebook();
+            let mut submission =
+                ReviewSubmission::notebook().in_profile(chat.status.profile.clone());
             self.append(&mut submission, index)?;
             let rules = rules.clone();
             background(ui, chat.status.chat_id, move |ctx| {

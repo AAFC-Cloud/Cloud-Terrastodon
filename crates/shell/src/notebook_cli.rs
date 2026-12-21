@@ -7,11 +7,13 @@ use crate::NotebookCreateArgs;
 use crate::NotebookEventArgs;
 use crate::NotebookListArgs;
 use crate::NotebookPauseArgs;
+use crate::NotebookProfileArgs;
 use crate::NotebookRunAllArgs;
 use crate::NotebookShowArgs;
 use crate::NotebookStartArgs;
 use crate::NotebookStatusArgs;
 use crate::NotebookStopArgs;
+use crate::NotebookSummary;
 use crate::NotebookWaitArgs;
 use crate::ShellVariables;
 use crate::shell_pipeline_shape::ShellPipelineShape;
@@ -38,6 +40,8 @@ pub enum NotebookCommand {
     Show(NotebookShowArgs),
     /// Create a new persisted Notebook with an explicit title.
     Create(NotebookCreateArgs),
+    /// Change the rule profile used by this notebook.
+    Profile(NotebookProfileArgs),
     /// Start or attach to the live Notebook host session in a running window.
     Start(NotebookStartArgs),
     /// Show host session state and per-cell run progress.
@@ -80,6 +84,11 @@ impl NotebookArgs {
             NotebookCommand::List(args) => AgentShellCommand::for_args(args),
             NotebookCommand::Show(args) => AgentShellCommand::for_args(args),
             NotebookCommand::Create(args) => AgentShellCommand::for_args(args),
+            NotebookCommand::Profile(_) => {
+                eyre::bail!(
+                    "Set the notebook profile on the Permissions page or in the standalone CLI"
+                );
+            }
             NotebookCommand::Start(args) => AgentShellCommand::for_args(args),
             NotebookCommand::Status(args) => AgentShellCommand::for_args(args),
             NotebookCommand::Stop(args) => AgentShellCommand::for_args(args),
@@ -100,6 +109,9 @@ impl NotebookArgs {
             }
             NotebookCommand::Show(args) => {
                 Some(ShellPipelineShape::reflected(args.static_source_shape()))
+            }
+            NotebookCommand::Profile(_) => {
+                Some(ShellPipelineShape::reflected(NotebookSummary::SHAPE))
             }
             NotebookCommand::Create(args) => {
                 Some(ShellPipelineShape::reflected(args.static_source_shape()))
@@ -146,7 +158,8 @@ impl NotebookArgs {
             match self.command {
                 NotebookCommand::List(args) => args.invoke(&store, executor.cancellation()),
                 NotebookCommand::Show(args) => args.invoke(&store, executor),
-                NotebookCommand::Create(args) => args.invoke(&store, executor),
+                NotebookCommand::Create(args) => args.invoke(&store, rule_store, executor),
+                NotebookCommand::Profile(args) => args.invoke(&store, rule_store, executor),
                 NotebookCommand::Start(args) => args.invoke(executor).await,
                 NotebookCommand::Status(args) => args.invoke(executor).await,
                 NotebookCommand::Stop(args) => args.invoke(executor).await,
@@ -367,8 +380,8 @@ mod tests {
                 let agent_executor = user_executor
                     .with_origin(ExecutionOrigin::Agent)
                     .with_authorization_policy(Arc::new(crate::CommandProfilePolicy::for_agent(
-                        crate::CommandProfile::read_only_core()?,
-                        &rule_store.load()?,
+                        &crate::CommandProfileId::default(),
+                        &rule_store.enable_test_reads()?,
                         agent_log.clone(),
                     )?));
 

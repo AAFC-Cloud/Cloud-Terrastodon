@@ -394,6 +394,7 @@ fn event_touched_cell(event: &NotebookEvent) -> Option<(NotebookCellId, &'static
         NotebookEventKind::Created { .. }
         | NotebookEventKind::Renamed { .. }
         | NotebookEventKind::ProfileChanged { .. }
+        | NotebookEventKind::RuleProfileSelected { .. }
         | NotebookEventKind::CellRemoved { .. }
         | NotebookEventKind::RevisionRestored { .. } => None,
     }

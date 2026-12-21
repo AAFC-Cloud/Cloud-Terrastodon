@@ -2,7 +2,6 @@ use super::*;
 use crate::AgentApprovalPolicy;
 use crate::AgentApprovalRule as Rule;
 use crate::AgentApprovalStore;
-use crate::AgentApprovalTarget;
 use crate::AgentShellStage;
 use crate::AgentShellStageEvaluation;
 use crate::CloudTerrastodonPreparedShellExpression;
@@ -41,7 +40,7 @@ impl<'a> ChatReview<'a> {
         let scope = chat
             .review_scope(call.id)
             .with_surface(ExpressionSurface::AgentChat);
-        let mut executor =
+        let executor =
             executor
                 .with_scope_context(scope.clone())
                 .with_caller(CallerPrincipal::AgentChat {
@@ -55,9 +54,6 @@ impl<'a> ChatReview<'a> {
                 && executor.scope_context() == &scope,
             "Cannot assume a different chat identity"
         );
-        if policy.settings.read_only {
-            executor = executor.with_read_only_policy();
-        }
         Ok(Self {
             executor,
             rules,
@@ -91,10 +87,6 @@ impl<'a> ChatReview<'a> {
         CloudTerrastodonPreparedShellExpression,
         Vec<AgentShellStageEvaluation>,
     )> {
-        ensure!(
-            self.policy.rule(&AgentApprovalTarget::ShellTool) != Rule::Deny,
-            "Shell tool is denied"
-        );
         let expression = self
             .call
             .expression()?
@@ -110,11 +102,7 @@ impl<'a> ChatReview<'a> {
                 &executor,
                 Some(results),
                 Some(&variables),
-                if self.policy.settings.read_only {
-                    Some(AgentShellStage::require_read_only)
-                } else {
-                    None
-                },
+                None,
                 context,
                 self.rules,
             )
@@ -135,7 +123,7 @@ impl<'a> ChatReview<'a> {
                 .resume(&mut prepared, &inspection, results, self.rules)
                 .await?;
         }
-        prepared.check_chat_access(&executor, self.rules)?;
+        prepared.check_chat_access(&executor, self.rules, Some(self.policy.active_profile_id()))?;
         let evaluations = prepared
             .stages()
             .iter()
@@ -172,7 +160,7 @@ impl<'a> ChatReview<'a> {
                     }),
             "Invocation changed during review. Request fresh inference."
         );
-        let mut ask = self.policy.rule(&AgentApprovalTarget::ShellTool) == Rule::Ask;
+        let mut ask = false;
         for item in stages
             .iter()
             .skip(self.call.binding.as_ref().map_or(0, |b| b.index))
@@ -180,7 +168,14 @@ impl<'a> ChatReview<'a> {
         {
             match item.evaluation.effective_rule {
                 Rule::Deny => {
-                    eyre::bail!("Denied by command policy for {}", item.stage.command);
+                    eyre::bail!(
+                        "Denied by command policy for {}. {}",
+                        item.stage.command,
+                        item.evaluation
+                            .decision_reason
+                            .as_deref()
+                            .unwrap_or("No reason supplied")
+                    );
                 }
                 Rule::Ask => ask = true,
                 Rule::Allow => {}
@@ -223,6 +218,7 @@ impl<'a> ChatReview<'a> {
             ))
         } else {
             let mut variables = results.variables.lock().await;
+            variables.rule_profile = self.rules.chats().snapshot(self.thread)?.status.profile;
             prepared
                 .invoke_in(
                     &self.executor,
@@ -320,48 +316,14 @@ impl ShellInvocationApproval for ChatReview<'_> {
     }
     fn stage_executor(
         &self,
-        stage: &AgentShellStage,
+        _stage: &AgentShellStage,
         executor: &CloudTerrastodonExecutor,
     ) -> Result<CloudTerrastodonExecutor> {
-        use crate::CommandProfile;
         use crate::CommandProfilePolicy;
-        use crate::ShellRuleEntry;
-        use crate::ShellRuleExpression;
-        let policy = self
-            .rules
-            .chats()
-            .snapshot(self.thread)?
-            .policy(self.rules)?;
-        ensure!(
-            policy.rule(&AgentApprovalTarget::ShellTool) != Rule::Deny,
-            "Shell tool is denied"
-        );
-        let id = policy
-            .chat_profile
-            .as_ref()
-            .ok_or_else(|| eyre!("Missing chat profile"))?;
-        let mut profile =
-            CommandProfile::resolve_built_in(id)?.ok_or_else(|| eyre!("Unknown chat profile"))?;
-        if id.as_str() == crate::CommandProfileId::BUILT_IN_MANUAL
-            && policy.reads_until.is_some_and(|end| Timestamp::now() < end)
-            && stage.subspace_snapshot().has_effects()
-        {
-            profile.read_only_subspaces_permitted = true;
-        }
-        if policy.configured_rule(&AgentApprovalTarget::Command(stage.command.clone()))
-            == Rule::Allow
-        {
-            profile.rules.push(ShellRuleEntry {
-                id: "chat-command-default".parse()?,
-                expression: ShellRuleExpression::for_operation_decision(
-                    &stage.operation_name,
-                    None,
-                    Rule::Allow,
-                )?,
-            });
-        }
+        let chat = self.rules.chats().snapshot(self.thread)?;
+        let policy = self.rules.load()?;
         let engine = CommandProfilePolicy::for_agent(
-            profile,
+            &chat.status.profile,
             &policy,
             self.log.for_job(executor.cancellation()),
         )?;

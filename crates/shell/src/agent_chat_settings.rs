@@ -1,4 +1,3 @@
-use crate::AgentApprovalRule;
 use facet::Facet;
 
 pub const DEFAULT_MAX_RESULT_TOKENS: usize = 4_096;
@@ -13,22 +12,6 @@ pub struct AgentChatSettings {
     /// Shared token allowance between model responses when the runner context is unknown.
     #[facet(default = DEFAULT_UNKNOWN_CONTEXT_TOKENS)]
     pub unknown_context_tokens: usize,
-    /// Require approval at otherwise automatic gates.
-    #[facet(default)]
-    pub force_approval: bool,
-    /// Permit shell reads and transformations only.
-    #[facet(default)]
-    pub read_only: bool,
-}
-
-impl AgentChatSettings {
-    pub(crate) fn effective_rule(self, rule: AgentApprovalRule) -> AgentApprovalRule {
-        if self.force_approval && rule == AgentApprovalRule::Allow {
-            AgentApprovalRule::Ask
-        } else {
-            rule
-        }
-    }
 }
 
 impl Default for AgentChatSettings {
@@ -36,8 +19,6 @@ impl Default for AgentChatSettings {
         Self {
             max_result_tokens: DEFAULT_MAX_RESULT_TOKENS,
             unknown_context_tokens: DEFAULT_UNKNOWN_CONTEXT_TOKENS,
-            force_approval: false,
-            read_only: false,
         }
     }
 }

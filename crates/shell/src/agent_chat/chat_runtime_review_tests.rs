@@ -6,10 +6,10 @@
 use super::*;
 use crate::AgentApprovalRule;
 use crate::AgentApprovalStore;
-use crate::AgentApprovalTarget;
 use crate::AgentChatThreadId;
 use crate::AgentShellCommand;
 use crate::CloudTerrastodonShellExpression;
+use crate::RuleTarget;
 use crate::ShellRuleExpression;
 use cloud_terrastodon_azure::ArbitraryJson;
 use cloud_terrastodon_cache::WorkCache;
@@ -27,6 +27,23 @@ use eyre::Result;
 use eyre::WrapErr;
 use std::sync::Arc;
 use teamy_cancellation::CancellationToken;
+
+fn enable_disclosure(rules: &AgentApprovalStore, action: AgentApprovalRule) -> Result<()> {
+    let source = match action {
+        AgentApprovalRule::Deny => "deny --reason withheld",
+        AgentApprovalRule::Allow => "permit",
+        AgentApprovalRule::Ask => "require-review",
+    };
+    let record = rules.propose_rule(
+        &Default::default(),
+        None,
+        RuleTarget::Disclose,
+        source.parse()?,
+        None,
+    )?;
+    rules.review_rule(&record.id, record.current.revision, true)?;
+    Ok(())
+}
 
 fn create_chat(store: &ChatStore, title: &str) -> Result<AgentChatThreadId> {
     Ok(store
@@ -131,13 +148,16 @@ fn approve_pending_once(
             continue;
         }
         let req = stage.to_decision_request(Agent, scope.clone());
-        submission.answer(
-            index,
-            &req,
-            ReviewResponseDraft::allow_once(&req)?,
-            vec![],
-            None,
-        )?;
+        use cloud_terrastodon_execution::OutputDisclosureChoice;
+        let mut draft = ReviewResponseDraft::allow_once(&req)?;
+        if let ReviewResponseDraft::Permit(permit) = &mut draft {
+            permit.output_disclosure = match sharing {
+                AgentApprovalRule::Allow => OutputDisclosureChoice::ShareAutomatically,
+                AgentApprovalRule::Ask => OutputDisclosureChoice::ReviewOutputFirst,
+                AgentApprovalRule::Deny => OutputDisclosureChoice::KeepHiddenFromModel,
+            };
+        }
+        submission.answer(index, &req, draft, vec![], None)?;
     }
     let mut choice = submission.choice(sharing)?;
     if let ChatReviewChoice::Run {
@@ -152,6 +172,234 @@ fn approve_pending_once(
         submission.submit(&log, Some(rules))
     })?;
     Ok(())
+}
+
+#[tokio::test]
+async fn unprovisioned_identity_asks_before_provider_preparation_in_both_hosts() -> Result<()> {
+    use crate::AgentRuleTemplate;
+    use crate::AgentRuleTemplateArgs;
+    use crate::CommandProfileId;
+    use crate::CommandProfilePolicy;
+    use crate::ShellVariables;
+    use cloud_terrastodon_auth_types::CloudTerrastodonAccountCredential;
+    use cloud_terrastodon_auth_types::CloudTerrastodonAccountProfile;
+    use cloud_terrastodon_auth_types::CloudTerrastodonAccountScope;
+    use cloud_terrastodon_execution::ExpressionSurface;
+    use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
+    use cloud_terrastodon_registry::InvocationDenied;
+
+    let dir = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(dir.path().into());
+    let store = rules.chats();
+    let id = create_chat(&store, "Offline identity")?;
+    let tenant = "11111111-1111-4111-8111-111111111111";
+    let account = CloudTerrastodonAccountProfile::new(
+        "33333333-3333-4333-8333-333333333333".parse()?,
+        "sample".parse()?,
+        CloudTerrastodonAccountCredential::AzureCli {
+            tenant_id: tenant.parse()?,
+        },
+    );
+    let command = format!("az rg list --tenant {tenant} --account sample");
+    let call = propose_commands(&store, id, &[&command])?[0];
+
+    // Let the human enter run-as. The inner command still needs its own answer.
+    let human = AgentRuleTemplateArgs {
+        template: AgentRuleTemplate::HumanReads,
+        account: None,
+        tenant: None,
+    };
+    let grant = rules.propose_rule(
+        &CommandProfileId::base(),
+        None,
+        RuleTarget::Execute,
+        human.expression()?,
+        None,
+    )?;
+    let policy = rules.review_rule(&grant.id, 1, true)?;
+    CancellationToken::new().with_async_scope(async |scope| {
+        // The isolated demo scope suppresses fallback to the machine's tenant catalogue.
+        let executor = CloudTerrastodonExecutor::new(
+            WorkCache::temporary()?, Arc::new(AnonymousAuthenticationProvider), scope,
+        ).with_account_scope(CloudTerrastodonAccountScope::from(&account));
+
+        let notebook = executor.with_scope_context(
+            OperationAuthorizationScopeContext::default()
+                .with_notebook_id("book").with_cell_id("cell")
+                .with_surface(ExpressionSurface::NotebookCell)
+        ).with_authorization_policy(Arc::new(CommandProfilePolicy::for_agent(
+            &CommandProfileId::base(), &policy, OperationAuthorizationDecisionLog::in_memory(),
+        )?));
+        let error = format!("run-as agent {{ {command} }}").parse::<CloudTerrastodonShellExpression>()?
+            .prepare_notebook_with_variables_in(&notebook, Some(&ShellVariables::default()), false, &rules)
+            .await.err().expect("the agent must wait for approval");
+        assert!(error.downcast_ref::<InvocationDenied>().is_some_and(InvocationDenied::is_approval_required), "{error:#}");
+        assert!(format!("{error:#}").contains("resource-group list"), "{error:#}");
+
+        let results = store.session(id)?;
+        let pending = drive_to_boundary(&store, id, &rules, &executor, &results).await?;
+        assert!(matches!(pending.status.state, ChatState::AwaitingApproval { call: waiting, .. } if waiting == call), "{:?}", pending.status.state);
+        let stage = &pending.call(call)?.stages[0];
+        assert!(stage.review.stage.invocation.contains("sample"));
+        assert_eq!(stage.review.evaluation.effective_rule, AgentApprovalRule::Ask);
+        assert!(results.for_call(call)?.is_none());
+        eyre::Ok(())
+    }).await
+}
+
+#[tokio::test]
+async fn chat_profile_tests_compare_another_profile_without_borrowing_its_permissions() -> Result<()>
+{
+    use crate::CommandProfileId;
+    use crate::RuleTestResult;
+    use crate::RuleVerdict;
+
+    let dir = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(dir.path().into());
+    let store = rules.chats();
+    let local = CommandProfileId::new("local")?;
+    let other = CommandProfileId::new("other")?;
+    rules.create_profile(local.clone(), None)?;
+    rules.create_profile(other.clone(), None)?;
+    for (profile, name, action, target) in [
+        (&local, "test", AgentApprovalRule::Allow, RuleTarget::Both),
+        (&local, "echo", AgentApprovalRule::Deny, RuleTarget::Execute),
+        (
+            &other,
+            "echo",
+            AgentApprovalRule::Allow,
+            RuleTarget::Disclose,
+        ),
+    ] {
+        let expression = ShellRuleExpression::for_operation_decision(
+            &AgentShellCommand::resolve(name)?.canonical_operation_name(),
+            None,
+            action,
+        )?;
+        let record = rules.propose_rule(profile, None, target, expression, None)?;
+        rules.review_profile_rule(profile, &record.id, record.current.revision, true)?;
+    }
+    let id = create_chat(&store, "Compare policies")?;
+    store.append(
+        id,
+        None,
+        User,
+        ChatChange::Permissions {
+            profile: local.clone(),
+        },
+    )?;
+    let calls = propose_commands(
+        &store,
+        id,
+        &[
+            "echo secret | test",
+            "echo secret | test --profile other",
+            "echo secret",
+        ],
+    )?;
+    CancellationToken::new().with_async_scope(async |scope| {
+        let executor = CloudTerrastodonExecutor::new(
+            WorkCache::temporary()?, Arc::new(AnonymousAuthenticationProvider), scope,
+        );
+        let results = store.session(id)?;
+        let chat = drive_to_boundary(&store, id, &rules, &executor, &results).await?;
+        assert!(matches!(chat.status.state, ChatState::AwaitingDisclosure { call, .. } if call == calls[2]), "{:?}", chat.status.state);
+        for (call, profile, execute, disclose) in [
+            (calls[0], &local, RuleVerdict::Deny, RuleVerdict::Abstain),
+            (calls[1], &other, RuleVerdict::Abstain, RuleVerdict::Permit),
+        ] {
+            let (_, value) = results.for_call(call)?.unwrap();
+            let rows = value.peek_facet().unwrap().get::<Vec<RuleTestResult>>()?;
+            assert_eq!(rows.len(), 1);
+            let row = &rows[0];
+            assert_eq!(row.origin, Agent);
+            assert_eq!(&row.profile, profile);
+            assert_eq!((row.execute, row.disclose), (execute, disclose));
+            assert!(chat.call(call)?.model_reply.is_some());
+        }
+        assert!(matches!(chat.call(calls[2])?.outcome, ChatOutcome::Rejected(_)));
+        assert!(results.for_call(calls[2])?.is_none());
+        assert_eq!(chat.status.profile, local);
+        eyre::Ok(())
+    }).await
+}
+
+#[tokio::test]
+async fn changing_profiles_during_a_chat_rechecks_execution_and_withdraws_automatic_sharing()
+-> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(dir.path().into());
+    let store = rules.chats();
+    let id = create_chat(&store, "Change profiles")?;
+    let call = propose_commands(&store, id, &["echo private"])?[0];
+    let permissive = crate::CommandProfileId::new("local")?;
+    rules.create_profile(permissive.clone(), None)?;
+    let rule = rules.propose_rule(&permissive, None, RuleTarget::Both, "permit".parse()?, None)?;
+    rules.review_profile_rule(&permissive, &rule.id, 1, true)?;
+    let switch = |profile| store.append(id, None, User, ChatChange::Permissions { profile });
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            let results = store.session(id)?;
+            let pending = drive_to_boundary(&store, id, &rules, &executor, &results).await?;
+            let ChatState::AwaitingApproval { revision, .. } = pending.status.state else {
+                panic!("expected new chat to ask")
+            };
+            switch(permissive.clone())?;
+            assert!(
+                store
+                    .submit_review(id, call, revision, ChatReviewChoice::Retry, || Ok(()))
+                    .is_err()
+            );
+            for _ in 0..8 {
+                if matches!(store.snapshot(id)?.status.state, ChatState::Replying(_)) {
+                    break;
+                }
+                store
+                    .drive(id, &rules, &executor, &results, ChatDriveMode::Step)
+                    .await?;
+            }
+            let ready = store.snapshot(id)?;
+            assert!(
+                matches!(ready.status.state, ChatState::Replying(_)),
+                "{:?}",
+                ready.status.state
+            );
+            assert!(matches!(
+                ready.call(call)?.outcome,
+                ChatOutcome::Succeeded(_)
+            ));
+            switch(crate::CommandProfileId::base())?;
+            let held = drive_to_boundary(&store, id, &rules, &executor, &results).await?;
+            assert!(matches!(
+                held.status.state,
+                ChatState::AwaitingDisclosure { .. }
+            ));
+            assert!(held.call(call)?.model_reply.is_none());
+            switch(permissive.clone())?;
+            let resumed = drive_to_boundary(&store, id, &rules, &executor, &results).await?;
+            assert!(
+                resumed
+                    .call(call)?
+                    .model_reply
+                    .as_ref()
+                    .unwrap()
+                    .message
+                    .content
+                    .contains("private")
+            );
+            assert_eq!(resumed.status.profile, permissive);
+            assert_eq!(
+                rules.load()?.active_profile_id(),
+                &crate::CommandProfileId::base()
+            );
+            eyre::Ok(())
+        })
+        .await
 }
 
 #[tokio::test]
@@ -182,14 +430,9 @@ async fn dispatch_rechecks_automatic_stages_without_fabricating_answers() -> Res
                 let results = store.session(id)?;
                 let log =
                     OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?;
-                rules.set(
-                    &"echo".parse()?,
-                    if revoke {
-                        AgentApprovalRule::Ask
-                    } else {
-                        AgentApprovalRule::Allow
-                    },
-                )?;
+                if !revoke {
+                    rules.enable_test_reads()?;
+                }
                 let review = ChatReview::new(&executor, &rules, &chat, &call)?;
                 let (_, planned) = review.prepare(&results).await?;
                 let last = planned
@@ -286,7 +529,7 @@ async fn an_invalid_projection_returns_field_names_before_pipeline_approval() ->
 }
 
 #[tokio::test]
-async fn multiline_command_rejection_forwards_full_diagnostic_to_model() -> Result<()> {
+async fn multiline_command_rejection_requires_disclosure_before_the_model_sees_it() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let rules = AgentApprovalStore::new(dir.path().into());
     let store = rules.chats();
@@ -316,7 +559,14 @@ async fn multiline_command_rejection_forwards_full_diagnostic_to_model() -> Resu
                 "{reason}"
             );
             assert!(!reason.contains('\x1b'), "{reason:?}");
-            let model_text = record
+            assert!(record.model_reply.is_none());
+            let ChatState::AwaitingDisclosure { revision, .. } = snapshot.status.state else {
+                panic!("a parse failure still needs disclosure review")
+            };
+            store.submit_review(id, call, revision, ChatReviewChoice::Share, || Ok(()))?;
+            let shared = drive_to_boundary(&store, id, &rules, &executor, &results).await?;
+            let model_text = shared
+                .call(call)?
                 .model_reply
                 .as_ref()
                 .map(|reply| reply.message.content.as_str())
@@ -332,6 +582,8 @@ async fn as_text_sends_plain_text_instead_of_json() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let rules = AgentApprovalStore::new(dir.path().into());
     let store = rules.chats();
+    rules.enable_test_reads()?;
+    enable_disclosure(&rules, AgentApprovalRule::Allow)?;
     let id = create_chat(&store, "Text")?;
     store.append(
         id,
@@ -374,24 +626,30 @@ async fn as_text_sends_plain_text_instead_of_json() -> Result<()> {
 }
 
 #[tokio::test]
-async fn read_only_thread_denies_prompt_changes_with_a_saved_allow_rule() -> Result<()> {
+async fn restricted_thread_denies_prompt_changes_despite_default_profile_permit() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let rules = AgentApprovalStore::new(dir.path().into());
     let store = rules.chats();
     let id = create_chat(&store, "Read only")?;
     let prompt_store = rules.prompt_store();
     let original = prompt_store.load()?;
-    rules.set(
-        &"agent prompt set".parse()?,
-        crate::AgentApprovalRule::Allow,
+    rules.enable_shell_rules(vec!["permit".parse()?])?;
+    let restricted = crate::CommandProfileId::new("restricted")?;
+    rules.create_profile(restricted.clone(), Some(&crate::CommandProfileId::base()))?;
+    let deny = rules.propose_rule(
+        &restricted,
+        None,
+        RuleTarget::Execute,
+        "deny --reason restricted".parse()?,
+        None,
     )?;
+    rules.review_profile_rule(&restricted, &deny.id, 1, true)?;
     store.append(
         id,
         None,
         User,
         ChatChange::Permissions {
-            profile: crate::CommandProfile::read_only()?.id,
-            reads_until: None,
+            profile: restricted,
         },
     )?;
     let call = propose_commands(&store, id, &["agent prompt set 'Changed prompt'"])?[0];
@@ -405,10 +663,7 @@ async fn read_only_thread_denies_prompt_changes_with_a_saved_allow_rule() -> Res
             let results = store.session(id)?;
             let snapshot = drive_to_boundary(&store, id, &rules, &executor, &results).await?;
             let reason = snapshot.call(call)?.local_text().unwrap_or_default();
-            assert!(
-                reason.contains("agent prompt set is unavailable in read-only mode"),
-                "{reason}"
-            );
+            assert!(reason.contains("restricted"), "{reason}");
             assert_eq!(prompt_store.load()?, original);
             Ok(())
         })
@@ -430,11 +685,7 @@ async fn retry_reevaluates_a_waiting_pipeline_with_saved_rules() -> Result<()> {
                 let rules = AgentApprovalStore::new(dir.path().into());
                 let store = rules.chats();
                 let id = create_chat(&store, action.label())?;
-                rules.set(&"echo".parse()?, AgentApprovalRule::Ask)?;
-                assert_eq!(
-                    rules.load()?.rule(&"echo".parse()?),
-                    AgentApprovalRule::Ask
-                );
+
                 let call = propose_commands(&store, id, &["echo hello"])?[0];
                 let results = store.session(id)?;
                 let waiting = drive_to_boundary(&store, id, &rules, &executor, &results).await?;
@@ -478,7 +729,6 @@ async fn a_permit_saved_in_chat_applies_to_the_next_tool_call() -> Result<()> {
     let rules = AgentApprovalStore::new(dir.path().into());
     let store = rules.chats();
     let id = create_chat(&store, "Permit")?;
-    rules.set(&"echo".parse()?, AgentApprovalRule::Ask)?;
     let calls = propose_commands(&store, id, &["echo hello", "echo hello"])?;
     let call = calls[0];
     CancellationToken::new()
@@ -539,8 +789,8 @@ async fn thread_scoped_permit_applies_within_budget_and_stops_after_revocation()
     let dir = tempfile::tempdir()?;
     let rules = AgentApprovalStore::new(dir.path().into());
     let store = rules.chats();
+    enable_disclosure(&rules, AgentApprovalRule::Allow)?;
     let id = create_chat(&store, "Thread permit")?;
-    rules.set(&"echo".parse()?, AgentApprovalRule::Ask)?;
     let calls = propose_commands(&store, id, &["echo hello", "echo hello", "echo hello"])?;
     let call = calls[0];
     CancellationToken::new()
@@ -615,8 +865,8 @@ async fn a_revoked_thread_permit_stops_covering_the_next_call() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let rules = AgentApprovalStore::new(dir.path().into());
     let store = rules.chats();
+    enable_disclosure(&rules, AgentApprovalRule::Allow)?;
     let id = create_chat(&store, "Revoked permit")?;
-    rules.set(&"echo".parse()?, AgentApprovalRule::Ask)?;
     let stage = "echo hello"
         .parse::<CloudTerrastodonShellExpression>()?
         .review_read_only()?
@@ -688,8 +938,7 @@ async fn deferred_permit_decision_pauses_after_results_and_covers_subsequent_cal
     let rules = AgentApprovalStore::new(dir.path().into());
     let store = rules.chats();
     let id = create_chat(&store, "Deferred permit")?;
-    rules.set(&AgentApprovalTarget::ToolResult, AgentApprovalRule::Allow)?;
-    rules.set(&"echo".parse()?, AgentApprovalRule::Ask)?;
+    enable_disclosure(&rules, AgentApprovalRule::Allow)?;
     let calls = propose_commands(&store, id, &["echo hello", "echo hello"])?;
     CancellationToken::new()
         .with_async_scope(async |scope| {
@@ -773,7 +1022,6 @@ async fn optional_deny_reasons_reach_model_and_stopped_notice() -> Result<()> {
             );
 
             // 1. Deny the tool call and continue with a reason.
-            rules.set(&"echo".parse()?, AgentApprovalRule::Ask)?;
             let id = create_chat(&store, "Deny tool")?;
             let call = propose_commands(&store, id, &["echo hello"])?[0];
             let results = store.session(id)?;
@@ -791,6 +1039,11 @@ async fn optional_deny_reasons_reach_model_and_stopped_notice() -> Result<()> {
                 },
                 || Ok(()),
             )?;
+            let snapshot = drive_to_boundary(&store, id, &rules, &executor, &results).await?;
+            let ChatState::AwaitingDisclosure { revision, .. } = snapshot.status.state else {
+                panic!("execution denial must still ask before sharing its reason")
+            };
+            store.submit_review(id, call, revision, ChatReviewChoice::Share, || Ok(()))?;
             let snapshot = drive_to_boundary(&store, id, &rules, &executor, &results).await?;
             let record = snapshot.call(call)?;
             assert!(
@@ -811,8 +1064,8 @@ async fn optional_deny_reasons_reach_model_and_stopped_notice() -> Result<()> {
 
             // 2. Deny output sharing and continue with a reason. The reason stays
             // with the user-visible decision, not in the model's withheld notice.
-            rules.set(&"echo".parse()?, AgentApprovalRule::Allow)?;
-            rules.set(&AgentApprovalTarget::ToolResult, AgentApprovalRule::Ask)?;
+            let enabled = rules.propose_shell_rule(None, "permit".parse()?, None)?;
+            rules.review_rule(&enabled.id, 1, true)?;
             let id = create_chat(&store, "Deny output")?;
             let call = propose_commands(&store, id, &["echo hello"])?[0];
             let results = store.session(id)?;
@@ -858,7 +1111,7 @@ async fn optional_deny_reasons_reach_model_and_stopped_notice() -> Result<()> {
 
             // 3. Deny and stop carries the reason for the user while redacting it
             // from the agent-visible history.
-            rules.set(&"echo".parse()?, AgentApprovalRule::Ask)?;
+            rules.review_rule(&enabled.id, 1, false)?;
             let id = create_chat(&store, "Deny stop")?;
             let call = propose_commands(&store, id, &["echo hello"])?[0];
             let results = store.session(id)?;
@@ -897,8 +1150,7 @@ async fn deferred_permit_review_deny_and_continue_withholds_result_with_reason()
     let rules = AgentApprovalStore::new(dir.path().into());
     let store = rules.chats();
     let id = create_chat(&store, "Deferred deny")?;
-    rules.set(&AgentApprovalTarget::ToolResult, AgentApprovalRule::Allow)?;
-    rules.set(&"echo".parse()?, AgentApprovalRule::Ask)?;
+    enable_disclosure(&rules, AgentApprovalRule::Allow)?;
     let call = propose_commands(&store, id, &["echo hello"])?[0];
     CancellationToken::new()
         .with_async_scope(async |scope| {
@@ -965,9 +1217,6 @@ async fn deferred_permit_review_deny_and_continue_withholds_result_with_reason()
 #[tokio::test]
 async fn pipeline_approval_output_sharing_override_works_without_overriding_hard_deny() -> Result<()>
 {
-    let dir = tempfile::tempdir()?;
-    let rules = AgentApprovalStore::new(dir.path().into());
-    let store = rules.chats();
     CancellationToken::new()
         .with_async_scope(async |scope| {
             let executor = CloudTerrastodonExecutor::new(
@@ -976,28 +1225,21 @@ async fn pipeline_approval_output_sharing_override_works_without_overriding_hard
                 scope,
             );
             let run = async |tool_result: AgentApprovalRule, sharing: AgentApprovalRule| {
-                rules.set(&AgentApprovalTarget::ToolResult, tool_result)?;
+                let dir = tempfile::tempdir()?;
+                let rules = AgentApprovalStore::new(dir.path().into());
+                let store = rules.chats();
+                enable_disclosure(&rules, tool_result)?;
                 let id = create_chat(&store, "Override")?;
-                let call = propose_commands(&store, id, &["account list"])?[0];
+                let call = propose_commands(&store, id, &["echo sample"])?[0];
                 let results = store.session(id)?;
                 let waiting = drive_to_boundary(&store, id, &rules, &executor, &results).await?;
                 let ChatState::AwaitingApproval { revision, .. } = waiting.status.state else {
                     panic!(
-                        "account list should ask for approval, got {:?}",
+                        "echo should ask for approval, got {:?}",
                         waiting.status.state
                     )
                 };
-                store.submit_review(
-                    id,
-                    call,
-                    revision,
-                    ChatReviewChoice::Run {
-                        granted: vec![],
-                        sharing,
-                        deferred: vec![],
-                    },
-                    || Ok(()),
-                )?;
+                approve_pending_once(&store, &rules, id, call, revision, vec![], sharing)?;
                 drive_to_boundary(&store, id, &rules, &executor, &results).await
             };
 
@@ -1046,7 +1288,8 @@ async fn failed_pipeline_diagnostics_follow_the_result_sharing_rules() -> Result
                 let dir = tempfile::tempdir()?;
                 let rules = AgentApprovalStore::new(dir.path().into());
                 let store = rules.chats();
-                rules.set(&AgentApprovalTarget::ToolResult, rule)?;
+                rules.enable_test_reads()?;
+                enable_disclosure(&rules, rule)?;
                 rules.update_settings(|settings| {
                     settings.max_result_tokens = allowance;
                     settings.unknown_context_tokens = allowance;
@@ -1117,6 +1360,18 @@ async fn max_tokens_ceiling_asks_then_runs_under_an_any_arguments_permit() -> Re
     let rules = AgentApprovalStore::new(dir.path().into());
     let store = rules.chats();
     let id = create_chat(&store, "Ceiling")?;
+    // Admit the setup and lookup stages. The higher ceiling still needs
+    // its own execution grant even when disclosure is permitted.
+    let mut setup = Vec::new();
+    for name in ["echo", "tool-result show"] {
+        setup.push(ShellRuleExpression::for_operation_decision(
+            &AgentShellCommand::resolve(name)?.canonical_operation_name(),
+            None,
+            AgentApprovalRule::Allow,
+        )?);
+    }
+    rules.enable_shell_rules(setup)?;
+    enable_disclosure(&rules, AgentApprovalRule::Allow)?;
     rules.update_settings(|settings| {
         settings.max_result_tokens = 100;
         settings.unknown_context_tokens = 100_000;
@@ -1239,6 +1494,8 @@ async fn too_large_notice_reports_measurements_and_context_aware_guidance() -> R
                     settings.unknown_context_tokens = 10;
                 })?;
                 let id = create_chat(&store, "Too large")?;
+                rules.enable_test_reads()?;
+                enable_disclosure(&rules, AgentApprovalRule::Allow)?;
                 store.append(
                     id,
                     None,
@@ -1361,6 +1618,8 @@ async fn approved_path_resumes_inside_selected_branches_and_agent_blocks() -> Re
     let dir = tempfile::tempdir()?;
     let rules = AgentApprovalStore::new(dir.path().join("config"));
     let store = rules.chats();
+    rules.enable_test_reads()?;
+    enable_disclosure(&rules, AgentApprovalRule::Allow)?;
     std::fs::write(dir.path().join("sample"), "resumed content")?;
     let read = format!("open $(path join '{}' sample) | read", dir.path().display());
     CancellationToken::new()
@@ -1471,7 +1730,6 @@ async fn review_respond_authenticates_and_bounds_supervisors() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let rules = AgentApprovalStore::new(dir.path().into());
     let store = rules.chats();
-    rules.set(&"echo".parse()?, AgentApprovalRule::Ask)?;
     CancellationToken::new()
         .with_async_scope(async |scope| {
             let executor = CloudTerrastodonExecutor::new(
@@ -1562,21 +1820,28 @@ async fn review_respond_authenticates_and_bounds_supervisors() -> Result<()> {
                             supervisor_id,
                             None,
                             User,
-                            ChatChange::Permissions {
-                                profile,
-                                reads_until: None,
-                            },
+                            ChatChange::Permissions { profile },
                         )
                     };
-                    set_profile(CommandProfileId::built_in_always_ask())?;
+                    let explicit = CommandProfileId::new("confirm")?;
+                    rules.create_profile(explicit.clone(), None)?;
+                    let record = rules.propose_rule(
+                        &explicit,
+                        None,
+                        RuleTarget::Execute,
+                        "require-review".parse()?,
+                        None,
+                    )?;
+                    rules.review_profile_rule(&explicit, &record.id, 1, true)?;
+                    set_profile(explicit)?;
                     let failure = args()
                         .invoke(&reviewer, &rules)
-                        .expect_err("a standing grant cannot override Always ask");
+                        .expect_err("a standing grant cannot override require-review");
                     assert!(
                         format!("{failure:#}").contains("Supervisor requires approval"),
                         "{failure:#}"
                     );
-                    set_profile(CommandProfileId::manual())?;
+                    set_profile(CommandProfileId::default())?;
 
                     let restriction = format!(
                         "if {{ $request.caller.chat_id | is '\"{supervisor_id}\"' }} \

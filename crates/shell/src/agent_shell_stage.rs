@@ -70,6 +70,10 @@ pub struct AgentShellStage {
     /// Live registration metadata, never trusted from a persisted review.
     #[facet(skip, default)]
     pub(crate) streams_rows: bool,
+    /// Registered CLI preparation may open a credential session. A chat
+    /// proposal carries only locally canonicalized selectors until approval.
+    #[facet(skip, default)]
+    pub(crate) deferred_preparation: bool,
     #[facet(skip, opaque, default)]
     pub(crate) invocation_plan: Option<InvocationPlan>,
     pub notes: Vec<String>,

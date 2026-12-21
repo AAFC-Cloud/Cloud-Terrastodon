@@ -8,6 +8,7 @@ use crate::portal_tab_open::PortalTabOpen;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::NotebookCellDisclosure;
 use cloud_terrastodon_shell::NotebookCellId;
 use cloud_terrastodon_shell::NotebookCellKind;
@@ -114,7 +115,18 @@ impl NotebookRegistry {
         title: String,
         cells: Vec<ShellNotebookCell>,
     ) -> Result<NotebookSnapshot> {
-        let id = store.create(title, ExecutionOrigin::User)?.id;
+        Self::create_in_profile(store, title, cells, CommandProfileId::default())
+    }
+
+    pub fn create_in_profile(
+        store: &NotebookStore,
+        title: String,
+        cells: Vec<ShellNotebookCell>,
+        profile: CommandProfileId,
+    ) -> Result<NotebookSnapshot> {
+        let id = store
+            .create_with_profile(NotebookId::new(), title, ExecutionOrigin::User, profile)?
+            .id;
         for (index, cell) in cells.into_iter().enumerate() {
             let (kind, source) = match cell {
                 ShellNotebookCell::Code(s) => (NotebookCellKind::Code, s),
@@ -331,15 +343,7 @@ impl MyApp {
         open.open_with(self, move |app, tab| {
             let store = app.notebooks.store().clone();
             if let Some(workspace) = app.notebooks.open.get_mut(&notebook_id) {
-                workspace.run_variable_cell(
-                    Some(&store),
-                    &name,
-                    tab,
-                    &context,
-                    &app.executor,
-                    &app.work_cache,
-                    &app.work_tracker,
-                );
+                workspace.run_variable_cell(Some(&store), &name, tab, &context);
             }
             app.notebooks.refresh_summaries();
         });

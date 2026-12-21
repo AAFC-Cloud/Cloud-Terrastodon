@@ -30,10 +30,11 @@ pub struct ReviewSubmission {
     records: Vec<(Request, Response, Vec<ResourceCapabilityGrant>)>,
     denial: Option<(OperationAuthorizationDenyDetails, DenyContinuationMode)>,
     edits: Vec<ShellRuleExpression>,
+    profile: crate::CommandProfileId,
     granted: Vec<(usize, cloud_terrastodon_execution::ExecutionOrigin)>,
     supervisor_scope: Option<cloud_terrastodon_execution::OperationAuthorizationScopeContext>,
     delegatable: bool,
-    sharing: Rule,
+    sharing: Option<Rule>,
     chat: Option<(AgentChatThreadId, ChatCallId, u64)>,
 }
 
@@ -64,12 +65,19 @@ impl ReviewSubmission {
             records: vec![],
             denial: None,
             edits: vec![],
+            profile: crate::CommandProfileId::default(),
             granted: vec![],
             supervisor_scope: None,
             delegatable: false,
-            sharing: Rule::Allow,
+            sharing: None,
             chat: None,
         }
+    }
+
+    /// Scope future rule edits to the profile displayed during review.
+    pub fn in_profile(mut self, profile: crate::CommandProfileId) -> Self {
+        self.profile = profile;
+        self
     }
 
     /// A retry of the same pending notebook dialog has the same identity.
@@ -78,6 +86,7 @@ impl ReviewSubmission {
             transaction: self.transaction,
             reviewer: self.reviewer.clone(),
             chat: self.chat,
+            profile: self.profile.clone(),
             ..Self::notebook()
         }
     }
@@ -134,13 +143,17 @@ impl ReviewSubmission {
                     draft.into_permit_details(request, now)?,
                     authority,
                 )?;
-                self.sharing = match (self.sharing, draft.output_disclosure) {
-                    (Rule::Deny, _) | (_, OutputDisclosureChoice::KeepHiddenFromModel) => {
-                        Rule::Deny
-                    }
-                    (Rule::Ask, _) | (_, OutputDisclosureChoice::ReviewOutputFirst) => Rule::Ask,
-                    _ => Rule::Allow,
-                };
+                self.sharing = Some(
+                    match (self.sharing.unwrap_or(Rule::Allow), draft.output_disclosure) {
+                        (Rule::Deny, _) | (_, OutputDisclosureChoice::KeepHiddenFromModel) => {
+                            Rule::Deny
+                        }
+                        (Rule::Ask, _) | (_, OutputDisclosureChoice::ReviewOutputFirst) => {
+                            Rule::Ask
+                        }
+                        _ => Rule::Allow,
+                    },
+                );
                 return Ok(());
             }
         };
@@ -218,7 +231,7 @@ impl ReviewSubmission {
             sharing: if output == Rule::Deny {
                 Rule::Deny
             } else {
-                self.sharing
+                self.sharing.unwrap_or(Rule::Ask)
             },
             deferred: vec![],
         })
@@ -239,7 +252,7 @@ impl ReviewSubmission {
         }
         rules
             .ok_or_else(|| eyre::eyre!("Missing agent rule store"))?
-            .publish_review_rules(self.edits, journal)?;
+            .publish_review_rules(&self.profile, self.edits, journal)?;
         Ok(())
     }
 }
@@ -346,7 +359,7 @@ mod tests {
         use crate::AgentCommandPolicy;
         use crate::AgentRuleTestArgs;
         use crate::AgentShellStageEvaluation;
-        use crate::CommandProfile;
+        use crate::CommandProfileId;
         use cloud_terrastodon_execution::OperationAuthorizationPolicy;
         let temp = tempfile::tempdir()?;
         let store = AgentApprovalStore::new(temp.path().into());
@@ -365,11 +378,8 @@ mod tests {
             panic!("missing attempt")
         };
         let old = log.history_for_operation(&req.operation)?;
-        let agent = AgentCommandPolicy::new(
-            CommandProfile::read_only_core()?,
-            store.clone(),
-            log.clone(),
-        );
+        let agent =
+            AgentCommandPolicy::new(CommandProfileId::default(), store.clone(), log.clone());
         let mut later = request()?;
         later.scope_context.attempt_id = Some(Uuid::new_v4());
         let mut expression = "echo hello".parse::<crate::CloudTerrastodonShellExpression>()?;
@@ -377,6 +387,7 @@ mod tests {
         let deny = stage.exact_shell_rule(Rule::Deny)?;
         let before = store.load()?.rule_records().len();
         let from_cli = AgentRuleTestArgs {
+            profile: None,
             preview_rule: Some(deny.clone()),
             arguments: vec!["echo hello".into()],
         }

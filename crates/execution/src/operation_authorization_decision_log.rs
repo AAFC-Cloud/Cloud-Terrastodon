@@ -1212,6 +1212,7 @@ impl OperationAuthorizationDecisionLog {
                 reason,
                 stale_permit,
                 last_granted_at,
+                requires_confirmation: false,
             },
         ))
     }

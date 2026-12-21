@@ -18,7 +18,9 @@ use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_shell::AgentApprovalPolicy;
 use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::AgentChatThreadId;
+use cloud_terrastodon_shell::AgentRuleId;
 use cloud_terrastodon_shell::AgentRuleState;
+use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::SystemPromptSelection;
 use cloud_terrastodon_shell::agent_chat::ChatCallId;
 use cloud_terrastodon_shell::agent_chat::ChatDraft;
@@ -41,6 +43,7 @@ use teamy_tracing::gui::DiagnosticReportView;
 // Only the visible editor owns a strong reference. Workers may return the
 // acquired lock or failed save to that editor, but cannot recreate it.
 type DraftSlot = Arc<Mutex<Option<(ChatDraftLock, ChatDraft)>>>;
+type RuleDraftKey = (CommandProfileId, Option<AgentRuleId>);
 type RuleUpdate = Box<dyn FnOnce(AgentApprovalStore) -> eyre::Result<AgentApprovalPolicy> + Send>;
 
 /// Live views, model inventory, and approval rules owned by one GUI window.
@@ -61,7 +64,7 @@ pub(crate) struct AgentChat {
     pub(super) loaded_generation: u64,
     pub(super) rules_error: Option<DiagnosticReport>,
     pub(crate) decision_log: Option<OperationAuthorizationDecisionLog>,
-    pub(super) shell_rule_draft: AgentChatShellRuleDraft,
+    pub(super) shell_rule_drafts: HashMap<RuleDraftKey, AgentChatShellRuleDraft>,
     pub(super) max_result_tokens_edit: Option<usize>,
     pub(super) unknown_context_tokens_edit: Option<usize>,
     pub(super) prompt: Option<SystemPromptSelection>,
@@ -72,7 +75,7 @@ pub(crate) struct AgentChat {
     approval_job: Option<Receiver<eyre::Result<(AgentApprovalPolicy, u64)>>>,
     approval_queue: VecDeque<RuleUpdate>,
     // The rule editor submits only when idle and stays disabled through completion.
-    pub(super) saving_shell_rule: bool,
+    pub(super) saving_shell_rule: Option<RuleDraftKey>,
     pub(super) prompt_draft: Option<String>,
     pub(super) prompt_error: Option<DiagnosticReport>,
     scoped_store: Option<AgentApprovalStore>,
@@ -160,8 +163,8 @@ impl AgentChat {
                     self.loaded_generation = generation;
                     self.rules_generation = self.rules_generation.wrapping_add(1);
                     self.rules = Some(policy);
-                    if saved_draft {
-                        self.shell_rule_draft.clear();
+                    if let Some(key) = saved_draft {
+                        self.shell_rule_drafts.remove(&key);
                     }
                 }
                 Err(error) => {
@@ -196,7 +199,7 @@ impl AgentChat {
         }
     }
 
-    pub(super) fn ready_rules(&self) -> Option<&AgentApprovalPolicy> {
+    pub(crate) fn ready_rules(&self) -> Option<&AgentApprovalPolicy> {
         self.rules
             .as_ref()
             .filter(|_| self.approval_job.is_none() && self.rules_error.is_none())
@@ -206,7 +209,7 @@ impl AgentChat {
         self.approval_job.is_some()
     }
 
-    pub(super) fn show_rules_status(&self, ui: &mut Ui) {
+    pub(crate) fn show_rules_status(&self, ui: &mut Ui) {
         if self.updating_rules() || (self.rules.is_none() && self.rules_error.is_none()) {
             ui.weak(if self.rules.is_some() {
                 "Updating chat approvals..."
@@ -225,8 +228,11 @@ impl AgentChat {
     pub(crate) fn awaiting_rule_review_count(&self) -> usize {
         self.rules.as_ref().map_or(0, |policy| {
             policy
-                .rule_records()
-                .iter()
+                .profile_ids()
+                .into_iter()
+                .flatten()
+                .filter_map(|id| policy.profile_records(&id).ok())
+                .flatten()
                 .filter(|record| {
                     record.current.state == AgentRuleState::DisabledAwaitingReview
                         || (record.current.state == AgentRuleState::Enabled
@@ -298,8 +304,8 @@ impl AgentChat {
 
 #[cfg(test)]
 mod tests {
+    use super::super::agent_chat_rule_reviews::show_rules;
     use super::super::agent_chat_ui::show_agent_chat_navigation;
-    use super::super::agent_chat_ui::show_tools;
     use super::*;
     use crate::portal_page::PortalPage;
     use crate::portal_tab_open::PortalTabOpen;
@@ -331,12 +337,15 @@ mod tests {
             .with_async_scope(async |scope| {
                 let mut output = ctx.run_ui(Default::default(), |ui| {
                     chat.update_rules(ui, |store| {
-                        store.update_settings(|s| s.force_approval = true)
+                        store.update_settings(|s| s.max_result_tokens = 513)
                     });
                     chat.update_rules(ui, |store| {
                         let policy = store.load()?;
-                        eyre::ensure!(policy.settings.force_approval, "Second save ran first");
-                        store.update_settings(|s| s.read_only = true)
+                        eyre::ensure!(
+                            policy.settings.max_result_tokens == 513,
+                            "Second save ran first"
+                        );
+                        store.update_settings(|s| s.unknown_context_tokens = 1024)
                     });
                 });
                 output.textures_delta.clear();
@@ -349,8 +358,8 @@ mod tests {
                 .await?;
                 chat.poll_rules(&ctx, &tracker, &scope);
                 let saved = store.load()?;
-                assert!(saved.settings.force_approval);
-                assert!(saved.settings.read_only);
+                assert_eq!(saved.settings.max_result_tokens, 513);
+                assert_eq!(saved.settings.unknown_context_tokens, 1024);
                 assert_eq!(chat.ready_rules().unwrap().settings, saved.settings);
                 assert_eq!(chat.loaded_generation, store.generation());
                 assert_eq!(chat.rules_generation, 2);
@@ -369,11 +378,13 @@ mod tests {
             id: "allow-echo".into(),
             description: "Allow echo".into(),
             expression: r#"if { $request.operation | is '"cloud_terrastodon_shell::echo_command::EchoCommand"' } { permit --timeout 30s --any-args }"#.into(),
+            ..Default::default()
         };
+        let key = (CommandProfileId::base(), None);
         let mut chat = AgentChat {
             scoped_store: Some(AgentApprovalStore::new(blocked)),
-            rules: Some(AgentApprovalPolicy::default()),
-            shell_rule_draft: draft.clone(),
+            rules: Some(AgentApprovalStore::new(directory.path().into()).load()?),
+            shell_rule_drafts: HashMap::from([(key.clone(), draft.clone())]),
             ..Default::default()
         };
         let ctx = Context::default();
@@ -385,7 +396,9 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| show_tools(ui, chat),
+                |ui| {
+                    show_rules(ui, chat, &key.0, None);
+                },
             );
             output.textures_delta.clear();
             output
@@ -432,12 +445,12 @@ mod tests {
                 click(&mut chat, "Add shell rule");
                 click(&mut chat, "Save rule proposal");
                 assert!(chat.updating_rules());
-                assert_eq!(chat.shell_rule_draft.expression, draft.expression);
+                assert_eq!(chat.shell_rule_drafts[&key].expression, draft.expression);
                 drain(&mut chat).await?;
                 assert!(chat.rules_error.is_some());
-                assert_eq!(chat.shell_rule_draft.id, draft.id);
-                assert_eq!(chat.shell_rule_draft.description, draft.description);
-                assert_eq!(chat.shell_rule_draft.expression, draft.expression);
+                assert_eq!(chat.shell_rule_drafts[&key].id, draft.id);
+                assert_eq!(chat.shell_rule_drafts[&key].description, draft.description);
+                assert_eq!(chat.shell_rule_drafts[&key].expression, draft.expression);
 
                 chat.scoped_store = Some(AgentApprovalStore::new(directory.path().into()));
                 click(&mut chat, "Reload approvals");
@@ -445,7 +458,7 @@ mod tests {
                 drain(&mut chat).await?;
                 click(&mut chat, "Save rule proposal");
                 assert!(chat.updating_rules());
-                assert_eq!(chat.shell_rule_draft.expression, draft.expression);
+                assert_eq!(chat.shell_rule_drafts[&key].expression, draft.expression);
                 drain(&mut chat).await?;
                 assert!(
                     chat.ready_rules()
@@ -454,7 +467,7 @@ mod tests {
                         .iter()
                         .any(|record| record.id.as_str() == draft.id)
                 );
-                assert!(chat.shell_rule_draft.expression.is_empty());
+                assert!(!chat.shell_rule_drafts.contains_key(&key));
                 tracker.finish(&scope).await
             })
             .await

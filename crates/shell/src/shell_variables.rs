@@ -11,6 +11,8 @@ use std::sync::atomic::Ordering;
 /// Named, typed values owned by the user's shell session.
 #[derive(Clone)]
 pub struct ShellVariables {
+    /// Default target of profile simulations in this session.
+    pub rule_profile: crate::CommandProfileId,
     /// Cell results belong to the session, including its nested read-only scopes.
     pub notebook_outputs: Arc<NotebookSessionOutputs>,
     frames: Vec<ShellVariableFrame>,
@@ -22,6 +24,7 @@ pub struct ShellVariables {
 impl Default for ShellVariables {
     fn default() -> Self {
         Self {
+            rule_profile: Default::default(),
             notebook_outputs: Arc::default(),
             frames: vec![ShellVariableFrame::default()],
             next_temporary: 0,
@@ -78,6 +81,7 @@ impl ShellVariables {
     /// mutable variable frames or keeping unrelated background jobs alive.
     pub(crate) fn stream_view(&self) -> Self {
         Self {
+            rule_profile: self.rule_profile.clone(),
             streams: self.streams.clone(),
             notebook_outputs: self.notebook_outputs.clone(),
             ..Self::default()

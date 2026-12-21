@@ -1,4 +1,5 @@
 use crate::AgentApprovalStore;
+use crate::AgentProfileArgs;
 use crate::AgentPromptArgs;
 use crate::AgentRuleArgs;
 use crate::AgentRuleCommand;
@@ -28,7 +29,9 @@ pub enum AgentCommand {
     Window(crate::AgentWindowArgs),
     /// Manage the instructions used by new Agent Chat threads.
     Prompt(AgentPromptArgs),
-    /// Work with approval rules for commands in Agent Chat pipelines.
+    /// Manage profiles for notebook execution and model disclosure.
+    Profile(AgentProfileArgs),
+    /// Manage rules for a profile.
     Rule(AgentRuleArgs),
 }
 
@@ -41,12 +44,15 @@ impl AgentArgs {
         self.invoke_in_workspace(executor, store, None).await
     }
     pub(crate) async fn invoke_in_workspace(
-        self,
+        mut self,
         executor: &cloud_terrastodon_execution::CloudTerrastodonExecutor,
         store: &AgentApprovalStore,
         variables: Option<&crate::ShellVariables>,
     ) -> Result<CliOutput> {
         executor.cancellation().bail_if_cancelled()?;
+        if let (AgentCommand::Rule(args), Some(workspace)) = (&mut self.command, variables) {
+            args.inherit_profile(&workspace.rule_profile);
+        }
         match self.command {
             AgentCommand::Window(crate::AgentWindowArgs {
                 command: crate::agent_window_cli::AgentWindowCommand::Tab(args),
@@ -84,6 +90,7 @@ impl AgentArgs {
             AgentCommand::Chat(args) => Box::pin(args.invoke(store, origin, None, None)).await,
             AgentCommand::Window(args) => Box::pin(args.invoke(origin, scope)).await,
             AgentCommand::Prompt(args) => args.invoke(scope, &store.prompt_store(), origin),
+            AgentCommand::Profile(args) => args.invoke(scope, store, origin),
             AgentCommand::Rule(args) => {
                 ensure!(
                     origin == ExecutionOrigin::User
@@ -103,6 +110,7 @@ impl AgentArgs {
             AgentCommand::Chat(args) => args.prepare(),
             AgentCommand::Window(args) => args.prepare(),
             AgentCommand::Prompt(args) => args.prepare(),
+            AgentCommand::Profile(args) => args.prepare(),
             AgentCommand::Rule(args) => args.prepare(rule_change),
         }
     }
@@ -114,6 +122,7 @@ impl AgentArgs {
                 Some(ShellPipelineShape::reflected(args.static_source_shape()))
             }
             AgentCommand::Prompt(args) => args.static_source_shape(),
+            AgentCommand::Profile(args) => Some(args.static_source_shape()),
             AgentCommand::Rule(args) => Some(args.static_source_shape()),
         }
     }

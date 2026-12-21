@@ -16,6 +16,7 @@ use cloud_terrastodon_app::CliCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::CliPipelineInput;
 use cloud_terrastodon_app::RegisteredCliLeaf;
+use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::InvocationDenied;
@@ -342,7 +343,17 @@ impl ShellStageCommand {
         self.canonicalize_arguments(stage, executor).await?;
 
         let decision_request = stage.decision_for_executor(executor);
-        if stage.requires_mod_admission() {
+        if matches!(executor.caller(), CallerPrincipal::AgentChat { .. }) {
+            // ChatReview first restores the durable attempt IDs and evaluates
+            // the whole proposal, including denials that need disclosure review.
+            // Registered providers must wait until dispatch for that decision.
+            if matches!(self, Self::Registered(_)) {
+                stage.invocation_plan = self.invocation_plan();
+                stage.show_invocation_plan();
+                stage.deferred_preparation = true;
+                return Ok(true);
+            }
+        } else if stage.requires_mod_admission() {
             // No provider code, account resolution or filesystem mutation in
             // preparation. Consume any single-use grant only at dispatch.
         } else if executor.has_authorization_policies() {
@@ -382,6 +393,38 @@ impl ShellStageCommand {
         }
         stage.resolved_scope = scope;
         Ok(uses_cache)
+    }
+
+    /// Bind an approved chat proposal to credentials only after consulting the
+    /// current profile, parent policies and the restored single-use grant.
+    pub(crate) async fn prepare_approved(
+        &mut self,
+        stage: &mut AgentShellStage,
+        executor: &CloudTerrastodonExecutor,
+    ) -> Result<()> {
+        let Self::Registered(leaf) = self else {
+            return Err(eyre!("Only a registered command can defer preparation"));
+        };
+        ensure!(
+            executor.has_agent_profile(),
+            "Chat dispatch requires an active profile"
+        );
+        let request = stage.decision_for_executor(executor);
+        executor.inspect_authorization_request(&request).await?;
+        let scope = leaf.prepare(executor).await?;
+        let mut bound = stage.clone();
+        bound.invocation_plan = self.invocation_plan();
+        self.canonicalize_arguments(&mut bound, executor).await?;
+        ensure!(
+            bound.canonical_arguments == stage.canonical_arguments
+                && bound.resources == stage.resources
+                && bound.subspace_snapshot() == stage.subspace_snapshot(),
+            "Invocation changed after approval. Review the resolved arguments again."
+        );
+        stage.pin_exact_arguments_from(&bound)?;
+        stage.resolved_scope = scope;
+        stage.deferred_preparation = false;
+        Ok(())
     }
 
     pub(crate) fn planning_arguments(&self) -> Result<Option<Peek<'_, 'static>>> {

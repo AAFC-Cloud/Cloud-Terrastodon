@@ -80,8 +80,7 @@ impl ShellHelpCommand {
             .iter()
             .filter_map(|child| child.filter_allowed(allowed))
             .collect();
-        let is_allowed_leaf =
-            self.subcommands.is_empty() && allowed.contains(self.path.as_str());
+        let is_allowed_leaf = self.subcommands.is_empty() && allowed.contains(self.path.as_str());
         if !is_allowed_leaf && subcommands.is_empty() {
             return None;
         }
@@ -207,7 +206,7 @@ impl ShellHelpCommand {
                     arguments: Vec::new(),
                     subcommands: Vec::new(),
                     effects,
-                    ask_by_default: leaf.map(|leaf| leaf.registration.ask_by_default),
+                    ask_by_default: leaf.map(|_| true),
                     available_to_agent: leaf.map(AgentShellCommand::is_available_to_agent),
                 });
                 children.push(subcommand.args());

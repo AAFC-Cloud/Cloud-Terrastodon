@@ -72,11 +72,12 @@ impl AgentChatForkCreateArgs {
             .title
             .map(|title| title.to_string())
             .unwrap_or_else(|| format!("Fork of {}", parent.status.title));
-        let child = store.create(
+        let child = store.create_with_profile(
             parent.status.model.clone(),
             title,
             parent.system_prompt.clone(),
             origin,
+            parent.status.profile.clone(),
         )?;
         let fork = ChatFork {
             parent_chat_id: self.chat_id,

@@ -1,4 +1,5 @@
 use crate::AgentRuleId;
+use crate::RuleTarget;
 use crate::ShellRuleExpression;
 use eyre::Result;
 use eyre::ensure;
@@ -16,6 +17,8 @@ pub enum AgentRuleDefinition {
     },
     /// A user-authored `ct` shell rule evaluated in the constrained rule subshell.
     Shell {
+        #[facet(default)]
+        target: RuleTarget,
         #[facet(default, skip_serializing_if = Option::is_none)]
         description: Option<String>,
         expression: ShellRuleExpression,
@@ -26,6 +29,13 @@ pub enum AgentRuleDefinition {
 }
 
 impl AgentRuleDefinition {
+    pub fn target(&self) -> RuleTarget {
+        match self {
+            Self::Shell { target, .. } => *target,
+            Self::BuiltInShell { .. } | Self::Legacy { .. } => RuleTarget::Execute,
+        }
+    }
+
     pub(crate) fn validate_namespace(&self, id: &AgentRuleId) -> Result<()> {
         match self {
             Self::BuiltInShell { .. } => ensure!(
@@ -56,9 +66,8 @@ impl AgentRuleDefinition {
                 ..
             } => description.clone(),
             Self::Shell {
-                description: None,
-                expression,
-            } => expression.as_str().to_owned(),
+                description: None, ..
+            } => String::new(),
             Self::Legacy { description } => format!("Legacy rule: {description}"),
         }
     }

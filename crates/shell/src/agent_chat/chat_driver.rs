@@ -2,7 +2,6 @@ use super::chat_review::ChatReview;
 use super::*;
 use crate::AgentApprovalRule as Rule;
 use crate::AgentApprovalStore;
-use crate::AgentApprovalTarget as Target;
 use crate::AgentChatThreadId;
 use crate::ShellToolResults;
 use cloud_terrastodon_execution::CallerPrincipal;
@@ -37,15 +36,12 @@ impl ChatStore {
         Self::tools_for(&rules.load()?)
     }
     pub(super) fn tools_for(
-        policy: &crate::AgentApprovalPolicy,
+        _policy: &crate::AgentApprovalPolicy,
     ) -> Result<Vec<OllamaToolDefinition>> {
-        if policy.rule(&Target::ShellTool) == Rule::Deny {
-            return Ok(vec![]);
-        }
         Ok(vec![OllamaToolDefinition {
             kind: OllamaToolKind::Function,
             function: OllamaToolFunctionDefinition {
-                name: Target::SHELL_TOOL_NAME.parse()?,
+                name: ChatToolCall::SHELL_TOOL_NAME.parse()?,
                 description: concat!(
                     "Run one Cloud Terrastodon typed shell pipeline. Use CT commands only. ",
                     "Bash syntax, redirection and external utilities are unsupported. ",
@@ -448,7 +444,7 @@ impl ChatStore {
                                                 )
                                         }) =>
                             {
-                                P::Rejected("Permission changed during review".into())
+                                P::Revalidated(stages.into_iter().map(Into::into).collect())
                             }
                             Ok(_) => {
                                 if prepared.agent_account_sign_in().is_some() && host.is_none() {
@@ -528,7 +524,7 @@ impl ChatStore {
                     }
                 }
                 S::ReviewingOutput(cid) => {
-                    let policy = chat.policy(rules)?.rule(&Target::ToolResult);
+                    let policy = chat.disclosure_rule(&chat.policy(rules)?, chat.call(cid)?)?;
                     let sharing = match (&chat.call(cid)?.review, policy) {
                         (_, Rule::Deny) => Rule::Deny,
                         (Some(ChatReviewChoice::Run { deferred, .. }), _)
@@ -557,23 +553,44 @@ impl ChatStore {
                 S::Replying(cid) => {
                     let c = chat.call(cid)?;
                     let policy = chat.policy(rules)?;
-                    let allowed = c.disclosure != ChatGate::Denied
-                        && policy.rule(&Target::ToolResult) != Rule::Deny;
-                    let usage = chat.usage_with_policy(None, &policy)?;
-                    let cap = usage.share_allowance(c.max_share_tokens);
-                    let reply =
-                        c.reply(c.model_text(results, cap, usage.headroom_tokens, allowed)?);
-                    if allowed
-                        && c.local_text()
-                            .is_some_and(|text| text != reply.message.content)
+                    let current = chat.disclosure_rule(&policy, c)?;
+                    let explicitly_shared = matches!(
+                        c.review,
+                        Some(ChatReviewChoice::Run {
+                            sharing: Rule::Allow,
+                            ..
+                        })
+                    );
+                    if c.disclosure == ChatGate::Allowed
+                        && !explicitly_shared
+                        && current == Rule::Ask
                     {
-                        P::WithheldForSize {
-                            reply,
-                            allowance: cap,
-                            headroom: usage.headroom_tokens,
-                        }
+                        // A profile change can withdraw automatic sharing between
+                        // review and reply, even across a driver restart.
+                        P::Disclosure(ChatGate::Pending { revision: rev + 1 })
                     } else {
-                        P::Replied(reply)
+                        let allowed =
+                            matches!(c.disclosure, ChatGate::Allowed | ChatGate::Approved)
+                                && current != Rule::Deny
+                                && !results
+                                    .for_call(cid)?
+                                    .is_some_and(|(_, o)| o.provenance().has_hidden_content());
+                        let usage = chat.usage_with_policy(None, &policy)?;
+                        let cap = usage.share_allowance(c.max_share_tokens);
+                        let reply =
+                            c.reply(c.model_text(results, cap, usage.headroom_tokens, allowed)?);
+                        if allowed
+                            && c.local_text()
+                                .is_some_and(|text| text != reply.message.content)
+                        {
+                            P::WithheldForSize {
+                                reply,
+                                allowance: cap,
+                                headroom: usage.headroom_tokens,
+                            }
+                        } else {
+                            P::Replied(reply)
+                        }
                     }
                 }
             };

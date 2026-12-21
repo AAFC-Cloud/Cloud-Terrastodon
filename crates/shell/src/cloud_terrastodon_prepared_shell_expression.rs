@@ -160,6 +160,7 @@ impl CloudTerrastodonPreparedShellExpression {
             ShellRuleEngine::check_chat_scope(
                 &stage.to_decision_request(ExecutionOrigin::Agent, context.clone()),
                 None,
+                None,
             )?;
         }
         Ok(())
@@ -169,6 +170,7 @@ impl CloudTerrastodonPreparedShellExpression {
         &self,
         executor: &CloudTerrastodonExecutor,
         store: &AgentApprovalStore,
+        profile: Option<&crate::CommandProfileId>,
     ) -> Result<()> {
         // Preparation flattens following statements into stages. Nested branches
         // enter this same check with the caller inherited from their parent.
@@ -184,7 +186,11 @@ impl CloudTerrastodonPreparedShellExpression {
             } else {
                 continue;
             };
-            ShellRuleEngine::check_chat_scope(&stage.decision_for_executor(caller), Some(store))?;
+            ShellRuleEngine::check_chat_scope(
+                &stage.decision_for_executor(caller),
+                Some(store),
+                profile,
+            )?;
         }
         Ok(())
     }
@@ -279,11 +285,26 @@ impl CloudTerrastodonPreparedShellExpression {
         executor: &CloudTerrastodonExecutor,
         variables: &ShellVariables,
     ) -> Result<CliOutput> {
-        self.invoke_in(
+        self.invoke_with_variables_in(
             executor,
+            variables,
             &AgentApprovalStore::for_demo_scope(
                 executor.account_scope().map(|scope| scope.account_id()),
             ),
+        )
+        .await
+    }
+
+    /// Evaluate with the same profile store that authorized preparation.
+    pub async fn invoke_with_variables_in(
+        self,
+        executor: &CloudTerrastodonExecutor,
+        variables: &ShellVariables,
+        rule_store: &AgentApprovalStore,
+    ) -> Result<CliOutput> {
+        self.invoke_in(
+            executor,
+            rule_store,
             ShellVariableAccess::ReadOnly(variables),
             None,
             None,
@@ -360,7 +381,11 @@ impl CloudTerrastodonPreparedShellExpression {
                     stage.require_active(&snapshot)?;
                 }
             }
-            self.check_chat_access(executor, rule_store)?;
+            self.check_chat_access(
+                executor,
+                rule_store,
+                variables.read().map(|v| &v.rule_profile),
+            )?;
             if executor.origin() == ExecutionOrigin::Agent {
                 ensure!(
                     reviewer.is_some()
@@ -609,7 +634,7 @@ impl CloudTerrastodonPreparedShellExpression {
                     stage.bind_metadata(executor, &rows, plan)?;
                     input = Some(rows);
                 }
-                let stage = if stage.needs_pipeline_input {
+                let mut stage = if stage.needs_pipeline_input {
                     let value = input.take().ok_or_else(|| {
                         eyre!(
                             "shell stage {} (`{}`) requires pipeline input",
@@ -672,6 +697,9 @@ impl CloudTerrastodonPreparedShellExpression {
                 // Typed operations and external providers already consume their
                 // permit at executor admission. Direct leaves need one check here.
                 let dispatch = stage_executor.as_ref().unwrap_or(executor);
+                if stage.deferred_preparation {
+                    command.prepare_approved(&mut stage, dispatch).await?;
+                }
                 let request = stage.decision_for_executor(dispatch);
                 let behavior = PipelineBehavior::of(&command, input.is_some());
                 let disclosure = behavior == PipelineBehavior::Disclose;

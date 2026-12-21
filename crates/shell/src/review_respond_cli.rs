@@ -1,8 +1,7 @@
 use crate::AgentApprovalRule as Rule;
 use crate::AgentApprovalStore;
-use crate::AgentApprovalTarget;
 use crate::AgentChatThreadId;
-use crate::CommandProfile;
+use crate::CommandProfileId;
 use crate::CommandProfilePolicy;
 use crate::PermitCommand;
 use crate::RuleDecisionScopeArg;
@@ -92,7 +91,8 @@ impl ReviewRespondArgs {
         let log = OperationAuthorizationDecisionLog::open_shared(rules.decision_log_path())?;
         let now = Timestamp::now();
         let mut submission =
-            crate::ReviewSubmission::chat(self.chat_id, call.id, self.revision, reviewer.clone());
+            crate::ReviewSubmission::chat(self.chat_id, call.id, self.revision, reviewer.clone())
+                .in_profile(chat.policy(rules)?.active_profile_id().clone());
         let saved_denial = if let Some(stage) = self.save_deny_stage {
             ensure!(
                 reviewer == &CallerPrincipal::Human,
@@ -115,9 +115,7 @@ impl ReviewRespondArgs {
                 index >= call.binding.as_ref().map_or(0, |b| b.index)
                     && item.stage.will_execute
                     && !item.stage.needs_pipeline_input
-                    && item.evaluation.effective_rule != Rule::Deny
-                    && (item.evaluation.effective_rule == Rule::Ask
-                        || chat.policy(rules)?.rule(&AgentApprovalTarget::ShellTool) == Rule::Ask),
+                    && item.evaluation.effective_rule == Rule::Ask,
                 "Choose a stage awaiting approval"
             );
             Some(ShellRuleExpression::for_agent_denial(
@@ -193,13 +191,12 @@ impl ReviewRespondArgs {
                         let supervisor_chat = store
                             .snapshot(supervisor_id)
                             .wrap_err("Reading supervisor chat")?;
-                        CommandProfile::resolve_built_in(&supervisor_chat.profile)?
-                            .ok_or_else(|| eyre!("Unknown supervisor command profile"))?
+                        supervisor_chat.status.profile
                     } else {
-                        CommandProfile::manual()
+                        CommandProfileId::default()
                     };
                     Some(CommandProfilePolicy::for_agent(
-                        profile,
+                        &profile,
                         &rules.load()?,
                         log.for_job(executor.cancellation()),
                     )?)
@@ -213,7 +210,7 @@ impl ReviewRespondArgs {
                     "Denial flags cannot accompany permission"
                 );
                 let policy = chat.policy(rules)?;
-                let output = policy.rule(&AgentApprovalTarget::ToolResult);
+                let output = chat.disclosure_rule(&policy, call)?;
                 if matches!(chat.status.state, ChatState::AwaitingDisclosure { .. }) {
                     ensure!(output != Rule::Deny, "Output sharing denied");
                     ChatReviewChoice::Share
@@ -232,9 +229,7 @@ impl ReviewRespondArgs {
                             stage.evaluation.effective_rule != Rule::Deny,
                             "Stage denied"
                         );
-                        if stage.evaluation.effective_rule == Rule::Allow
-                            && policy.rule(&AgentApprovalTarget::ShellTool) != Rule::Ask
-                        {
+                        if stage.evaluation.effective_rule == Rule::Allow {
                             continue;
                         }
                         let req = stage
@@ -253,10 +248,7 @@ impl ReviewRespondArgs {
                         }
                         let once =
                             matches!(draft.scope, Scope::ToolCall(_) | Scope::Attempt { .. });
-                        ensure!(
-                            once || (!policy.settings.force_approval && human),
-                            "Only single-call review is authorized"
-                        );
+                        ensure!(once || human, "Only single-call review is authorized");
                         draft.max_uses = self.max_uses.or(once.then_some(1));
                         draft.grant_timespan = self
                             .grant_timespan
@@ -284,8 +276,13 @@ impl ReviewRespondArgs {
                                     && output == Rule::Allow),
                             "Only a human may release hidden output"
                         );
-                        draft.output_disclosure =
-                            self.output_disclosure.unwrap_or(draft.output_disclosure);
+                        draft.output_disclosure = self.output_disclosure.unwrap_or(
+                            if human && output == Rule::Allow && !req.has_hidden_inputs() {
+                                Output::ShareAutomatically
+                            } else {
+                                draft.output_disclosure
+                            },
+                        );
                         for grant in &mut draft.resource_grants {
                             grant.delegatable = self.delegatable;
                         }
@@ -295,14 +292,6 @@ impl ReviewRespondArgs {
                             parent.scope_context = executor.scope_context().clone();
                             parent.caller = Some(reviewer.clone());
                             parent.origin = reviewer.origin();
-                            ensure!(
-                                policy.configured_rule(&AgentApprovalTarget::Command(
-                                    stage.stage.command.clone()
-                                )) != Rule::Deny
-                                    && policy.configured_rule(&AgentApprovalTarget::ShellTool)
-                                        != Rule::Deny,
-                                "Supervisor command denied"
-                            );
                             // A non-consuming profile decision and an explicit
                             // delegatable grant are both necessary. The journal
                             // debits the grant only when the review commits.

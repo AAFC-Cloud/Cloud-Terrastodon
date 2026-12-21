@@ -65,6 +65,21 @@ impl<'a> ShellTokenStream<'a> {
         Ok(parts)
     }
 
+    /// A quoted ampersand, a single ampersand and nested expressions remain data.
+    pub(crate) fn conjunctions(input: &'a str) -> Result<Vec<&'a str>> {
+        let mut stream = Self::new(input);
+        let mut start = 0;
+        let mut parts = Vec::new();
+        while let Some((index, _)) = stream.scan_until_top_level(&['&'])? {
+            if stream.characters.next_if(|&(_, ch)| ch == '&').is_some() {
+                parts.push(&input[start..index]);
+                start = index + 2;
+            }
+        }
+        parts.push(&input[start..]);
+        Ok(parts)
+    }
+
     fn scan_until_top_level(&mut self, delimiters: &[char]) -> Result<Option<(usize, char)>> {
         let mut closers = Vec::new();
         while let Some((index, character)) = self.characters.next() {

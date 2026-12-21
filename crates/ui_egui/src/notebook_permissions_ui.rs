@@ -12,12 +12,11 @@ use crate::portal_page::PortalPage;
 use crate::portal_search::portal_search;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::rule_profile_picker::show_rule_profile_picker;
 use cloud_terrastodon_execution::ExecutionOrigin;
-use cloud_terrastodon_shell::CommandProfile;
 use cloud_terrastodon_shell::NotebookId;
 use eframe::egui::Button;
 use eframe::egui::Color32;
-use eframe::egui::ComboBox;
 use eframe::egui::Id;
 use eframe::egui::Label;
 use eframe::egui::RichText;
@@ -35,21 +34,13 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
     };
     let scope = app.executor.cancellation().clone();
 
-    let (
-        mut human_profile_id,
-        mut agent_profile_id,
-        mut sort,
-        mut search,
-        mut write_only,
-        mut granted_only,
-    ) = {
+    let (mut human_profile_id, mut sort, mut search, mut write_only, mut granted_only) = {
         let Some(workspace) = app.notebooks.open.get_mut(&notebook_id) else {
             ui.label("Notebook could not be loaded.");
             return;
         };
         (
             workspace.human_profile_id.clone(),
-            workspace.agent_profile_id.clone(),
             workspace.permissions_sort,
             workspace.permissions_search.clone(),
             workspace.permissions_write_only,
@@ -57,72 +48,33 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
         )
     };
 
-    let (human_profiles, agent_profiles) = match CommandProfile::built_in_human_profiles()
-        .and_then(|human| Ok((human, CommandProfile::built_in_agent_profiles()?)))
-    {
-        Ok(profiles) => profiles,
-        Err(error) => {
-            ui.label(format!("Could not load profiles: {error:#}"));
-            return;
-        }
+    let Some(policy) = app.agent_chat.ready_rules() else {
+        app.agent_chat.show_rules_status(ui);
+        return;
     };
-
-    let mut open_global_rules = false;
-    ui.horizontal_wrapped(|ui| {
-        ui.strong("Human profile:");
-        let human_label = human_profiles
-            .iter()
-            .find(|profile| profile.id == human_profile_id)
-            .map_or(human_profile_id.as_str(), |profile| profile.name.as_str());
-        ComboBox::from_id_salt(("notebook-human-profile", notebook_id))
-            .selected_text(human_label)
-            .show_ui(ui, |ui| {
-                for profile in &human_profiles {
-                    ui.selectable_value(&mut human_profile_id, profile.id.clone(), &profile.name);
-                }
-            });
-
-        ui.separator();
-        ui.strong("Agent profile:");
-        let agent_label = agent_profiles
-            .iter()
-            .find(|profile| profile.id == agent_profile_id)
-            .map_or(agent_profile_id.as_str(), |profile| profile.name.as_str());
-        ComboBox::from_id_salt(("notebook-agent-profile", notebook_id))
-            .selected_text(agent_label)
-            .show_ui(ui, |ui| {
-                for profile in &agent_profiles {
-                    ui.selectable_value(&mut agent_profile_id, profile.id.clone(), &profile.name);
-                }
-            });
-
-        ui.separator();
-        if ui
-            .add(Button::new("Global Rules & Profiles").frame_when_inactive(false))
-            .clicked()
-        {
-            open_global_rules = true;
-        }
-    });
-
-    if open_global_rules {
+    let manage = ui
+        .horizontal_wrapped(|ui| {
+            let manage = show_rule_profile_picker(ui, policy, &mut human_profile_id);
+            ui.separator();
+            manage || ui.link("Manage profiles and rules").clicked()
+        })
+        .inner;
+    if manage {
         PortalTabOpen::Current(PortalTabTarget::Page(PortalPage::AgentChatTools)).apply(app);
         return;
     }
-
-    let mut profiles_changed = false;
-    if let Some(workspace) = app.notebooks.open.get_mut(&notebook_id) {
-        if workspace.set_profile(&store, ExecutionOrigin::User, human_profile_id.clone()) {
-            profiles_changed = true;
+    let profile = match policy.profile(&human_profile_id) {
+        Ok(profile) => profile,
+        Err(error) => {
+            ui.colored_label(ui.visuals().error_fg_color, format!("{error:#}"));
+            return;
         }
-        if workspace.set_profile(&store, ExecutionOrigin::Agent, agent_profile_id.clone()) {
-            profiles_changed = true;
-        }
-    }
-    if profiles_changed {
+    };
+    if let Some(workspace) = app.notebooks.open.get_mut(&notebook_id)
+        && workspace.set_profile(&store, human_profile_id.clone())
+    {
         app.notebooks.refresh_summaries();
     }
-
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         portal_search(
@@ -133,7 +85,7 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
         );
         ui.checkbox(&mut write_only, "Writes only");
         ui.checkbox(&mut granted_only, "Granted only");
-        ui.weak("Human and agent grants are separate.");
+        ui.weak("Revoke saved grants here. Disable profile rules in Manage profiles.");
     });
     ui.add_space(6.0);
 
@@ -152,13 +104,13 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
             workspace.permissions_generation,
             rules_generation,
             &human_profile_id,
-            &agent_profile_id,
             &search,
             write_only,
             granted_only,
             sort,
         ))
         .value();
+    let profile_id = profile.id.clone();
     let log = decision_log.clone();
     let previous = workspace.permissions_cache.clone();
     let expired = previous
@@ -186,8 +138,8 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
             cache
                 .refresh(
                     notebook_id,
-                    &human_profile_id,
-                    &agent_profile_id,
+                    &profile,
+                    &profile,
                     &log,
                     rules_generation,
                     Timestamp::now(),
@@ -246,6 +198,7 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
 
     let mut grant_row_index = None;
     let mut revoke_id = None;
+    let mut manage_profile = false;
     ui.horizontal(|ui| {
         ui.menu_button("Running jobs by permit", |ui| {
             if cache.running.is_empty() {
@@ -358,7 +311,15 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
                                     ui.close();
                                 }
                             });
-                        } else if !row.granted {
+                        } else if row.granted || row.denied {
+                            if ui
+                                .link("View rules")
+                                .on_hover_text("Review or disable rules in this profile")
+                                .clicked()
+                            {
+                                manage_profile = true;
+                            }
+                        } else {
                             if ui
                                 .add(
                                     Button::new(format!("Grant ({})", row.principal.label()))
@@ -373,8 +334,6 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
                             {
                                 grant_row_index = Some(row_index);
                             }
-                        } else {
-                            ui.weak("—");
                         }
                     });
                     row_ui.col(|ui| {
@@ -421,6 +380,14 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
             });
     });
 
+    if manage_profile {
+        PortalTabOpen::Current(PortalTabTarget::RuleProfile {
+            profile: profile_id,
+            rule: None,
+        })
+        .apply(app);
+        return;
+    }
     if let Some(index) = grant_row_index
         && let Some(row) = cache.row(index).cloned()
     {

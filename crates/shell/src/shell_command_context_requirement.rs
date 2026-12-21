@@ -138,6 +138,22 @@ impl ShellCommandContextRequirement {
                 .any(|required| context.has(*required))
     }
 
+    /// Derive the interactive-review rule from the registered contracts.
+    pub(crate) fn interactive_operations() -> Result<Vec<String>> {
+        let mut operations = Vec::new();
+        for contract in registered_contracts::<Self>() {
+            let (thing, requirement) = contract?;
+            if requirement.requires_interactive_approval() || requirement.writes_approval_rules() {
+                operations.push(cloud_terrastodon_registry::canonical_operation_name(
+                    thing.shape,
+                ));
+            }
+        }
+        operations.sort();
+        operations.dedup();
+        Ok(operations)
+    }
+
     /// Look up the registered context requirement for a command argument shape.
     pub fn for_shape(shape: &'static Shape) -> Result<Option<&'static Self>> {
         static CATALOGUE: LazyLock<
@@ -173,9 +189,7 @@ macro_rules! register_shell_command_context {
     ($command:ty, $requirement:expr $(,)?) => {
         const _: () = {
             static REQUIREMENT: $crate::ShellCommandContextRequirement = $requirement;
-            #[$crate::__linkme::distributed_slice(
-                $crate::__registry::CONTRACT_REGISTRATION_POINTS
-            )]
+            #[$crate::__linkme::distributed_slice($crate::__registry::CONTRACT_REGISTRATION_POINTS)]
             #[linkme(crate = $crate::__linkme)]
             static SHELL_COMMAND_CONTEXT: $crate::__registry::ContractRegistration =
                 $crate::__registry::ContractRegistration::of::<

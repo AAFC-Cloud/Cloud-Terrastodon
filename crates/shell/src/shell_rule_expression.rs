@@ -154,28 +154,13 @@ impl ShellRuleExpression {
         r#"}"#,
     );
 
-    /// Stable rule ID for the shipped `as` output-formatting rule.
-    pub const BUILT_IN_AS_WITHOUT_MAX_TOKENS_ID: &str = "built-in:as-without-max-tokens";
+    pub(crate) const CONFIRMATION_ID: &str = "built-in:interactive-approval";
 
-    /// Human-readable description for the shipped `as` output-formatting rule.
-    pub const BUILT_IN_AS_WITHOUT_MAX_TOKENS_DESCRIPTION: &str =
-        "Permit output formatting (as / format / render / display) when --max-tokens is not set.";
-
-    /// Shipped `ct` shell rule permitting `as` when no sharing token ceiling is requested.
-    ///
-    /// With a `--max-tokens` ceiling the rule abstains so the command's
-    /// ask-by-default policy applies unless a saved permit matches.
-    pub const BUILT_IN_AS_WITHOUT_MAX_TOKENS_EXPRESSION: &str = concat!(
-        r#"if { $request.operation | is '"cloud_terrastodon_shell::as_command::AsCommand"' } { "#,
-        r#"if { $request.canonical_arguments | is null } { "#,
-        r#"permit "#,
-        r#"} { "#,
-        r#"if { $request.canonical_arguments | from json | select value | select max_tokens | is null } { "#,
-        r#"permit --equivalent-args "#,
-        r#"} "#,
-        r#"} "#,
-        r#"}"#,
-    );
+    fn interactive_approval() -> Result<Self> {
+        let operations = crate::ShellCommandContextRequirement::interactive_operations()?;
+        let values = ShellTokenStream::quote_argument(&facet_json::to_string(&operations)?);
+        format!(r#"if {{ $request.origin | is '"agent"' }} {{ if {{ $request.operation | is --one-of {values} }} {{ require-review }} }}"#).parse()
+    }
 
     /// Stable rule ID for the shipped Azure DevOps explicit-identity rule.
     pub const BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_ID: &str =
@@ -289,7 +274,7 @@ impl ShellRuleExpression {
 
     /// Keep conditions inline and indent the following branch blocks. Copy token
     /// spelling from the source so quotes, JSON and literal separators survive.
-    pub(crate) fn diagnostic_definition(&self) -> String {
+    pub fn diagnostic_definition(&self) -> String {
         fn render(source: &str, indent: &str, output: &mut String) -> Result<()> {
             let mut tokens = ShellTokenStream::new(source);
             let mut after_block = false;
@@ -360,12 +345,10 @@ impl ShellRuleExpression {
                     .wrap_err("validating built-in:azure-devops-explicit-identity expression")?,
             ),
             (
-                Self::BUILT_IN_AS_WITHOUT_MAX_TOKENS_ID,
+                Self::CONFIRMATION_ID,
                 1,
-                Self::BUILT_IN_AS_WITHOUT_MAX_TOKENS_DESCRIPTION,
-                Self::BUILT_IN_AS_WITHOUT_MAX_TOKENS_EXPRESSION
-                    .parse()
-                    .wrap_err("validating built-in:as-without-max-tokens expression")?,
+                "Require fresh approval for interactive agent operations",
+                Self::interactive_approval()?,
             ),
             (
                 Self::CHAT_SCOPE_ID,

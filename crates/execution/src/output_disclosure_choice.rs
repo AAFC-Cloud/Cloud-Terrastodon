@@ -5,8 +5,8 @@ use facet::Facet;
 #[facet(rename_all = "kebab-case")]
 #[repr(u8)]
 pub enum OutputDisclosureChoice {
-    #[default]
     ShareAutomatically,
+    #[default]
     ReviewOutputFirst,
     KeepHiddenFromModel,
 }

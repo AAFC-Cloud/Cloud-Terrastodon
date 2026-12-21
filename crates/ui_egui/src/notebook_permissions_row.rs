@@ -169,8 +169,7 @@ impl NotebookPermissionsRow {
                                 format!("Could not evaluate {operation} for {}", profile.id)
                             })? {
                             OperationAuthorizationDecision::Permit(permit) => {
-                                let detail =
-                                    permit.rule_id.as_deref().unwrap_or("read-only subspace");
+                                let detail = permit.rule_id.as_deref().unwrap_or("profile rule");
                                 (
                                     true,
                                     false,
@@ -442,8 +441,8 @@ mod tests {
     fn default_sort_surfaces_granted_writes_first_and_keeps_principals_separate() -> Result<()> {
         CancellationToken::new().with_scope(|scope| {
             let notebook_id = NotebookId::new();
-            let human_profile = CommandProfile::strict_ask()?;
-            let agent_profile = CommandProfile::read_only_core()?;
+            let human_profile = CommandProfile::default();
+            let agent_profile = CommandProfile::default();
             let decision_log = OperationAuthorizationDecisionLog::in_memory();
             let now = Timestamp::now();
 

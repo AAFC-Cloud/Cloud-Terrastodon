@@ -95,8 +95,8 @@ mod tests {
     use super::*;
     use crate::AgentApprovalRule;
     use crate::AgentApprovalStore;
-    use crate::AgentApprovalTarget;
     use crate::AgentArgs;
+    use crate::CloudTerrastodonShellExpression;
     use cloud_terrastodon_execution::ExecutionOrigin;
     use teamy_cancellation::CancellationToken;
 
@@ -129,14 +129,17 @@ mod tests {
             AGENT_CHAT_SYSTEM_PROMPT_TEMPLATE
         );
         let policy = store.load()?;
-        assert_eq!(
-            policy.rule(&"agent prompt set".parse::<AgentApprovalTarget>()?),
-            AgentApprovalRule::Ask
-        );
-        assert_eq!(
-            policy.rule(&"agent prompt show".parse::<AgentApprovalTarget>()?),
-            AgentApprovalRule::Allow
-        );
+        for source in ["agent prompt set changed", "agent prompt show"] {
+            let command: CloudTerrastodonShellExpression = source.parse()?;
+            assert_eq!(
+                command
+                    .single_stage()?
+                    .evaluate(&policy)?
+                    .evaluation
+                    .effective_rule,
+                AgentApprovalRule::Ask
+            );
+        }
         CancellationToken::new()
             .with_async_scope(async |scope| {
                 for tokens in [

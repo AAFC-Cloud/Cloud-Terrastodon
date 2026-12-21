@@ -7,11 +7,14 @@ use jiff::Timestamp;
 /// The explanation and decision for one stage of an agent shell expression.
 #[derive(Debug, Clone, Eq, PartialEq, Facet)]
 pub struct AgentCommandRuleEvaluation {
-    /// Existing command-level override or built-in default.
+    /// An explicit require-review rule only accepts a confirmation for this attempt.
+    #[facet(default)]
+    pub requires_confirmation: bool,
+    /// Interactive fallback when no rule or authorization applies.
     pub fallback_rule: AgentApprovalRule,
     /// Decision after evaluating active `ct` shell rules and recorded permits.
     pub configured_rule: AgentApprovalRule,
-    /// Decision after applying the force-review setting and interactive gates.
+    /// Decision presented to this reviewer for the current invocation.
     pub effective_rule: AgentApprovalRule,
     /// IDs of rules that matched and emitted a decision for this stage.
     #[facet(default)]

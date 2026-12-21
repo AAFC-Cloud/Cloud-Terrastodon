@@ -1,5 +1,5 @@
 use crate::AgentApprovalStore;
-use crate::CommandProfile;
+use crate::CommandProfileId;
 use crate::CommandProfilePolicy;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::OperationAuthorizationDecision;
@@ -17,7 +17,7 @@ type Revision = (u64, Option<(SystemTime, u64)>);
 /// the rules of the same store that receives newly saved denials.
 pub struct AgentCommandPolicy {
     store: AgentApprovalStore,
-    profile: CommandProfile,
+    profile: CommandProfileId,
     log: OperationAuthorizationDecisionLog,
     // Publish the parsed rules together with the revision they came from.
     snapshot: Mutex<Option<(Revision, Arc<CommandProfilePolicy>)>>,
@@ -25,7 +25,7 @@ pub struct AgentCommandPolicy {
 
 impl AgentCommandPolicy {
     pub fn new(
-        profile: CommandProfile,
+        profile: CommandProfileId,
         store: AgentApprovalStore,
         log: OperationAuthorizationDecisionLog,
     ) -> Self {
@@ -40,7 +40,7 @@ impl AgentCommandPolicy {
     pub fn store(&self) -> &AgentApprovalStore {
         &self.store
     }
-    pub fn profile(&self) -> &CommandProfile {
+    pub fn profile(&self) -> &CommandProfileId {
         &self.profile
     }
 
@@ -56,7 +56,7 @@ impl AgentCommandPolicy {
             let store = self.store.clone();
             let rules = tokio::task::spawn_blocking(move || store.load()).await??;
             let next = Arc::new(CommandProfilePolicy::for_agent(
-                self.profile.clone(),
+                &self.profile,
                 &rules,
                 self.log.clone(),
             )?);

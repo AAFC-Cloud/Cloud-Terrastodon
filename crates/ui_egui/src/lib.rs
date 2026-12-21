@@ -256,6 +256,7 @@ mod resource_output;
 mod resource_output_ui;
 mod resource_snapshot;
 mod review_response_draft_editor;
+mod rule_profile_picker;
 pub mod run_app;
 mod run_log_view;
 mod scope_activity;
@@ -287,6 +288,9 @@ mod scope_tag_draft_row;
 mod scope_tags_browser;
 mod scope_tags_editor;
 mod scope_tags_ui;
+mod shell_command_catalogue;
+mod shell_command_details;
+mod shell_command_row;
 mod sidebar_expansion_toggle;
 mod sidebar_state;
 #[cfg(windows)]

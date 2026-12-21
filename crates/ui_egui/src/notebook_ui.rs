@@ -20,13 +20,11 @@ use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::scope_navigation::navigation_tile;
+use crate::shell_command_details::ShellCommandDetails;
 use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
 use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
 use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::ExecutionOrigin;
-use cloud_terrastodon_shell::AgentShellCommand;
-use cloud_terrastodon_shell::CloudTerrastodonShellContext;
-use cloud_terrastodon_shell::CommandProfile;
 use cloud_terrastodon_shell::NotebookId;
 use cloud_terrastodon_shell::ShellNotebookCell;
 use cloud_terrastodon_shell::agent_chat::ChatChange;
@@ -229,9 +227,11 @@ fn show_notebook_examples(app: &mut MyApp, ui: &mut Ui) {
 
 fn show_notebooks_list(app: &mut MyApp, ui: &mut Ui) {
     app.notebooks.ensure_summaries_loaded(ui);
+    app.agent_chat
+        .poll_rules(ui.ctx(), &app.work_tracker, app.executor.cancellation());
     ui.heading("Notebooks");
     ui.weak(
-        "Each Notebook keeps an append-only event history, with separate Human & Agent permissions.",
+        "Each notebook keeps its event history and uses a rule profile for human and agent commands.",
     );
     ui.add_space(8.0);
 
@@ -344,7 +344,14 @@ fn show_notebooks_list(app: &mut MyApp, ui: &mut Ui) {
                     )
                 })
                 .unwrap_or_else(|| "not hosted".to_owned());
-            NotebookRow::from_summary(summary, write_grants, session)
+            NotebookRow::from_summary(
+                summary,
+                write_grants,
+                session,
+                app.agent_chat
+                    .ready_rules()
+                    .map(|policy| policy.active_profile_id()),
+            )
         })
         .collect();
 
@@ -360,8 +367,7 @@ fn show_notebooks_list(app: &mut MyApp, ui: &mut Ui) {
             .with_link("target"),
         ReflectedTableColumn::new("Revision", "revision").with_width(78.0),
         ReflectedTableColumn::new("Cells", "cells").with_width(64.0),
-        ReflectedTableColumn::new("Human profile", "human_profile").with_width(170.0),
-        ReflectedTableColumn::new("Agent profile", "agent_profile").with_width(185.0),
+        ReflectedTableColumn::new("Rule profile", "profile").with_width(205.0),
         ReflectedTableColumn::new("Write grants", "write_grants").with_width(96.0),
         ReflectedTableColumn::new("Session", "session").with_width(150.0),
         ReflectedTableColumn::new("Updated", "updated_at").with_width(190.0),
@@ -411,24 +417,6 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
     let title = workspace.title.clone();
     let revision = workspace.revision;
 
-    let agent_profile = workspace.agent_profile_id.clone();
-    if let Err(error) = crate::background_load::load_with_activity(
-        ui,
-        Id::new(("notebook-agent-profile", &agent_profile)),
-        0,
-        std::time::Duration::MAX,
-        Some((
-            &app.work_tracker,
-            app.executor.cancellation(),
-            "Preparing notebook agent profile",
-        )),
-        move |_| CommandProfile::resolve_built_in(&agent_profile).map(std::sync::Arc::new),
-    ) {
-        ui.colored_label(
-            ui.visuals().error_fg_color,
-            format!("Could not prepare the agent profile · {error:#}"),
-        );
-    }
     let awaiting_review = app.agent_chat.awaiting_rule_review_count();
     let rules_label = if awaiting_review == 0 {
         "Rules & Profiles".to_owned()
@@ -638,7 +626,11 @@ pub(crate) fn poll_notebook_runs(app: &mut MyApp, ctx: &Context) {
             continue;
         };
         workspace.commit_cell_source(&store, index);
-        let profile = workspace.resolved_human_profile();
+        let profile = app
+            .agent_chat
+            .ready_rules()
+            .ok_or_else(|| eyre::eyre!("Notebook rules unavailable"))
+            .and_then(|policy| policy.profile(&workspace.human_profile_id));
         let cell = &mut workspace.cells[index];
         let started = (|| {
             let profile = profile?;
@@ -704,6 +696,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
         .or_else(|| ui.data_mut(|data| data.remove_temp::<u64>(focus_id)));
 
     let mut mutated_store = false;
+    let mut manage_profile = false;
     if let Some(workspace) = app.notebooks.open.get_mut(&id) {
         ui.horizontal_wrapped(|ui| {
             let session = workspace.run_all.status(workspace.id);
@@ -801,6 +794,14 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                 workspace.import = Some(String::new());
                 status = None;
             }
+            if let Some(policy) = app.agent_chat.ready_rules() {
+                ui.separator();
+                let mut selected = workspace.human_profile_id.clone();
+                manage_profile = crate::rule_profile_picker::show_rule_profile_picker(ui,policy,&mut selected);
+                if selected != workspace.human_profile_id {
+                    mutated_store |= workspace.set_profile(&store,selected);
+                }
+            }
             ui.menu_button("Append example", |ui| {
             for (title, _, source) in EXAMPLES {
                 if ui
@@ -894,6 +895,10 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
     });
     ui.separator();
 
+    if manage_profile {
+        PortalTabOpen::Current(PortalTabTarget::Page(PortalPage::AgentChatTools)).apply(app);
+        return;
+    }
     let Some(decision_log) = app.agent_chat.decision_log(ui) else {
         return;
     };
@@ -904,12 +909,16 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
     let Some(workspace) = app.notebooks.open.get(&id) else {
         return;
     };
-    let human_profile = match workspace.resolved_human_profile() {
+    let Some(policy) = app.agent_chat.ready_rules() else {
+        app.agent_chat.show_rules_status(ui);
+        return;
+    };
+    let human_profile = match policy.profile(&workspace.human_profile_id) {
         Ok(profile) => profile,
         Err(error) => {
             ui.colored_label(
                 ui.visuals().error_fg_color,
-                format!("Could not load the human profile: {error:#}"),
+                format!("Could not load the rule profile · {error:#}"),
             );
             return;
         }
@@ -1209,20 +1218,11 @@ fn show_commands(app: &mut MyApp, ui: &mut Ui) {
     if ui.link("Rules & Profiles").clicked() {
         PortalTabOpen::Current(PortalTabTarget::Page(PortalPage::AgentChatTools)).apply(app);
     }
-    match AgentShellCommand::discover(&CloudTerrastodonShellContext::notebook(), false) {
-        Ok(commands) => {
-            ScrollArea::vertical().show(ui, |ui| {
-                for (name, description) in commands
-                    .into_iter()
-                    .filter(|(name, _)| !name.starts_with("tool-result "))
-                {
-                    ui.monospace(name);
-                    ui.label(description);
-                }
-            });
-        }
-        Err(error) => {
-            ui.label(format!("{error:#}"));
-        }
+    if let Some(open) = ShellCommandDetails::show_catalogue(
+        ui,
+        app.mods.snapshot.as_ref(),
+        app.executor.cancellation(),
+    ) {
+        open.apply(app);
     }
 }

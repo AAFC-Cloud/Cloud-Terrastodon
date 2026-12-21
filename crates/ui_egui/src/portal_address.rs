@@ -75,6 +75,8 @@ use cloud_terrastodon_bmc_helix_cli::BmcHelixTicketShowArgs;
 use cloud_terrastodon_bmc_helix_cli::BmcHelixWorkOrderListArgs;
 use cloud_terrastodon_bmc_helix_cli::BmcHelixWorkOrderShowArgs;
 use cloud_terrastodon_cli_types::CloudTerrastodonAccountArgument;
+use cloud_terrastodon_shell::AgentProfileShowArgs;
+use cloud_terrastodon_shell::AgentRuleShowArgs;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::Color32;
@@ -230,7 +232,21 @@ impl PortalAddress {
                 return Ok(Some("ct ollama model list".into()));
             }
             PortalTabTarget::Page(PortalPage::AgentChatTools) => {
-                return Ok(Some("ct agent rule list".into()));
+                return Ok(Some("ct agent profile list".into()));
+            }
+            PortalTabTarget::RuleProfile { profile, rule } => {
+                let command = match rule {
+                    Some(id) => AgentRuleShowArgs {
+                        id: id.clone(),
+                        profile: Some(profile.clone()),
+                    }
+                    .command(),
+                    None => AgentProfileShowArgs {
+                        id: profile.clone(),
+                    }
+                    .command(),
+                };
+                return Ok(Some(format!("ct {command}")));
             }
             PortalTabTarget::Page(PortalPage::AgentChatPrompt) => {
                 return Ok(Some("ct agent prompt show".into()));
@@ -585,6 +601,9 @@ impl PortalAddress {
                 | PortalHelixServerView::FilteredTicket { id, .. } => id.to_string(),
                 _ => server.to_string(),
             },
+            PortalTabTarget::RuleProfile { profile, rule } => rule
+                .as_ref()
+                .map_or_else(|| profile.to_string(), ToString::to_string),
             PortalTabTarget::Notebook { id, .. } => id.to_string(),
             PortalTabTarget::Chat { id, .. } => id.to_string(),
             PortalTabTarget::ChatCreate | PortalTabTarget::ModAdd => return None,

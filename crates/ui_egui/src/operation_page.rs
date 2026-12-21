@@ -14,7 +14,6 @@ use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExpressionSurface;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_shell::AgentApprovalStore;
-use cloud_terrastodon_shell::CommandProfile;
 use cloud_terrastodon_shell::CommandProfilePolicy;
 use cloud_terrastodon_shell::OperationAddress;
 use cloud_terrastodon_shell::PaneSemanticsSnapshot;
@@ -118,13 +117,8 @@ impl OperationPage {
         let executor = executor
             .with_scope_context(scope)
             .with_caller(executor.caller().clone());
-        // The profile excludes ctmp operations from automatic read permits.
-        // Only the interactive policy should resolve asks against the shared log.
-        let policy = CommandProfilePolicy::new(
-            CommandProfile::read_only()?,
-            store.load()?.shell_rules().to_vec(),
-            log,
-        );
+        let policy =
+            CommandProfilePolicy::new(store.load()?.profile(&Default::default())?, Vec::new(), log);
         Ok(
             executor.with_authorization_policy(Arc::new(NotebookAuthorizationPolicy::new(
                 policy,

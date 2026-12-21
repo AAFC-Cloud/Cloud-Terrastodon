@@ -614,7 +614,7 @@ impl CloudTerrastodonExecutor {
         })
         .await?
         .map(|_| ())
-        .map_err(InvocationDenied::new)
+        .map_err(InvocationDenied::approval_required)
     }
     /// Check the proposal before resolving identity selectors. Never spend a use.
     pub async fn inspect_authorization_request(
@@ -626,7 +626,7 @@ impl CloudTerrastodonExecutor {
         })
         .await?
         .map(|_| ())
-        .map_err(InvocationDenied::new)
+        .map_err(InvocationDenied::approval_required)
     }
 
     /// Admit a shell command that has no separate operation dispatch.
@@ -647,7 +647,7 @@ impl CloudTerrastodonExecutor {
         let permits = self
             .check_authorization_request(request, require_permit, false, &[], |p, r| p.evaluate(r))
             .await?
-            .map_err(InvocationDenied::new)?;
+            .map_err(InvocationDenied::approval_required)?;
         Ok(permits.iter().filter_map(|p| p.execution_timeout).min())
     }
 
@@ -959,7 +959,7 @@ impl CloudTerrastodonExecutor {
                 |p, r| p.evaluate(r),
             )
             .await?
-            .map_err(InvocationDenied::new)?;
+            .map_err(InvocationDenied::approval_required)?;
         let execution_timeout = permits.iter().filter_map(|p| p.execution_timeout).min();
         narrowed_parent_permits.extend(permits);
         self.active_permits = narrowed_parent_permits;

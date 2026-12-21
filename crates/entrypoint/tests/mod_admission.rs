@@ -284,7 +284,7 @@ async fn exact_management_grants() -> Result<()> {
                 },
             ))?;
             let approved = approved.with_authorization_policy(Arc::new(CommandProfilePolicy::new(
-                CommandProfile::strict_ask()?,
+                CommandProfile::default(),
                 vec![],
                 log.clone(),
             )));
@@ -341,13 +341,9 @@ async fn exact_management_grants() -> Result<()> {
                 let log = OperationAuthorizationDecisionLog::in_memory();
                 let mut executor = base.with_origin(origin);
                 executor = match origin {
-                    ExecutionOrigin::User => {
-                        executor.with_authorization_policy(Arc::new(CommandProfilePolicy::new(
-                            CommandProfile::strict_ask()?,
-                            vec![],
-                            log.clone(),
-                        )))
-                    }
+                    ExecutionOrigin::User => executor.with_authorization_policy(Arc::new(
+                        CommandProfilePolicy::new(CommandProfile::default(), vec![], log.clone()),
+                    )),
                     ExecutionOrigin::Agent => executor.with_authorization_policy(Arc::new(
                         ShellRuleEngine::new(vec![]).with_decision_log(log.clone()),
                     )),
@@ -938,7 +934,7 @@ async fn authorized_vox() -> Result<()> {
             once.max_uses = Some(1);
             log.record_decision(OperationAuthorizationDecisionResponse::permit(once))?;
             let guarded = base.with_authorization_policy(Arc::new(CommandProfilePolicy::new(
-                CommandProfile::strict_ask()?,
+                CommandProfile::default(),
                 vec![],
                 log,
             )));

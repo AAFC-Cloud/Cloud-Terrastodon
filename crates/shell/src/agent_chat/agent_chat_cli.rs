@@ -19,7 +19,7 @@ pub enum AgentChatCommand {
     Rename(AgentChatRenameArgs),
     /// Select a model for future turns.
     Model(AgentChatModelArgs),
-    /// Set the chat command profile. Omit --permit-reads to revoke temporary reads.
+    /// Select the rule profile for subsequent tool calls in this conversation.
     Permissions(AgentChatPermissionsArgs),
     /// Create an idle chat in the current profile.
     Create(AgentChatCreateArgs),
@@ -159,7 +159,11 @@ impl AgentChatArgs {
                 Some(exec) => stage.decision_for_executor(exec),
                 None => stage.to_decision_request(origin, Default::default()),
             };
-            ShellRuleEngine::check_chat_scope(&request, Some(rules))?;
+            ShellRuleEngine::check_chat_scope(
+                &request,
+                Some(rules),
+                variables.map(|workspace| &workspace.rule_profile),
+            )?;
         }
         let store = rules.chats();
         match self.command {
@@ -173,28 +177,40 @@ impl AgentChatArgs {
                     .append(a.chat_id, None, origin, { ChatChange::Model(a.model) })?
                     .status,
             )),
-            AgentChatCommand::Permissions(a) => Ok(CliOutput::facet(
-                store
-                    .append(a.chat_id, None, origin, {
-                        ChatChange::Permissions {
-                            profile: crate::CommandProfileId::new(a.profile)?,
-                            reads_until: a.permit_reads.then(|| {
-                                jiff::Timestamp::now() + std::time::Duration::from_secs(900)
-                            }),
-                        }
-                    })?
-                    .status,
-            )),
-            AgentChatCommand::Create(a) => Ok(CliOutput::facet(
-                store.create(
-                    a.model,
-                    a.title
-                        .map(|t| t.to_string())
-                        .unwrap_or_else(|| "New chat".into()),
-                    rules.prompt_store().load()?,
-                    origin,
-                )?,
-            )),
+            AgentChatCommand::Permissions(a) => {
+                rules.load()?.profile(&a.profile)?;
+                Ok(CliOutput::facet(
+                    store
+                        .append(
+                            a.chat_id,
+                            None,
+                            origin,
+                            ChatChange::Permissions { profile: a.profile },
+                        )?
+                        .status,
+                ))
+            }
+            AgentChatCommand::Create(a) => {
+                let profile = a.profile.unwrap_or_default();
+                if !profile.follows_active() {
+                    eyre::ensure!(
+                        origin == ExecutionOrigin::User,
+                        "Only a user can select a chat profile"
+                    );
+                    rules.load()?.profile(&profile)?;
+                }
+                Ok(CliOutput::facet(
+                    store.create_with_profile(
+                        a.model,
+                        a.title
+                            .map(|t| t.to_string())
+                            .unwrap_or_else(|| "New chat".into()),
+                        rules.prompt_store().load()?,
+                        origin,
+                        profile,
+                    )?,
+                ))
+            }
             AgentChatCommand::List(_) => Ok(CliOutput::facet(store.list()?)),
             AgentChatCommand::Transcript(a) => a.invoke(
                 &store,

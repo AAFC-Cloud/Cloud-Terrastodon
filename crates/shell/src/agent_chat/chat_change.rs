@@ -1,5 +1,6 @@
 use super::ChatMessageId;
 use super::QueuedMessage;
+use crate::CommandProfileId;
 use cloud_terrastodon_ollama_types::OllamaModelName;
 use facet::Facet;
 
@@ -8,6 +9,8 @@ use facet::Facet;
 pub enum ChatChange {
     Created {
         model: OllamaModelName,
+        #[facet(default)]
+        profile: CommandProfileId,
         title: String,
         system_prompt: String,
     },
@@ -15,8 +18,7 @@ pub enum ChatChange {
     Renamed(crate::AgentChatThreadTitle),
     Model(OllamaModelName),
     Permissions {
-        profile: crate::CommandProfileId,
-        reads_until: Option<jiff::Timestamp>,
+        profile: CommandProfileId,
     },
     Delivered(ChatMessageId),
     Edit(super::ChatEdit),

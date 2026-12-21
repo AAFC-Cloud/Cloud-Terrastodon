@@ -1,5 +1,6 @@
 use super::ChatState;
 use crate::AgentChatThreadId;
+use crate::CommandProfileId;
 use cloud_terrastodon_ollama_types::OllamaModelName;
 use facet::Facet;
 
@@ -9,6 +10,9 @@ pub struct ChatStatus {
     pub created_at: jiff::Timestamp,
     pub title: String,
     pub model: OllamaModelName,
+    /// Governs tool execution and sharing. The default follows the workspace.
+    #[facet(default)]
+    pub profile: CommandProfileId,
     pub revision: u64,
     pub state: ChatState,
     pub paused: bool,

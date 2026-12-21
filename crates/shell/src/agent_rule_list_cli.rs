@@ -1,5 +1,6 @@
 use crate::AgentApprovalStore;
 use crate::AgentRuleRecord;
+use crate::CommandProfileId;
 use crate::ShellCommandContextRequirement;
 use crate::ShellContextKind;
 use cloud_terrastodon_app::CliOutput;
@@ -9,7 +10,11 @@ use facet::Shape;
 
 /// List shipped and user rules with their revisions and review states.
 #[derive(Debug, Facet)]
-pub struct AgentRuleListArgs {}
+pub struct AgentRuleListArgs {
+    /// Inspect a named profile. Omit for the active profile.
+    #[facet(figue::named)]
+    pub profile: Option<CommandProfileId>,
+}
 
 impl AgentRuleListArgs {
     pub fn invoke(self) -> Result<CliOutput> {
@@ -18,7 +23,11 @@ impl AgentRuleListArgs {
 
     pub(crate) fn invoke_with_store(self, store: &AgentApprovalStore) -> Result<CliOutput> {
         let policy = store.load()?;
-        Ok(CliOutput::facet(policy.rule_records().to_vec()))
+        Ok(CliOutput::facet(
+            policy
+                .profile_records(&self.profile.unwrap_or_default())?
+                .to_vec(),
+        ))
     }
 
     pub(crate) fn static_source_shape(&self) -> &'static Shape {

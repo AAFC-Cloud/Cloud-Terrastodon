@@ -1,14 +1,13 @@
 use crate::AgentApprovalPolicy;
-use crate::AgentApprovalRule;
-use crate::AgentApprovalTarget;
 use crate::AgentChatSettings;
 use crate::AgentModelDefaults;
 use crate::AgentPromptStore;
 use crate::AgentRuleId;
 use crate::AgentRuleRecord;
+use crate::CommandProfileId;
 use crate::NotebookStore;
+use crate::RuleTarget;
 use crate::ShellRuleExpression;
-use crate::agent_rule_catalog::AgentRuleCatalog;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_pathing::AppDir;
 use eyre::Result;
@@ -54,8 +53,6 @@ impl AgentApprovalStore {
             .copied()
             .unwrap_or_default()
     }
-
-    const COMMAND_RULES_FILE: &str = "command-rules.txt";
 
     pub fn app_home() -> Self {
         Self::new(AppDir::Config.join("agent-chat"))
@@ -134,7 +131,6 @@ impl AgentApprovalStore {
 
     fn load_unlocked(&self) -> Result<AgentApprovalPolicy> {
         let path = self.directory.join("approvals.json");
-        let mut legacy_descriptions = Vec::new();
         let mut policy = match fs::read(&path) {
             Ok(bytes) => {
                 let context = || format!("Decoding Agent Chat approvals at {}", path.display());
@@ -142,13 +138,17 @@ impl AgentApprovalStore {
                 match facet_json::from_slice::<AgentApprovalPolicy>(&bytes) {
                     Ok(policy) => Self::migrate_legacy_settings(policy, &value),
                     Err(error) if Self::legacy_schema(&value) => {
-                        let (recovered, records) = Self::recover_legacy_approvals(value)
+                        // This schema predates shell rules. Discard retired gates,
+                        // preserving the settings and model defaults.
+                        let mut value = value;
+                        if let Some(root) = value.as_object_mut() {
+                            root.remove("catalog");
+                        }
+                        let policy = facet_json::from_str(&facet_json::to_string(&value)?)
                             .wrap_err_with(|| {
-                                format!("Migrating pre-revamp approvals after {error}")
-                            })
-                            .wrap_err_with(context)?;
-                        legacy_descriptions.extend(records);
-                        recovered
+                                format!("Decoding settings after retiring command gates: {error}")
+                            })?;
+                        Self::migrate_legacy_settings(policy, &value)
                     }
                     Err(error) => return Err(error).wrap_err_with(context),
                 }
@@ -160,14 +160,7 @@ impl AgentApprovalStore {
                 });
             }
         };
-        if policy.catalog.is_none() {
-            legacy_descriptions.extend(self.load_legacy_command_lines()?);
-        }
-        policy.reconcile_rules(legacy_descriptions)?;
-        eyre::ensure!(
-            AgentRuleCatalog::baseline_valid(policy.shell_rules()),
-            "Invalid mandatory authorization baseline"
-        );
+        policy.reconcile_rules()?;
         Ok(policy)
     }
 
@@ -262,102 +255,37 @@ impl AgentApprovalStore {
         defaults || legacy_command
     }
 
-    fn recover_legacy_approvals(mut value: Value) -> Result<(AgentApprovalPolicy, Vec<String>)> {
-        let object = value
-            .as_object_mut()
-            .ok_or_else(|| eyre::eyre!("Malformed approval policy"))?;
-        let mut legacy = Vec::new();
-        if let Some(catalog) = object.remove("catalog") {
-            let records = catalog
-                .as_object()
-                .and_then(|c| c.get("records"))
-                .and_then(Value::as_array)
-                .ok_or_else(|| eyre::eyre!("Malformed legacy catalogue"))?;
-            for record in records.iter() {
-                let fields = record
-                    .as_object()
-                    .ok_or_else(|| eyre::eyre!("Malformed legacy rule"))?;
-                let id = fields
-                    .get("id")
-                    .and_then(Value::as_string)
-                    .ok_or_else(|| eyre::eyre!("Missing legacy rule ID"))?
-                    .as_str();
-                let current = fields
-                    .get("current")
-                    .and_then(Value::as_object)
-                    .ok_or_else(|| eyre::eyre!("Missing legacy revision for {id}"))?;
-                let definition = current
-                    .get("definition")
-                    .and_then(Value::as_object)
-                    .ok_or_else(|| eyre::eyre!("Missing legacy definition for {id}"))?;
-                if definition.get("built-in").is_some() {
-                    eyre::ensure!(
-                        id.starts_with("built-in:"),
-                        "Malformed legacy built-in {id}"
-                    );
-                    continue;
-                }
-                let action = definition
-                    .get("command")
-                    .and_then(Value::as_object)
-                    .and_then(|command| command.get("action"))
-                    .and_then(Value::as_string)
-                    .ok_or_else(|| eyre::eyre!("Missing action for legacy rule {id}"))?
-                    .as_str()
-                    .parse::<AgentApprovalRule>()?;
-                let state = current
-                    .get("state")
-                    .and_then(Value::as_string)
-                    .map(|s| s.as_str());
-                eyre::ensure!(
-                    !id.starts_with("built-in:")
-                        && (action != AgentApprovalRule::Deny
-                            || matches!(state, Some("disabled" | "disabled-awaiting-review"))),
-                    "Cannot safely migrate legacy rule {id}. Review active denials before converting the catalogue."
-                );
-                legacy.push(format!("{id}: {}", facet_json::to_string(record)?));
-            }
-        }
-        // Decode every surviving gate and setting with the normal typed decoder.
-        let policy = facet_json::from_str(&facet_json::to_string(&value)?)?;
-        Ok((Self::migrate_legacy_settings(policy, &value), legacy))
-    }
-
-    fn load_legacy_command_lines(&self) -> Result<Vec<String>> {
-        let path = self.directory.join(Self::COMMAND_RULES_FILE);
-        let contents = match fs::read_to_string(&path) {
-            Ok(contents) => contents,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => {
-                return Err(error).wrap_err_with(|| {
-                    format!("Reading Agent Chat command rules at {}", path.display())
-                });
-            }
-        };
-        let mut rules = Vec::new();
-        for line in contents.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            rules.push(line.to_owned());
-        }
-        Ok(rules)
-    }
-
-    /// Save one choice against the latest policy so separate windows and CLI
-    /// processes can edit different gates without overwriting one another.
-    pub fn set(
+    /// Create an independent snapshot of a profile, or a clean baseline.
+    pub fn create_profile(
         &self,
-        target: &AgentApprovalTarget,
-        rule: AgentApprovalRule,
+        id: CommandProfileId,
+        from: Option<&CommandProfileId>,
     ) -> Result<AgentApprovalPolicy> {
-        let target: AgentApprovalTarget = target.name().parse()?;
+        self.update(|policy| policy.create_profile(id, from))
+            .map(|(policy, ())| policy)
+    }
+
+    /// Change the profile followed by sessions that have not pinned a name.
+    pub fn activate_profile(&self, id: &CommandProfileId) -> Result<AgentApprovalPolicy> {
+        id.require_named()?;
+        self.update(|policy| policy.select_profile(id))
+            .map(|(policy, ())| policy)
+    }
+
+    pub fn propose_rule(
+        &self,
+        profile: &CommandProfileId,
+        id: Option<&AgentRuleId>,
+        target: RuleTarget,
+        expression: ShellRuleExpression,
+        description: Option<String>,
+    ) -> Result<AgentRuleRecord> {
         self.update(|policy| {
-            policy.set(&target, rule);
-            Ok(())
+            policy
+                .catalog_mut(profile)?
+                .save_shell_rule(id, expression, description, target, false)
         })
-        .map(|(policy, ())| policy)
+        .map(|(_, record)| record)
     }
 
     /// Save a user `ct` shell rule proposal (or revision) awaiting human review.
@@ -367,10 +295,20 @@ impl AgentApprovalStore {
         expression: ShellRuleExpression,
         description: Option<String>,
     ) -> Result<AgentRuleRecord> {
-        self.update(|policy| {
-            Self::catalog_mut(policy)?.save_shell_rule(id, expression, description, false)
-        })
-        .map(|(_, record)| record)
+        self.propose_rule(
+            &CommandProfileId::default(),
+            id,
+            RuleTarget::Execute,
+            expression,
+            description,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enable_test_reads(&self) -> Result<AgentApprovalPolicy> {
+        self.enable_shell_rules(vec![
+            "if { $request.read_only | is true } { permit }".parse()?,
+        ])
     }
 
     /// Publish `ct` shell rules the human explicitly chose to enable during pipeline review.
@@ -378,11 +316,12 @@ impl AgentApprovalStore {
         &self,
         rules: Vec<ShellRuleExpression>,
     ) -> Result<AgentApprovalPolicy> {
-        self.publish_review_rules(rules, || Ok(()))
+        self.publish_review_rules(&CommandProfileId::default(), rules, || Ok(()))
     }
     /// Validate the full edit against the locked catalogue, then journal before publishing.
     pub(crate) fn publish_review_rules(
         &self,
+        profile: &CommandProfileId,
         rules: Vec<ShellRuleExpression>,
         journal: impl FnOnce() -> Result<()>,
     ) -> Result<AgentApprovalPolicy> {
@@ -392,17 +331,18 @@ impl AgentApprovalStore {
         }
         self.update(|policy| {
             let mut active = policy
-                .shell_rules()
+                .profile(profile)?
+                .rules
                 .iter()
                 .map(|r| r.expression.clone())
                 .collect::<Vec<_>>();
-            let catalog = Self::catalog_mut(policy)?;
+            let catalog = policy.catalog_mut(profile)?;
             for expression in rules {
                 if active.contains(&expression) {
                     continue;
                 }
                 active.push(expression.clone());
-                catalog.save_shell_rule(None, expression, None, true)?;
+                catalog.save_shell_rule(None, expression, None, RuleTarget::Execute, true)?;
             }
             journal()
         })
@@ -411,7 +351,16 @@ impl AgentApprovalStore {
 
     /// Remove a disabled rule under the same lock as a review, returning the deleted revision.
     pub fn delete_rule(&self, id: &AgentRuleId, revision: u32) -> Result<AgentRuleRecord> {
-        self.update(|policy| Self::catalog_mut(policy)?.remove_rule(id, revision))
+        self.delete_profile_rule(&CommandProfileId::default(), id, revision)
+    }
+
+    pub fn delete_profile_rule(
+        &self,
+        profile: &CommandProfileId,
+        id: &AgentRuleId,
+        revision: u32,
+    ) -> Result<AgentRuleRecord> {
+        self.update(|policy| policy.catalog_mut(profile)?.remove_rule(id, revision))
             .map(|(_, record)| record)
     }
 
@@ -422,7 +371,17 @@ impl AgentApprovalStore {
         revision: u32,
         enabled: bool,
     ) -> Result<AgentApprovalPolicy> {
-        self.update(|policy| Self::catalog_mut(policy)?.review(id, revision, enabled))
+        self.review_profile_rule(&CommandProfileId::default(), id, revision, enabled)
+    }
+
+    pub fn review_profile_rule(
+        &self,
+        profile: &CommandProfileId,
+        id: &AgentRuleId,
+        revision: u32,
+        enabled: bool,
+    ) -> Result<AgentApprovalPolicy> {
+        self.update(|policy| policy.catalog_mut(profile)?.review(id, revision, enabled))
             .map(|(policy, ())| policy)
     }
 
@@ -451,13 +410,6 @@ impl AgentApprovalStore {
         .map(|(policy, ())| policy)
     }
 
-    fn catalog_mut(policy: &mut AgentApprovalPolicy) -> Result<&mut AgentRuleCatalog> {
-        policy
-            .catalog
-            .as_mut()
-            .ok_or_else(|| eyre::eyre!("Agent Chat rule catalogue was not loaded"))
-    }
-
     fn update<T>(
         &self,
         update: impl FnOnce(&mut AgentApprovalPolicy) -> Result<T>,
@@ -465,7 +417,7 @@ impl AgentApprovalStore {
         let _lock = self.lock_for_update()?;
         let mut policy = self.load_unlocked()?;
         let result = update(&mut policy)?;
-        policy.refresh_rules();
+        policy.refresh_rules()?;
         let contents =
             facet_json::to_string_pretty(&policy).wrap_err("Serializing Agent Chat approvals")?;
         self.replace("approvals.json", contents.as_bytes())?;
@@ -506,7 +458,7 @@ impl AgentApprovalStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::AgentRuleDefinition;
+    use crate::AgentApprovalRule;
     use crate::AgentRuleState;
     use crate::CloudTerrastodonShellExpression;
 
@@ -550,7 +502,7 @@ mod tests {
         assert!(store.load().is_err());
         assert!(
             store
-                .set(&AgentApprovalTarget::ShellTool, AgentApprovalRule::Allow)
+                .update_settings(|settings| settings.max_result_tokens = 32)
                 .is_err()
         );
         assert_eq!(fs::read_to_string(&path)?, damaged);
@@ -558,53 +510,27 @@ mod tests {
     }
 
     #[test]
-    fn loads_legacy_command_rules_gracefully_with_diagnostics_and_migrates_built_ins() -> Result<()>
-    {
+    fn old_gates_are_ignored_and_removed_on_next_save() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let rules_file = directory
-            .path()
-            .join(AgentApprovalStore::COMMAND_RULES_FILE);
+        let store = AgentApprovalStore::new(directory.path().into());
+        let mut old: Value = facet_json::from_str(&facet_json::to_string(&store.load()?)?)?;
+        let data = old.as_object_mut().unwrap();
+        let mut gates = facet_value::VObject::new();
+        gates.insert("echo", Value::from("allow"));
+        data.insert("rules", Value::from(gates));
         fs::write(
-            &rules_file,
-            "rule add --command echo --exact-arguments hello --action deny\n",
+            directory.path().join("approvals.json"),
+            facet_json::to_string(&old)?,
         )?;
-        let legacy_json = r#"{
-            "rules": { "echo": "ask" },
-            "settings": {
-                "force_approval": true,
-                "default_rules": {
-                    "azure_explicit_identity": true,
-                    "azure_devops_explicit_identity": true
-                }
-            }
-        }"#;
-        fs::write(directory.path().join("approvals.json"), legacy_json)?;
-
-        let store = AgentApprovalStore::new(directory.path().to_path_buf());
-        let loaded = store.load()?;
-        assert!(loaded.settings.force_approval);
+        let expression = "echo example".parse::<CloudTerrastodonShellExpression>()?;
+        let stage = expression.single_stage()?;
         assert_eq!(
-            loaded.shell_rules().len(),
-            ShellRuleExpression::shipped_built_ins()?.len()
+            stage.evaluate(&store.load()?)?.evaluation.effective_rule,
+            AgentApprovalRule::Ask
         );
-
-        let legacy_records: Vec<_> = loaded
-            .rule_records()
-            .iter()
-            .filter(|record| {
-                matches!(
-                    record.current.definition,
-                    AgentRuleDefinition::Legacy { .. }
-                )
-            })
-            .collect();
-        assert_eq!(legacy_records.len(), 1);
-        assert_eq!(
-            legacy_records[0].current.state,
-            AgentRuleState::DisabledAwaitingReview
-        );
-        assert!(legacy_records[0].current.diagnostic.is_some());
-        assert!(legacy_records[0].active().is_none());
+        let saved = store.update_settings(|s| s.max_result_tokens = 512)?;
+        assert!(!facet_json::to_string(&saved)?.contains("\"rules\":"));
+        assert_eq!(store.load()?.settings.max_result_tokens, 512);
         Ok(())
     }
 
@@ -667,60 +593,67 @@ mod tests {
     }
 
     #[test]
-    fn an_override_survives_reopening_and_edits_to_other_targets() -> Result<()> {
+    fn profiles_fork_independently_and_separate_execution_from_disclosure() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let first = AgentApprovalStore::new(directory.path().to_path_buf());
-        let second = AgentApprovalStore::new(directory.path().to_path_buf());
-        let target: AgentApprovalTarget = "az resource-group list".parse()?;
-        let original = first.load()?;
-        assert_eq!(original.rule(&target), AgentApprovalRule::Ask);
-        assert_eq!(
-            original.rule(&AgentApprovalTarget::ShellTool),
-            AgentApprovalRule::Allow
-        );
-
-        first.set(&target, AgentApprovalRule::Allow)?;
-        second.set(&AgentApprovalTarget::ToolResult, AgentApprovalRule::Deny)?;
-        let latest = first.load()?;
-        assert_eq!(latest.rule(&target), AgentApprovalRule::Allow);
-        assert_eq!(
-            latest.rule(&AgentApprovalTarget::ToolResult),
-            AgentApprovalRule::Deny
-        );
-        assert_eq!(original.rule(&target), AgentApprovalRule::Ask);
-
-        second.update_settings(|settings| {
-            settings.max_result_tokens = 8000;
-            settings.force_approval = true;
-        })?;
+        let store = AgentApprovalStore::new(directory.path().into());
+        let base = CommandProfileId::base();
+        let fork = CommandProfileId::new("personal")?;
+        let expression = "echo private".parse::<CloudTerrastodonShellExpression>()?;
+        let stage = expression.single_stage()?;
+        let disclosure =
+            |policy: &AgentApprovalPolicy| policy.disclosure_for([stage], &Default::default());
+        let execute = |policy: &AgentApprovalPolicy| {
+            eyre::Ok(stage.evaluate(policy)?.evaluation.effective_rule)
+        };
+        let fresh = store.load()?;
+        assert_eq!(execute(&fresh)?, AgentApprovalRule::Ask);
+        assert_eq!(disclosure(&fresh)?, AgentApprovalRule::Ask);
+        let approved = store.enable_shell_rules(vec![stage.exact_permit_rule()?])?;
+        assert_eq!(execute(&approved)?, AgentApprovalRule::Allow);
+        assert_eq!(disclosure(&approved)?, AgentApprovalRule::Ask);
+        store.create_profile(fork.clone(), Some(&base))?;
+        assert!(store.create_profile(fork.clone(), None).is_err());
+        let record = store.propose_rule(
+            &fork,
+            None,
+            RuleTarget::Disclose,
+            stage.exact_shell_rule(AgentApprovalRule::Deny)?,
+            None,
+        )?;
         assert!(
-            second
-                .review_rule(&"built-in:azure-explicit-identity".parse()?, 2, false)
+            store
+                .review_profile_rule(&base, &record.id, 1, true)
                 .is_err()
         );
-        second.review_rule(
-            &ShellRuleExpression::BUILT_IN_AS_WITHOUT_MAX_TOKENS_ID.parse()?,
-            1,
-            false,
+        store.review_profile_rule(&fork, &record.id, 1, true)?;
+        assert_eq!(disclosure(&store.load()?)?, AgentApprovalRule::Ask);
+        store.activate_profile(&fork)?;
+        let reopened = AgentApprovalStore::new(directory.path().into()).load()?;
+        assert_eq!(reopened.active_profile_id(), &fork);
+        assert_eq!(execute(&reopened)?, AgentApprovalRule::Allow);
+        assert_eq!(disclosure(&reopened)?, AgentApprovalRule::Deny);
+        let id = &record.id;
+        store.propose_rule(
+            &fork,
+            Some(id),
+            RuleTarget::Both,
+            stage.exact_shell_rule(AgentApprovalRule::Deny)?,
+            None,
         )?;
-        let latest = first.load()?;
-        assert_eq!(latest.settings.max_result_tokens, 8000);
+        assert_eq!(execute(&store.load()?)?, AgentApprovalRule::Allow);
+        store.review_profile_rule(&fork, id, 2, true)?;
+        assert_eq!(execute(&store.load()?)?, AgentApprovalRule::Deny);
+        assert_eq!(disclosure(&store.load()?)?, AgentApprovalRule::Deny);
+        store.review_profile_rule(&fork, id, 2, false)?;
+        store.delete_profile_rule(&fork, id, 2)?;
+        assert_eq!(execute(&store.load()?)?, AgentApprovalRule::Allow);
+        assert_eq!(disclosure(&store.load()?)?, AgentApprovalRule::Ask);
+        let clean = CommandProfileId::new("fresh")?;
+        store.create_profile(clean.clone(), None)?;
         assert_eq!(
-            latest.shell_rules().len(),
-            ShellRuleExpression::shipped_built_ins()?.len() - 1
+            execute(&store.activate_profile(&clean)?)?,
+            AgentApprovalRule::Ask
         );
-        assert_eq!(
-            latest.shell_rules()[0].id.as_str(),
-            ShellRuleExpression::BUILT_IN_AZURE_EXPLICIT_IDENTITY_ID
-        );
-        assert_eq!(latest.configured_rule(&target), AgentApprovalRule::Allow);
-        assert_eq!(latest.rule(&target), AgentApprovalRule::Ask);
-        assert_eq!(
-            latest.rule(&AgentApprovalTarget::ToolResult),
-            AgentApprovalRule::Deny
-        );
-        first.set(&AgentApprovalTarget::ShellTool, AgentApprovalRule::Ask)?;
-        assert_eq!(second.load()?.settings, latest.settings);
         Ok(())
     }
 

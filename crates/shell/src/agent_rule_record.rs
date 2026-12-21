@@ -16,6 +16,10 @@ pub struct AgentRuleRecord {
 }
 
 impl AgentRuleRecord {
+    pub fn mandatory(&self) -> bool {
+        crate::agent_rule_catalog::AgentRuleCatalog::mandatory(self.id.as_str())
+    }
+
     /// Only inactive, non-shipped rules can be removed without changing live permissions.
     pub fn can_delete(&self) -> bool {
         !matches!(

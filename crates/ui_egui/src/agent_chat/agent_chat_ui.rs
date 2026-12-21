@@ -3,9 +3,8 @@ use super::agent_chat_composer::attach_dropped_images;
 use super::agent_chat_model_load::AgentChatModelLoad;
 use super::agent_chat_model_status::show_model_status;
 use super::agent_chat_prompt_ui::show_system_prompt;
-use super::agent_chat_rule_reviews::show_rule_reviews;
-use super::agent_chat_rule_reviews::show_shell_rule_authoring;
 use super::agent_chat_state::AgentChat;
+use super::rule_profiles::show_profiles;
 use crate::app::MyApp;
 use crate::background_load;
 use crate::capture_gui_failure::capture_gui_failure;
@@ -23,16 +22,11 @@ use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
 use crate::sidebar_state::SidebarState;
 use cloud_terrastodon_ollama_types::OllamaModel;
 use cloud_terrastodon_ollama_types::OllamaModelCapability;
-use cloud_terrastodon_shell::AgentApprovalRule;
-use cloud_terrastodon_shell::AgentApprovalTarget;
 use cloud_terrastodon_shell::AgentChatSettings;
 use cloud_terrastodon_shell::AgentChatThreadId;
 use cloud_terrastodon_shell::AgentModelDefaults;
-use cloud_terrastodon_shell::AgentRuleReviewDecision;
-use cloud_terrastodon_shell::AgentShellCommand;
 use eframe::egui::Button;
 use eframe::egui::CentralPanel;
-use eframe::egui::ComboBox;
 use eframe::egui::DragValue;
 use eframe::egui::FontId;
 use eframe::egui::Frame;
@@ -233,7 +227,7 @@ pub(crate) fn show_agent_chat(app: &mut MyApp, ui: &mut Ui, target: PortalTabTar
         PortalPage::AgentChatTools => {
             CentralPanel::default()
                 .frame(Frame::NONE.inner_margin(Margin::symmetric(16, 12)))
-                .show(ui, |ui| show_tools(ui, &mut app.agent_chat))
+                .show(ui, |ui| show_profiles(ui, app, &target))
                 .inner
         }
         PortalPage::AgentChatPrompt => {
@@ -452,6 +446,9 @@ fn show_models(ui: &mut Ui, app: &mut MyApp) {
         ui.weak(server.to_string());
     }
     show_model_status(ui, app);
+    ui.collapsing("Global tool result limits", |ui| {
+        show_global_limits(ui, &mut app.agent_chat)
+    });
     // Keep both cells editable for the whole frame, even after an earlier row starts a save.
     let editable = app.agent_chat.ready_rules().is_some();
     let catalogue = &app.agent_chat.models;
@@ -739,225 +736,27 @@ fn capabilities(model: &OllamaModel) -> String {
         .join(", ")
 }
 
-pub(super) fn show_tools(ui: &mut Ui, chat: &mut AgentChat) {
-    ui.horizontal(|ui| {
-        if ui
-            .add_enabled(
-                !chat.updating_rules() && (chat.rules.is_some() || chat.rules_error.is_some()),
-                Button::new("Reload approvals"),
-            )
-            .clicked()
-        {
-            chat.reload_approvals();
-            ui.ctx().request_repaint();
-        }
-        chat.show_rules_status(ui);
-    });
-    let Some(rules) = &chat.rules else {
+fn show_global_limits(ui: &mut Ui, chat: &mut AgentChat) {
+    let Some(settings) = chat.ready_rules().map(|policy| policy.settings) else {
         return;
     };
-    if chat.ready_rules().is_none() {
-        ui.disable();
-    }
-    ui.weak("Commands use the latest saved rules. Other changes apply to new turns.");
-    ui.add_space(8.0);
-    let apply_limits = show_result_limits(
+    if show_result_limits(
         ui,
-        rules.settings,
+        settings,
         &mut chat.max_result_tokens_edit,
         &mut chat.unknown_context_tokens_edit,
-    );
-    ui.add_space(12.0);
-    ui.heading("Approvals");
-    let mut force_approval = rules.settings.force_approval;
-    let approval_changed = ui
-        .checkbox(&mut force_approval, "Require approval")
-        .on_hover_text("Ask before operations set to Always allow. Denied operations stay blocked.")
-        .changed();
-    let mut read_only = rules.settings.read_only;
-    let read_only_changed = ui
-        .checkbox(&mut read_only, "Read-only shell")
-        .on_hover_text("Allow reads and transformations. Applies to new turns.")
-        .changed();
-    let rule_review = show_rule_reviews(ui, rules.rule_records())
-        .map(|(record, decision)| (record.id.clone(), record.current.revision, decision));
-    ui.add_space(6.0);
-    let proposed_rule = show_shell_rule_authoring(ui, &mut chat.shell_rule_draft);
-    ui.add_space(8.0);
-    let commands = match AgentShellCommand::catalogue() {
-        Ok(commands) => commands,
-        Err(error) => {
-            ui.colored_label(
-                ui.visuals().error_fg_color,
-                format!("Could not load agent commands: {error:#}"),
-            );
-            &[]
-        }
-    };
-    let gates = [
-        (
-            AgentApprovalTarget::ShellTool,
-            AgentApprovalTarget::SHELL_TOOL_NAME.to_owned(),
-            "Ollama tool",
-            "Parse and validate a proposed shell pipeline.",
-            false,
-        ),
-        (
-            AgentApprovalTarget::ToolResult,
-            "Share tool result".to_owned(),
-            "Disclosure",
-            "Send the result to the model when it fits the context budget.",
-            false,
-        ),
-    ];
-    let approvals: Vec<_> = gates
-        .into_iter()
-        .chain(commands.iter().map(|command| {
-            (
-                AgentApprovalTarget::Command(command.name.clone()),
-                command.display_name(),
-                if command.writes_approval_rules() {
-                    "Rule change"
-                } else if command.requires_interactive_approval() {
-                    "Interactive sign-in"
-                } else {
-                    "Command fallback"
-                },
-                command.description.as_str(),
-                command.requires_interactive_approval(),
-            )
-        }))
-        .map(
-            |(target, operation, gate, description, requires_confirmation)| {
-                let configured = rules.configured_rule(&target);
-                let current = if requires_confirmation && configured == AgentApprovalRule::Allow {
-                    AgentApprovalRule::Ask
-                } else {
-                    configured
-                };
-                (
-                    target,
-                    operation,
-                    gate,
-                    description,
-                    requires_confirmation,
-                    current,
-                )
-            },
-        )
-        .collect();
-    let sort_id = ui.make_persistent_id(("agent-approvals", "sort"));
-    let mut sort = ui
-        .data(|data| data.get_temp::<ReflectedTableSort>(sort_id))
-        .unwrap_or(ReflectedTableSort::UNSORTED);
-    let mut order: Vec<_> = (0..approvals.len()).collect();
-    if sort != ReflectedTableSort::UNSORTED {
-        order.sort_by_cached_key(|&index| {
-            let (_, operation, gate, _, _, current) = &approvals[index];
-            let text = match sort.column {
-                0 => operation.as_str(),
-                1 => *gate,
-                _ => current.label(),
-            };
-            sort.text_key(text)
-        });
-        if sort.descending {
-            order.reverse();
-        }
-    }
-    let mut changed = Vec::new();
-    show_inventory_table(ui, |table| {
-        table
-            .id_salt("agent-approvals")
-            .column(Column::initial(180.0).clip(true))
-            .column(Column::initial(135.0).clip(true))
-            .column(Column::remainder().clip(true))
-            .header(28.0, |mut header| {
-                for (column, label) in ["Operation", "Gate", "Decision"].into_iter().enumerate() {
-                    header.col(|ui| sort.show_column_header(ui, label, column, sort_id));
+    ) {
+        let max = chat.max_result_tokens_edit.take();
+        let unknown = chat.unknown_context_tokens_edit.take();
+        chat.update_rules(ui, move |store| {
+            store.update_settings(|settings| {
+                if let Some(tokens) = max {
+                    settings.max_result_tokens = tokens;
+                }
+                if let Some(tokens) = unknown {
+                    settings.unknown_context_tokens = tokens;
                 }
             })
-            .body(|body| {
-                body.rows(34.0, order.len(), |mut row| {
-                    let (target, operation, gate, description, requires_confirmation, current) =
-                        &approvals[order[row.index()]];
-                    let mut rule = *current;
-                    row.col(|ui| {
-                        ui.add(Label::new(RichText::new(operation).monospace()).truncate())
-                            .on_hover_text(*description);
-                    });
-                    row.col(|ui| {
-                        ui.label(*gate);
-                    });
-                    row.col(|ui| {
-                        ComboBox::from_id_salt(operation)
-                            .selected_text(rule.label())
-                            .show_ui(ui, |ui| {
-                                for choice in AgentApprovalRule::ALL.into_iter().filter(|choice| {
-                                    !*requires_confirmation || *choice != AgentApprovalRule::Allow
-                                }) {
-                                    ui.selectable_value(&mut rule, choice, choice.label());
-                                }
-                            });
-                    });
-                    if rule != *current {
-                        changed.push((target.clone(), rule));
-                    }
-                });
-            });
-    });
-    let settings_changed = apply_limits || approval_changed || read_only_changed;
-    if settings_changed || !changed.is_empty() || rule_review.is_some() || proposed_rule.is_some() {
-        let max = chat.max_result_tokens_edit;
-        let unknown = chat.unknown_context_tokens_edit;
-        if apply_limits {
-            chat.max_result_tokens_edit = None;
-            chat.unknown_context_tokens_edit = None;
-        }
-        chat.saving_shell_rule = proposed_rule.is_some();
-        chat.update_rules(ui, move |store| {
-            let mut saved = None;
-            if settings_changed {
-                saved = Some(store.update_settings(|settings| {
-                    if apply_limits {
-                        if let Some(tokens) = max {
-                            settings.max_result_tokens = tokens;
-                        }
-                        if let Some(tokens) = unknown {
-                            settings.unknown_context_tokens = tokens;
-                        }
-                    }
-                    if approval_changed {
-                        settings.force_approval = force_approval;
-                    }
-                    if read_only_changed {
-                        settings.read_only = read_only;
-                    }
-                })?);
-            }
-            for (target, rule) in changed {
-                saved = Some(store.set(&target, rule)?);
-            }
-            if let Some((id, revision, decision)) = rule_review {
-                if decision == AgentRuleReviewDecision::Delete {
-                    store.delete_rule(&id, revision)?;
-                    saved = None;
-                } else {
-                    saved = Some(store.review_rule(
-                        &id,
-                        revision,
-                        decision == AgentRuleReviewDecision::Enable,
-                    )?);
-                }
-            }
-            if let Some((id, expression, description)) = proposed_rule {
-                store.propose_shell_rule(id.as_ref(), expression, description)?;
-                saved = None;
-            }
-            match saved {
-                Some(policy) => Ok(policy),
-                None => store.load(),
-            }
         });
     }
 }
@@ -968,7 +767,6 @@ fn show_result_limits(
     max_result_tokens_edit: &mut Option<usize>,
     unknown_context_tokens_edit: &mut Option<usize>,
 ) -> bool {
-    ui.heading("Tool result limits");
     Grid::new("agent-tool-result-limits")
         .num_columns(2)
         .show(ui, |ui| {

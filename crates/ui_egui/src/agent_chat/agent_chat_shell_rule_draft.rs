@@ -1,4 +1,8 @@
 use cloud_terrastodon_shell::AgentRuleId;
+use cloud_terrastodon_shell::AgentRuleRecord;
+use cloud_terrastodon_shell::AgentRuleTemplate;
+use cloud_terrastodon_shell::AgentRuleTemplateArgs;
+use cloud_terrastodon_shell::RuleTarget;
 use cloud_terrastodon_shell::ShellRuleExpression;
 use eyre::Result;
 
@@ -8,9 +12,39 @@ pub(super) struct AgentChatShellRuleDraft {
     pub id: String,
     pub description: String,
     pub expression: String,
+    pub target: RuleTarget,
+    pub template: AgentRuleTemplate,
+    pub account: String,
+    pub tenant: String,
 }
 
 impl AgentChatShellRuleDraft {
+    pub fn for_revision(record: &AgentRuleRecord) -> Self {
+        let current = &record.current.definition;
+        Self {
+            id: record.id.to_string(),
+            target: current.target(),
+            description: current.summary(),
+            expression: current
+                .shell_expression()
+                .map(|source| source.as_str().to_owned())
+                .unwrap_or_default(),
+            ..Self::default()
+        }
+    }
+
+    pub fn template_expression(&self) -> Result<ShellRuleExpression> {
+        let needs_pair = self.template != AgentRuleTemplate::HumanReads;
+        AgentRuleTemplateArgs {
+            template: self.template,
+            account: needs_pair
+                .then(|| self.account.trim().parse())
+                .transpose()?,
+            tenant: needs_pair.then(|| self.tenant.trim().parse()).transpose()?,
+        }
+        .expression()
+    }
+
     /// Statically validate the draft rule ID (if supplied) and `ct` shell expression.
     pub(super) fn validate(
         &self,
@@ -29,9 +63,7 @@ impl AgentChatShellRuleDraft {
     }
 
     pub(super) fn clear(&mut self) {
-        self.id.clear();
-        self.description.clear();
-        self.expression.clear();
+        *self = Self::default();
     }
 }
 
@@ -45,6 +77,7 @@ mod tests {
             id: "built-in:custom".to_owned(),
             description: String::new(),
             expression: "if { $request.origin | is '\"agent\"' } { permit --any-args }".to_owned(),
+            ..Default::default()
         };
         assert!(draft.validate().is_err());
 

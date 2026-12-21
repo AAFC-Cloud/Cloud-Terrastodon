@@ -69,15 +69,84 @@ Shipped `built-in:` `ct` shell rules (`built-in:azure-explicit-identity` and
 selectors for Azure bearer auth, or an explicit account plus tenant or PAT
 selection for Azure DevOps. Both rules use `count | is >= 1` so a command
 with multiple matching authentication arguments still receives the check.
-Users can inspect, author, validate, and toggle
-built-in and user `ct` shell rules in Agent Chat's Tools settings or via
-`ct agent rule list`, `add`, `review`, and `test`.
+### Rule profiles
+
+Open **Rules & Profiles** to create a profile or fork an existing one. Open a
+profile to review its rules, see which notebooks use it or create a notebook
+pinned to it. Select a rule ID to inspect the full definition and any previous
+revision still in force. Proposals take effect after a human enables them.
+Disable a user rule to revoke its effect, then delete it if no longer needed.
+Mandatory rules stay enabled in every profile.
+
+New notebooks and chats follow the active workspace profile. Pin a named
+profile from the notebook editor, Permissions or the chat composer. Choose
+**Manage profiles** to browse all profiles. Switching a chat profile affects
+future tool calls and pending decisions. It leaves earlier messages intact.
+A fork starts with the profile of its source revision. Use `built-in:active`
+to resume following the workspace selection.
+
+Every human and agent command in a notebook and every chat tool call needs
+permission. A missing decision defaults to **Ask**. Sharing a result or error
+with a model needs a separate decision. Execution grants never authorize
+disclosure. Select **Both** to use one rule for both decisions. A denial at
+one step does not imply a denial at the other. Direct human terminal commands
+remain available for profile management. Old per-command gates, read-only mode
+and temporary read presets no longer grant access.
+
+For example, create a profile and inspect the editable template for human reads.
+
+```powershell
+ct agent profile create local
+ct agent rule template human-reads
+ct agent rule template permit-account --tenant sample --account personal
+ct agent rule template deny-account --tenant sample --account restricted
+ct agent profile create analysis --from local
+ct agent profile use local
+```
+
+**Add shell rule** offers the same templates. The account templates match
+the specified agent account and tenant together. The permit template allows
+only pure operations and reads. Other identities receive no decision from that
+rule. Use canonical IDs when a rule must be independent of alias changes.
+The human template uses `$request.read_only`, which checks the effects of the
+whole operation including its declared children.
+
+### Testing a profile in a notebook
+
+Pipe a command into `test` to evaluate its rule decisions without preparing
+or executing the preceding stages. The shell evaluates the supplied selectors
+literally without resolving accounts, loading credentials or consuming grants
+for the commands under test. The test command and any subsequent stages run
+under the caller's actual permissions. Use the same aliases or IDs as the rule
+when testing offline. The simulation never changes the selected profile.
+
+```text
+run-as agent { az rg list | test --execute deny --disclose abstain }
+run-as agent { az rg list --tenant sample --account restricted | test --profile analysis }
+```
+
+Each stage reports `execute` and `disclose` as `permit`, `deny`, `ask` or
+`abstain`. The corresponding `effective_execute` and `effective_disclose`
+fields substitute `ask` for `abstain`. Optional expectations check each
+stage's raw verdict. Omitting `--profile` tests the current selection.
+Save cells in a notebook to rerun them with **Run all**.
+
+If the profile has a **Both** denial for the pair above, the following cell
+checks both decisions and reports a custom failure message.
+
+```text
+run-as agent { az rg list --tenant sample --account restricted | test } |
+    map { $_.execute | is deny && $_.disclose | is deny } |
+    assert "Agent access to the restricted account must be denied"
+```
+
+### Reviewing commands
 
 In Agent Chat, **Permit** and **Deny** default to **One call**. **Submit**
 applies the displayed choice. To block an agent from using a specific tenant,
 choose **Deny**, **Always deny**, select only `tenant`, choose **All commands**,
 and submit. Leave **This command** selected to limit the rule to that operation.
-The rule applies across chats before approval prompts. Every selected argument
+The rule applies to chats using that profile. Every selected argument
 must match its reviewed canonical value. Missing fields do not match.
 Hidden inputs disable rule creation. The reason and continuation apply to the
 current call. Manage saved rules in **Rules & Profiles**.
@@ -91,7 +160,7 @@ Execution runs through an async, monotonically stackable
 `ShellRuleEngine`, the append-only `OperationAuthorizationDecisionLog`
 (NDJSON-backed for durable `Thread`, `Notebook`, `Cell`, and `Global` scopes;
 memory-only for one-call `Attempt`, `CellRun`, and `ToolCall` scopes), and
-`ReadOnlyAuthorizationPolicy` in read-only mode. Both Agent Chat and Notebook
+`ReadOnlyAuthorizationPolicy` during automatic previews. Both Agent Chat and Notebook
 reviews use the unified `ReviewResponseDraftEditor`, showing the crawled
 transitive `ActionSubspace` tree, per-argument alias/GUID dropdowns, scope
 (`One call`, `This cell`, `This notebook`, `This chat`), optional ISO-8601 grant
@@ -186,9 +255,12 @@ specific account, tenant, organization, project, or Helix server.
 | Helix Shared Ticket Console and ticket details | `ct helix ticket list` and `ct helix ticket show <record-id>` |
 | Agent Chat model inventory and metadata, local conversation, and server startup | `ct ollama model list`, `ct ollama model show <model>`, `ct ollama run <model>`, and `ct ollama server start` |
 | Agent Chat thread titles and system prompt template | `ct agent chat rename <chat-id> <title>` for an open thread, `ct agent prompt show`, `ct agent prompt set <prompt>` for future threads, and `ct agent prompt template` for the built-in version |
-| Agent Chat approval preferences | `ct ollama approvals list` and `ct ollama approvals set <target> <ask\|allow\|deny>` |
-| Agent Chat shipped and user rules, revision review, and pipeline evaluation | `ct agent rule list`, `ct agent rule add`, `ct agent rule review <id> --revision <revision> --decision <enable\|keep-disabled>`, and `ct agent rule test -- <command>` |
-| Agent Chat tool result limits, approvals, and read-only mode | `ct ollama approvals settings` with `--read-only` or `--allow-writes` to set the shell mode |
+| Rules & Profiles | `ct agent profile list`, `show <id>`, `create <id> [--from <source>]` and `use <id>` |
+| Notebook and chat profile selection | `ct notebook create <title> --profile <id>`, `ct notebook profile <book> --profile <id>`, `ct agent chat create --model <model> --profile <id>` and `ct agent chat permissions <chat> --profile <id>` |
+| Rule detail and revision review | `ct agent rule list`, `show <id>`, `add --target both --expression <rule>` and `review <id> --revision <revision> --decision <enable\|keep-disabled\|delete>` each accept `--profile <id>`. |
+| Rule templates and tests | `ct agent rule template human-reads`, `ct agent rule test [--profile <id>] -- <command>` and the shell pipeline `<command> \| test [--profile <id>]` |
+| Models, global tool result limits | `ct ollama approvals settings [--max-result-tokens <n>] [--unknown-context-tokens <n>]` |
+| Commands and expanded help | `ct shell "help list --short"` and `ct shell "help <command> --text"` |
 | Read-only shell notebook code cell | `ct shell '<expression>'`. Supply explicit group IDs on the CLI in place of a GUI session variable. |
 
 Use `--no-cache` on the cached Entra and Azure DevOps inventory reads for fresh
@@ -333,8 +405,7 @@ rows as the producer publishes them.
 Preflight includes every possible branch producer. A job or stream listing
 requires read access to every entry it would return. Watching a job also
 requires permission to subscribe.
-The standalone shell uses
-the **Read-only + Workspace Core** agent profile and stops if approval is needed.
+The standalone shell applies the active profile to `run-as agent` and stops if approval is needed.
 
 **Run all** starts nonempty code cells in notebook order. It waits for each
 cell to finish, including any review or approval. Append `| background` to
@@ -440,7 +511,8 @@ cells remain unavailable through this interface. `notebook cell list` includes
 `output_type` when the shell can infer it or has a matching successful run.
 
 Each notebook code cell has **Auto-evaluate** enabled by default. It runs
-read-only expressions after a short pause in typing. Assignments use **Run**
+permitted read-only expressions after a short pause in typing. An Ask returns
+the cell to idle with **Select Run to review permissions**. Assignments use **Run**
 and pasted or imported code uses **Run (Review)**. **Run once** approves that
 run. **Trust this cell and run** skips further review for direct edits in the
 current window. A new paste requires review again. When `shape` can determine

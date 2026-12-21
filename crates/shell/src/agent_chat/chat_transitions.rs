@@ -76,6 +76,30 @@ impl ChatSnapshot {
             .find(|c| c.id == id)
             .ok_or_else(|| eyre!("Unknown {id}"))
     }
+    /// A new profile invalidates outstanding prompts. Rebuild unexecuted
+    /// proposals and re-evaluate disclosure without replaying any executed work.
+    pub(super) fn profile_changed(&mut self) -> Result<()> {
+        use ChatState as S;
+        match self.status.state {
+            S::AwaitingApproval { call: id, .. } | S::Validated(id) | S::Ready(id) => {
+                let call = self.active_mut(id)?;
+                call.execution = ChatGate::Unreviewed;
+                call.outcome = ChatOutcome::Proposed;
+                if call.binding.is_none() {
+                    call.stages.clear();
+                    call.review = None;
+                }
+                self.status.state = S::Proposed(id);
+            }
+            S::AwaitingDisclosure { call: id, .. } => {
+                self.active_mut(id)?.disclosure = ChatGate::Unreviewed;
+                self.status.state = S::ReviewingOutput(id);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn active_mut(&mut self, id: ChatCallId) -> Result<&mut ChatToolCall> {
         self.calls
             .iter_mut()
@@ -198,6 +222,12 @@ impl ChatSnapshot {
                 c.outcome = ChatOutcome::Rejected(reason.clone());
                 c.execution = G::Denied;
                 S::ReviewingOutput(id)
+            }
+            (S::Ready(id), P::Revalidated(stages)) => {
+                let call = self.active_mut(id)?;
+                call.stages = stages.clone();
+                call.execution = G::Unreviewed;
+                S::Validated(id)
             }
             (S::Validated(id), P::Execution(gate)) => {
                 self.active_mut(id)?.execution = gate.clone();
@@ -398,6 +428,15 @@ impl ChatSnapshot {
                     call.max_share_tokens = Some(*max_share_tokens);
                 }
                 S::ReviewingOutput(id)
+            }
+            (S::Replying(id), P::Disclosure(G::Pending { revision }))
+                if *revision == rev && self.active_mut(id)?.disclosure == G::Allowed =>
+            {
+                self.active_mut(id)?.disclosure = G::Pending { revision: rev };
+                S::AwaitingDisclosure {
+                    call: id,
+                    revision: rev,
+                }
             }
             (S::ReviewingOutput(id), P::Disclosure(gate)) => {
                 self.active_mut(id)?.disclosure = gate.clone();

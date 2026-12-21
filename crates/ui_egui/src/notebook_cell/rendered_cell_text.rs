@@ -17,7 +17,7 @@ use vte::Perform;
 /// Plain copyable output plus the foreground changes from the command renderer.
 /// Only the visible lines are shaped into galleys for a large result.
 #[derive(Default)]
-pub(super) struct RenderedCellText {
+pub(crate) struct RenderedCellText {
     text: String,
     colors: Vec<(usize, Option<Color32>)>,
     line_ranges: Vec<Range<usize>>,
@@ -128,6 +128,38 @@ impl RenderedCellText {
             rendered.text = text;
         }
         rendered.line_ranges = Self::index_lines(&rendered.text);
+        rendered
+    }
+
+    /// Help piped through the shell is plain text. Apply the Figue palette to
+    /// headings, options and argument names without changing terminal settings
+    /// or inserting escape sequences into the copyable help.
+    pub fn help(text: String) -> Self {
+        let mut rendered = Self::new(text);
+        if !rendered.colors.is_empty() {
+            return rendered;
+        }
+        for range in &rendered.line_ranges {
+            let line = &rendered.text[range.clone()];
+            let mut start = range.start;
+            for token in line.split_inclusive(char::is_whitespace) {
+                let word = token.trim_end();
+                let color = if start == range.start && word.ends_with(':') {
+                    Some(Self::indexed_color(14))
+                } else if word.starts_with("--") || (word.starts_with('-') && word.len() > 1) {
+                    Some(Self::indexed_color(10))
+                } else if word.starts_with('<') || word.starts_with('[') {
+                    Some(Self::indexed_color(11))
+                } else {
+                    None
+                };
+                if let Some(color) = color {
+                    rendered.colors.push((start, Some(color)));
+                    rendered.colors.push((start + word.len(), None));
+                }
+                start += token.len();
+            }
+        }
         rendered
     }
 
@@ -264,6 +296,21 @@ mod tests {
     use eframe::egui::Rect;
     use eframe::egui::Shape;
     use eframe::egui::vec2;
+
+    #[test]
+    fn help_colors_headings_and_flags_without_altering_copied_text() {
+        let help = "Usage: ct command [OPTIONS]\n  --flag <VALUE>  Description";
+        let rendered = RenderedCellText::help(help.into());
+        assert_eq!(rendered.as_str(), help);
+        for label in ["Usage:", "--flag", "<VALUE>"] {
+            assert!(
+                rendered
+                    .colors
+                    .iter()
+                    .any(|(index, color)| color.is_some() && help[*index..].starts_with(label))
+            );
+        }
+    }
 
     #[test]
     fn indexes_lf_and_crlf_lines_faithfully() {

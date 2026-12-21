@@ -6,6 +6,9 @@ use jiff::Timestamp;
 /// interactive user approval before executing an operation.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Facet)]
 pub struct OperationAuthorizationAskDetails {
+    /// A rule requires a fresh answer bound to this precise attempt.
+    #[facet(default)]
+    pub requires_confirmation: bool,
     #[facet(default)]
     pub reason: Option<String>,
     #[facet(default)]

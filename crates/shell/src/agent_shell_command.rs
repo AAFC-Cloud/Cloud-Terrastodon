@@ -339,6 +339,7 @@ impl AgentShellCommand {
             args_snapshot,
             will_execute: true,
             streams_rows: self.registration.streams_rows,
+            deferred_preparation: false,
             invocation_plan,
             notes: Vec::new(),
             resolved_scope: None,
@@ -590,8 +591,12 @@ mod tests {
             "account login azure",
             "agent prompt set",
             "agent prompt show",
+            "agent profile list",
+            "agent profile show",
             "agent rule add",
             "agent rule list",
+            "agent rule show",
+            "agent rule template",
             "agent rule test",
             "agent chat rename",
             "as",
@@ -780,8 +785,12 @@ mod tests {
             "set-diff",
             "variable set",
             "variable show",
+            "agent profile list",
+            "agent profile show",
             "agent rule add",
             "agent rule list",
+            "agent rule show",
+            "agent rule template",
             "agent rule test",
             "agent chat rename",
             "account login azure",
@@ -800,8 +809,12 @@ mod tests {
                 .copied()
                 .collect::<Vec<_>>(),
             [
+                "agent profile list",
+                "agent profile show",
                 "agent rule add",
                 "agent rule list",
+                "agent rule show",
+                "agent rule template",
                 "agent rule test",
                 "for-each",
                 "scope pop",
@@ -859,7 +872,15 @@ mod tests {
                 .difference(&agent_normal)
                 .copied()
                 .collect::<Vec<_>>(),
-            ["agent rule add", "agent rule list", "agent rule test"]
+            [
+                "agent profile list",
+                "agent profile show",
+                "agent rule add",
+                "agent rule list",
+                "agent rule show",
+                "agent rule template",
+                "agent rule test"
+            ]
         );
         assert_eq!(
             notebook
@@ -929,8 +950,12 @@ mod tests {
             "account login azure",
             "agent prompt set",
             "agent prompt show",
+            "agent profile list",
+            "agent profile show",
             "agent rule add",
             "agent rule list",
+            "agent rule show",
+            "agent rule template",
             "agent rule test",
             "agent chat rename",
             "azure entra group list",

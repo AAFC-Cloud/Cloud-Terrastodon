@@ -3,6 +3,8 @@ use crate::AgentRuleId;
 use crate::AgentRuleRecord;
 use crate::AgentRuleRevision;
 use crate::AgentRuleState;
+use crate::RulePhase;
+use crate::RuleTarget;
 use crate::ShellRuleEntry;
 use crate::ShellRuleExpression;
 use eyre::Result;
@@ -25,10 +27,11 @@ pub(crate) struct AgentRuleCatalog {
 }
 
 impl AgentRuleCatalog {
-    fn mandatory(id: &str) -> bool {
+    pub(crate) fn mandatory(id: &str) -> bool {
         matches!(
             id,
             ShellRuleExpression::CHAT_SCOPE_ID
+                | ShellRuleExpression::CONFIRMATION_ID
                 | ShellRuleExpression::BUILT_IN_AZURE_EXPLICIT_IDENTITY_ID
                 | ShellRuleExpression::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_ID
         )
@@ -50,40 +53,10 @@ impl AgentRuleCatalog {
                     .any(|r| r.id.as_str() == id && r.expression == expression)
             })
     }
-    /// Build a fresh catalog with shipped `built-in:` `ct` shell rules enabled and
-    /// any pre-revamp legacy rule lines preserved as non-executing `Legacy` review items.
-    pub(crate) fn migrate(legacy_lines: Vec<String>) -> Result<Self> {
+    /// Initialize a new profile with only the mandatory baseline.
+    pub(crate) fn fresh() -> Result<Self> {
         let mut catalog = Self::default();
-        for (id, revision, description, expression) in ShellRuleExpression::shipped_built_ins()? {
-            catalog.records.push(AgentRuleRecord {
-                id: id.parse()?,
-                current: AgentRuleRevision {
-                    revision,
-                    definition: AgentRuleDefinition::BuiltInShell {
-                        description: description.to_owned(),
-                        expression,
-                    },
-                    state: AgentRuleState::Enabled,
-                    diagnostic: None,
-                },
-                previous: None,
-            });
-        }
-        for (index, line) in legacy_lines.into_iter().enumerate() {
-            catalog.records.push(AgentRuleRecord {
-                id: format!("legacy-command-{}", index + 1).parse()?,
-                current: AgentRuleRevision {
-                    revision: 1,
-                    definition: AgentRuleDefinition::Legacy { description: line },
-                    state: AgentRuleState::DisabledAwaitingReview,
-                    diagnostic: Some(
-                        "Legacy command rule format from before ct shell rules; rewrite as a shell rule or keep disabled."
-                            .to_owned(),
-                    ),
-                },
-                previous: None,
-            });
-        }
+        catalog.reconcile_shipped(ShellRuleExpression::shipped_built_ins()?)?;
         Ok(catalog)
     }
 
@@ -93,13 +66,16 @@ impl AgentRuleCatalog {
 
     /// Collect all active, diagnostic-free `ct` shell rules in evaluation order
     /// (shipped `built-in:` rules first, then user rules).
-    pub(crate) fn active_shell_rules(&self) -> Vec<ShellRuleEntry> {
+    pub(crate) fn active_shell_rules(&self, phase: RulePhase) -> Vec<ShellRuleEntry> {
         let mut built_ins = Vec::new();
         let mut user_rules = Vec::new();
         for record in &self.records {
             let Some(active) = record.active() else {
                 continue;
             };
+            if !active.definition.target().includes(phase) {
+                continue;
+            }
             let Some(expression) = active.definition.shell_expression() else {
                 continue;
             };
@@ -118,6 +94,15 @@ impl AgentRuleCatalog {
     }
 
     pub(crate) fn validate(&mut self) -> Result<()> {
+        // Retire the former default format permit and inert command-gate
+        // migration notes. Reviewed shell rules and revisions remain intact.
+        self.records.retain(|record| {
+            record.id.as_str() != "built-in:as-without-max-tokens"
+                && !matches!(
+                    record.current.definition,
+                    AgentRuleDefinition::Legacy { .. }
+                )
+        });
         let mut ids = HashSet::new();
         for record in &mut self.records {
             ensure!(
@@ -192,12 +177,14 @@ impl AgentRuleCatalog {
         id: Option<&AgentRuleId>,
         expression: ShellRuleExpression,
         description: Option<String>,
+        target: RuleTarget,
         enable: bool,
     ) -> Result<AgentRuleRecord> {
         if let Some(id) = id {
             id.require_user_id()?;
         }
         let definition = AgentRuleDefinition::Shell {
+            target,
             description,
             expression: expression.clone(),
         };
@@ -205,7 +192,8 @@ impl AgentRuleCatalog {
             self.records.iter_mut().find(|record| &record.id == id)
         } else {
             self.records.iter_mut().find(|record| {
-                record.current.definition.shell_expression() == Some(&expression)
+                record.current.definition.target() == target
+                    && record.current.definition.shell_expression() == Some(&expression)
                     && !record.id.as_str().starts_with("built-in:")
             })
         };
@@ -294,7 +282,6 @@ mod tests {
     #[test]
     fn existing_identity_rules_upgrade_to_at_least_one_match() -> Result<()> {
         use crate::AgentApprovalPolicy;
-        use crate::AgentApprovalRule;
         use crate::AgentApprovalStore;
 
         let shipped = ShellRuleExpression::shipped_built_ins()?;
@@ -314,7 +301,7 @@ mod tests {
                 }
             }
             assert!(!AgentRuleCatalog::baseline_valid(
-                &catalog.active_shell_rules()
+                &catalog.active_shell_rules(RulePhase::Admission)
             ));
             let mut prior = AgentApprovalPolicy::default();
             prior.catalog = Some(catalog);
@@ -326,7 +313,7 @@ mod tests {
         let loaded = store.load()?;
         assert!(AgentRuleCatalog::baseline_valid(loaded.shell_rules()));
         assert_eq!(loaded.rule_records(), store.load()?.rule_records());
-        store.set(&"echo".parse()?, AgentApprovalRule::Deny)?;
+        store.update_settings(|settings| settings.max_result_tokens = 128)?;
         let saved = std::fs::read_to_string(dir.path().join("approvals.json"))?;
         assert!(!saved.contains("count | is 1"));
         assert_eq!(loaded.rule_records(), store.load()?.rule_records());
@@ -347,24 +334,24 @@ mod tests {
         );
 
         assert!(AgentRuleCatalog::baseline_valid(
-            &catalog.active_shell_rules()
+            &catalog.active_shell_rules(RulePhase::Admission)
         ));
         let (mandatory, version, description, expression) = shipped[0].clone();
         catalog.records[0].current.state = AgentRuleState::Disabled;
         assert!(!AgentRuleCatalog::baseline_valid(
-            &catalog.active_shell_rules()
+            &catalog.active_shell_rules(RulePhase::Admission)
         ));
         catalog.reconcile_shipped([(mandatory, version + 1, description, expression)])?;
         assert_eq!(catalog.records[0].active().unwrap().revision, version + 1);
-        let (id_str, _, desc, expr) = shipped
-            .iter()
-            .find(|(id, ..)| !AgentRuleCatalog::mandatory(id))
-            .unwrap();
+        let id_str = "built-in:optional";
+        let desc = "Optional";
+        let expr: ShellRuleExpression = "require-review".parse()?;
+        catalog.reconcile_shipped([(id_str, 1, desc, expr.clone())])?;
         let id: AgentRuleId = id_str.parse()?;
         catalog.review(&id, 1, true)?;
         let revised_expr: ShellRuleExpression =
             r#"if { $request.origin | is '"agent"' } { deny --reason "v2" }"#.parse()?;
-        catalog.reconcile_shipped([(*id_str, 2, *desc, revised_expr.clone())])?;
+        catalog.reconcile_shipped([(id_str, 2, desc, revised_expr.clone())])?;
         let record = catalog
             .records()
             .iter()
@@ -375,7 +362,7 @@ mod tests {
         assert!(catalog.review(&id, 1, false).is_err());
 
         catalog.review(&id, 2, true)?;
-        catalog.reconcile_shipped([(*id_str, 2, *desc, revised_expr)])?;
+        catalog.reconcile_shipped([(id_str, 2, desc, revised_expr)])?;
         let record = catalog
             .records()
             .iter()

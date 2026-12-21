@@ -1,5 +1,6 @@
 use crate::AgentRuleId;
 use crate::CloudTerrastodonShellExpression;
+use crate::CommandProfileId;
 use crate::RuleEvaluationContext;
 use crate::ShellRuleEntry;
 use crate::ShellRuleExpression;
@@ -32,7 +33,6 @@ pub struct ShellRuleEngine {
     rules: Vec<ShellRuleEntry>,
     decision_log: Option<OperationAuthorizationDecisionLog>,
     ask_on_abstain: bool,
-    permit_limit: Option<usize>,
 }
 
 impl ShellRuleEngine {
@@ -51,12 +51,7 @@ impl ShellRuleEngine {
             rules,
             decision_log: None,
             ask_on_abstain: false,
-            permit_limit: None,
         }
-    }
-    /// Rules after this boundary can still veto or require confirmation.
-    pub(crate) fn restrict_defaults(&mut self, limit: usize) {
-        self.permit_limit = Some(limit);
     }
     /// Construct a rule engine preloaded with the shipped `built-in:` `ct` shell rules.
     pub fn with_shipped_built_ins() -> Result<Self> {
@@ -81,6 +76,7 @@ impl ShellRuleEngine {
     pub(crate) fn check_chat_scope(
         request: &OperationAuthorizationDecisionRequest,
         store: Option<&crate::AgentApprovalStore>,
+        profile: Option<&CommandProfileId>,
     ) -> Result<()> {
         let engine = Self::new(vec![Self::chat_baseline()?]);
         if let OperationAuthorizationDecision::Deny(d) =
@@ -88,7 +84,10 @@ impl ShellRuleEngine {
         {
             // An explicit exception requires an enabled rule and a positive result.
             if let Some(store) = store {
-                let policy = store.load()?;
+                let mut policy = store.load()?;
+                if let Some(profile) = profile {
+                    policy.select_profile(profile)?;
+                }
                 let active = policy.shell_rule_engine()?.with_decision_log(
                     OperationAuthorizationDecisionLog::open_shared(store.decision_log_path())?,
                 );
@@ -135,7 +134,7 @@ impl ShellRuleEngine {
         self.decide_at(request, now, cancellation, true).await
     }
 
-    async fn decide_at(
+    pub(crate) async fn decide_at(
         &self,
         request: &OperationAuthorizationDecisionRequest,
         now: Timestamp,
@@ -235,12 +234,11 @@ impl ShellRuleEngine {
         // chat grant from a generic command permit. Denials still short-circuit.
         let mut chat_access = false;
         let baseline = |e: &&ShellRuleEntry| e.id.as_str() == ShellRuleExpression::CHAT_SCOPE_ID;
-        for (index, entry) in self
+        for entry in self
             .rules
             .iter()
-            .enumerate()
-            .filter(|(_, e)| !baseline(e))
-            .chain(self.rules.iter().enumerate().filter(|(_, e)| baseline(e)))
+            .filter(|entry| !baseline(entry))
+            .chain(self.rules.iter().filter(baseline))
         {
             cancellation.bail_if_cancelled()?;
             let rule_context = RuleEvaluationContext::new(
@@ -262,14 +260,6 @@ impl ShellRuleEngine {
                 .wrap_err_with(|| format!("evaluating authorization rule `{}`", entry.id))?;
 
             let contribution = rule_context.decision()?;
-            if self.permit_limit.is_some_and(|limit| index >= limit)
-                && matches!(
-                    contribution,
-                    Some(OperationAuthorizationDecision::Permit(_))
-                )
-            {
-                continue;
-            }
             chat_access |= rule_context.has_chat_access();
             let _ = EXPLANATION.try_with(|trace| {
                 let action = match &contribution {

@@ -1,6 +1,4 @@
 mod ollama_approvals_cli;
-mod ollama_approvals_list_cli;
-mod ollama_approvals_set_cli;
 mod ollama_approvals_settings_cli;
 mod ollama_approvals_settings_subspace;
 mod ollama_cli;
@@ -22,8 +20,6 @@ mod terminal_text;
 
 pub use ollama_approvals_cli::OllamaApprovalsArgs;
 pub use ollama_approvals_cli::OllamaApprovalsCommand;
-pub use ollama_approvals_list_cli::OllamaApprovalsListArgs;
-pub use ollama_approvals_set_cli::OllamaApprovalsSetArgs;
 pub use ollama_approvals_settings_cli::OllamaApprovalsSettingsArgs;
 pub use ollama_approvals_settings_subspace::OllamaApprovalsSettingsSubspace;
 pub use ollama_cli::OllamaArgs;

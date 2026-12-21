@@ -305,39 +305,56 @@ fn interrupted_and_failed_tool_turns_close_before_next_user() -> Result<()> {
     }
     Ok(())
 }
-#[test]
-fn chat_parity_profile_and_title_are_scoped_to_the_durable_chat() -> Result<()> {
+#[tokio::test]
+async fn chat_parity_profile_and_title_are_scoped_to_the_durable_chat() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let rules = AgentApprovalStore::new(dir.path().into());
     let store = rules.chats();
     let id = store
         .create("local".parse()?, "New chat".into(), String::new(), User)?
         .chat_id;
-    let expiry = jiff::Timestamp::now() + std::time::Duration::from_secs(900);
+    let custom = crate::CommandProfileId::new("project")?;
+    rules.create_profile(custom.clone(), None)?;
     let permit = ChatChange::Permissions {
-        profile: crate::CommandProfileId::manual(),
-        reads_until: Some(expiry),
+        profile: custom.clone(),
     };
     assert!(store.append(id, None, Agent, permit.clone()).is_err());
     store.append(id, None, User, permit)?;
     let chat = rules.chats().snapshot(id)?;
-    assert_eq!(chat.policy(&rules)?.reads_until, Some(expiry));
-    assert!(rules.load()?.reads_until.is_none());
+    assert_eq!(chat.policy(&rules)?.active_profile_id(), &custom);
+    assert_ne!(rules.load()?.active_profile_id(), &custom);
     store.append(
         id,
         None,
         User,
         ChatChange::Permissions {
-            profile: crate::CommandProfileId::built_in_always_ask(),
-            reads_until: None,
+            profile: crate::CommandProfileId::default(),
         },
     )?;
     let chat = store.append(id, None, User, ChatChange::Renamed("Renamed".parse()?))?;
     let policy = chat.policy(&rules)?;
-    assert!(policy.settings.force_approval);
-    assert!(policy.reads_until.is_none());
+    assert_eq!(
+        policy.active_profile_id(),
+        rules.load()?.active_profile_id()
+    );
     assert_eq!(store.list()?[0].title, "Renamed");
     assert_eq!(store.at(id, Some(2))?.status.title, "New chat");
+    // Fork the earlier, pinned revision after the parent has switched back.
+    let child = super::AgentChatForkCreateArgs {
+        chat_id: id,
+        revision: Some(2),
+        title: None,
+        copy_variable: Vec::new(),
+    }
+    .invoke(&rules, User, None, None)
+    .await?;
+    let status = child.peek_facet().unwrap().get::<super::ChatStatus>()?;
+    assert_eq!(status.profile, custom);
+    assert_eq!(
+        rules.chats().snapshot(status.chat_id)?.status.profile,
+        custom
+    );
+    assert!(rules.chats().snapshot(id)?.status.profile.follows_active());
     Ok(())
 }
 
@@ -355,8 +372,7 @@ async fn chat_parity_concrete_input_review_survives_reopen_without_replaying_the
         None,
         User,
         ChatChange::Permissions {
-            profile: crate::CommandProfileId::built_in_always_ask(),
-            reads_until: None,
+            profile: crate::CommandProfileId::default(),
         },
     )?;
     let call = propose_commands(
@@ -1152,7 +1168,7 @@ fn durable_review_replays_only_complete_batches_and_rejects_stale_or_agent_decis
 }
 
 #[tokio::test]
-async fn parse_rejection_only_waits_for_disclosure_under_forced_review() -> Result<()> {
+async fn parse_rejection_without_a_command_needs_disclosure_review() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let rules = AgentApprovalStore::new(dir.path().into());
     let store = rules.chats();
@@ -1163,21 +1179,10 @@ async fn parse_rejection_only_waits_for_disclosure_under_forced_review() -> Resu
                 Arc::new(AnonymousAuthenticationProvider),
                 scope,
             );
-            for forced in [false, true] {
+            {
                 let id = store
                     .create("local".parse()?, "Parse error".into(), String::new(), User)?
                     .chat_id;
-                if forced {
-                    store.append(
-                        id,
-                        None,
-                        User,
-                        ChatChange::Permissions {
-                            profile: crate::CommandProfileId::built_in_always_ask(),
-                            reads_until: None,
-                        },
-                    )?;
-                }
                 propose_commands(&store, id, &["help list --short | find -v test"])?;
                 let results = store.session(id)?;
                 for _ in 0..2 {
@@ -1190,14 +1195,10 @@ async fn parse_rejection_only_waits_for_disclosure_under_forced_review() -> Resu
                     &snapshot.calls[0].outcome,
                     ChatOutcome::Rejected(reason) if reason.contains("Parsing shell stage 2")
                 ));
-                if forced {
-                    assert!(matches!(
-                        snapshot.status.state,
-                        ChatState::AwaitingDisclosure { .. }
-                    ));
-                } else {
-                    assert!(matches!(snapshot.status.state, ChatState::Replying(_)));
-                }
+                assert!(matches!(
+                    snapshot.status.state,
+                    ChatState::AwaitingDisclosure { .. }
+                ));
             }
             Ok(())
         })
@@ -1205,7 +1206,7 @@ async fn parse_rejection_only_waits_for_disclosure_under_forced_review() -> Resu
 }
 
 #[tokio::test]
-async fn chat_parity_forced_approval_reviews_the_tool_command_and_result_separately() -> Result<()>
+async fn chat_parity_default_approval_reviews_the_tool_command_and_result_separately() -> Result<()>
 {
     let dir = tempfile::tempdir()?;
     let rules = AgentApprovalStore::new(dir.path().into());
@@ -1218,8 +1219,7 @@ async fn chat_parity_forced_approval_reviews_the_tool_command_and_result_separat
         None,
         User,
         ChatChange::Permissions {
-            profile: crate::CommandProfileId::built_in_always_ask(),
-            reads_until: None,
+            profile: crate::CommandProfileId::default(),
         },
     )?;
     let call = propose_commands(&store, id, &["echo private"])?[0];
@@ -1255,7 +1255,7 @@ async fn chat_parity_forced_approval_reviews_the_tool_command_and_result_separat
             )?;
             let executor =
                 executor.with_authorization_policy(Arc::new(crate::CommandProfilePolicy::new(
-                    crate::CommandProfile::strict_ask()?,
+                    crate::CommandProfile::default(),
                     rules.load()?.shell_rules().to_vec(),
                     log.clone(),
                 )));

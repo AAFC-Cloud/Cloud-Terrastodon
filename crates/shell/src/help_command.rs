@@ -163,13 +163,31 @@ impl HelpCommand {
             && self.command.first().is_some_and(|name| name != "list")
     }
 
-    pub(crate) fn native_help(&self, path: &str) -> Option<String> {
+    /// Render an inventory leaf with the application's native help colors
+    /// when available. Piped help stays plain for text operations.
+    pub fn preview(&self, scope: &CancellationScope) -> Result<String> {
+        let path = self.command.join(" ");
+        if !self.short
+            && let Ok(command) = AgentShellCommand::resolve(&path)
+            && live_catalogue()?.is_none_or(|snapshot| snapshot.has_builtin(command.mod_id()))
+            && let Some(help) = self.render_native_help(&path)
+        {
+            return Ok(help.trim_end().to_owned());
+        }
+        self.text(scope)
+    }
+
+    fn render_native_help(&self, path: &str) -> Option<String> {
         if self.command.is_empty() || self.command[0] == "list" {
             return None;
         }
         let render = ShellCliSource::get().ok()?.native_help?;
+        render(path)
+    }
+
+    pub(crate) fn native_help(&self, path: &str) -> Option<String> {
         Some(
-            strip_ansi_escapes::strip_str(render(path)?)
+            strip_ansi_escapes::strip_str(self.render_native_help(path)?)
                 .trim_end()
                 .to_owned(),
         )

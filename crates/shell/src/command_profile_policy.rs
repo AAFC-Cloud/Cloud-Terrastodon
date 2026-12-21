@@ -1,7 +1,7 @@
 use crate::AgentApprovalPolicy;
 use crate::CommandProfile;
+use crate::CommandProfileId;
 use crate::ShellRuleEntry;
-use crate::agent_command_gate::AgentCommandGate;
 use crate::agent_rule_catalog::AgentRuleCatalog;
 use cloud_terrastodon_execution::ExecutionFuture;
 use cloud_terrastodon_execution::OperationAuthorizationDecision;
@@ -10,7 +10,6 @@ use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
 use cloud_terrastodon_execution::OperationAuthorizationPolicy;
 use eyre::Result;
 use jiff::Timestamp;
-use std::collections::BTreeMap;
 use teamy_cancellation::CancellationToken;
 
 /// Executable [`OperationAuthorizationPolicy`] combining a [`CommandProfile`],
@@ -19,7 +18,6 @@ use teamy_cancellation::CancellationToken;
 pub struct CommandProfilePolicy {
     profile: CommandProfile,
     base_rules: Vec<ShellRuleEntry>,
-    command_gates: BTreeMap<String, AgentCommandGate>,
     baseline_valid: bool,
     enforces_agent_profile: bool,
     decision_log: OperationAuthorizationDecisionLog,
@@ -32,9 +30,9 @@ impl CommandProfilePolicy {
         decision_log: OperationAuthorizationDecisionLog,
     ) -> Self {
         Self {
-            baseline_valid: AgentRuleCatalog::baseline_valid(&base_rules),
+            baseline_valid: AgentRuleCatalog::baseline_valid(&base_rules)
+                || AgentRuleCatalog::baseline_valid(&profile.rules),
             enforces_agent_profile: false,
-            command_gates: BTreeMap::new(),
             profile,
             base_rules,
             decision_log,
@@ -43,15 +41,11 @@ impl CommandProfilePolicy {
 
     /// Apply saved agent restrictions alongside the host's chosen profile.
     pub(crate) fn for_agent(
-        profile: CommandProfile,
+        profile: &CommandProfileId,
         policy: &AgentApprovalPolicy,
         decision_log: OperationAuthorizationDecisionLog,
     ) -> Result<Self> {
-        let mut profile = profile;
-        profile.deny_writes |= policy.settings.read_only;
-        profile.force_ask |= policy.settings.force_approval;
-        let mut result = Self::new(profile, policy.shell_rules().to_vec(), decision_log);
-        result.command_gates = policy.command_gates()?;
+        let mut result = Self::new(policy.profile(profile)?, Vec::new(), decision_log);
         result.enforces_agent_profile = true;
         Ok(result)
     }
@@ -72,41 +66,16 @@ impl CommandProfilePolicy {
                     "Missing or invalid mandatory authorization baseline".into(),
                 ));
             }
-            let mut restricted;
-            let mut defaults = true;
-            let profile = if request.effective_caller().is_human() {
-                &self.profile
-            } else {
-                match self.command_gates.get(&request.operation) {
-                    Some(AgentCommandGate::Deny) => {
-                        return Ok(request.deny(
-                            Timestamp::now(),
-                            format!("{} is denied by command gate", request.operation),
-                        ));
-                    }
-                    Some(AgentCommandGate::RequireReview) => {
-                        restricted = self.profile.clone();
-                        restricted.force_ask = true;
-                        &restricted
-                    }
-                    Some(AgentCommandGate::SkipDefaults) => {
-                        defaults = false;
-                        &self.profile
-                    }
-                    None => &self.profile,
-                }
-            };
             CancellationToken::new()
                 .with_async_scope(async |cancellation| {
-                    profile
-                        .evaluate_with_defaults(
+                    self.profile
+                        .evaluate_at(
                             request,
                             &self.base_rules,
                             Some(&self.decision_log),
                             consume,
                             Timestamp::now(),
                             &cancellation,
-                            defaults,
                         )
                         .await
                 })
@@ -135,8 +104,7 @@ impl OperationAuthorizationPolicy for CommandProfilePolicy {
     }
 }
 #[tokio::test]
-async fn saved_ask_keeps_profile_restrictions_over_standing_grants() -> Result<()> {
-    use crate::AgentApprovalRule;
+async fn shell_vetoes_and_required_reviews_override_standing_grants() -> Result<()> {
     use crate::AgentApprovalStore;
     use crate::CloudTerrastodonShellExpression;
     use cloud_terrastodon_execution::ExecutionOrigin;
@@ -146,7 +114,6 @@ async fn saved_ask_keeps_profile_restrictions_over_standing_grants() -> Result<(
     use cloud_terrastodon_execution::ReviewResponseDraft;
     let dir = tempfile::tempdir()?;
     let store = AgentApprovalStore::new(dir.path().into());
-    store.set(&"echo".parse()?, AgentApprovalRule::Ask)?;
     let stage = "echo hello"
         .parse::<CloudTerrastodonShellExpression>()?
         .review_read_only()?
@@ -166,12 +133,10 @@ async fn saved_ask_keeps_profile_restrictions_over_standing_grants() -> Result<(
     let id = permit.permit_id;
     log.record_decision(OperationAuthorizationDecisionResponse::permit(permit))?;
     for (rule, deny) in [("deny --reason blocked", true), ("require-review", false)] {
-        let mut profile = CommandProfile::read_only_core()?;
-        profile.rules.push(ShellRuleEntry {
-            id: "custom".parse()?,
-            expression: rule.parse()?,
-        });
-        let policy = CommandProfilePolicy::for_agent(profile, &store.load()?, log.clone())?;
+        let mut saved = store.load()?;
+        saved.add_shell_rule("custom", rule.parse()?)?;
+        let policy =
+            CommandProfilePolicy::for_agent(&CommandProfileId::default(), &saved, log.clone())?;
         for d in [
             policy.preview(&request).await?,
             policy.evaluate(&request).await?,

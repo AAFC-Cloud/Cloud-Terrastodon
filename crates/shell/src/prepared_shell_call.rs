@@ -37,9 +37,20 @@ impl PreparedShellCall {
     ) -> Result<Self> {
         let mut review = parsed.review(caller, rewrite)?;
         review.begin_attempt();
+        let position = parsed.position;
+        let mut command = parsed.into_args();
+        if let Some(PipelineRewrite::Test {
+            position: test,
+            stages,
+        }) = rewrite
+            && *test == position
+            && let ShellStageCommand::Shell(_, _, children) = &mut command
+        {
+            *children = Box::new(ShellChildren::Test(stages.clone())).into();
+        }
         Ok(Self {
-            position: parsed.position,
-            command: parsed.into_args(),
+            position,
+            command,
             review,
             children: ShellChildren::Leaf,
         })

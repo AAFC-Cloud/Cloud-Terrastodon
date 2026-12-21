@@ -327,15 +327,12 @@ impl AuthPreflightArgs {
         path: &str,
         stages: &mut Vec<AuthPreflightStage>,
     ) -> Result<()> {
-        let ask = stage
-            .built_in()?
-            .is_some_and(|cmd| cmd.registration.ask_by_default);
         stages.push(
             AuthPreflightStage::preview(
                 executor,
                 &stage.command,
                 stage.decision_for_executor(executor),
-                ask,
+                true,
                 deferred,
                 path,
             )

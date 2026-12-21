@@ -111,6 +111,8 @@ impl<'a> PipelineBehavior<'a> {
             | Cmd::Help(_)
             | Cmd::Info(_)
             | Cmd::Is(_)
+            | Cmd::Test(_)
+            | Cmd::Assert(_)
             | Cmd::Last(_)
             | Cmd::Mod(_)
             | Cmd::Notebook(_)

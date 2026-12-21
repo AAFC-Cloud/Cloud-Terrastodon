@@ -1,15 +1,13 @@
+use crate::CommandProfileId;
 use facet::Facet;
-/// Set the chat command profile. Omit --permit-reads to revoke temporary reads.
+/// Select the rule profile used for this chat's subsequent tool calls.
 #[derive(Debug, Facet)]
 pub struct AgentChatPermissionsArgs {
     #[facet(figue::positional)]
     pub chat_id: crate::AgentChatThreadId,
-    /// Built-in command profile ID, for example built-in:manual.
+    /// A named profile or built-in:active to follow the workspace selection.
     #[facet(figue::named)]
-    pub profile: String,
-    /// Permit read-only action trees for fifteen minutes under Command defaults.
-    #[facet(figue::named, default)]
-    pub permit_reads: bool,
+    pub profile: CommandProfileId,
 }
 cloud_terrastodon_registry::register_thing!(AgentChatPermissionsArgs);
 cloud_terrastodon_registry::register_agent_command!(AgentChatPermissionsArgs, ask_by_default: true, effects = [Write]);

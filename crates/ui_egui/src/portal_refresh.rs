@@ -56,6 +56,7 @@ impl MyApp {
                 self.agent_chat.can_refresh_models()
             }
             PortalTabTarget::Page(PortalPage::AgentChatTools | PortalPage::Notebooks)
+            | PortalTabTarget::RuleProfile { .. }
             | PortalTabTarget::Notebook { .. } => true,
             PortalTabTarget::Page(PortalPage::HelixServers)
             | PortalTabTarget::HelixServer {
@@ -370,7 +371,11 @@ impl MyApp {
             PortalTabTarget::Page(PortalPage::AgentChat | PortalPage::AgentChatModels) => {
                 self.refresh_agent_chat_models(ui.ctx())
             }
-            PortalTabTarget::Page(PortalPage::AgentChatTools) => self.agent_chat.reload_approvals(),
+            PortalTabTarget::Page(PortalPage::AgentChatTools)
+            | PortalTabTarget::RuleProfile { .. } => {
+                self.agent_chat.reload_approvals();
+                self.notebooks.refresh_summaries();
+            }
             PortalTabTarget::Page(PortalPage::Notebooks) => self.notebooks.refresh_summaries(),
             PortalTabTarget::Notebook { .. } => self.notebooks.refresh_summaries(),
             PortalTabTarget::Operation { .. }

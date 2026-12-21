@@ -67,7 +67,6 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
-use tokio::task::spawn_blocking;
 use tracing::Instrument;
 
 mod automatic_notebook_policy;
@@ -93,7 +92,6 @@ mod notebook_result_tables;
 mod notebook_review_outcome;
 mod notebook_trace_rows;
 mod rendered_cell_text;
-
 use notebook_admission::NotebookAdmission;
 use notebook_authorization_policy::ApprovalPrompt;
 use notebook_authorization_policy::NotebookAuthorizationPolicy;
@@ -106,6 +104,7 @@ pub(crate) use notebook_cell_output::NotebookCellOutput;
 use notebook_cell_run::NotebookCellRun;
 pub(crate) use notebook_cell_trust::NotebookCellTrust;
 pub(crate) use notebook_output_action::NotebookOutputAction;
+pub(crate) use rendered_cell_text::RenderedCellText;
 
 /// One notebook cell and the run associated with its current contents.
 #[derive(Default)]
@@ -124,6 +123,8 @@ pub(crate) struct NotebookCell {
     trace_enabled: bool,
     trace: Option<ShellPipelineTrace>,
     auto_run_due: Option<Instant>,
+    auto_needs_review: bool,
+    pub(crate) run_requested: bool,
     pub(crate) review_caller: Option<CallerPrincipal>,
     pub(crate) agent_profile_id: Option<CommandProfileId>,
     pub review: Option<Vec<String>>,
@@ -228,6 +229,7 @@ impl NotebookCell {
     }
 
     pub(crate) fn clear_result(&mut self) {
+        self.auto_needs_review = false;
         self.trace = None;
         self.output = None;
         self.error = None;
@@ -434,6 +436,16 @@ impl NotebookCell {
                 };
                 self.last_execution_summary = Some(summary.clone());
                 Some(summary)
+            }
+            Err(error)
+                if was_automatic
+                    && error
+                        .downcast_ref::<cloud_terrastodon_execution::InvocationDenied>()
+                        .is_some_and(|denial| denial.is_approval_required()) =>
+            {
+                self.auto_needs_review = true;
+                self.last_layout = None;
+                None
             }
             Err(error) => {
                 self.error = Some(capture_gui_failure(error, "Shell cell failed"));
@@ -735,6 +747,7 @@ impl NotebookCell {
             ui.memory_mut(|memory| memory.request_focus(editor_id));
         }
         let (mut run, advance) = Self::take_shortcuts(ui, editor_id);
+        run |= std::mem::take(&mut self.run_requested);
         let area = Rect::from_min_size(
             ui.next_widget_position(),
             vec2(
@@ -769,7 +782,7 @@ impl NotebookCell {
                 self.stop_automatic_run("shell cell started manually");
             } else if !remove {
                 self.run_automatic_if_due(
-                    Instant::now(), ui.ctx(), variables, executor, cache, tracker, notebook_id,
+                    Instant::now(), ui.ctx(), variables, executor, cache, tracker, notebook_id, human_profile, decision_log,
                 );
             }
             let mut advance_cell = false;
@@ -1222,6 +1235,8 @@ impl NotebookCell {
         cache: &GuiWorkCache,
         tracker: &AppWorkTracker,
         notebook_id: &str,
+        human_profile: &CommandProfile,
+        decision_log: &OperationAuthorizationDecisionLog,
     ) {
         let Some(due) = self.auto_run_due else { return };
         if now < due {
@@ -1258,7 +1273,7 @@ impl NotebookCell {
                     &executor,
                     cache,
                     tracker,
-                    NotebookAdmission::Automatic,
+                    NotebookAdmission::Automatic(human_profile.clone(), decision_log.clone()),
                 ) {
                     self.error = Some(capture_gui_failure(error, "Shell cell could not start"));
                 }
@@ -1409,6 +1424,9 @@ impl NotebookCell {
                     OperationAuthorizationDecision::Deny(deny) => {
                         bail!("{}", deny.format_diagnostic());
                     }
+                    // A rule requiring fresh confirmation must bind its answer
+                    // to the concrete attempt allocated by the prepared plan.
+                    OperationAuthorizationDecision::Ask(ask) if ask.requires_confirmation => {}
                     OperationAuthorizationDecision::Ask(ask) => {
                         if ask_reason.is_none() {
                             ask_reason = ask.reason;
@@ -1424,7 +1442,7 @@ impl NotebookCell {
                     advance,
                     ask_reason,
                     scope_context,
-                    human_profile.force_ask,
+                    false,
                 ),
                 source,
                 caller,
@@ -1471,6 +1489,7 @@ impl NotebookCell {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn start(
         &mut self,
         ctx: &Context,
@@ -1487,9 +1506,6 @@ impl NotebookCell {
             executor,
             cache,
             tracker,
-            #[cfg(not(test))]
-            NotebookAdmission::Automatic,
-            #[cfg(test)]
             NotebookAdmission::Test,
         )
     }
@@ -1527,7 +1543,7 @@ impl NotebookCell {
     ) -> Result<()> {
         let (send, pending) = oneshot::channel();
         let (events, event_receiver) = mpsc::unbounded_channel();
-        let automatic = matches!(admission, NotebookAdmission::Automatic);
+        let automatic = matches!(admission, NotebookAdmission::Automatic(..));
         let capture_trace = self.trace_enabled && executor.caller().is_human();
         let agent_profile_id = self.agent_profile_id.clone();
         let (prompts, receiver) = mpsc::unbounded_channel();
@@ -1550,28 +1566,30 @@ impl NotebookCell {
                     {
                         let id = agent_profile_id
                             .ok_or_else(|| eyre!("Missing notebook agent profile"))?;
-                        let profile = CommandProfile::resolve_built_in(&id)?
-                            .ok_or_else(|| eyre!("Unknown notebook agent profile"))?;
                         let store = AgentApprovalStore::for_demo_scope(
                             executor.account_scope().map(|s| s.account_id()),
                         );
                         let log = match &admission {
-                            NotebookAdmission::Manual(_, log) => log.clone(),
-                            _ => {
-                                let path = store.decision_log_path();
-                                spawn_blocking(move || {
-                                    OperationAuthorizationDecisionLog::open_shared(path)
-                                })
-                                .await??
+                            NotebookAdmission::Manual(_, log)
+                            | NotebookAdmission::Automatic(_, log) => log.clone(),
+                            #[cfg(test)]
+                            NotebookAdmission::Test => {
+                                OperationAuthorizationDecisionLog::in_memory()
                             }
                         };
                         Some(AgentCommandPolicy::new(
-                            profile,
+                            id,
                             store,
                             log.for_job(executor.cancellation()),
                         ))
                     } else {
                         None
+                    };
+                    variables.rule_profile = match &admission {
+                        NotebookAdmission::Manual(profile, _)
+                        | NotebookAdmission::Automatic(profile, _) => profile.id.clone(),
+                        #[cfg(test)]
+                        NotebookAdmission::Test => CommandProfileId::default(),
                     };
                     let executor = match admission {
                         NotebookAdmission::Manual(profile, log) => {
@@ -1588,9 +1606,17 @@ impl NotebookCell {
                             policy.agent = agent;
                             executor.with_authorization_policy(Arc::new(policy))
                         }
-                        NotebookAdmission::Automatic => executor.with_authorization_policy(
-                            Arc::new(automatic_notebook_policy::AutomaticNotebookPolicy { agent }),
-                        ),
+                        NotebookAdmission::Automatic(profile, log) => executor
+                            .with_authorization_policy(Arc::new(
+                                automatic_notebook_policy::AutomaticNotebookPolicy {
+                                    agent,
+                                    human: CommandProfilePolicy::new(
+                                        profile,
+                                        Vec::new(),
+                                        log.for_job(executor.cancellation()),
+                                    ),
+                                },
+                            )),
                         #[cfg(test)]
                         NotebookAdmission::Test => executor,
                     };
@@ -1712,6 +1738,17 @@ impl NotebookCell {
         self.output_revision += 1;
         Ok(())
     }
+}
+
+#[cfg(test)]
+fn test_read_profile() -> Result<CommandProfile> {
+    Ok(CommandProfile {
+        rules: vec![cloud_terrastodon_shell::ShellRuleEntry {
+            id: "reads".parse()?,
+            expression: "if { $request.read_only | is true } { permit }".parse()?,
+        }],
+        ..Default::default()
+    })
 }
 
 #[cfg(test)]
@@ -2500,15 +2537,16 @@ mod tests {
 
                 for value in [1_u32, 2] {
                     let name = workspace.variables.store(CliOutput::facet(value));
-                    workspace.run_variable_cell(
-                        None,
-                        &name,
-                        tab,
+                    workspace.run_variable_cell(None, &name, tab, &ctx);
+                    let cell = workspace.cells.last_mut().unwrap();
+                    assert!(std::mem::take(&mut cell.run_requested));
+                    cell.start(
                         &ctx,
+                        &workspace.variables,
                         &executor,
                         &GuiWorkCache::CallerOwned,
                         &tracker,
-                    );
+                    )?;
                 }
                 let mut assignment = NotebookCell::new(
                     3,
@@ -2634,6 +2672,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn automatic_ask_returns_to_idle_and_manual_run_offers_review() -> Result<()> {
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                let tracker = AppWorkTracker::new();
+                let ctx = Context::default();
+                let mut variables = ShellVariables::default();
+                let mut cell = NotebookCell::new(
+                    1,
+                    false,
+                    "echo sample".to_owned(),
+                    NotebookCellTrust::Trusted,
+                );
+                let profile = CommandProfile::default();
+                let log = OperationAuthorizationDecisionLog::in_memory();
+                let now = Instant::now();
+                cell.auto_run_due = Some(now);
+                cell.run_automatic_if_due(
+                    now,
+                    &ctx,
+                    &variables,
+                    &executor,
+                    &GuiWorkCache::CallerOwned,
+                    &tracker,
+                    "book",
+                    &profile,
+                    &log,
+                );
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    while cell.pending.is_some() {
+                        tokio::task::yield_now().await;
+                        cell.poll_run(&mut variables);
+                    }
+                })
+                .await?;
+                assert!(cell.auto_needs_review);
+                assert!(!cell.has_task() && !cell.needs_response() && !cell.has_result());
+                assert!(!cell.authorize_and_start(
+                    &ctx,
+                    &variables,
+                    &executor,
+                    &GuiWorkCache::CallerOwned,
+                    &tracker,
+                    "book",
+                    &profile,
+                    &log,
+                    false
+                )?);
+                assert!(!cell.auto_needs_review);
+                let (review, _, _) = cell.checking.take().unwrap().recv()??;
+                assert_eq!(review.stages.len(), 1);
+                assert_eq!(review.stages[0].0.origin, ExecutionOrigin::User);
+                tracker.finish(executor.cancellation()).await
+            })
+            .await
+    }
+
+    #[tokio::test]
     async fn auto_evaluation_runs_the_latest_read_only_edit() -> Result<()> {
         CancellationToken::new()
             .with_async_scope(async |scope| {
@@ -2651,6 +2751,8 @@ mod tests {
                     "echo original".to_owned(),
                     NotebookCellTrust::Trusted,
                 );
+                let human = test_read_profile()?;
+                let log = OperationAuthorizationDecisionLog::in_memory();
                 let check = |cell: &mut NotebookCell, when, vars: &ShellVariables| {
                     cell.run_automatic_if_due(
                         when,
@@ -2660,6 +2762,8 @@ mod tests {
                         &GuiWorkCache::CallerOwned,
                         &tracker,
                         "automatic-test",
+                        &human,
+                        &log,
                     );
                 };
                 let start = Instant::now();
@@ -2788,7 +2892,7 @@ mod tests {
 
             let context = Context::default();
             context.global_style_mut(|style| style.animation_time = 0.0);
-            let human_profile = workspace.resolved_human_profile()?;
+            let human_profile = test_read_profile()?;
             let notebook_id = workspace.id.to_string();
             let decision_log = OperationAuthorizationDecisionLog::in_memory();
             let mut render = || {
@@ -2883,7 +2987,7 @@ mod tests {
                 let tracker = AppWorkTracker::default();
                 let variables = ShellVariables::default();
                 let decision_log = OperationAuthorizationDecisionLog::in_memory();
-                let human_profile = CommandProfile::strict_ask()?;
+                let human_profile = CommandProfile::default();
                 let notebook_id = "nb-auth-test";
 
                 let mut cell = NotebookCell::new(
@@ -2904,6 +3008,8 @@ mod tests {
                     &GuiWorkCache::CallerOwned,
                     &tracker,
                     notebook_id,
+                    &human_profile,
+                    &decision_log,
                 );
                 assert!(cell.pending.is_none());
                 assert!(cell.pending_approval.is_none());
@@ -2958,7 +3064,7 @@ mod tests {
                     OperationAuthorizationDecision::Permit(_)
                 ));
                 assert!(matches!(
-                    CommandProfile::read_only_core()?
+                    CommandProfile::default()
                         .evaluate_at(&agent_req, &[], Some(&decision_log), false, now_ts, &scope)
                         .await?,
                     OperationAuthorizationDecision::Ask(_)

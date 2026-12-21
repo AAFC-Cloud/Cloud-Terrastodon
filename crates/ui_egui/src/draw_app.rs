@@ -250,6 +250,7 @@ impl MyApp {
             PortalTabTarget::Page(PortalPage::Home) => portal_home(self, ui),
             PortalTabTarget::Page(PortalPage::History) => self.show_portal_history(ui),
             target @ (PortalTabTarget::Chat { .. }
+            | PortalTabTarget::RuleProfile { .. }
             | PortalTabTarget::ChatCreate
             | PortalTabTarget::Page(
                 PortalPage::AgentChat

@@ -21,7 +21,6 @@ use cloud_terrastodon_ollama_types::OllamaToolCall;
 use cloud_terrastodon_ollama_types::OllamaToolCallFunction;
 use cloud_terrastodon_shell::AgentApprovalRule as Rule;
 use cloud_terrastodon_shell::AgentApprovalStore;
-use cloud_terrastodon_shell::AgentApprovalTarget;
 use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
 use cloud_terrastodon_shell::agent_chat::ChatCallId;
 use cloud_terrastodon_shell::agent_chat::ChatChange;
@@ -98,7 +97,7 @@ pub(super) fn pending_chat(rules: &AgentApprovalStore, command: &str) -> Result<
         ids: vec![ChatCallId::default()],
         measurement: None,
     })?;
-    let policy = rules.set(&AgentApprovalTarget::ShellTool, Rule::Ask)?;
+    let policy = rules.load()?;
     let stages = command
         .parse::<CloudTerrastodonShellExpression>()?
         .approval_evaluations(&policy)?

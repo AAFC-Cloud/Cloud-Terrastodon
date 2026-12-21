@@ -9,7 +9,6 @@ use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::AgentChatSettings;
 use eyre::Result;
-use eyre::ensure;
 use facet::Facet;
 use facet::Shape;
 
@@ -22,44 +21,12 @@ pub struct OllamaApprovalsSettingsArgs {
     /// Shared token allowance between model responses when the context size is unknown.
     #[facet(figue::named)]
     pub unknown_context_tokens: Option<usize>,
-    /// Require approval for steps that the configured rules would allow automatically.
-    #[facet(figue::named, default)]
-    pub force_approval: bool,
-    /// Use the configured approval rules without an override.
-    #[facet(figue::named, default)]
-    pub use_configured_rules: bool,
-    /// Restrict Agent Chat shell execution to reads and transformations.
-    #[facet(figue::named, default)]
-    pub read_only: bool,
-    /// Let Agent Chat propose writes subject to its command rules and approvals.
-    #[facet(figue::named, default)]
-    pub allow_writes: bool,
 }
 
 impl OllamaApprovalsSettingsArgs {
-    fn validate_flags(&self) -> Result<()> {
-        ensure!(
-            !(self.force_approval && self.use_configured_rules),
-            "--force-approval and --use-configured-rules are mutually exclusive"
-        );
-        ensure!(
-            !(self.read_only && self.allow_writes),
-            "--read-only and --allow-writes are mutually exclusive"
-        );
-        Ok(())
-    }
-
     fn apply(self, executor: &CloudTerrastodonExecutor) -> Result<AgentChatSettings> {
-        self.validate_flags()?;
-        let force_approval =
-            (self.force_approval || self.use_configured_rules).then_some(self.force_approval);
-        let read_only = (self.read_only || self.allow_writes).then_some(self.read_only);
         let store = AgentApprovalStore::app_home();
-        let policy = if self.max_result_tokens.is_none()
-            && self.unknown_context_tokens.is_none()
-            && force_approval.is_none()
-            && read_only.is_none()
-        {
+        let policy = if self.max_result_tokens.is_none() && self.unknown_context_tokens.is_none() {
             store.load()?
         } else {
             executor
@@ -71,12 +38,6 @@ impl OllamaApprovalsSettingsArgs {
                         }
                         if let Some(unknown_context_tokens) = self.unknown_context_tokens {
                             settings.unknown_context_tokens = unknown_context_tokens;
-                        }
-                        if let Some(force_approval) = force_approval {
-                            settings.force_approval = force_approval;
-                        }
-                        if let Some(read_only) = read_only {
-                            settings.read_only = read_only;
                         }
                     })
                 })?
@@ -104,13 +65,7 @@ impl Operation for OllamaApprovalsSettingsArgs {
     }
 
     fn subspace(&self) -> Self::Subspace {
-        if self.max_result_tokens.is_none()
-            && self.unknown_context_tokens.is_none()
-            && !self.force_approval
-            && !self.use_configured_rules
-            && !self.read_only
-            && !self.allow_writes
-        {
+        if self.max_result_tokens.is_none() && self.unknown_context_tokens.is_none() {
             OllamaApprovalsSettingsSubspace::Show
         } else {
             OllamaApprovalsSettingsSubspace::Update
@@ -127,7 +82,7 @@ impl Operation for OllamaApprovalsSettingsArgs {
     }
 
     fn validate(&self) -> Result<(), Self::Error> {
-        self.validate_flags()
+        Ok(())
     }
 
     fn invoke<'a>(self, executor: CloudTerrastodonExecutor) -> ExecutionFuture<'a, Self::Output>
@@ -146,41 +101,3 @@ cloud_terrastodon_registry::register_operation!(
         ask_by_default: true,
     },
 );
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::OllamaApprovalsCommand;
-    use crate::OllamaArgs;
-    use crate::OllamaCommand;
-
-    #[test]
-    fn settings_flags_identify_independent_updates() -> Result<()> {
-        let config = figue::builder::<OllamaArgs>()?
-            .cli(|cli| {
-                cli.args([
-                    "approvals",
-                    "settings",
-                    "--max-result-tokens",
-                    "0",
-                    "--unknown-context-tokens",
-                    "2048",
-                    "--force-approval",
-                ])
-                .strict()
-            })
-            .build();
-        let parsed = figue::Driver::new(config).run().into_result()?.value;
-        let OllamaCommand::Approvals(approvals) = parsed.command else {
-            panic!("expected approvals command");
-        };
-        let OllamaApprovalsCommand::Settings(args) = approvals.command else {
-            panic!("expected approval settings");
-        };
-        assert_eq!(args.max_result_tokens, Some(0));
-        assert_eq!(args.unknown_context_tokens, Some(2048));
-        assert!(args.force_approval);
-        assert!(!args.use_configured_rules);
-        Ok(())
-    }
-}

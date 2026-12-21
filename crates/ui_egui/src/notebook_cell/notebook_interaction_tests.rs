@@ -166,7 +166,7 @@ async fn ctrl_enter_keeps_the_editor_focused_through_two_manual_runs() -> Result
                 NotebookCellTrust::Trusted,
             );
             cell.trace_enabled = true;
-            let profile = CommandProfile::strict_ask()?;
+            let profile = super::test_read_profile()?;
             let log = OperationAuthorizationDecisionLog::in_memory();
             let ctx = Context::default();
             let mut variables = ShellVariables::default();
@@ -274,7 +274,7 @@ fn notebook_gutter_selects_and_drags_separately_from_the_hover_toolbar() -> Resu
         );
         let tracker = AppWorkTracker::new();
         let mut cell = NotebookCell::new(2, false, "echo hi".into(), NotebookCellTrust::Trusted);
-        let profile = CommandProfile::strict_ask()?;
+        let profile = super::test_read_profile()?;
         let log = OperationAuthorizationDecisionLog::in_memory();
         let ctx = Context::default();
         let mut variables = ShellVariables::default();

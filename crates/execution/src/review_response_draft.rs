@@ -68,7 +68,7 @@ impl ReviewResponseDraft {
             output_disclosure: if request.has_hidden_inputs() {
                 OutputDisclosureChoice::KeepHiddenFromModel
             } else {
-                OutputDisclosureChoice::ShareAutomatically
+                OutputDisclosureChoice::ReviewOutputFirst
             },
             note: None,
         }))

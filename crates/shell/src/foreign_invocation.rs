@@ -330,6 +330,7 @@ impl ForeignInvocation {
                 args_snapshot: None,
                 will_execute: true,
                 streams_rows: streaming,
+                deferred_preparation: false,
                 invocation_plan: Some(plan.clone()),
                 notes,
                 resolved_scope: None,

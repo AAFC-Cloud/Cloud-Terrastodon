@@ -9,6 +9,7 @@ use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_execution::ReviewResponseDraft;
 use cloud_terrastodon_shell::AgentApprovalStore;
 use cloud_terrastodon_shell::AgentShellStage;
+use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::ReviewSubmission;
 use eframe::egui::Ui;
 use eyre::Result;
@@ -77,6 +78,11 @@ impl NotebookCellApproval {
             reason,
             force_ask,
         }
+    }
+
+    pub fn attach_profile(&mut self, profile: CommandProfileId, store: AgentApprovalStore) {
+        self.submission = self.submission.retry().in_profile(profile);
+        self.rule_store = Some(store);
     }
 
     pub fn show(&mut self, ui: &mut Ui) -> bool {

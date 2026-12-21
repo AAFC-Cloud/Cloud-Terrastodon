@@ -24,8 +24,6 @@ pub struct ChatSnapshot {
     pub request_revision: Option<u64>,
     #[facet(skip)]
     pub measurements: std::collections::HashMap<super::ChatMessageId, super::ChatMeasurement>,
-    pub profile: crate::CommandProfileId,
-    pub reads_until: Option<jiff::Timestamp>,
     pub driver: Option<crate::NotebookId>,
     pub status: ChatStatus,
     pub system_prompt: String,
@@ -47,13 +45,21 @@ impl ChatSnapshot {
         &self,
         mut policy: crate::AgentApprovalPolicy,
     ) -> Result<crate::AgentApprovalPolicy> {
-        let profile = crate::CommandProfile::resolve_built_in(&self.profile)?
-            .ok_or_else(|| eyre::eyre!("Unknown command profile"))?;
-
-        policy.chat_profile = Some(self.profile.clone());
-        policy.reads_until = self.reads_until;
-        policy.settings = profile.apply_to_settings(policy.settings);
+        policy.select_profile(&self.status.profile)?;
         Ok(policy)
+    }
+
+    pub fn disclosure_rule(
+        &self,
+        policy: &crate::AgentApprovalPolicy,
+        call: &ChatToolCall,
+    ) -> Result<crate::AgentApprovalRule> {
+        let stages = call
+            .stages
+            .iter()
+            .map(|entry| entry.restored().stage)
+            .collect::<Vec<_>>();
+        policy.disclosure_for(&stages, &self.review_scope(call.id))
     }
 
     pub fn model_system_prompt(&self) -> String {
@@ -95,6 +101,7 @@ impl ChatSnapshot {
             .ok_or_else(|| eyre::eyre!("Missing chat creation event"))?;
         let ChatChange::Created {
             model,
+            profile,
             title,
             system_prompt,
         } = &first.change
@@ -110,14 +117,13 @@ impl ChatSnapshot {
             turn_started_at_revision: None,
             request_revision: None,
             measurements: Default::default(),
-            profile: crate::CommandProfileId::manual(),
-            reads_until: None,
             driver: None,
             status: ChatStatus {
                 chat_id: first.chat_id,
                 created_at: first.timestamp,
                 title: title.clone(),
                 model: model.clone(),
+                profile: profile.clone(),
                 revision: 1,
                 state: ChatState::Idle,
                 paused: false,
@@ -160,30 +166,17 @@ impl ChatSnapshot {
                 self.status.model = model.clone();
                 self.measurement = Default::default();
             }
-            ChatChange::Permissions {
-                profile,
-                reads_until,
-            } => {
+            ChatChange::Permissions { profile } => {
                 ensure!(
                     event.actor == cloud_terrastodon_execution::ExecutionOrigin::User,
                     "Chat permissions require a user decision"
                 );
-                ensure!(
-                    crate::CommandProfile::built_in_agent_profiles()?
-                        .iter()
-                        .any(|p| p.id == *profile),
-                    "Unknown agent profile"
-                );
-                if let Some(end) = reads_until {
-                    ensure!(
-                        profile == &crate::CommandProfileId::manual()
-                            && *end > event.timestamp
-                            && *end <= event.timestamp + std::time::Duration::from_secs(900),
-                        "Temporary reads require Command defaults and at most 15 minutes"
-                    );
+                // Replay depends only on the journal. Resolve the profile against
+                // the live store at the policy boundary and fail closed if missing.
+                if self.status.profile != *profile {
+                    self.profile_changed()?;
+                    self.status.profile = profile.clone();
                 }
-                self.profile = profile.clone();
-                self.reads_until = *reads_until;
             }
             ChatChange::Enqueued(entry) => {
                 ensure!(

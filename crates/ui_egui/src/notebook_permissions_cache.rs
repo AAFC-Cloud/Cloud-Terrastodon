@@ -6,7 +6,6 @@ use cloud_terrastodon_shell::CommandProfile;
 use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::NotebookId;
 use eyre::Result;
-use eyre::eyre;
 use jiff::Timestamp;
 use std::sync::Arc;
 use teamy_cancellation::CancellationScope;
@@ -48,8 +47,8 @@ impl NotebookPermissionsCache {
     pub fn refresh(
         &mut self,
         notebook_id: NotebookId,
-        human_profile_id: &CommandProfileId,
-        agent_profile_id: &CommandProfileId,
+        human_profile: &CommandProfile,
+        agent_profile: &CommandProfile,
         decision_log: &OperationAuthorizationDecisionLog,
         rules_generation: u64,
         now: Timestamp,
@@ -64,6 +63,8 @@ impl NotebookPermissionsCache {
         let log_revision = decision_log.revision();
         let running = decision_log.running_permits_for_notebook(&notebook_id.to_string())?;
         let expiry_elapsed = self.next_expiry.is_some_and(|expiry| now >= expiry);
+        let human_profile_id = &human_profile.id;
+        let agent_profile_id = &agent_profile.id;
         let base_changed = self.human_profile_id.as_ref() != Some(human_profile_id)
             || self.agent_profile_id.as_ref() != Some(agent_profile_id)
             || self.log_revision != log_revision
@@ -71,14 +72,10 @@ impl NotebookPermissionsCache {
             || self.running != running
             || expiry_elapsed;
         if base_changed {
-            let human_profile = CommandProfile::resolve_built_in(human_profile_id)?
-                .ok_or_else(|| eyre!("Unknown human profile {human_profile_id}"))?;
-            let agent_profile = CommandProfile::resolve_built_in(agent_profile_id)?
-                .ok_or_else(|| eyre!("Unknown agent profile {agent_profile_id}"))?;
             let rows = NotebookPermissionsRow::build_rows(
                 notebook_id,
-                &human_profile,
-                &agent_profile,
+                human_profile,
+                agent_profile,
                 decision_log,
                 now,
                 scope,
@@ -177,6 +174,7 @@ mod tests {
     use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
     use cloud_terrastodon_execution::OperationAuthorizationScope;
     use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
+    use cloud_terrastodon_shell::CommandProfile;
     use cloud_terrastodon_shell::CommandProfileId;
     use cloud_terrastodon_shell::NotebookId;
     use eyre::Result;
@@ -227,8 +225,8 @@ mod tests {
     #[test]
     fn repeated_refresh_reuses_rows_and_visible_indices() -> Result<()> {
         let notebook_id = NotebookId::new();
-        let human_profile_id = CommandProfileId::built_in_strict_ask();
-        let agent_profile_id = CommandProfileId::built_in_read_only_core();
+        let human_profile_id = CommandProfile::default();
+        let agent_profile_id = CommandProfile::default();
         let decision_log = OperationAuthorizationDecisionLog::in_memory();
         let now = Timestamp::now();
         let mut cache = NotebookPermissionsCache::default();
@@ -277,8 +275,8 @@ mod tests {
     #[test]
     fn decision_log_revision_rebuilds_rows() -> Result<()> {
         let notebook_id = NotebookId::new();
-        let human_profile_id = CommandProfileId::built_in_strict_ask();
-        let agent_profile_id = CommandProfileId::built_in_read_only_core();
+        let human_profile_id = CommandProfile::default();
+        let agent_profile_id = CommandProfile::default();
         let decision_log = OperationAuthorizationDecisionLog::in_memory();
         let now = Timestamp::now();
         let mut cache = NotebookPermissionsCache::default();
@@ -344,8 +342,8 @@ mod tests {
     #[test]
     fn profile_change_rebuilds_rows() -> Result<()> {
         let notebook_id = NotebookId::new();
-        let human_profile_id = CommandProfileId::built_in_strict_ask();
-        let mut agent_profile_id = CommandProfileId::built_in_read_only_core();
+        let human_profile_id = CommandProfile::default();
+        let mut agent_profile_id = CommandProfile::default();
         let decision_log = OperationAuthorizationDecisionLog::in_memory();
         let now = Timestamp::now();
         let mut cache = NotebookPermissionsCache::default();
@@ -367,7 +365,7 @@ mod tests {
             )?;
             let initial_generation = cache.rows_generation;
 
-            agent_profile_id = CommandProfileId::built_in_always_ask();
+            agent_profile_id.id = CommandProfileId::new("different")?;
             cache.refresh(
                 notebook_id,
                 &human_profile_id,
@@ -389,8 +387,8 @@ mod tests {
     #[test]
     fn filter_and_sort_changes_update_visible_indices_without_rebuilding_rows() -> Result<()> {
         let notebook_id = NotebookId::new();
-        let human_profile_id = CommandProfileId::built_in_strict_ask();
-        let agent_profile_id = CommandProfileId::built_in_read_only_core();
+        let human_profile_id = CommandProfile::default();
+        let agent_profile_id = CommandProfile::default();
         let decision_log = OperationAuthorizationDecisionLog::in_memory();
         let now = Timestamp::now();
         let mut cache = NotebookPermissionsCache::default();
@@ -498,8 +496,8 @@ mod tests {
     #[test]
     fn timed_permit_expiry_rebuilds_rows() -> Result<()> {
         let notebook_id = NotebookId::new();
-        let human_profile_id = CommandProfileId::built_in_strict_ask();
-        let agent_profile_id = CommandProfileId::built_in_read_only_core();
+        let human_profile_id = CommandProfile::default();
+        let agent_profile_id = CommandProfile::default();
         let decision_log = OperationAuthorizationDecisionLog::in_memory();
         let now = Timestamp::now();
         let mut cache = NotebookPermissionsCache::default();

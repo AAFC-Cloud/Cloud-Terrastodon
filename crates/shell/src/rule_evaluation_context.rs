@@ -80,6 +80,9 @@ impl RuleEvaluationContext {
                         | "argument_provenance"
                         | "presented_arguments"
                         | "subspace_snapshot"
+                        | "read_only"
+                        | "account_selectors"
+                        | "tenant_selectors"
                         | "parent_permit"
                         | "chat_access_granted"
                 )
@@ -88,6 +91,37 @@ impl RuleEvaluationContext {
         );
         Ok(())
     }
+    /// A simulation has only the literal selector. During live review include
+    /// equivalent names supplied by canonicalization for this exact field.
+    fn identity_selectors(&self, name: &str) -> Result<Value> {
+        let mut selectors = Vec::new();
+        if let Some(canonical) = self
+            .request
+            .canonical_arguments
+            .as_ref()
+            .and_then(|args| args.as_value().as_object())
+            .and_then(|fields| fields.get(name))
+            .and_then(Value::as_string)
+        {
+            selectors.push(canonical.as_str());
+            if let Some(slot) = self
+                .request
+                .presented_arguments
+                .as_ref()
+                .and_then(|args| args.slot(&[name]))
+                && slot.canonical_value == canonical.as_str()
+            {
+                selectors.extend(
+                    slot.choices
+                        .iter()
+                        .filter(|c| !c.is_canonical)
+                        .map(|c| c.value.as_str()),
+                );
+            }
+        }
+        Ok(facet_json::from_str(&facet_json::to_string(&selectors)?)?)
+    }
+
     pub(crate) fn resolve(&self, path: &[&str]) -> Result<Option<Value>> {
         let Some((&field, tail)) = path.split_first() else {
             return Ok(None);
@@ -98,6 +132,14 @@ impl RuleEvaluationContext {
         }
         let mut value = match field {
             "chat_access_granted" => Value::from(self.has_chat_access()),
+            "account_selectors" => self.identity_selectors("account")?,
+            "tenant_selectors" => self.identity_selectors("tenant")?,
+            "read_only" => Value::from(
+                request
+                    .subspace_snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.is_read_only()),
+            ),
             "arguments" | "canonical_arguments"
                 if field == "arguments" || (!tail.is_empty() && tail[0] != "value") =>
             {
@@ -159,6 +201,7 @@ impl RuleEvaluationContext {
     pub(crate) fn require_review(&self) -> Result<()> {
         self.emit(OperationAuthorizationDecision::Ask(
             OperationAuthorizationAskDetails {
+                requires_confirmation: true,
                 reason: Some(format!(
                     "Rule {} requires review for this attempt",
                     self.rule_id.as_deref().unwrap_or("unnamed")

@@ -1,5 +1,6 @@
 use crate::AgentShellStage;
 use crate::ShellStageGlobalArgs;
+use crate::pipeline_rewrite::PipelineRewrite;
 use crate::shell_stage_command::ShellStageCommand;
 use cloud_terrastodon_execution::FieldProvenancePath;
 use cloud_terrastodon_execution::ValueProvenance;
@@ -78,17 +79,19 @@ impl ShellPipelineStage {
     pub(crate) fn review(
         &self,
         caller: Option<crate::ShellRunAs>,
-        rewrite: Option<&crate::pipeline_rewrite::PipelineRewrite>,
+        rewrite: Option<&PipelineRewrite>,
     ) -> Result<AgentShellStage> {
         let mut approval = self.approval()?.clone();
         approval.run_as = caller;
         approval.needs_pipeline_input = self.args.needs_pipeline_input();
         if let Some(rewrite) = rewrite {
-            if self.position < rewrite.position {
+            if self.position < rewrite.position() {
                 approval.will_execute = false;
-            } else if self.position == rewrite.position {
+            } else if let PipelineRewrite::Inspect { position, kind, .. } = rewrite
+                && self.position == *position
+            {
                 approval.require_effect_free_inspection()?;
-                approval.notes.push(rewrite.kind.approval_note().to_owned());
+                approval.notes.push(kind.approval_note().to_owned());
             }
         }
         Ok(approval)

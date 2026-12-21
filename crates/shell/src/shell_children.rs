@@ -12,6 +12,7 @@ use std::sync::Arc;
 /// that accepts a program can introduce children. Quoted data remains data.
 pub(crate) enum ShellChildren<T = Expression> {
     Leaf,
+    Test(Vec<crate::AgentShellStage>),
     Block(Box<T>),
     Branch {
         condition: Box<T>,
@@ -144,6 +145,8 @@ impl ShellChildren {
             | ShellCommand::Help(_)
             | ShellCommand::Info(_)
             | ShellCommand::Is(_)
+            | ShellCommand::Assert(_)
+            | ShellCommand::Test(_)
             | ShellCommand::Last(_)
             | ShellCommand::Mod(_)
             | ShellCommand::Notebook(_)
@@ -203,14 +206,14 @@ impl ShellChildren {
             Self::Rows { pipelines, .. } | Self::Template { pipelines, .. } => {
                 rows(pipelines, name)
             }
-            Self::Leaf => false,
+            Self::Leaf | Self::Test(_) => false,
         }
     }
 
     pub(crate) fn pipelines(&self) -> &[Vec<ShellReviewStep>] {
         match self {
             Self::Rows { pipelines, .. } | Self::Template { pipelines, .. } => pipelines,
-            Self::Block(_) | Self::Leaf | Self::Branch { .. } => &[],
+            Self::Block(_) | Self::Test(_) | Self::Leaf | Self::Branch { .. } => &[],
         }
     }
 }

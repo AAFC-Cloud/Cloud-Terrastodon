@@ -1,16 +1,16 @@
-use crate::AgentApprovalEntry;
 use crate::AgentApprovalRule;
-use crate::AgentApprovalTarget;
 use crate::AgentChatSettings;
 use crate::AgentCommandRuleEvaluation;
 use crate::AgentModelDefaults;
 use crate::AgentRuleRecord;
 use crate::AgentShellCommand;
 use crate::AgentShellStage;
+use crate::CommandProfile;
+use crate::CommandProfileId;
+use crate::RulePhase;
 use crate::ShellRuleEngine;
 use crate::ShellRuleEntry;
 use crate::ShellRuleExpression;
-use crate::agent_command_gate::AgentCommandGate;
 use crate::agent_rule_catalog::AgentRuleCatalog;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::OperationAuthorizationDecision;
@@ -18,59 +18,128 @@ use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use eyre::Result;
 use eyre::WrapErr;
+use eyre::ensure;
 use eyre::eyre;
 use facet::Facet;
 use jiff::Timestamp;
 use std::collections::BTreeMap;
 use teamy_cancellation::CancellationToken;
 
-/// Approval overrides and active `ct` shell rules shared by the CLI and GUI.
+/// Profiles and active `ct` shell rules shared by the CLI and GUI.
 /// Active turns take a snapshot; decision history lives separately in
 /// [`cloud_terrastodon_execution::OperationAuthorizationDecisionLog`].
 #[derive(Debug, Clone, Default, Eq, PartialEq, Facet)]
 pub struct AgentApprovalPolicy {
     #[facet(default)]
-    rules: BTreeMap<String, AgentApprovalRule>,
-    #[facet(default)]
     pub settings: AgentChatSettings,
     /// Saved per-model context window and tool-result sharing defaults.
     #[facet(default, skip_serializing_if = BTreeMap::is_empty)]
     pub model_defaults: BTreeMap<String, AgentModelDefaults>,
-    /// Missing in a fresh policy; populated with shipped `built-in:` shell rules on reconciliation.
+    /// The original catalogue remains the named default profile on disk.
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub(crate) catalog: Option<AgentRuleCatalog>,
-    /// Turn-local settings. Never persist a chat's read grant to the global policy.
-    #[facet(skip)]
-    pub chat_profile: Option<crate::CommandProfileId>,
-    #[facet(skip)]
-    pub reads_until: Option<Timestamp>,
-    // Cached active `ct` shell rules rebuilt from enabled catalog revisions.
+    #[facet(default, skip_serializing_if = BTreeMap::is_empty)]
+    profiles: BTreeMap<String, AgentRuleCatalog>,
+    #[facet(default = CommandProfileId::base())]
+    active_profile: CommandProfileId,
     #[facet(skip)]
     active_shell_rules: Vec<ShellRuleEntry>,
+    #[facet(skip)]
+    disclosure_rules: Vec<ShellRuleEntry>,
 }
 
 impl AgentApprovalPolicy {
-    /// The rule applied to this gate during the turn.
-    pub fn rule(&self, target: &AgentApprovalTarget) -> AgentApprovalRule {
-        let configured = self.configured_rule(target);
-        if let AgentApprovalTarget::Command(name) = target
-            && let Ok(command) = AgentShellCommand::resolve(name)
-        {
-            return self.effective_command_rule(command, configured);
+    pub fn active_profile_id(&self) -> &CommandProfileId {
+        &self.active_profile
+    }
+
+    pub fn profile_ids(&self) -> Result<Vec<CommandProfileId>> {
+        let mut ids = vec![CommandProfileId::base()];
+        for name in self.profiles.keys() {
+            let id = CommandProfileId::new(name)?;
+            id.require_named()?;
+            ensure!(id != CommandProfileId::base(), "Duplicate default profile");
+            ids.push(id);
         }
-        self.settings.effective_rule(configured)
+        Ok(ids)
     }
 
-    /// The saved rule or its built-in default.
-    pub fn configured_rule(&self, target: &AgentApprovalTarget) -> AgentApprovalRule {
-        self.rules
-            .get(target.name())
-            .copied()
-            .unwrap_or_else(|| target.default_rule())
+    pub fn resolve_id<'a>(&'a self, id: &'a CommandProfileId) -> &'a CommandProfileId {
+        if id.follows_active() {
+            &self.active_profile
+        } else {
+            id
+        }
     }
 
-    pub fn set(&mut self, target: &AgentApprovalTarget, rule: AgentApprovalRule) {
-        self.rules.insert(target.name().to_owned(), rule);
+    fn catalog_for(&self, id: &CommandProfileId) -> Result<&AgentRuleCatalog> {
+        let id = self.resolve_id(id);
+        if *id == CommandProfileId::base() {
+            self.catalog.as_ref()
+        } else {
+            self.profiles.get(id.as_str())
+        }
+        .ok_or_else(|| eyre!("Unknown rule profile {id}"))
+    }
+
+    pub(crate) fn catalog_mut(&mut self, id: &CommandProfileId) -> Result<&mut AgentRuleCatalog> {
+        let id = self.resolve_id(id).clone();
+        if id == CommandProfileId::base() {
+            self.catalog.as_mut()
+        } else {
+            self.profiles.get_mut(id.as_str())
+        }
+        .ok_or_else(|| eyre!("Unknown rule profile {id}"))
+    }
+
+    pub fn profile_records(&self, id: &CommandProfileId) -> Result<&[AgentRuleRecord]> {
+        Ok(self.catalog_for(id)?.records())
+    }
+
+    pub fn profile(&self, id: &CommandProfileId) -> Result<CommandProfile> {
+        let id = self.resolve_id(id).clone();
+        if id == self.active_profile {
+            return Ok(CommandProfile {
+                id,
+                rules: self.shell_rule_engine()?.rules().to_vec(),
+                disclosure_rules: self.disclosure_rules.clone(),
+            });
+        }
+        let catalog = self.catalog_for(&id)?;
+        Ok(CommandProfile {
+            id,
+            rules: catalog.active_shell_rules(RulePhase::Admission),
+            disclosure_rules: catalog.active_shell_rules(RulePhase::Disclosure),
+        })
+    }
+
+    pub(crate) fn create_profile(
+        &mut self,
+        id: CommandProfileId,
+        from: Option<&CommandProfileId>,
+    ) -> Result<()> {
+        id.require_named()?;
+        ensure!(
+            id != CommandProfileId::base() && !self.profiles.contains_key(id.as_str()),
+            "Rule profile {id} already exists"
+        );
+        let catalog = match from {
+            Some(source) => self.catalog_for(source)?.clone(),
+            None => AgentRuleCatalog::fresh()?,
+        };
+        self.profiles.insert(id.to_string(), catalog);
+        Ok(())
+    }
+
+    /// Select for this snapshot only. Only the store's explicit activation
+    /// operation persists a change to the default for other sessions.
+    pub fn select_profile(&mut self, id: &CommandProfileId) -> Result<()> {
+        if id.follows_active() || id == &self.active_profile {
+            return Ok(());
+        }
+        self.catalog_for(id)?;
+        self.active_profile = id.clone();
+        self.refresh_rules()
     }
 
     /// The saved defaults for `model`, or empty defaults when none are configured.
@@ -93,23 +162,12 @@ impl AgentApprovalPolicy {
         &self.active_shell_rules
     }
 
-    /// Resolve saved command gates once against the same catalogue used by Agent Chat.
-    /// Chat transport and output-sharing choices do not apply to a local agent run.
-    pub(crate) fn command_gates(&self) -> Result<BTreeMap<String, AgentCommandGate>> {
-        let commands = AgentShellCommand::catalogue()
-            .map_err(|error| eyre!("reflecting the agent shell commands: {error:#}"))?;
-        Ok(commands
-            .iter()
-            .filter_map(|command| {
-                let rule = self.rules.get(&command.name).copied();
-                let gate = AgentCommandGate::for_command(command, rule)?;
-                Some((command.canonical_operation_name(), gate))
-            })
-            .collect())
-    }
-
     pub fn rule_records(&self) -> &[AgentRuleRecord] {
-        self.catalog.as_ref().map_or(&[], AgentRuleCatalog::records)
+        // A pristine in-memory policy has no catalogue until the store reconciles it.
+        match self.catalog_for(&self.active_profile) {
+            Ok(catalog) => catalog.records(),
+            Err(_) => &[],
+        }
     }
 
     /// Construct an executable [`ShellRuleEngine`] from all active rules in this policy.
@@ -124,42 +182,65 @@ impl AgentApprovalPolicy {
         Ok(ShellRuleEngine::new(rules))
     }
 
-    pub(crate) fn reconcile_rules(&mut self, legacy_lines: Vec<String>) -> Result<()> {
-        // A former canonical name can become an alias when a command moves.
-        let aliases = self
-            .rules
-            .keys()
-            .filter_map(|name| {
-                let target = match name.parse::<AgentApprovalTarget>() {
-                    Ok(target) => target,
-                    Err(error) => {
-                        tracing::warn!(%name, error = %format!("{error:#}"), "Retaining an unrecognized approval target");
-                        return None;
-                    }
-                };
-                (target.name() != name).then(|| (name.clone(), target.name().to_owned()))
-            })
-            .collect::<Vec<_>>();
-        for (alias, canonical) in aliases {
-            if let Some(rule) = self.rules.remove(&alias) {
-                self.rules.entry(canonical).or_insert(rule);
-            }
+    pub(crate) fn reconcile_rules(&mut self) -> Result<()> {
+        if self.active_profile.follows_active() {
+            self.active_profile = CommandProfileId::base();
         }
-        let catalog = match &mut self.catalog {
-            Some(catalog) => catalog,
-            slot @ None => slot.insert(AgentRuleCatalog::migrate(legacy_lines)?),
-        };
-        catalog.validate()?;
-        catalog.reconcile_shipped(ShellRuleExpression::shipped_built_ins()?)?;
-        self.refresh_rules();
+        if self.catalog.is_none() {
+            self.catalog = Some(AgentRuleCatalog::fresh()?);
+        }
+        let shipped = ShellRuleExpression::shipped_built_ins()?;
+        for id in self.profile_ids()? {
+            let catalog = self.catalog_mut(&id)?;
+            catalog.validate()?;
+            catalog.reconcile_shipped(shipped.clone())?;
+        }
+        self.refresh_rules()
+    }
+
+    pub(crate) fn refresh_rules(&mut self) -> Result<()> {
+        let catalog = self.catalog_for(&self.active_profile)?;
+        let execution = catalog.active_shell_rules(RulePhase::Admission);
+        let disclosure = catalog.active_shell_rules(RulePhase::Disclosure);
+        ensure!(
+            AgentRuleCatalog::baseline_valid(&execution),
+            "Missing mandatory authorization rules"
+        );
+        self.active_shell_rules = execution;
+        self.disclosure_rules = disclosure;
         Ok(())
     }
 
-    pub(crate) fn refresh_rules(&mut self) {
-        let Some(catalog) = &self.catalog else {
-            return;
-        };
-        self.active_shell_rules = catalog.active_shell_rules();
+    /// Require a disclosure permit for every contributing stage. Admission
+    /// grants in the decision log cannot authorize disclosure. A denial wins
+    /// even when another stage has no applicable rule.
+    pub fn disclosure_for<'a>(
+        &self,
+        stages: impl IntoIterator<Item = &'a AgentShellStage>,
+        scope: &OperationAuthorizationScopeContext,
+    ) -> Result<AgentApprovalRule> {
+        let engine = ShellRuleEngine::new(self.disclosure_rules.clone());
+        let mut permitted = false;
+        let mut ask = false;
+        let now = Timestamp::now();
+        for stage in stages.into_iter().filter(|stage| stage.will_execute) {
+            let request = stage.to_decision_request(ExecutionOrigin::Agent, scope.clone());
+            let decision = futures::executor::block_on(CancellationToken::new().with_async_scope(
+                async |cancel| engine.evaluate_rules(&request, now, &cancel).await,
+            ))?;
+            match decision {
+                OperationAuthorizationDecision::Deny(_) => return Ok(AgentApprovalRule::Deny),
+                OperationAuthorizationDecision::Permit(_) if !stage.needs_pipeline_input => {
+                    permitted = true
+                }
+                _ => ask = true,
+            }
+        }
+        Ok(if permitted && !ask {
+            AgentApprovalRule::Allow
+        } else {
+            AgentApprovalRule::Ask
+        })
     }
 
     /// Include a proposal in this evaluation only. Preserve the catalog and every
@@ -222,36 +303,25 @@ impl AgentApprovalPolicy {
     /// Decision log inspection is read-only and does not consume permit uses.
     pub(crate) fn evaluate_stage_with_log(
         &self,
-        command: Option<&AgentShellCommand>,
+        _command: Option<&AgentShellCommand>,
         stage: &AgentShellStage,
         scope_context: &OperationAuthorizationScopeContext,
         decision_log: Option<&OperationAuthorizationDecisionLog>,
         now: Timestamp,
     ) -> Result<AgentCommandRuleEvaluation> {
-        // Never inherit grants for a built-in that used the same spelling.
-        let fallback_rule = command.map_or(AgentApprovalRule::Ask, |command| {
-            self.rules
-                .get(command.name.as_str())
-                .copied()
-                .unwrap_or_else(|| AgentApprovalTarget::command_default(command))
-        });
+        let fallback_rule = AgentApprovalRule::Ask;
         let request = stage.to_decision_request(ExecutionOrigin::Agent, scope_context.clone());
         let engine = self
             .shell_rule_engine()
             .wrap_err("Loading agent approval rules")?;
-        if !AgentRuleCatalog::baseline_valid(engine.rules())
-            || fallback_rule == AgentApprovalRule::Deny
-            || ((self.settings.read_only
-                || self.chat_profile.as_ref()
-                    == Some(&crate::CommandProfileId::built_in_read_only()))
-                && !stage.subspace_snapshot().is_read_only())
-        {
+        if !AgentRuleCatalog::baseline_valid(engine.rules()) {
             return Ok(AgentCommandRuleEvaluation {
+                requires_confirmation: false,
                 fallback_rule,
                 configured_rule: AgentApprovalRule::Deny,
                 effective_rule: AgentApprovalRule::Deny,
                 matched_rule_ids: Vec::new(),
-                decision_reason: Some(format!("{} is denied by command gate", stage.command)),
+                decision_reason: Some("Missing mandatory authorization rules".into()),
                 last_granted_at: None,
                 stale_permit: None,
                 matched_permit: None,
@@ -272,46 +342,21 @@ impl AgentApprovalPolicy {
                     (OperationAuthorizationDecision::Abstain, details)
                 }
             };
-        // A profile fills an implicit Ask only. An explicit Ask, a stale
-        // snapshot, an interactive command or a denial still needs review.
-        let mut profile_reason = None;
-        if matches!(decision, OperationAuthorizationDecision::Abstain)
-            && fallback_rule == AgentApprovalRule::Ask
-            && !self.settings.force_approval
-            && !self.rules.contains_key(&stage.command)
-            && command.is_some_and(|cmd| !cmd.requires_interactive_approval())
-            && let Some(id) = &self.chat_profile
-            && let Some(mut profile) = crate::CommandProfile::resolve_built_in(id)?
-        {
-            if id.as_str() == crate::CommandProfileId::BUILT_IN_MANUAL
-                && self.reads_until.is_some_and(|end| now < end)
-                && stage.subspace_snapshot().has_effects()
-            {
-                profile.read_only_subspaces_permitted = true;
-            }
-            let grant = futures::executor::block_on(CancellationToken::new().with_async_scope(
-                async |scope| {
-                    profile
-                        .evaluate_at(&request, &[], None, false, now, &scope)
-                        .await
-                },
-            ))?;
-            if let OperationAuthorizationDecision::Permit(permit) = grant {
-                profile_reason = permit.note.or(permit.rule_id);
-            }
-        }
-
         let mut last_granted_at = None;
         let mut stale_permit = None;
         let mut matched_permit = None;
         let mut matched_permit_uses = None;
 
+        let requires_confirmation = matches!(&decision, OperationAuthorizationDecision::Ask(ask) if ask.requires_confirmation);
         let (configured_rule, matched_rule_ids, decision_reason) = match decision {
-            OperationAuthorizationDecision::Deny(deny) => (
-                AgentApprovalRule::Deny,
-                deny.rule_id.into_iter().collect(),
-                Some(deny.reason),
-            ),
+            OperationAuthorizationDecision::Deny(deny) => {
+                let diagnostic = deny.format_diagnostic();
+                (
+                    AgentApprovalRule::Deny,
+                    deny.rule_id.into_iter().collect(),
+                    Some(diagnostic),
+                )
+            }
             OperationAuthorizationDecision::Permit(permit) => {
                 if permit.rule_id.is_none()
                     && let Some(log) = decision_log
@@ -336,15 +381,6 @@ impl AgentApprovalPolicy {
             }
         };
 
-        // A profile default is evaluated again at dispatch.
-        let (configured_rule, decision_reason) = if configured_rule == AgentApprovalRule::Ask
-            && stale_permit.is_none()
-            && profile_reason.is_some()
-        {
-            (AgentApprovalRule::Allow, profile_reason)
-        } else {
-            (configured_rule, decision_reason)
-        };
         let decision_reason = if contributions.len() > 1
             || !contributions.is_empty() && matched_rule_ids.is_empty()
         {
@@ -357,12 +393,10 @@ impl AgentApprovalPolicy {
             decision_reason
         };
         Ok(AgentCommandRuleEvaluation {
+            requires_confirmation,
             fallback_rule,
             configured_rule,
-            effective_rule: command.map_or_else(
-                || self.settings.effective_rule(configured_rule),
-                |cmd| self.effective_command_rule(cmd, configured_rule),
-            ),
+            effective_rule: configured_rule,
             matched_rule_ids,
             decision_reason,
             last_granted_at,
@@ -371,42 +405,6 @@ impl AgentApprovalPolicy {
             matched_permit_uses,
         })
     }
-
-    fn effective_command_rule(
-        &self,
-        command: &AgentShellCommand,
-        configured: AgentApprovalRule,
-    ) -> AgentApprovalRule {
-        if configured == AgentApprovalRule::Allow
-            && AgentCommandGate::for_command(command, Some(configured))
-                == Some(AgentCommandGate::RequireReview)
-        {
-            AgentApprovalRule::Ask
-        } else {
-            self.settings.effective_rule(configured)
-        }
-    }
-
-    /// Compute every current decision, including rules with no saved override.
-    pub fn entries(&self) -> Result<Vec<AgentApprovalEntry>> {
-        let commands = AgentShellCommand::catalogue()
-            .map_err(|error| eyre!("reflecting the agent shell commands: {error:#}"))?;
-        Ok([
-            AgentApprovalTarget::ShellTool,
-            AgentApprovalTarget::ToolResult,
-        ]
-        .into_iter()
-        .chain(
-            commands
-                .iter()
-                .map(|command| AgentApprovalTarget::Command(command.name.clone())),
-        )
-        .map(|target| AgentApprovalEntry {
-            rule: self.rule(&target),
-            target,
-        })
-        .collect())
-    }
 }
 
 #[cfg(test)]
@@ -414,23 +412,19 @@ mod tests {
     use super::*;
     use crate::CloudTerrastodonShellExpression;
     use crate::ShellRuleExpression;
-    use cloud_terrastodon_execution::OperationAuthorizationArgumentMatch;
-    use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
-    use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
-    use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
-    use cloud_terrastodon_execution::OperationAuthorizationScope;
     use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 
     #[test]
-    fn chat_reads_require_the_callers_chat_even_under_core() -> Result<()> {
+    fn chat_reads_require_the_callers_chat_even_under_a_read_permit() -> Result<()> {
         let caller = crate::AgentChatThreadId::new();
         let other = crate::AgentChatThreadId::new();
         let scope =
             OperationAuthorizationScopeContext::default().with_thread_id(caller.to_string());
-        let policy = AgentApprovalPolicy {
-            chat_profile: Some(crate::CommandProfileId::built_in_read_only_core()),
-            ..Default::default()
-        };
+        let mut policy = AgentApprovalPolicy::default();
+        policy.add_shell_rule(
+            "reads",
+            "if { $request.read_only | is true } { permit }".parse()?,
+        )?;
         for (command, expected) in [
             (
                 format!("agent chat show {caller}"),
@@ -458,59 +452,22 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn chat_profile_checks_effects_expiry_and_explicit_gates() -> Result<()> {
-        let read: CloudTerrastodonShellExpression =
-            "az rg list --tenant personal --account personal".parse()?;
-        let stage = read.single_stage()?;
-        let mut policy = AgentApprovalPolicy::default();
-        let now = Timestamp::now();
-        let evaluate = |p: &AgentApprovalPolicy, time| -> Result<_> {
-            Ok(stage
-                .evaluate_with_log(p, &Default::default(), None, time)?
-                .evaluation
-                .effective_rule)
-        };
-        assert_eq!(evaluate(&policy, now)?, AgentApprovalRule::Ask);
-        policy.chat_profile = Some(crate::CommandProfileId::built_in_read_only_core());
-        assert_eq!(evaluate(&policy, now)?, AgentApprovalRule::Allow);
-        policy.chat_profile = Some(crate::CommandProfileId::manual());
-        policy.reads_until = Some(now);
-        assert_eq!(evaluate(&policy, now)?, AgentApprovalRule::Ask);
-        let before = now - std::time::Duration::from_secs(1);
-        assert_eq!(evaluate(&policy, before)?, AgentApprovalRule::Allow);
-        let missing: CloudTerrastodonShellExpression = "azure resource-group list".parse()?;
-        assert_eq!(
-            missing
-                .single_stage()?
-                .evaluate_with_log(&policy, &Default::default(), None, before)?
-                .evaluation
-                .effective_rule,
-            AgentApprovalRule::Deny
-        );
-        let write: CloudTerrastodonShellExpression = "azure dev-ops rest --org example --tenant personal --account personal --method POST --url https://dev.azure.com/example/_apis/projects".parse()?;
-        assert_ne!(
-            write
-                .single_stage()?
-                .evaluate_with_log(&policy, &Default::default(), None, before)?
-                .evaluation
-                .effective_rule,
-            AgentApprovalRule::Allow
-        );
-        let write = write.single_stage()?;
-        policy.set(&write.command.parse()?, AgentApprovalRule::Allow);
-        for read_only in [false, true] {
-            policy.settings.read_only = read_only;
-            policy.chat_profile = (!read_only).then(crate::CommandProfileId::built_in_read_only);
+    fn fresh_profiles_ask_for_reads_pure_commands_and_writes() -> Result<()> {
+        let policy = AgentApprovalPolicy::default();
+        for command in [
+            "echo hello",
+            "as json",
+            "az rg list --tenant personal --account personal",
+            "info hello",
+        ] {
+            let expression = command.parse::<CloudTerrastodonShellExpression>()?;
+            let stage = expression.single_stage()?;
             assert_eq!(
-                write
-                    .evaluate_with_log(&policy, &Default::default(), None, before)?
-                    .evaluation
-                    .effective_rule,
-                AgentApprovalRule::Deny
+                stage.evaluate(&policy)?.evaluation.effective_rule,
+                AgentApprovalRule::Ask,
+                "{command}"
             );
         }
-        policy.set(&stage.command.parse()?, AgentApprovalRule::Deny);
-        assert_eq!(evaluate(&policy, before)?, AgentApprovalRule::Deny);
         Ok(())
     }
 
@@ -522,9 +479,12 @@ mod tests {
         let mut policy = AgentApprovalPolicy::default();
         policy.add_shell_rule("permit-login", stage.exact_permit_rule()?)?;
         let evaluation = stage.evaluate(&policy)?.evaluation;
-        assert_eq!(evaluation.configured_rule, AgentApprovalRule::Allow);
+        assert_eq!(evaluation.configured_rule, AgentApprovalRule::Ask);
         assert_eq!(evaluation.effective_rule, AgentApprovalRule::Ask);
-        policy.set(&"account login azure".parse()?, AgentApprovalRule::Deny);
+        policy.add_shell_rule(
+            "deny-login",
+            stage.exact_shell_rule(AgentApprovalRule::Deny)?,
+        )?;
         assert_eq!(
             stage.evaluate(&policy)?.evaluation.effective_rule,
             AgentApprovalRule::Deny
@@ -534,83 +494,8 @@ mod tests {
     }
 
     #[test]
-    fn as_formatting_is_permitted_without_a_token_ceiling_and_asks_with_one() -> Result<()> {
-        let policy = AgentApprovalPolicy::default();
-        for command in [
-            "as json",
-            "render text",
-            "display facet",
-            "format tree",
-            "to rich",
-            "into text",
-        ] {
-            let expression: CloudTerrastodonShellExpression = command.parse()?;
-            let evaluation = expression.single_stage()?.evaluate(&policy)?.evaluation;
-            assert_eq!(
-                evaluation.effective_rule,
-                AgentApprovalRule::Allow,
-                "{command}"
-            );
-            assert_eq!(
-                evaluation.matched_rule_ids,
-                [ShellRuleExpression::BUILT_IN_AS_WITHOUT_MAX_TOKENS_ID],
-                "{command}"
-            );
-        }
-
-        for command in ["as --max-tokens 100000", "as json --max-tokens 100000"] {
-            let expression: CloudTerrastodonShellExpression = command.parse()?;
-            assert_eq!(
-                expression
-                    .single_stage()?
-                    .evaluate(&policy)?
-                    .evaluation
-                    .effective_rule,
-                AgentApprovalRule::Ask,
-                "{command}"
-            );
-        }
-
-        let expression: CloudTerrastodonShellExpression = "as text --max-tokens 50000".parse()?;
-        let stage = expression.single_stage()?;
-        let log = OperationAuthorizationDecisionLog::in_memory();
-        log.record_decision(OperationAuthorizationDecisionResponse::permit(
-            OperationAuthorizationPermitDetails {
-                pipeline_match: None,
-                resource_grants: Vec::new(),
-                granted_by: None,
-                review_tx_id: None,
-                delegatable: false,
-                permit_id: OperationAuthorizationPermitDetails::new_permit_id(),
-                operation: stage.operation_name.clone(),
-                granted_at: Timestamp::now(),
-                grant_timespan: None,
-                execution_timeout: None,
-                max_uses: None,
-                scope: OperationAuthorizationScope::GlobalForOrigin(ExecutionOrigin::Agent),
-                argument_match: OperationAuthorizationArgumentMatch::AnyArguments,
-                approved_subspace_snapshot: stage.subspace_snapshot(),
-                rule_id: None,
-                note: None,
-            },
-        ))?;
-        let evaluation = stage.evaluate_with_log(
-            &policy,
-            &OperationAuthorizationScopeContext::default(),
-            Some(&log),
-            Timestamp::now(),
-        )?;
-        assert_eq!(
-            evaluation.evaluation.effective_rule,
-            AgentApprovalRule::Allow
-        );
-        Ok(())
-    }
-
-    #[test]
     fn exact_shell_rules_match_structurally_equivalent_typed_values() -> Result<()> {
-        let mut policy = AgentApprovalPolicy::default();
-        policy.set(&"echo".parse()?, AgentApprovalRule::Ask);
+        let policy = AgentApprovalPolicy::default();
         for (original, equivalent, different) in [
             (
                 r#"echo "first | second""#,
@@ -644,7 +529,6 @@ mod tests {
     #[test]
     fn varying_saved_rule_only_relaxes_checked_arguments() -> Result<()> {
         let mut policy = AgentApprovalPolicy::default();
-        policy.set(&"select".parse()?, AgentApprovalRule::Ask);
         let original: CloudTerrastodonShellExpression =
             "select --no-parallel --throttle-limit 2 name".parse()?;
         let stage = original.single_stage()?;
@@ -680,7 +564,6 @@ mod tests {
     #[test]
     fn exact_shell_rules_preserve_positional_order_and_use_typed_values() -> Result<()> {
         let mut policy = AgentApprovalPolicy::default();
-        policy.set(&"select".parse()?, AgentApprovalRule::Ask);
         let original: CloudTerrastodonShellExpression =
             "select --throttle-limit 02 --no-parallel name location".parse()?;
         policy.add_shell_rule(
@@ -770,7 +653,7 @@ mod tests {
     #[test]
     fn explicit_identity_rules_apply_to_multiple_matching_shapes() -> Result<()> {
         let mut policy = AgentApprovalPolicy::default();
-        policy.reconcile_rules(vec![])?;
+        policy.reconcile_rules()?;
         for (source, rule) in [
             (
                 "az rg list",
@@ -824,7 +707,7 @@ mod tests {
             AgentApprovalRule::Allow
         );
 
-        policy.settings.force_approval = true;
+        policy.add_shell_rule("review", "require-review".parse()?)?;
         assert_eq!(
             complete
                 .single_stage()?

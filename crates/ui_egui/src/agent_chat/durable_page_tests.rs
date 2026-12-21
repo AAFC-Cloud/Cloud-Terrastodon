@@ -181,7 +181,6 @@ async fn limits_idle_frames_and_pointer_drag_commit_once() -> Result<()> {
 async fn chat_parity_standalone_review_and_read_only_history() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let rules = AgentApprovalStore::new(dir.path().into());
-    rules.update_settings(|s| s.force_approval = true)?;
     let store = rules.chats();
     let crate::portal_tab_target::PortalTabTarget::Chat {
         id,

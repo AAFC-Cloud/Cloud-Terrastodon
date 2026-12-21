@@ -15,8 +15,6 @@ use cloud_terrastodon_execution::OutputDisclosureChoice;
 use cloud_terrastodon_ollama_types::OllamaMessage;
 use cloud_terrastodon_ollama_types::OllamaMessageRole;
 use cloud_terrastodon_shell::AgentApprovalRule as Rule;
-use cloud_terrastodon_shell::AgentApprovalTarget;
-use cloud_terrastodon_shell::CommandProfile;
 use cloud_terrastodon_shell::ReviewSubmission;
 use cloud_terrastodon_shell::ShellRuleExpression;
 use cloud_terrastodon_shell::agent_chat::ChatChange;
@@ -41,14 +39,12 @@ use jiff::Timestamp;
 pub(super) enum DurableReview {
     Execution {
         editors: Vec<(usize, OperationAuthorizationDecisionRequest, Editor)>,
-        force: bool,
         output: Rule,
     },
     Disclosure {
         share: bool,
         reason: String,
         stop: bool,
-        forced: bool,
         deferred: Vec<(usize, DurableGrantPromotion)>,
     },
 }
@@ -61,11 +57,10 @@ impl DurableReview {
                 .cloned()
                 .ok_or_else(|| eyre!("Waiting for chat policy"))?,
         )?;
-        let force = policy.settings.force_approval;
-        let output = policy.rule(&AgentApprovalTarget::ToolResult);
+        let output = chat.disclosure_rule(&policy, call)?;
         if matches!(chat.status.state, ChatState::AwaitingDisclosure { .. }) {
             let mut promotions = Vec::new();
-            if !force && let Some(ChatReviewChoice::Run { deferred, .. }) = &call.review {
+            if let Some(ChatReviewChoice::Run { deferred, .. }) = &call.review {
                 for &index in deferred {
                     let stage = call
                         .stages
@@ -80,13 +75,11 @@ impl DurableReview {
                 share: output != Rule::Deny,
                 reason: String::new(),
                 stop: false,
-                forced: force,
                 deferred: promotions,
             });
         }
 
         let mut editors = Vec::new();
-        let shell = policy.rule(&AgentApprovalTarget::ShellTool);
         let scope = chat.review_scope(call.id);
         for (index, item) in call
             .stages
@@ -97,8 +90,7 @@ impl DurableReview {
             let rule = item.review.evaluation.effective_rule;
             if item.review.stage.will_execute
                 && !item.review.stage.needs_pipeline_input
-                && (rule == Rule::Ask || shell == Rule::Ask)
-                && rule != Rule::Deny
+                && rule == Rule::Ask
             {
                 let request = item
                     .restored()
@@ -113,11 +105,7 @@ impl DurableReview {
                 editors.push((index, request, editor));
             }
         }
-        Ok(Self::Execution {
-            editors,
-            force,
-            output,
-        })
+        Ok(Self::Execution { editors, output })
     }
 
     /// An editor for future agent calls. It never sends a decision to the
@@ -221,8 +209,10 @@ impl DurableReview {
                                 && ui.button("Save for future agent calls").clicked()
                             {
                                 let store = app.rules.clone();
+                                let profile = chat.status.profile.clone();
                                 background(ui, chat.status.chat_id, move |ctx| {
-                                    let mut batch = ReviewSubmission::notebook();
+                                    let mut batch =
+                                        ReviewSubmission::notebook().in_profile(profile);
                                     batch.save_rule(rule)?;
                                     batch.submit(
                                         &OperationAuthorizationDecisionLog::open_shared(
@@ -288,12 +278,16 @@ impl DurableReview {
         }
         Self::preview_rules(ui, app, chat, call);
         let key = (app.tab, id);
-        let generation = app.agent_chat.rules_generation;
+        let generation = ui
+            .id()
+            .with((app.agent_chat.rules_generation, &chat.status.profile))
+            .value();
         let mut review = match app.agent_chat.pending_reviews.remove(&key) {
             Some((rev, rules, editor)) if rev == revision && rules == generation => editor,
             _ => Self::new(app, chat, call)?,
         };
-        let mut submission = ReviewSubmission::chat(id, call.id, revision, CallerPrincipal::Human);
+        let mut submission = ReviewSubmission::chat(id, call.id, revision, CallerPrincipal::Human)
+            .in_profile(chat.status.profile.clone());
         let choice = review.response(app, ui, chat, call, &mut submission);
         // Preserve the draft through validation and publication failures. The next
         // journal revision retires it after a successful write.
@@ -336,16 +330,12 @@ impl DurableReview {
         submission: &mut ReviewSubmission,
     ) -> Result<Option<ChatReviewChoice>> {
         match self {
-            Self::Execution {
-                editors,
-                force,
-                output,
-            } => {
+            Self::Execution { editors, output } => {
                 ui.monospace(call.expression()?);
                 let mut valid = !editors.is_empty();
                 for (index, request, editor) in editors.iter_mut() {
                     let stage = &call.stages[*index];
-                    let once = *force
+                    let once = stage.review.evaluation.requires_confirmation
                         || DurableGrantPromotion::requires_confirmation(&stage.review.stage)?;
                     ui.push_id((call.id, *index), |ui| -> Result<()> {
                         ui.strong(&request.operation);
@@ -401,7 +391,6 @@ impl DurableReview {
                 share,
                 reason,
                 stop,
-                forced,
                 deferred,
             } => {
                 let rejection = matches!(call.outcome, ChatOutcome::Rejected(_));
@@ -410,9 +399,7 @@ impl DurableReview {
                 } else {
                     "Share tool result with the model?"
                 });
-                if *forced {
-                    ui.weak("Forced review applies to sharing results and errors, even when a command could not run.");
-                } else if rejection {
+                if rejection {
                     ui.weak("This decision only shares the diagnostic. It does not authorize execution.");
                 }
                 let available = if let Some(result) = typed_result(app, chat, call)? {
@@ -489,12 +476,7 @@ impl DurableReview {
         error: Option<&str>,
     ) -> Result<()> {
         Self::preview_rules(ui, app, chat, call);
-        let offer = call.execution == ChatGate::Approved
-            && app
-                .agent_chat
-                .ready_rules()
-                .is_some_and(|policy| !policy.settings.force_approval)
-            && CommandProfile::resolve_built_in(&chat.profile)?.is_some_and(|p| !p.force_ask);
+        let offer = call.execution == ChatGate::Approved && app.agent_chat.ready_rules().is_some();
         let result = typed_result(app, chat, call)?;
         let mut refinement = None;
         let card = app

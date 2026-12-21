@@ -3,6 +3,7 @@ use super::ChatEvent;
 use super::ChatSnapshot;
 use super::ChatStatus;
 use crate::AgentChatThreadId;
+use crate::CommandProfileId;
 use crate::ShellToolResults;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_ollama_types::OllamaModelName;
@@ -92,6 +93,23 @@ impl ChatStore {
         system_prompt: String,
         actor: ExecutionOrigin,
     ) -> Result<ChatStatus> {
+        self.create_with_profile(
+            model,
+            title,
+            system_prompt,
+            actor,
+            CommandProfileId::default(),
+        )
+    }
+
+    pub(super) fn create_with_profile(
+        &self,
+        model: OllamaModelName,
+        title: String,
+        system_prompt: String,
+        actor: ExecutionOrigin,
+        profile: CommandProfileId,
+    ) -> Result<ChatStatus> {
         ensure!(!title.trim().is_empty(), "Chat title cannot be blank");
         fs::create_dir_all(&self.directory)?;
         let id = AgentChatThreadId::new();
@@ -105,6 +123,7 @@ impl ChatStore {
             timestamp: Timestamp::now(),
             actor,
             change: ChatChange::Created {
+                profile,
                 model,
                 title,
                 system_prompt,

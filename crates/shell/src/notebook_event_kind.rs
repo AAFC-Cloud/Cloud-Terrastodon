@@ -22,6 +22,9 @@ pub enum NotebookEventKind {
     Renamed {
         title: String,
     },
+    RuleProfileSelected {
+        profile_id: CommandProfileId,
+    },
     ProfileChanged {
         principal: ExecutionOrigin,
         profile_id: CommandProfileId,
@@ -69,6 +72,9 @@ impl NotebookEventKind {
         match self {
             Self::Created { title, .. } => format!("Created notebook \"{title}\""),
             Self::Renamed { title } => format!("Renamed notebook to \"{title}\""),
+            Self::RuleProfileSelected { profile_id } => {
+                format!("Selected rule profile `{profile_id}`")
+            }
             Self::ProfileChanged {
                 principal,
                 profile_id,
@@ -89,7 +95,11 @@ impl NotebookEventKind {
                 format!("Changed cell disclosure to {}", disclosure.label())
             }
             Self::CellExecuted { summary, .. } => {
-                let status = if summary.succeeded { "succeeded" } else { "failed" };
+                let status = if summary.succeeded {
+                    "succeeded"
+                } else {
+                    "failed"
+                };
                 format!("Executed cell ({status}): {}", summary.command)
             }
             Self::RevisionRestored { from_revision, .. } => {

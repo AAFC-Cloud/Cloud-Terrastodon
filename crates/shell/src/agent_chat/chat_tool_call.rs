@@ -25,6 +25,7 @@ pub struct ChatToolCall {
     pub model_reply: Option<ChatMessage>,
 }
 impl ChatToolCall {
+    pub const SHELL_TOOL_NAME: &'static str = "shell_execute";
     pub(super) fn finish_interval(&mut self, end: jiff::Timestamp) {
         if let Some(start) = self.dispatched_at.take() {
             self.execution_millis = self
@@ -35,8 +36,7 @@ impl ChatToolCall {
     pub fn expression(&self) -> eyre::Result<String> {
         let f = &self.proposal.function;
         eyre::ensure!(
-            f.name.as_str() == crate::AgentApprovalTarget::SHELL_TOOL_NAME
-                && f.arguments.len() == 1,
+            f.name.as_str() == Self::SHELL_TOOL_NAME && f.arguments.len() == 1,
             "Expected shell_execute with one command"
         );
         let arg = f

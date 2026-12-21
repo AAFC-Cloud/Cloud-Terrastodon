@@ -99,6 +99,10 @@ impl NotebookSnapshot {
             NotebookEventKind::Renamed { title } => {
                 self.title = title.clone();
             }
+            NotebookEventKind::RuleProfileSelected { profile_id } => {
+                self.human_profile_id = profile_id.clone();
+                self.agent_profile_id = profile_id.clone();
+            }
             NotebookEventKind::ProfileChanged {
                 principal,
                 profile_id,
@@ -117,7 +121,13 @@ impl NotebookSnapshot {
                 let insert_at = (*index).min(self.cells.len());
                 self.cells.insert(
                     insert_at,
-                    NotebookCellState::new(*cell_id, *kind, name.clone(), source.clone(), *disclosure),
+                    NotebookCellState::new(
+                        *cell_id,
+                        *kind,
+                        name.clone(),
+                        source.clone(),
+                        *disclosure,
+                    ),
                 );
             }
             NotebookEventKind::CellUpdated {

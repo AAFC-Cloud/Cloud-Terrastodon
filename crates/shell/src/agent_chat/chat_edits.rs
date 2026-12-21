@@ -262,6 +262,7 @@ mod tests {
             timestamp: Timestamp::now(),
             actor: ExecutionOrigin::User,
             change: ChatChange::Created {
+                profile: Default::default(),
                 model: "local".parse().unwrap(),
                 title: "Chat".into(),
                 system_prompt: String::new(),

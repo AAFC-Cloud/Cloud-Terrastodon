@@ -9,6 +9,8 @@ use crate::NotebookShowArgs;
 use crate::NotebookStore;
 use crate::ShellCommandContextRequirement;
 use crate::ShellContextKind;
+use crate::ShellVariables;
+use crate::shell_scope_guard::ShellScopeGuard;
 use crate::shell_variable_access::ShellVariableAccess;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::OutputFormat;
@@ -39,7 +41,7 @@ impl NotebookCellRunArgs {
         store: &'a NotebookStore,
         executor: &'a CloudTerrastodonExecutor,
         rule_store: &'a AgentApprovalStore,
-        mut workspace: ShellVariableAccess<'a>,
+        workspace: ShellVariableAccess<'a>,
     ) -> ExecutionFuture<'a, CliOutput> {
         Box::pin(async move {
             let id = NotebookShowArgs::resolve_notebook_id(self.notebook, executor)?;
@@ -70,18 +72,43 @@ impl NotebookCellRunArgs {
                     .with_new_cell_run(cloud_terrastodon_ctmp::digest(source.as_bytes())),
             );
 
+            let profile = match executor.origin() {
+                ExecutionOrigin::User => snapshot.human_profile_id.clone(),
+                ExecutionOrigin::Agent => snapshot.agent_profile_id.clone(),
+            };
+            // A read-only invocation cannot change the caller's session. Give
+            // it a view with the target notebook's selected profile instead.
+            let mut local;
+            let workspace = match workspace {
+                ShellVariableAccess::Writable(vars) => ShellVariableAccess::Writable(vars),
+                access => {
+                    local = access
+                        .read()
+                        .cloned()
+                        .unwrap_or_else(ShellVariables::default);
+                    local.rule_profile = profile.clone();
+                    ShellVariableAccess::ReadOnly(&local)
+                }
+            };
+            let mut nested = ShellScopeGuard::new(workspace).with_profile(profile);
             let run_result = async {
                 let expression: CloudTerrastodonShellExpression = source.parse()?;
                 let prepared = expression
                     .prepare_notebook_with_variables_in(
                         &cell_executor,
-                        workspace.read(),
+                        nested.access.read(),
                         false,
                         rule_store,
                     )
                     .await?;
                 prepared
-                    .invoke_in(&cell_executor, rule_store, workspace.reborrow(), None, None)
+                    .invoke_in(
+                        &cell_executor,
+                        rule_store,
+                        nested.access.reborrow(),
+                        None,
+                        None,
+                    )
                     .await
             }
             .await;
@@ -122,7 +149,7 @@ impl NotebookCellRunArgs {
                         cell_executor.origin(),
                         NotebookEventKind::CellExecuted { cell_id, summary },
                     )?;
-                    if let Some(variables) = workspace.read() {
+                    if let Some(variables) = nested.access.read() {
                         let result = match output.failure() {
                             Some(error) => {
                                 NotebookCellResult::failure(error, output.provenance().clone())
@@ -140,7 +167,7 @@ impl NotebookCellRunArgs {
                     Ok(output)
                 }
                 Err(error) => {
-                    if let Some(variables) = workspace.read() {
+                    if let Some(variables) = nested.access.read() {
                         variables.notebook_outputs.record(
                             id,
                             cell_id,
@@ -193,3 +220,88 @@ crate::register_shell_command_context!(
         ShellContextKind::AgentChatThread,
     ]),
 );
+
+#[tokio::test]
+async fn nested_notebook_tests_use_the_saved_selection_and_restore_the_caller() -> eyre::Result<()>
+{
+    use crate::CommandProfileId;
+    use crate::NotebookCellDisclosure;
+    use crate::NotebookCellId;
+    use crate::RuleTarget;
+    use crate::RuleTestResult;
+    use cloud_terrastodon_cache::WorkCache;
+    use cloud_terrastodon_execution::AnonymousAuthenticationProvider;
+    use cloud_terrastodon_execution::ExecutionOrigin::User;
+    use std::sync::Arc;
+    use teamy_cancellation::CancellationToken;
+
+    let dir = tempfile::tempdir()?;
+    let rules = AgentApprovalStore::new(dir.path().into());
+    let profile = CommandProfileId::new("private")?;
+    rules.create_profile(profile.clone(), None)?;
+    let deny = rules.propose_rule(
+        &profile,
+        None,
+        RuleTarget::Both,
+        "deny --reason private".parse()?,
+        None,
+    )?;
+    rules.review_profile_rule(&profile, &deny.id, 1, true)?;
+    let store = rules.notebook_store();
+    let id = NotebookId::new();
+    store.create_with_profile(id, "Policy checks", User, profile.clone())?;
+    store.append_event(
+        id,
+        User,
+        NotebookEventKind::CellInserted {
+            cell_id: NotebookCellId::new(),
+            index: 0,
+            name: None,
+            kind: NotebookCellKind::Code,
+            source: "echo private | test --execute deny --disclose deny".into(),
+            disclosure: NotebookCellDisclosure::Private,
+        },
+    )?;
+    CancellationToken::new()
+        .with_async_scope(async |scope| {
+            let executor = CloudTerrastodonExecutor::new(
+                WorkCache::temporary()?,
+                Arc::new(AnonymousAuthenticationProvider),
+                scope,
+            );
+            let mut session = ShellVariables::default();
+            let run = NotebookCellRunArgs {
+                notebook: Some(id),
+                selector: "0".into(),
+            };
+            let output = run
+                .clone()
+                .invoke(
+                    &store,
+                    &executor,
+                    &rules,
+                    ShellVariableAccess::Writable(&mut session),
+                )
+                .await?;
+            assert_eq!(
+                output.peek_facet().unwrap().get::<Vec<RuleTestResult>>()?[0].profile,
+                profile
+            );
+            assert!(session.rule_profile.follows_active());
+            let output = run
+                .invoke(
+                    &store,
+                    &executor,
+                    &rules,
+                    ShellVariableAccess::ReadOnly(&session),
+                )
+                .await?;
+            assert_eq!(
+                output.peek_facet().unwrap().get::<Vec<RuleTestResult>>()?[0].profile,
+                profile
+            );
+            assert!(session.rule_profile.follows_active());
+            eyre::Ok(())
+        })
+        .await
+}

@@ -83,6 +83,21 @@ impl NotebookStore {
         title: impl Into<String>,
         actor: ExecutionOrigin,
     ) -> Result<NotebookSnapshot> {
+        self.create_with_profile(id, title, actor, CommandProfileId::default())
+    }
+
+    /// Pin both principals in the initial event, before any cells can run.
+    pub fn create_with_profile(
+        &self,
+        id: NotebookId,
+        title: impl Into<String>,
+        actor: ExecutionOrigin,
+        profile: CommandProfileId,
+    ) -> Result<NotebookSnapshot> {
+        ensure!(
+            actor == ExecutionOrigin::User || profile.follows_active(),
+            "Only a user can select a notebook profile"
+        );
         let title = title.into();
         let trimmed = title.trim();
         ensure!(!trimmed.is_empty(), "notebook title cannot be blank");
@@ -98,8 +113,8 @@ impl NotebookStore {
             actor,
             kind: NotebookEventKind::Created {
                 title: trimmed.to_owned(),
-                human_profile_id: CommandProfileId::built_in_strict_ask(),
-                agent_profile_id: CommandProfileId::built_in_read_only_core(),
+                human_profile_id: profile.clone(),
+                agent_profile_id: profile,
             },
         };
         self.write_event(id, &event)?;
@@ -331,7 +346,8 @@ impl NotebookStore {
             }
             NotebookEventKind::Created { .. }
             | NotebookEventKind::Renamed { .. }
-            | NotebookEventKind::ProfileChanged { .. } => true,
+            | NotebookEventKind::ProfileChanged { .. }
+            | NotebookEventKind::RuleProfileSelected { .. } => true,
         });
         Ok(())
     }
@@ -374,7 +390,8 @@ impl NotebookStore {
         actor: ExecutionOrigin,
     ) -> Result<NotebookSnapshot> {
         let source = self.snapshot(source_id, revision)?;
-        let created = self.create(new_title, actor)?;
+        let created =
+            self.create_with_profile(NotebookId::new(), new_title, actor, source.human_profile_id)?;
         if !source.cells.is_empty() {
             self.append_event(
                 created.id,

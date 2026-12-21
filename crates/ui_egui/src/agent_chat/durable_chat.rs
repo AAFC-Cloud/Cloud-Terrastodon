@@ -700,6 +700,22 @@ pub(super) fn render(
                     .iter()
                     .find(|m| m.name == status.model)
                     .is_some_and(|m| m.capabilities.contains(&OllamaModelCapability::Vision));
+                egui::Panel::bottom(ui.make_persistent_id(("composer-profile", id)))
+                    .resizable(false)
+                    .show_separator_line(false)
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if let Some(change) = ui
+                                .add_enabled_ui(!writing, |ui| {
+                                    super::agent_chat_composer::profile_picker(ui, app, &chat)
+                                })
+                                .inner
+                            {
+                                edit = Some(change);
+                            }
+                        });
+                    });
                 let composer = app.agent_chat.composers.entry(id).or_default();
                 composer.vision = vision;
                 composer.running = !status.state.terminal() && !status.paused;

@@ -17,7 +17,7 @@ The first combined run passed 61 focused tests after correcting the Azure identi
 
 ## Chat controls
 
-In Permissions, **Read-only + Workspace Core** permits built-in reads and approved workspace operations. Choose **Command defaults** and **Permit reads for 15 minutes** for a temporary grant. It is local to this chat. Review still checks the time at each stage. A grant authorizes execution. Sharing the output has its own token ceiling and approval gate.
+Choose a [rule profile](cli-egui-parity.md#rule-profiles) in Permissions or beside the message composer. A missing rule defaults to Ask for each of execution and disclosure. Sharing also respects the tool result token limit.
 
 Model context shows the Ollama payload, including the results shared with the model. The conversation shows the local record. A successful account lookup says nothing about whether an earlier project query worked. Preparation failures are labelled for the model and no successful lookup implicitly removes them.
 
@@ -354,15 +354,17 @@ Open **Agent Chat → Chats** to create a chat or open its title. A chat has its
 
 - **Conversation** shows live text, token rates, tool stages, diagnostics and expandable logs. Review a proposed command directly under it. An input-dependent stage can pause again with the concrete arguments. Earlier completed stages stay complete. A disclosure review determines what the model receives.
 - **Drafts** lists saved messages, including attachments, and the queue. Edit a draft and save or discard to release its lock. Queue it, reorder queued messages or return one to drafts. Saving a draft does not start inference.
-- **Permissions** selects the chat profile. Command defaults can permit read-only action trees for 15 minutes. Reapply the profile without that option to end the grant early. Existing denials still apply. A chat cannot grant itself a new profile.
+- **Permissions** selects the chat's rule profile and lists revocable grants. The picker beside the composer lets you switch profiles during a conversation. A fork inherits the profile selected at its source revision. A chat cannot grant itself a new profile.
 - **Settings** selects the model, renames the chat or requests a fresh title. A chat named `New chat` gets a separate tool-free title request after its first answer. Explicit titles win over a late suggestion.
 - **Model context** uses the selected revision for Rich, JSON and copy. Rich is read-only. **Limits** controls context and disclosure allowances.
 
 ```powershell
 ct agent chat rename $chat 'Pipeline review'
 ct agent chat model $chat $model
-ct agent chat permissions $chat --profile built-in:manual --permit-reads
-ct agent chat permissions $chat --profile built-in:manual
+ct agent profile create analysis
+ct agent chat create --model $model --profile analysis
+ct agent chat permissions $chat --profile analysis
+ct agent chat permissions $chat --profile built-in:active
 ct agent window navigate "chat/$chat/permissions"
 ct agent window navigate "chat/$chat/context/rich"
 ```

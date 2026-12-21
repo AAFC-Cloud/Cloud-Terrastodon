@@ -2,6 +2,7 @@ use crate::AgentApprovalStore;
 use crate::AgentRuleId;
 use crate::AgentRuleRecord;
 use crate::AgentRuleReviewDecision;
+use crate::CommandProfileId;
 use cloud_terrastodon_app::CliOutput;
 use eyre::Result;
 use eyre::eyre;
@@ -12,6 +13,9 @@ use teamy_cancellation::CancellationScope;
 /// Enable, keep disabled, or delete the revision shown by `ct agent rule list`.
 #[derive(Debug, Facet)]
 pub struct AgentRuleReviewArgs {
+    /// Profile containing this revision. Omit for the active profile.
+    #[facet(figue::named)]
+    pub profile: Option<CommandProfileId>,
     /// The rule's stable ID.
     #[facet(figue::positional)]
     pub id: AgentRuleId,
@@ -29,21 +33,23 @@ impl AgentRuleReviewArgs {
         scope: &CancellationScope,
         store: &AgentApprovalStore,
     ) -> Result<CliOutput> {
+        let profile = self.profile.unwrap_or_default();
         if self.decision == AgentRuleReviewDecision::Delete {
             let deleted = scope.with_deferral("deleting a disabled Agent Chat rule", |_| {
-                store.delete_rule(&self.id, self.revision)
+                store.delete_profile_rule(&profile, &self.id, self.revision)
             })?;
             return Ok(CliOutput::facet(deleted));
         }
         let policy = scope.with_deferral("saving an Agent Chat rule review", |_| {
-            store.review_rule(
+            store.review_profile_rule(
+                &profile,
                 &self.id,
                 self.revision,
                 self.decision == AgentRuleReviewDecision::Enable,
             )
         })?;
         let record = policy
-            .rule_records()
+            .profile_records(&profile)?
             .iter()
             .find(|record| record.id == self.id)
             .ok_or_else(|| {

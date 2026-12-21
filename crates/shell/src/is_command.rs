@@ -101,12 +101,14 @@ impl IsCommand {
     }
 
     fn expected_value(&self) -> Result<Value> {
-        facet_json::from_str(
-            self.expected
-                .as_deref()
-                .ok_or_else(|| eyre!("Presence checks require a request path"))?,
-        )
-        .wrap_err("reading the expected JSON value for is")
+        let value = self
+            .expected
+            .as_deref()
+            .ok_or_else(|| eyre!("Presence checks require a request path"))?;
+        if matches!(value, "permit" | "deny" | "ask" | "abstain") {
+            return Ok(Value::from(value));
+        }
+        facet_json::from_str(value).wrap_err("reading the expected JSON value for is")
     }
 
     pub(crate) fn compare(

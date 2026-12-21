@@ -91,16 +91,12 @@ impl NotebookAuthorizationPolicy {
             let mut prompt = NotebookCellApproval::runtime(
                 request.clone(),
                 ask.reason,
-                if request.origin == ExecutionOrigin::Agent {
-                    self.agent
-                        .as_ref()
-                        .is_some_and(|agent| agent.profile().force_ask)
-                } else {
-                    self.inner.profile().force_ask
-                },
+                ask.requires_confirmation,
             );
-            if request.origin == ExecutionOrigin::Agent {
-                prompt.rule_store = self.agent.as_ref().map(|policy| policy.store().clone());
+            if request.origin == ExecutionOrigin::Agent
+                && let Some(policy) = &self.agent
+            {
+                prompt.attach_profile(policy.profile().clone(), policy.store().clone());
             }
             self.prompts.send((prompt, sender)).map_err(|_| {
                 eyre!(
@@ -190,6 +186,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn named_azure_read_requires_account_review_before_session_use() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = AgentApprovalStore::new(dir.path().into());
+        let log = OperationAuthorizationDecisionLog::in_memory();
+        let policy = AgentCommandPolicy::new(Default::default(), store, log.clone());
+        let request = agent_request("az rg list --account admin --tenant example")?;
+        let omitted = agent_request("az rg list")?;
+        assert!(matches!(
+            policy.preview(&omitted).await?,
+            OperationAuthorizationDecision::Deny(_)
+        ));
+        assert!(matches!(
+            policy.preview(&agent_request("echo hi")?).await?,
+            OperationAuthorizationDecision::Ask(_)
+        ));
+        let decision = policy.preview(&request).await?;
+        assert!(
+            matches!(decision, OperationAuthorizationDecision::Ask(_)),
+            "{decision:?}"
+        );
+        assert!(log.history_for_operation(&request.operation)?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn unavailable_reviewer_cannot_authorize_a_policy_edit() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = AgentApprovalStore::new(dir.path().into());
@@ -210,13 +231,13 @@ mod tests {
                 let (prompts, receiver) = mpsc::unbounded_channel();
                 drop(receiver);
                 let mut policy = NotebookAuthorizationPolicy::new(
-                    CommandProfilePolicy::new(CommandProfile::manual(), vec![], log.clone()),
+                    CommandProfilePolicy::new(CommandProfile::default(), vec![], log.clone()),
                     Context::default(),
                     prompts,
                     scope.clone(),
                 );
                 policy.agent = Some(AgentCommandPolicy::new(
-                    CommandProfile::read_only_core()?,
+                    Default::default(),
                     store.clone(),
                     log.clone(),
                 ));
@@ -260,9 +281,9 @@ mod tests {
             let log = OperationAuthorizationDecisionLog::in_memory();
             let (sender, mut prompts) = mpsc::unbounded_channel();
             let mut policy = NotebookAuthorizationPolicy::new(
-                CommandProfilePolicy::new(CommandProfile::strict_ask()?, vec![], log.clone()),
+                CommandProfilePolicy::new(CommandProfile::default(), vec![], log.clone()),
                 Context::default(),sender,scope.clone());
-            policy.agent = Some(AgentCommandPolicy::new(CommandProfile::always_ask(),AgentApprovalStore::new(dir.path().into()),log.clone()));
+            policy.agent = Some(AgentCommandPolicy::new(Default::default(),AgentApprovalStore::new(dir.path().into()),log.clone()));
             for continuation in [DenyContinuationMode::Continue,DenyContinuationMode::Stop] {
                 let review = async {
                     let (mut prompt, reply) = prompts.recv().await.unwrap();
@@ -286,6 +307,9 @@ mod tests {
     async fn run_as_existing_job_observes_saved_denials() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = AgentApprovalStore::new(dir.path().into());
+        store.enable_shell_rules(vec![
+            "if { $request.read_only | is true } { permit }".parse()?,
+        ])?;
         let blocked = agent_request("echo blocked")?;
         let other = agent_request("echo allowed")?;
         let log = OperationAuthorizationDecisionLog::in_memory();
@@ -293,13 +317,13 @@ mod tests {
         CancellationToken::new()
             .with_async_scope(async |scope| {
                 let mut policy = NotebookAuthorizationPolicy::new(
-                    CommandProfilePolicy::new(CommandProfile::strict_ask()?, vec![], log.clone()),
+                    CommandProfilePolicy::new(CommandProfile::default(), vec![], log.clone()),
                     Context::default(),
                     sender,
                     scope,
                 );
                 policy.agent = Some(AgentCommandPolicy::new(
-                    CommandProfile::read_only_core()?,
+                    Default::default(),
                     store.clone(),
                     log,
                 ));
@@ -351,7 +375,11 @@ mod tests {
             .with_async_scope(async |scope| {
                 let mut policy = NotebookAuthorizationPolicy::new(
                     CommandProfilePolicy::new(
-                        CommandProfile::read_only_core()?,
+                        store
+                            .enable_shell_rules(vec![
+                                r#"if { $request.origin | is '"user"' } { permit }"#.parse()?,
+                            ])?
+                            .profile(&Default::default())?,
                         vec![],
                         log.clone(),
                     ),
@@ -360,7 +388,7 @@ mod tests {
                     scope.clone(),
                 );
                 policy.agent = Some(AgentCommandPolicy::new(
-                    CommandProfile::always_ask(),
+                    Default::default(),
                     store,
                     log.clone(),
                 ));
@@ -440,11 +468,7 @@ mod tests {
         CancellationToken::new()
             .with_async_scope(async |scope| {
                 let policy = NotebookAuthorizationPolicy::new(
-                    CommandProfilePolicy::new(
-                        CommandProfile::strict_ask()?,
-                        Vec::new(),
-                        log.clone(),
-                    ),
+                    CommandProfilePolicy::new(CommandProfile::default(), Vec::new(), log.clone()),
                     Context::default(),
                     sender,
                     scope,

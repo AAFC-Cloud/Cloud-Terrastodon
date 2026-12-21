@@ -1,5 +1,6 @@
 use crate::notebook_view::NotebookView;
 use crate::portal_tab_target::PortalTabTarget;
+use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::NotebookSummary;
 use facet::Facet;
 use jiff::Timestamp;
@@ -10,8 +11,7 @@ pub(crate) struct NotebookRow {
     pub title: String,
     pub revision: String,
     pub cells: usize,
-    pub human_profile: String,
-    pub agent_profile: String,
+    pub profile: String,
     pub write_grants: Option<usize>,
     pub session: String,
     pub updated_at: Timestamp,
@@ -23,13 +23,32 @@ impl NotebookRow {
         summary: &NotebookSummary,
         write_grants: Option<usize>,
         session: String,
+        active: Option<&CommandProfileId>,
     ) -> Self {
+        let label = |id: &CommandProfileId| {
+            if id.follows_active() {
+                active.map_or_else(
+                    || "Follow default".to_owned(),
+                    |current| format!("Follow default · {current}"),
+                )
+            } else {
+                id.to_string()
+            }
+        };
+        let profile = if summary.human_profile_id == summary.agent_profile_id {
+            label(&summary.human_profile_id)
+        } else {
+            format!(
+                "Human {} · Agent {}",
+                label(&summary.human_profile_id),
+                label(&summary.agent_profile_id)
+            )
+        };
         Self {
             title: summary.title.clone(),
             revision: format!("r{}", summary.revision),
             cells: summary.cell_count,
-            human_profile: summary.human_profile_id.to_string(),
-            agent_profile: summary.agent_profile_id.to_string(),
+            profile,
             write_grants,
             session,
             updated_at: summary.updated_at,

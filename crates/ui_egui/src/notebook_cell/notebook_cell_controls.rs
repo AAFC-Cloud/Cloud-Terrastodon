@@ -307,6 +307,7 @@ impl NotebookCell {
 
     pub(super) fn show_status(&self, ui: &mut Ui) {
         if self.name.is_none()
+            && !self.auto_needs_review
             && !self.has_task()
             && !self.needs_review()
             && !self.disclosure.allows_agent_read()
@@ -328,7 +329,9 @@ impl NotebookCell {
             if self.trace_enabled && self.trace.is_none() {
                 ui.weak("Trace enabled");
             }
-            if self.pause.is_some() {
+            if self.auto_needs_review {
+                ui.weak("Select Run to review permissions");
+            } else if self.pause.is_some() {
                 ui.weak("Paused");
             } else if self.needs_response() {
                 ui.weak("Waiting for approval");

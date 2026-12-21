@@ -1,6 +1,6 @@
 use crate::AgentApprovalStore;
 use crate::AgentCommandPolicy;
-use crate::CommandProfile;
+use crate::CommandProfileId;
 use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;
@@ -59,7 +59,7 @@ impl ShellRunAs {
         } else {
             let log = OperationAuthorizationDecisionLog::open_shared(store.decision_log_path())?;
             executor = executor.with_authorization_policy(Arc::new(AgentCommandPolicy::new(
-                CommandProfile::read_only_core()?,
+                CommandProfileId::default(),
                 store.clone(),
                 log.for_job(parent.cancellation()),
             )));
@@ -72,6 +72,16 @@ impl ShellRunAs {
 mod tests {
     use super::*;
     use crate::AgentApprovalRule;
+    fn deny_agent_command(name: &str) -> Result<ShellRuleExpression> {
+        let operation = crate::AgentShellCommand::resolve(name)?.canonical_operation_name();
+        let rule =
+            ShellRuleExpression::for_operation_decision(&operation, None, AgentApprovalRule::Deny)?;
+        format!(
+            r#"if {{ $request.origin | is '"agent"' }} {{ {} }}"#,
+            rule.as_str()
+        )
+        .parse()
+    }
     use crate::AuthPreflightReport;
     use crate::CloudTerrastodonShellExpression as Expression;
     use crate::CommandProfilePolicy;
@@ -89,6 +99,12 @@ mod tests {
         use cloud_terrastodon_execution::DisclosurePolicy;
         let dir = tempfile::tempdir()?;
         let store = AgentApprovalStore::new(dir.path().into());
+        // A permitted logging operation must still reject hidden content.
+        store.enable_shell_rules(vec![ShellRuleExpression::for_operation_decision(
+            &crate::AgentShellCommand::resolve("info")?.canonical_operation_name(),
+            None,
+            AgentApprovalRule::Allow,
+        )?])?;
         CancellationToken::new()
             .with_async_scope(async |scope| {
                 let exec = notebook_executor(scope, &store)?;
@@ -207,8 +223,17 @@ mod tests {
                 .with_surface(ExpressionSurface::NotebookCell),
         )
         .with_authorization_policy(Arc::new(CommandProfilePolicy::for_agent(
-            CommandProfile::read_only_core()?,
-            &store.load()?,
+            &CommandProfileId::default(),
+            // Exercise stream ownership and private-workspace restrictions
+            // after admission of the fixture's reads and local assignments.
+            &store.enable_shell_rules(vec![
+                "if { $request.read_only | is true } { permit }".parse()?,
+                ShellRuleExpression::for_operation_decision(
+                    &crate::AgentShellCommand::resolve("variable set")?.canonical_operation_name(),
+                    None,
+                    AgentApprovalRule::Allow,
+                )?,
+            ])?,
             OperationAuthorizationDecisionLog::open_shared(store.decision_log_path())?
                 .for_job(&scope),
         )?)))
@@ -278,7 +303,7 @@ mod tests {
     async fn run_as_row_scope_survives_a_nested_filter() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = AgentApprovalStore::new(dir.path().into());
-        store.set(&"count".parse()?, AgentApprovalRule::Deny)?;
+        store.enable_shell_rules(vec![deny_agent_command("count")?])?;
         CancellationToken::new()
             .with_async_scope(async |scope| {
                 let executor = notebook_executor(scope, &store)?;
@@ -296,11 +321,8 @@ mod tests {
                     .await?;
                 let error = run("[1] | select { [1] | run-as agent { where { $_ > 0 } | count } }")
                     .await
-                    .expect_err("agent count must still hit the saved command gate");
-                assert!(
-                    format!("{error:#}").contains("denied by command gate"),
-                    "{error:#}"
-                );
+                    .expect_err("agent count must still hit the saved rule");
+                assert!(format!("{error:#}").contains("denied by rule"), "{error:#}");
                 eyre::Ok(())
             })
             .await
@@ -310,7 +332,7 @@ mod tests {
     async fn run_as_preflight_walks_nested_row_programs() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = AgentApprovalStore::new(dir.path().into());
-        store.set(&"count".parse()?, AgentApprovalRule::Deny)?;
+        store.enable_shell_rules(vec![deny_agent_command("count")?])?;
         CancellationToken::new()
             .with_async_scope(async |scope| {
                 let executor = notebook_executor(scope, &store)?;
@@ -1080,7 +1102,11 @@ mod tests {
             .single_stage()?
             .to_decision_request(ExecutionOrigin::Agent, context.clone());
         let rule = ShellRuleExpression::for_agent_denial(&reviewed, &["text".into()], false)?;
-        let policy = store.enable_shell_rules(vec![rule])?;
+        store.enable_test_reads()?;
+        let policy = store.enable_shell_rules(vec![
+            rule,
+            r#"if { $request.origin | is '"user"' } { permit }"#.parse()?,
+        ])?;
         CancellationToken::new()
             .with_async_scope(async |scope| {
                 let exec = CloudTerrastodonExecutor::new(
@@ -1091,7 +1117,7 @@ mod tests {
                 .with_scope_context(context)
                 .with_authorization_policy(Arc::new(
                     CommandProfilePolicy::for_agent(
-                        CommandProfile::read_only_core()?,
+                        &CommandProfileId::default(),
                         &policy,
                         OperationAuthorizationDecisionLog::in_memory(),
                     )?,
@@ -1185,7 +1211,10 @@ mod tests {
         use crate::CloudTerrastodonShellContext;
         let directory = tempfile::tempdir()?;
         let store = AgentApprovalStore::new(directory.path().into());
-        let rules = store.set(&"echo".parse()?, AgentApprovalRule::Deny)?;
+        let rules = store.enable_shell_rules(vec![
+            deny_agent_command("echo")?,
+            r#"if { $request.origin | is '"user"' } { permit }"#.parse()?,
+        ])?;
         CancellationToken::new()
             .with_async_scope(async |scope| {
                 let executor = CloudTerrastodonExecutor::new(
@@ -1208,7 +1237,7 @@ mod tests {
                     .err()
                     .expect("the embedded store denies echo");
                 assert!(
-                    format!("{denied:#}").contains("denied by command gate"),
+                    format!("{denied:#}").contains("denied by rule"),
                     "{denied:#}"
                 );
 
@@ -1220,7 +1249,7 @@ mod tests {
                             .with_surface(ExpressionSurface::NotebookCell),
                     )
                     .with_authorization_policy(Arc::new(CommandProfilePolicy::new(
-                        CommandProfile::strict_ask()?,
+                        crate::CommandProfile::default(),
                         rules.shell_rules().to_vec(),
                         OperationAuthorizationDecisionLog::in_memory(),
                     )));
@@ -1240,11 +1269,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn run_as_respects_saved_command_gates_and_preserves_chat_identity() -> Result<()> {
+    async fn run_as_respects_saved_rules_and_preserves_chat_identity() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = AgentApprovalStore::new(dir.path().into());
-        let mut policy = store.load()?;
-        policy.set(&"echo".parse()?, AgentApprovalRule::Deny);
+        store.enable_test_reads()?;
+        let policy = store.enable_shell_rules(vec![deny_agent_command("echo")?])?;
         let stages = "run-as agent { echo hi }; echo hi"
             .parse::<Expression>()?
             .review_stages(None)?;
@@ -1263,7 +1292,7 @@ mod tests {
                 )
                 .with_authorization_policy(Arc::new(
                     CommandProfilePolicy::for_agent(
-                        CommandProfile::read_only_core()?,
+                        &CommandProfileId::default(),
                         &policy,
                         OperationAuthorizationDecisionLog::in_memory(),
                     )?,

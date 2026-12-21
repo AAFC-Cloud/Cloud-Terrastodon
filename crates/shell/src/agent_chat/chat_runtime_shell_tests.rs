@@ -5,7 +5,6 @@
 
 use crate::AgentApprovalPolicy;
 use crate::AgentApprovalRule;
-use crate::AgentApprovalTarget;
 use crate::CloudTerrastodonShellExpression;
 use crate::ShellRuleEngine;
 use crate::ShellRuleEntry;
@@ -273,10 +272,7 @@ async fn identity_lists_prepare_without_authentication_and_require_command_appro
                         .effective_rule,
                     AgentApprovalRule::Ask
                 );
-                policy.set(
-                    &AgentApprovalTarget::Command(stage.command.clone()),
-                    AgentApprovalRule::Allow,
-                );
+                policy.add_shell_rule("identity-list", stage.exact_permit_rule()?)?;
                 assert_eq!(
                     prepared.approval_evaluations(&policy)?[0]
                         .evaluation
