@@ -28,7 +28,6 @@ use eframe::egui::ScrollArea;
 use eframe::egui::Sense;
 use eframe::egui::TextWrapMode;
 use eframe::egui::Ui;
-use eframe::egui::UiBuilder;
 use eframe::egui::Vec2;
 use egui_extras::Column;
 use egui_extras::TableRow;
@@ -755,11 +754,6 @@ impl<'a> ReflectedTable<'a> {
                     })
                     .body(|mut body| {
                         let background = TableRowBackground::new(&mut body);
-                        let column_width = body.widths().iter().sum::<f32>();
-                        let gaps = body.widths().len().saturating_sub(1) as f32;
-                        let table_clip = body.ui_mut().clip_rect();
-                        let full_width =
-                            column_width + gaps * body.ui_mut().spacing().item_spacing.x;
                         if self.inline_height.is_some() {
                             // An outer scroll area can clip every row. Reserve the
                             // full body even when the virtual row iterator draws none.
@@ -772,7 +766,7 @@ impl<'a> ReflectedTable<'a> {
                                 .sum::<f32>();
                             body.ui_mut()
                                 .set_min_height(regular_height + details_height);
-                            if !table_clip.is_positive() {
+                            if !body.ui_mut().clip_rect().is_positive() {
                                 return;
                             }
                         }
@@ -787,16 +781,12 @@ impl<'a> ReflectedTable<'a> {
                                 && let (id, Some(value)) = row_at(index)
                             {
                                 row.col(|ui| {
-                                    let mut rect = ui.max_rect();
-                                    rect.set_width(full_width);
-                                    rect = rect.shrink2(Vec2::new(8.0, 4.0));
-                                    let mut child = ui.new_child(
-                                        UiBuilder::new()
-                                            .id(expansion_id.with(id))
-                                            .max_rect(rect)
-                                            .layout(Layout::top_down(Align::Min)),
+                                    let mut child = background.spanning_ui(
+                                        ui,
+                                        expansion_id.with(id),
+                                        Layout::top_down(Align::Min),
+                                        Vec2::new(8.0, 4.0),
                                     );
-                                    child.set_clip_rect(table_clip.intersect(rect));
                                     if let Some(open) =
                                         details.show(&mut child, value.into(), height)
                                     {
@@ -816,7 +806,6 @@ impl<'a> ReflectedTable<'a> {
                                     &background,
                                     table_id,
                                     self.selection_enabled,
-                                    expandable,
                                     |ui| {
                                         let count = heading
                                             .visible_rows
@@ -1260,26 +1249,104 @@ mod tests {
         }));
     }
 
-    #[test]
-    fn row_expansion_controls_update_only_the_matching_rows() {
-        struct Details;
+    struct Details;
 
-        impl<'row> ReflectedTableRowDetails<'row> for Details {
-            fn height(&self, _row: ReflectedValue<'row>) -> f32 {
-                36.0
-            }
-
-            fn show(
-                &mut self,
-                ui: &mut Ui,
-                row: ReflectedValue<'row>,
-                _height: f32,
-            ) -> Option<PortalTabOpen> {
-                ui.label(row.table_text()?);
-                None
-            }
+    impl<'row> ReflectedTableRowDetails<'row> for Details {
+        fn height(&self, _row: ReflectedValue<'row>) -> f32 {
+            36.0
         }
 
+        fn show(
+            &mut self,
+            ui: &mut Ui,
+            row: ReflectedValue<'row>,
+            _height: f32,
+        ) -> Option<PortalTabOpen> {
+            ui.label(row.table_text()?);
+            None
+        }
+    }
+
+    #[test]
+    fn group_heading_spans_columns_and_toggles_from_the_count() {
+        let rows = [Record {
+            label: "Example command family".into(),
+            id: "example-command".into(),
+            credential: String::new(),
+        }];
+        let columns = [
+            ReflectedTableColumn::new("Family", "label")
+                .with_width(76.)
+                .groupable(),
+            ReflectedTableColumn::new("Command", "id").with_width(340.),
+        ];
+        for selection in [false, true] {
+            let context = Context::default();
+            let draw = |events| {
+                let mut frame = context.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 400.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let mut table =
+                            ReflectedTable::new("commands", &columns).initially_grouped_by("label");
+                        if !selection {
+                            table = table.without_selection();
+                        }
+                        table.show_explorable_with_details(
+                            ui,
+                            &rows,
+                            |row| Id::new(&row.id),
+                            &mut HashMap::new(),
+                            |_| {},
+                            &mut Details,
+                        );
+                    },
+                );
+                frame.textures_delta.clear();
+                frame
+            };
+            let heading = |frame: &FullOutput, arrow| {
+                let label = format!("{arrow} Example command family (1)");
+                frame
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        Shape::Text(text) if text.galley.text() == label => {
+                            assert!(!text.galley.elided);
+                            let rect = text.visual_bounding_rect();
+                            assert!(clipped.clip_rect.contains_rect(rect));
+                            Some(rect.right_center() - Vec2::new(5.0, 0.0))
+                        }
+                        _ => None,
+                    })
+                    .expect("visible group name and count")
+            };
+            draw(vec![]);
+            for (arrow, next, visible) in [("▾", "▸", false), ("▸", "▾", true)] {
+                let pos = heading(&draw(vec![]), arrow);
+                for pressed in [true, false] {
+                    draw(vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ]);
+                }
+                let frame = draw(vec![]);
+                heading(&frame, next);
+                assert_eq!(frame.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == "example-command")), visible);
+            }
+        }
+    }
+
+    #[test]
+    fn row_expansion_controls_update_only_the_matching_rows() {
         let context = Context::default();
         let rows = ["Zulu", "Alpha two", "Alpha one"];
         let columns = [ReflectedTableColumn::new("Name", "")];

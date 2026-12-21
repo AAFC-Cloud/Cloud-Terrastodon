@@ -1,9 +1,13 @@
 use eframe::egui::Color32;
 use eframe::egui::CornerRadius;
+use eframe::egui::Id;
+use eframe::egui::Layout;
 use eframe::egui::Painter;
+use eframe::egui::Rect;
 use eframe::egui::Shape;
 use eframe::egui::Stroke;
 use eframe::egui::Ui;
+use eframe::egui::UiBuilder;
 use eframe::egui::Vec2;
 use eframe::egui::emath::GuiRounding as _;
 use egui_extras::TableBody;
@@ -30,6 +34,27 @@ impl TableRowBackground {
         }
     }
 
+    fn row_rect(&self, first_cell: &Ui) -> Rect {
+        let mut rect = first_cell.max_rect();
+        rect.set_width(self.width);
+        rect
+    }
+
+    /// Start in the first cell, but let a heading or detail use all columns.
+    /// Keep the table viewport's clip and leave column sizing to the data rows.
+    pub(crate) fn spanning_ui(
+        &self,
+        first_cell: &mut Ui,
+        id: Id,
+        layout: Layout,
+        inset: Vec2,
+    ) -> Ui {
+        let rect = self.row_rect(first_cell).shrink2(inset);
+        let mut child = first_cell.new_child(UiBuilder::new().id(id).max_rect(rect).layout(layout));
+        child.set_clip_rect(self.painter.clip_rect().intersect(rect));
+        child
+    }
+
     /// The first cell supplies the row's position and its selection after handling input.
     pub(crate) fn first_cell(
         &self,
@@ -37,9 +62,7 @@ impl TableRowBackground {
         add_contents: impl FnOnce(&mut Ui) -> bool,
     ) {
         row.col(|ui| {
-            let mut rect = ui.max_rect();
-            rect.set_width(self.width);
-            let rect = rect.expand2(self.half_spacing).round_ui();
+            let rect = self.row_rect(ui).expand2(self.half_spacing).round_ui();
             let mut hover_rect = rect.intersect(self.painter.clip_rect());
             // Give the shared boundary to the next row when the pointer sits on it.
             hover_rect.max.y = hover_rect.max.y.next_down();

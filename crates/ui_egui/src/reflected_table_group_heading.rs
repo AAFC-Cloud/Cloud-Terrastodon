@@ -1,9 +1,12 @@
 use crate::reflected_table_group::ReflectedTableGroup;
 use crate::table_row_background::TableRowBackground;
+use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::Id;
+use eframe::egui::Layout;
 use eframe::egui::RichText;
 use eframe::egui::Ui;
+use eframe::egui::Vec2;
 use egui_extras::TableRow;
 use std::ops::Range;
 
@@ -27,26 +30,21 @@ impl ReflectedTableGroupHeading {
         background: &TableRowBackground,
         table_id: Id,
         selection_enabled: bool,
-        expandable: bool,
         check: impl FnOnce(&mut Ui) -> bool,
     ) -> bool {
+        let id = Self::expansion_id(table_id, self.group.id);
         let mut toggled = false;
-        if selection_enabled {
-            background.first_cell(row, check);
-            if expandable {
-                row.col(|_| {});
-            }
-            row.col(|ui| toggled = self.show_toggle(ui, table_id));
-        } else {
-            background.first_cell(row, |ui| {
-                toggled = self.show_toggle(ui, table_id);
-                false
-            });
-        }
+        background.first_cell(row, |ui| {
+            let mut heading =
+                background.spanning_ui(ui, id, Layout::left_to_right(Align::Center), Vec2::ZERO);
+            let selected = selection_enabled && check(&mut heading);
+            toggled = self.show_toggle(&mut heading, id);
+            selected
+        });
         toggled
     }
 
-    fn show_toggle(&self, ui: &mut Ui, table_id: Id) -> bool {
+    fn show_toggle(&self, ui: &mut Ui, id: Id) -> bool {
         let (arrow, action) = if self.expanded {
             ("▾", "Collapse")
         } else {
@@ -61,7 +59,6 @@ impl ReflectedTableGroupHeading {
             .on_hover_text(format!("{action} {label}"))
             .clicked();
         if clicked {
-            let id = Self::expansion_id(table_id, self.group.id);
             ui.data_mut(|data| data.insert_temp(id, !self.expanded));
             ui.ctx().request_repaint();
         }
