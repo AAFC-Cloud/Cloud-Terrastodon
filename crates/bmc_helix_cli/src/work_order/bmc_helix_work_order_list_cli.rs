@@ -93,9 +93,4 @@ impl Operation for BmcHelixWorkOrderListArgs {
 
 cloud_terrastodon_registry::register_thing!(BmcHelixWorkOrderListArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    BmcHelixWorkOrderListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(BmcHelixWorkOrderListArgs, cli);

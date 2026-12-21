@@ -95,12 +95,7 @@ async fn prepare_entra_group_member_remove(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureEntraGroupMemberRemoveArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureEntraGroupMemberRemoveArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureEntraGroupMemberRemoveArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureEntraGroupMemberRemoveArgs,
     prepare_entra_group_member_remove

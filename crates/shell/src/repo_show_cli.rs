@@ -8,4 +8,4 @@ pub struct RepoShowArgs {
     pub name: Option<String>,
 }
 cloud_terrastodon_registry::register_thing!(RepoShowArgs);
-cloud_terrastodon_registry::register_agent_command!(RepoShowArgs, ask_by_default: false, effects = [Read]);
+cloud_terrastodon_registry::register_agent_command!(RepoShowArgs, effects = [Read]);

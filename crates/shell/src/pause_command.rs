@@ -7,7 +7,7 @@ pub struct PauseCommand {
     pub message: Option<String>,
 }
 cloud_terrastodon_registry::register_thing!(PauseCommand);
-cloud_terrastodon_registry::register_agent_command!(PauseCommand, ask_by_default: true, effects = [Solicit]);
+cloud_terrastodon_registry::register_agent_command!(PauseCommand, effects = [Solicit]);
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;

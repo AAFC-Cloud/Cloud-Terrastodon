@@ -134,12 +134,7 @@ impl Operation for AccountSessionListArgs {
 
 cloud_terrastodon_registry::register_thing!(AccountSessionListArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AccountSessionListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AccountSessionListArgs, cli);
 
 #[cfg(test)]
 mod tests {

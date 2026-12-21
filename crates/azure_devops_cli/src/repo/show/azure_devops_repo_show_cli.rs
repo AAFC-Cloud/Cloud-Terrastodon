@@ -128,11 +128,6 @@ async fn prepare_repo_show(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsRepoShowArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsRepoShowArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsRepoShowArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(AzureDevOpsRepoShowArgs, prepare_repo_show);

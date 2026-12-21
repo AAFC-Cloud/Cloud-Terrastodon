@@ -42,8 +42,4 @@ impl AgentChatDraftDequeueArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AgentChatDraftDequeueArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    AgentChatDraftDequeueArgs,
-    ask_by_default: true,
-    effects = [Write],
-);
+cloud_terrastodon_registry::register_agent_command!(AgentChatDraftDequeueArgs, effects = [Write]);

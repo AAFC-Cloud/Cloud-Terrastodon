@@ -99,12 +99,7 @@ async fn prepare_azure_devops_agent_pool_list(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsAgentPoolListArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsAgentPoolListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsAgentPoolListArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     AzureDevOpsAgentPoolListArgs,

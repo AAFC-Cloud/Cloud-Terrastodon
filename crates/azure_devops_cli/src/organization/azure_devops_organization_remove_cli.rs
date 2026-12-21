@@ -77,9 +77,4 @@ impl AzureDevOpsOrganizationRemoveArgs {
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsOrganizationRemoveArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsOrganizationRemoveArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsOrganizationRemoveArgs, cli);

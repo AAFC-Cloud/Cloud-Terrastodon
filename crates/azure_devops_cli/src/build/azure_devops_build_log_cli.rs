@@ -129,12 +129,7 @@ async fn prepare_build_log(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsBuildLogArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsBuildLogArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsBuildLogArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(AzureDevOpsBuildLogArgs, prepare_build_log);
 

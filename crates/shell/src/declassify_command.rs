@@ -78,7 +78,7 @@ impl DeclassifyCommand {
     }
 }
 cloud_terrastodon_registry::register_thing!(DeclassifyCommand);
-cloud_terrastodon_registry::register_agent_command!(DeclassifyCommand, ask_by_default: false, effects = []);
+cloud_terrastodon_registry::register_agent_command!(DeclassifyCommand, effects = []);
 crate::register_shell_command_context!(
     DeclassifyCommand,
     ShellCommandContextRequirement::new::<DeclassifyCommand>()

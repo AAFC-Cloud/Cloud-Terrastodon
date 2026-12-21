@@ -88,12 +88,7 @@ async fn prepare_role_assignment_list(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureRoleAssignmentListArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureRoleAssignmentListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureRoleAssignmentListArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureRoleAssignmentListArgs,
     prepare_role_assignment_list

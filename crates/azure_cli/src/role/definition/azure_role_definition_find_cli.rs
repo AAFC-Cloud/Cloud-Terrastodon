@@ -158,12 +158,7 @@ async fn prepare_role_definition_find(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureRoleDefinitionFindArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureRoleDefinitionFindArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureRoleDefinitionFindArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureRoleDefinitionFindArgs,
     prepare_role_definition_find

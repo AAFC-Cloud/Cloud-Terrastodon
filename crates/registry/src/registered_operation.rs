@@ -165,7 +165,7 @@ impl RegisteredOperation {
 
 /// Register an operation for an independently registered argument `Thing`.
 ///
-/// - `cli { ask_by_default: ... }` attaches a `RegisteredCliLeaf` adapter and
+/// - `cli` attaches a `RegisteredCliLeaf` adapter and
 ///   derives effects and read-only subspace metadata directly from the
 ///   operation's `ActionSubspace` enum.
 /// - `provider` exports a companion's typed contract without linking CT's
@@ -198,7 +198,7 @@ macro_rules! register_operation {
             );
         };
     };
-    ($args:ty, cli { ask_by_default: $ask:expr $(,)? } $(,)?) => {
+    ($args:ty, cli $(,)?) => {
         const _: () = {
             $crate::register_operation!(@action_space $args, ::cloud_terrastodon_execution::Operation);
 
@@ -224,7 +224,6 @@ macro_rules! register_operation {
             static ADAPTER: ::cloud_terrastodon_app::RegisteredCliLeaf =
                 ::cloud_terrastodon_app::RegisteredCliLeaf::for_operation::<$args>(
                     possible_effects,
-                    $ask,
                 );
 
             $crate::register_operation!(

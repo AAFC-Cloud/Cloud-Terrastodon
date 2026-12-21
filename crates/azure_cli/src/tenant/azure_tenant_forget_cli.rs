@@ -70,9 +70,4 @@ impl AzureTenantForgetArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AzureTenantForgetArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureTenantForgetArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureTenantForgetArgs, cli);

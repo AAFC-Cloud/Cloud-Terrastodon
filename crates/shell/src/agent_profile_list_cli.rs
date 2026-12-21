@@ -27,7 +27,7 @@ impl AgentProfileListArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AgentProfileListArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentProfileListArgs, ask_by_default: true, effects = [Read]);
+cloud_terrastodon_registry::register_agent_command!(AgentProfileListArgs, effects = [Read]);
 crate::register_shell_command_context!(
     AgentProfileListArgs,
     ShellCommandContextRequirement::new::<AgentProfileListArgs>()

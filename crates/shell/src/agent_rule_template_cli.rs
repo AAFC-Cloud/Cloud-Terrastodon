@@ -73,7 +73,7 @@ impl AgentRuleTemplateArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AgentRuleTemplateArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentRuleTemplateArgs, ask_by_default: true, effects = []);
+cloud_terrastodon_registry::register_agent_command!(AgentRuleTemplateArgs, effects = []);
 crate::register_shell_command_context!(
     AgentRuleTemplateArgs,
     ShellCommandContextRequirement::new::<AgentRuleTemplateArgs>()

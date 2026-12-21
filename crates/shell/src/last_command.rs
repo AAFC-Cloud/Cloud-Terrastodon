@@ -60,4 +60,4 @@ impl LastCommand {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(LastCommand, ask_by_default: false, effects = []);
+cloud_terrastodon_registry::register_agent_command!(LastCommand, effects = []);

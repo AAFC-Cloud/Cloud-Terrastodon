@@ -67,11 +67,7 @@ impl Operation for RequestCommand {
 }
 
 cloud_terrastodon_registry::register_thing!(RequestCommand);
-cloud_terrastodon_registry::register_agent_command!(
-    RequestCommand,
-    ask_by_default: false,
-    effects = [],
-);
+cloud_terrastodon_registry::register_agent_command!(RequestCommand, effects = []);
 crate::register_shell_command_context!(
     RequestCommand,
     ShellCommandContextRequirement::new::<RequestCommand>()

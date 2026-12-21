@@ -46,11 +46,7 @@ impl NotebookCancelArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(NotebookCancelArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    NotebookCancelArgs,
-    ask_by_default: true,
-    effects = [Write],
-);
+cloud_terrastodon_registry::register_agent_command!(NotebookCancelArgs, effects = [Write]);
 crate::register_shell_command_context!(
     NotebookCancelArgs,
     ShellCommandContextRequirement::new::<NotebookCancelArgs>().with_required_contexts(&[

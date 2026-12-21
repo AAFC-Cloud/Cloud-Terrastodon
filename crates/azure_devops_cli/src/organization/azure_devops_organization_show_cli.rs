@@ -127,7 +127,6 @@ cloud_terrastodon_registry::register_thing!(AzureDevOpsOrganizationShowArgs);
 cloud_terrastodon_app::register_cli_leaf!(
     AzureDevOpsOrganizationShowArgs,
     agent_review = {
-        ask_by_default: true,
         local_effects: &[Effect::Read],
         requests: &[],
         output_shape: Some(TrackedAzureDevOpsOrganization::SHAPE),

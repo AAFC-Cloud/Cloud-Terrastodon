@@ -3,4 +3,4 @@ use facet::Facet;
 #[derive(Clone, Facet)]
 pub struct BackgroundCommand {}
 cloud_terrastodon_registry::register_thing!(BackgroundCommand);
-cloud_terrastodon_registry::register_agent_command!(BackgroundCommand, ask_by_default: false, effects = []);
+cloud_terrastodon_registry::register_agent_command!(BackgroundCommand, effects = []);

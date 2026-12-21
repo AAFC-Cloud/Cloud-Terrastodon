@@ -8,4 +8,4 @@ pub struct WarnCommand {
 }
 
 cloud_terrastodon_registry::register_thing!(WarnCommand);
-cloud_terrastodon_registry::register_agent_command!(WarnCommand, ask_by_default: true, effects = [Write]);
+cloud_terrastodon_registry::register_agent_command!(WarnCommand, effects = [Write]);

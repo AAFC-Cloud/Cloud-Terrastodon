@@ -62,9 +62,4 @@ impl Operation for BmcHelixServerRemoveArgs {
 
 cloud_terrastodon_registry::register_thing!(BmcHelixServerRemoveArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    BmcHelixServerRemoveArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(BmcHelixServerRemoveArgs, cli);

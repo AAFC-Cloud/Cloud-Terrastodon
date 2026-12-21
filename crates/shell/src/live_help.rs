@@ -102,7 +102,6 @@ impl ShellHelpCommand {
                 .as_ref()
                 .map(|op| op.effects.clone())
                 .unwrap_or_default(),
-            ask_by_default: leaf.then_some(true),
             available_to_agent: leaf.then_some(agent),
         })
     }

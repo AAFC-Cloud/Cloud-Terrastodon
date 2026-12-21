@@ -6,7 +6,7 @@ pub struct VariableUnsetCommand {
     pub name: String,
 }
 cloud_terrastodon_registry::register_thing!(VariableUnsetCommand);
-cloud_terrastodon_registry::register_agent_command!(VariableUnsetCommand,ask_by_default: true,effects=[Write]);
+cloud_terrastodon_registry::register_agent_command!(VariableUnsetCommand, effects = [Write]);
 crate::register_shell_command_context!(
     VariableUnsetCommand,
     crate::ShellCommandContextRequirement::new::<VariableUnsetCommand>()

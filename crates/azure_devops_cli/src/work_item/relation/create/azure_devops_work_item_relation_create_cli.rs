@@ -83,12 +83,7 @@ async fn prepare_work_item_relation_create(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsWorkItemRelationCreateArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsWorkItemRelationCreateArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsWorkItemRelationCreateArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     AzureDevOpsWorkItemRelationCreateArgs,

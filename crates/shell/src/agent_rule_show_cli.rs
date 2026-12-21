@@ -51,7 +51,7 @@ impl AgentRuleShowArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AgentRuleShowArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentRuleShowArgs, ask_by_default: true, effects = [Read]);
+cloud_terrastodon_registry::register_agent_command!(AgentRuleShowArgs, effects = [Read]);
 crate::register_shell_command_context!(
     AgentRuleShowArgs,
     ShellCommandContextRequirement::new::<AgentRuleShowArgs>()

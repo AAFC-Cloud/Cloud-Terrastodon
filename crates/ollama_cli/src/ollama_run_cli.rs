@@ -195,7 +195,6 @@ cloud_terrastodon_registry::register_thing!(OllamaRunArgs);
 cloud_terrastodon_app::register_cli_leaf!(
     OllamaRunArgs,
     agent_review = {
-        ask_by_default: true,
         local_effects: &[Effect::Read],
         requests: &[],
         output_shape: Some(String::SHAPE),

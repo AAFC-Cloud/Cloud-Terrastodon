@@ -84,7 +84,7 @@ impl FlattenCommand {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(FlattenCommand, ask_by_default: false, effects = []);
+cloud_terrastodon_registry::register_agent_command!(FlattenCommand, effects = []);
 
 #[cfg(test)]
 mod tests {

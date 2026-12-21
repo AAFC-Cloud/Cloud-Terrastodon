@@ -84,9 +84,4 @@ impl GiteaOrgListArgs {
 
 cloud_terrastodon_registry::register_thing!(GiteaOrgListArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    GiteaOrgListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(GiteaOrgListArgs, cli);

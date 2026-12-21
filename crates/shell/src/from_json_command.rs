@@ -112,11 +112,7 @@ impl FromJsonCommand {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(
-    FromJsonCommand,
-    ask_by_default: false,
-    effects = [],
-);
+cloud_terrastodon_registry::register_agent_command!(FromJsonCommand, effects = []);
 
 #[cfg(test)]
 mod tests {

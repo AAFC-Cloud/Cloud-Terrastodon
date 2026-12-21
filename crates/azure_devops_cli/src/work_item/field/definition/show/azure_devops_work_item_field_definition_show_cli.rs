@@ -91,12 +91,7 @@ async fn prepare_work_item_field_definition_show(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsWorkItemFieldDefinitionShowArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsWorkItemFieldDefinitionShowArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsWorkItemFieldDefinitionShowArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     AzureDevOpsWorkItemFieldDefinitionShowArgs,

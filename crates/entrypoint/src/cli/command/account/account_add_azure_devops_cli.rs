@@ -76,9 +76,4 @@ impl Operation for AccountAddAzureDevOpsArgs {
 
 cloud_terrastodon_registry::register_thing!(AccountAddAzureDevOpsArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AccountAddAzureDevOpsArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AccountAddAzureDevOpsArgs, cli);

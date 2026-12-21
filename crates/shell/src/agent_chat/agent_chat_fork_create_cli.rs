@@ -150,8 +150,4 @@ fn fork_preserves_a_plain_value_after_the_source_is_dropped() -> Result<()> {
 }
 
 cloud_terrastodon_registry::register_thing!(AgentChatForkCreateArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    AgentChatForkCreateArgs,
-    ask_by_default: true,
-    effects = [Write],
-);
+cloud_terrastodon_registry::register_agent_command!(AgentChatForkCreateArgs, effects = [Write]);

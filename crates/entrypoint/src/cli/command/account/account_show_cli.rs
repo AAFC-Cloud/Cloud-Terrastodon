@@ -71,9 +71,4 @@ impl Operation for AccountShowArgs {
 
 cloud_terrastodon_registry::register_thing!(AccountShowArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AccountShowArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AccountShowArgs, cli);

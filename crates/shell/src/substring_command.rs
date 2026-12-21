@@ -66,7 +66,7 @@ impl SubstringCommand {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(SubstringCommand, ask_by_default: false, effects = []);
+cloud_terrastodon_registry::register_agent_command!(SubstringCommand, effects = []);
 
 #[cfg(test)]
 mod tests {

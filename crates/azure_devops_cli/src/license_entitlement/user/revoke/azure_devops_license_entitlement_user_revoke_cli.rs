@@ -268,12 +268,7 @@ async fn prepare_license_entitlement_user_revoke(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsLicenseEntitlementUserRevokeArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsLicenseEntitlementUserRevokeArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsLicenseEntitlementUserRevokeArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     AzureDevOpsLicenseEntitlementUserRevokeArgs,

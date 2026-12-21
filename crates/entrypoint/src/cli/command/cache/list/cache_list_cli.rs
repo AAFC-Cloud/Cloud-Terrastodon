@@ -71,9 +71,4 @@ impl Operation for CacheListArgs {
 
 cloud_terrastodon_registry::register_thing!(CacheListArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    CacheListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(CacheListArgs, cli);

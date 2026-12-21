@@ -49,4 +49,4 @@ impl CountCommand {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(CountCommand, ask_by_default: false, effects = []);
+cloud_terrastodon_registry::register_agent_command!(CountCommand, effects = []);

@@ -86,12 +86,7 @@ async fn prepare_azure_container_instance_list(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureContainerInstanceListArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureContainerInstanceListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureContainerInstanceListArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureContainerInstanceListArgs,
     prepare_azure_container_instance_list

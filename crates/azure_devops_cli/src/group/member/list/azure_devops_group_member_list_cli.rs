@@ -164,12 +164,7 @@ async fn prepare_group_member_list(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsGroupMemberListArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsGroupMemberListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsGroupMemberListArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     AzureDevOpsGroupMemberListArgs,

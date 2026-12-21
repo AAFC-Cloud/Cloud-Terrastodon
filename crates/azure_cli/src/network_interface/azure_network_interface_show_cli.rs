@@ -136,12 +136,7 @@ async fn prepare_azure_network_interface_show(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureNetworkInterfaceShowArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureNetworkInterfaceShowArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureNetworkInterfaceShowArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureNetworkInterfaceShowArgs,
     prepare_azure_network_interface_show

@@ -333,12 +333,7 @@ impl Operation for TestRunArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(TestRunArgs);
-cloud_terrastodon_registry::register_operation!(
-    TestRunArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(TestRunArgs, cli);
 
 #[cfg(test)]
 mod tests {

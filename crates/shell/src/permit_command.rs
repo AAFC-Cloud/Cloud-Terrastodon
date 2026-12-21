@@ -265,11 +265,7 @@ impl Operation for PermitCommand {
 }
 
 cloud_terrastodon_registry::register_thing!(PermitCommand);
-cloud_terrastodon_registry::register_agent_command!(
-    PermitCommand,
-    ask_by_default: false,
-    effects = [],
-);
+cloud_terrastodon_registry::register_agent_command!(PermitCommand, effects = []);
 crate::register_shell_command_context!(
     PermitCommand,
     ShellCommandContextRequirement::new::<PermitCommand>()

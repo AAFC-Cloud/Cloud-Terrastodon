@@ -4,7 +4,7 @@ use facet::Facet;
 #[derive(Debug, Facet)]
 pub struct AgentWindowListArgs {}
 cloud_terrastodon_registry::register_thing!(AgentWindowListArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentWindowListArgs, ask_by_default: false, effects = [Read]);
+cloud_terrastodon_registry::register_agent_command!(AgentWindowListArgs, effects = [Read]);
 crate::register_shell_command_context!(
     AgentWindowListArgs,
     crate::ShellCommandContextRequirement::new::<AgentWindowListArgs>()

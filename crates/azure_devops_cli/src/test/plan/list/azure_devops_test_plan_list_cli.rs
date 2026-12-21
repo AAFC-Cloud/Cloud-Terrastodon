@@ -100,12 +100,7 @@ async fn prepare_test_plan_list(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsTestPlanListArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsTestPlanListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsTestPlanListArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     AzureDevOpsTestPlanListArgs,

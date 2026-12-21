@@ -52,7 +52,6 @@ impl PipelinePlanner for ShapeShowCommand {
 cloud_terrastodon_registry::register_thing!(ShapeShowCommand);
 cloud_terrastodon_registry::register_agent_command!(
     ShapeShowCommand,
-    ask_by_default: false,
     effects = [],
     requests = [],
     output_shape = Vec::<ShellShapeType>::SHAPE,

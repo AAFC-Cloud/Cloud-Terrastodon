@@ -30,8 +30,4 @@ impl AgentChatDraftListArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AgentChatDraftListArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    AgentChatDraftListArgs,
-    ask_by_default: true,
-    effects = [Read],
-);
+cloud_terrastodon_registry::register_agent_command!(AgentChatDraftListArgs, effects = [Read]);

@@ -102,12 +102,7 @@ async fn prepare_build_definition_security(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsBuildDefinitionSecurityArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsBuildDefinitionSecurityArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsBuildDefinitionSecurityArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     AzureDevOpsBuildDefinitionSecurityArgs,

@@ -139,12 +139,7 @@ async fn prepare_azure_container_instance_show(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureContainerInstanceShowArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureContainerInstanceShowArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureContainerInstanceShowArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureContainerInstanceShowArgs,
     prepare_azure_container_instance_show

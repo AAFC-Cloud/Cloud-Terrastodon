@@ -143,12 +143,7 @@ async fn prepare_entra_sp_show(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureEntraSpShowArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureEntraSpShowArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureEntraSpShowArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureEntraSpShowArgs,
     prepare_entra_sp_show

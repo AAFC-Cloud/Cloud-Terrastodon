@@ -49,8 +49,4 @@ impl PipelinePlanner for WhereVariantCommand {
 cloud_terrastodon_registry::register_thing!(WhereVariantCommand);
 crate::register_pipeline_planner!(WhereVariantCommand);
 
-cloud_terrastodon_registry::register_agent_command!(
-    WhereVariantCommand,
-    ask_by_default: false,
-    effects = [],
-);
+cloud_terrastodon_registry::register_agent_command!(WhereVariantCommand, effects = []);

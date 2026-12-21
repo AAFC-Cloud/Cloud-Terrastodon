@@ -169,12 +169,7 @@ async fn prepare_azure_devops_entra_permissions(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsEntraPermissionsArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsEntraPermissionsArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsEntraPermissionsArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     AzureDevOpsEntraPermissionsArgs,

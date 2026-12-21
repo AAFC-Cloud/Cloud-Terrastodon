@@ -10,4 +10,4 @@ pub struct AgentChatDriverSetArgs {
     pub notebook: crate::NotebookId,
 }
 cloud_terrastodon_registry::register_thing!(AgentChatDriverSetArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentChatDriverSetArgs, ask_by_default: true, effects = [Write]);
+cloud_terrastodon_registry::register_agent_command!(AgentChatDriverSetArgs, effects = [Write]);

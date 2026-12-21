@@ -10,7 +10,7 @@ pub struct AgentWindowTabPatchArgs {
     pub pid: Option<u32>,
 }
 cloud_terrastodon_registry::register_thing!(AgentWindowTabPatchArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentWindowTabPatchArgs, ask_by_default:true,effects=[Write]);
+cloud_terrastodon_registry::register_agent_command!(AgentWindowTabPatchArgs, effects = [Write]);
 crate::register_shell_command_context!(
     AgentWindowTabPatchArgs,
     crate::ShellCommandContextRequirement::new::<AgentWindowTabPatchArgs>()

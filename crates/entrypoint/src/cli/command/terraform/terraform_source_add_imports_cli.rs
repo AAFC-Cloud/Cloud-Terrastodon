@@ -217,12 +217,7 @@ async fn prepare_terraform_source_add_imports(
 }
 
 cloud_terrastodon_registry::register_thing!(TerraformSourceAddImportsArgs);
-cloud_terrastodon_registry::register_operation!(
-    TerraformSourceAddImportsArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(TerraformSourceAddImportsArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     TerraformSourceAddImportsArgs,
     prepare_terraform_source_add_imports

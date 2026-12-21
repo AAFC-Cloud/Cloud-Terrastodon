@@ -41,4 +41,4 @@ impl AssertCommand {
         })
     }
 }
-cloud_terrastodon_registry::register_agent_command!(AssertCommand, ask_by_default: false, effects = []);
+cloud_terrastodon_registry::register_agent_command!(AssertCommand, effects = []);

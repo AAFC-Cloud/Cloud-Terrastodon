@@ -91,12 +91,7 @@ async fn prepare_entra_user_owned_groups(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureEntraUserOwnedGroupsArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureEntraUserOwnedGroupsArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureEntraUserOwnedGroupsArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureEntraUserOwnedGroupsArgs,
     prepare_entra_user_owned_groups

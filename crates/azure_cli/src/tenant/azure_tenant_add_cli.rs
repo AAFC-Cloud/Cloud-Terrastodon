@@ -78,12 +78,7 @@ impl AzureTenantAddArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AzureTenantAddArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureTenantAddArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureTenantAddArgs, cli);
 
 #[cfg(test)]
 mod tests {

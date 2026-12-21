@@ -70,9 +70,4 @@ impl Operation for AddWorkDirArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AddWorkDirArgs);
-cloud_terrastodon_registry::register_operation!(
-    AddWorkDirArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AddWorkDirArgs, cli);

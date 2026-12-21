@@ -54,11 +54,7 @@ impl NotebookRunAllArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(NotebookRunAllArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    NotebookRunAllArgs,
-    ask_by_default: true,
-    effects = [Write],
-);
+cloud_terrastodon_registry::register_agent_command!(NotebookRunAllArgs, effects = [Write]);
 crate::register_shell_command_context!(
     NotebookRunAllArgs,
     ShellCommandContextRequirement::new::<NotebookRunAllArgs>().with_required_contexts(&[

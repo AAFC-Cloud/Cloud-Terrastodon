@@ -10,4 +10,4 @@ pub struct AgentChatPermissionsArgs {
     pub profile: CommandProfileId,
 }
 cloud_terrastodon_registry::register_thing!(AgentChatPermissionsArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentChatPermissionsArgs, ask_by_default: true, effects = [Write]);
+cloud_terrastodon_registry::register_agent_command!(AgentChatPermissionsArgs, effects = [Write]);

@@ -10,7 +10,7 @@ pub struct AgentChatRenameArgs {
     pub title: crate::AgentChatThreadTitle,
 }
 cloud_terrastodon_registry::register_thing!(AgentChatRenameArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentChatRenameArgs, ask_by_default: false, effects = [Write]);
+cloud_terrastodon_registry::register_agent_command!(AgentChatRenameArgs, effects = [Write]);
 crate::register_shell_command_context!(
     AgentChatRenameArgs,
     ShellCommandContextRequirement::new::<AgentChatRenameArgs>()

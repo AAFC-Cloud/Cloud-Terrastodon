@@ -78,12 +78,7 @@ async fn prepare_perform_code_generation_from_imports(
 }
 
 cloud_terrastodon_registry::register_thing!(PerformCodeGenerationFromImportsArgs);
-cloud_terrastodon_registry::register_operation!(
-    PerformCodeGenerationFromImportsArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(PerformCodeGenerationFromImportsArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     PerformCodeGenerationFromImportsArgs,
     prepare_perform_code_generation_from_imports

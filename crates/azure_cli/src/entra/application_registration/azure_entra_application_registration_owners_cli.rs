@@ -91,12 +91,7 @@ async fn prepare_entra_application_registration_owners(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureEntraApplicationRegistrationOwnersArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureEntraApplicationRegistrationOwnersArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureEntraApplicationRegistrationOwnersArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureEntraApplicationRegistrationOwnersArgs,
     prepare_entra_application_registration_owners

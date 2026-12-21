@@ -39,8 +39,4 @@ impl AgentChatDraftCancelArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AgentChatDraftCancelArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    AgentChatDraftCancelArgs,
-    ask_by_default: true,
-    effects = [Write],
-);
+cloud_terrastodon_registry::register_agent_command!(AgentChatDraftCancelArgs, effects = [Write]);

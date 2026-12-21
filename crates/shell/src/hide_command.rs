@@ -3,4 +3,4 @@ use facet::Facet;
 #[derive(Clone, Facet)]
 pub struct HideCommand {}
 cloud_terrastodon_registry::register_thing!(HideCommand);
-cloud_terrastodon_registry::register_agent_command!(HideCommand, ask_by_default: false, effects = []);
+cloud_terrastodon_registry::register_agent_command!(HideCommand, effects = []);

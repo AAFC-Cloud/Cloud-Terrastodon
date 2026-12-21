@@ -63,9 +63,4 @@ impl GiteaTenantForgetArgs {
 
 cloud_terrastodon_registry::register_thing!(GiteaTenantForgetArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    GiteaTenantForgetArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(GiteaTenantForgetArgs, cli);

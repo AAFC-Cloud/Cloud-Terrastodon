@@ -8,4 +8,4 @@ pub struct AgentChatModelArgs {
     pub model: cloud_terrastodon_ollama_types::OllamaModelName,
 }
 cloud_terrastodon_registry::register_thing!(AgentChatModelArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentChatModelArgs, ask_by_default: true, effects = [Write]);
+cloud_terrastodon_registry::register_agent_command!(AgentChatModelArgs, effects = [Write]);

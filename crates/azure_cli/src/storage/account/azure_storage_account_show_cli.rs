@@ -96,12 +96,7 @@ async fn prepare_storage_account_show(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureStorageAccountShowArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureStorageAccountShowArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureStorageAccountShowArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureStorageAccountShowArgs,
     prepare_storage_account_show

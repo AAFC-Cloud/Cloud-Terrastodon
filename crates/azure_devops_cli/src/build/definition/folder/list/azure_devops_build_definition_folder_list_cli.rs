@@ -139,12 +139,7 @@ async fn prepare_build_definition_folder_list(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsBuildDefinitionFolderListArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsBuildDefinitionFolderListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsBuildDefinitionFolderListArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     AzureDevOpsBuildDefinitionFolderListArgs,

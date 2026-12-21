@@ -25,4 +25,4 @@ impl PipelinePlanner for TryCommand {
 
 cloud_terrastodon_registry::register_thing!(TryCommand);
 crate::register_pipeline_planner!(TryCommand);
-cloud_terrastodon_registry::register_agent_command!(TryCommand, ask_by_default: false, effects = []);
+cloud_terrastodon_registry::register_agent_command!(TryCommand, effects = []);

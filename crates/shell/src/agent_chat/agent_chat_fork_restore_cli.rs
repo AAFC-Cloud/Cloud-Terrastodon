@@ -42,8 +42,4 @@ impl AgentChatForkRestoreArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AgentChatForkRestoreArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    AgentChatForkRestoreArgs,
-    ask_by_default: true,
-    effects = [Write],
-);
+cloud_terrastodon_registry::register_agent_command!(AgentChatForkRestoreArgs, effects = [Write]);

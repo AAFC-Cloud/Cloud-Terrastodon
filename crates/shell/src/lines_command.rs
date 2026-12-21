@@ -34,8 +34,4 @@ impl LinesCommand {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(
-    LinesCommand,
-    ask_by_default: false,
-    effects = [],
-);
+cloud_terrastodon_registry::register_agent_command!(LinesCommand, effects = []);

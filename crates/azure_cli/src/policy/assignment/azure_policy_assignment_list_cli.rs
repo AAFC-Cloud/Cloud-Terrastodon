@@ -112,12 +112,7 @@ async fn prepare_policy_assignment_list(
 }
 
 cloud_terrastodon_registry::register_thing!(AzurePolicyAssignmentListArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzurePolicyAssignmentListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzurePolicyAssignmentListArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzurePolicyAssignmentListArgs,
     prepare_policy_assignment_list

@@ -10,4 +10,4 @@ pub struct AgentChatEventListArgs {
     pub after: u64,
 }
 cloud_terrastodon_registry::register_thing!(AgentChatEventListArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentChatEventListArgs, ask_by_default: true, effects = [Read]);
+cloud_terrastodon_registry::register_agent_command!(AgentChatEventListArgs, effects = [Read]);

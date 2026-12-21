@@ -71,9 +71,4 @@ impl GiteaTenantAliasListArgs {
 
 cloud_terrastodon_registry::register_thing!(GiteaTenantAliasListArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    GiteaTenantAliasListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(GiteaTenantAliasListArgs, cli);

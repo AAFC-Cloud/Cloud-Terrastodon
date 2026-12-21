@@ -135,7 +135,6 @@ cloud_terrastodon_registry::register_thing!(SourceHuntArgs);
 cloud_terrastodon_app::register_cli_leaf!(
     SourceHuntArgs,
     agent_review = {
-        ask_by_default: true,
         local_effects: &[],
         requests: &[SourceHuntRequest::REGISTERED_EXECUTABLE_REQUEST.descriptor()],
         output_shape: None,

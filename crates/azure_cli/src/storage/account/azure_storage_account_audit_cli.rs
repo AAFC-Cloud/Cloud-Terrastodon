@@ -87,12 +87,7 @@ async fn prepare_storage_account_audit(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureStorageAccountAuditArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureStorageAccountAuditArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureStorageAccountAuditArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureStorageAccountAuditArgs,
     prepare_storage_account_audit

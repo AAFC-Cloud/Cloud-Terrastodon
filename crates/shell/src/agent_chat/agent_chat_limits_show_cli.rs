@@ -10,4 +10,4 @@ pub struct AgentChatLimitsShowArgs {
     pub chat_id: crate::AgentChatThreadId,
 }
 cloud_terrastodon_registry::register_thing!(AgentChatLimitsShowArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentChatLimitsShowArgs, ask_by_default: true, effects = [Read]);
+cloud_terrastodon_registry::register_agent_command!(AgentChatLimitsShowArgs, effects = [Read]);

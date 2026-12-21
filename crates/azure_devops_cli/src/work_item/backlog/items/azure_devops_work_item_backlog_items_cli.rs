@@ -107,12 +107,7 @@ async fn prepare_work_item_backlog_items(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsWorkItemBacklogItemsArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsWorkItemBacklogItemsArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsWorkItemBacklogItemsArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     AzureDevOpsWorkItemBacklogItemsArgs,

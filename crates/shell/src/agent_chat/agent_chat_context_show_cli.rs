@@ -26,8 +26,4 @@ impl AgentChatContextShowArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AgentChatContextShowArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    AgentChatContextShowArgs,
-    ask_by_default: true,
-    effects = [Read],
-);
+cloud_terrastodon_registry::register_agent_command!(AgentChatContextShowArgs, effects = [Read]);

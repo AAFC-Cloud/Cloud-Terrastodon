@@ -30,4 +30,4 @@ impl CharsCommand {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(CharsCommand, ask_by_default: false, effects = []);
+cloud_terrastodon_registry::register_agent_command!(CharsCommand, effects = []);

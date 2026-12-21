@@ -10,4 +10,4 @@ pub struct AgentChatMessageListArgs {
     pub after: Option<jiff::Timestamp>,
 }
 cloud_terrastodon_registry::register_thing!(AgentChatMessageListArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentChatMessageListArgs, ask_by_default: true, effects = [Read]);
+cloud_terrastodon_registry::register_agent_command!(AgentChatMessageListArgs, effects = [Read]);

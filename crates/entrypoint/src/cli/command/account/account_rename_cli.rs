@@ -74,9 +74,4 @@ impl Operation for AccountRenameArgs {
 
 cloud_terrastodon_registry::register_thing!(AccountRenameArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AccountRenameArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AccountRenameArgs, cli);

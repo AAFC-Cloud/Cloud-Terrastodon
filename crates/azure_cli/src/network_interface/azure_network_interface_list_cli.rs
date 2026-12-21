@@ -86,12 +86,7 @@ async fn prepare_azure_network_interface_list(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureNetworkInterfaceListArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureNetworkInterfaceListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureNetworkInterfaceListArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureNetworkInterfaceListArgs,
     prepare_azure_network_interface_list

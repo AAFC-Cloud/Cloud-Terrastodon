@@ -93,12 +93,7 @@ async fn prepare_entra_application_registration_role_list(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureEntraApplicationRegistrationRoleListArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureEntraApplicationRegistrationRoleListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureEntraApplicationRegistrationRoleListArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureEntraApplicationRegistrationRoleListArgs,
     prepare_entra_application_registration_role_list

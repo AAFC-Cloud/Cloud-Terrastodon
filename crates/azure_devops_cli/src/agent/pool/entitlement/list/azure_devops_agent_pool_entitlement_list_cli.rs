@@ -112,12 +112,7 @@ async fn prepare_azure_devops_agent_pool_entitlement_list(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsAgentPoolEntitlementListArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsAgentPoolEntitlementListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsAgentPoolEntitlementListArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     AzureDevOpsAgentPoolEntitlementListArgs,

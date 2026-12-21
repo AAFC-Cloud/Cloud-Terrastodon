@@ -112,12 +112,7 @@ impl Operation for AccountDefaultListArgs {
 
 cloud_terrastodon_registry::register_thing!(AccountDefaultListArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AccountDefaultListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AccountDefaultListArgs, cli);
 
 #[cfg(test)]
 mod tests {

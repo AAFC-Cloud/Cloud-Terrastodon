@@ -8,7 +8,8 @@ use linkme::distributed_slice;
 /// Explicitly admits a CLI leaf's argument type for agent command review.
 ///
 /// Service request registrations do not confer agent access. The shell must also
-/// support preparing and invoking the registered CLI leaf.
+/// support preparing and invoking the registered CLI leaf. A registration describes
+/// capabilities only. The selected rule profile determines approval.
 pub struct AgentCommandRegistration {
     pub shape: &'static Shape,
     /// CLI output schema when it can be determined before binding arguments.
@@ -18,8 +19,6 @@ pub struct AgentCommandRegistration {
     pub streams_rows: bool,
     /// Can a finite, read-only invocation be used in a refreshable page?
     pub page_eligible: bool,
-    /// Whether this command asks for approval in the absence of a user override.
-    pub ask_by_default: bool,
     /// The effects possible before the command's arguments are known.
     pub effects: AgentCommandEffects,
     /// Usage shown when particular arguments make this command read-only.
@@ -29,7 +28,6 @@ pub struct AgentCommandRegistration {
 impl AgentCommandRegistration {
     #[doc(hidden)]
     pub const fn of<T: Facet<'static>>(
-        ask_by_default: bool,
         local_effects: &'static [Effect],
         requests: &'static [&'static FunctionDescriptor],
         output_shape: Option<&'static Shape>,
@@ -39,7 +37,6 @@ impl AgentCommandRegistration {
             output_shape,
             streams_rows: false,
             page_eligible: true,
-            ask_by_default,
             effects: AgentCommandEffects::Declared {
                 local_effects,
                 requests,
@@ -92,13 +89,11 @@ pub static AGENT_COMMAND_REGISTRATIONS: [AgentCommandRegistration];
 macro_rules! register_agent_command {
     (
         $command:ty,
-        ask_by_default: $ask_by_default:expr,
         requests = [$($request:ty),+ $(,)?]
         $($metadata:tt)*
     ) => {
         $crate::register_agent_command!(
             $command,
-            ask_by_default: $ask_by_default,
             effects = [],
             requests = [$($request),+]
             $($metadata)*
@@ -106,7 +101,6 @@ macro_rules! register_agent_command {
     };
     (
         $command:ty,
-        ask_by_default: $ask_by_default:expr,
         effects = [$($effect:ident),* $(,)?]
         $(, requests = [$($request:ty),* $(,)?])?
         $(, output_shape = $output_shape:expr)?
@@ -119,7 +113,6 @@ macro_rules! register_agent_command {
             #[$crate::distributed_slice($crate::AGENT_COMMAND_REGISTRATIONS)]
             static REGISTERED_AGENT_COMMAND: $crate::AgentCommandRegistration =
                 $crate::AgentCommandRegistration::of::<$command>(
-                    $ask_by_default,
                     &[$($crate::Effect::$effect),*],
                     &[$($(<$request>::REGISTERED_EXECUTABLE_REQUEST.descriptor()),*)?],
                     $crate::register_agent_command!(@output_shape $($output_shape)?),

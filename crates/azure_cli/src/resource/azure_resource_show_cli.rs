@@ -124,12 +124,7 @@ async fn prepare_resource_show(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureResourceShowArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureResourceShowArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureResourceShowArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureResourceShowArgs,
     prepare_resource_show

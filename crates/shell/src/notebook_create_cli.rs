@@ -52,11 +52,7 @@ impl NotebookCreateArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(NotebookCreateArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    NotebookCreateArgs,
-    ask_by_default: true,
-    effects = [Write],
-);
+cloud_terrastodon_registry::register_agent_command!(NotebookCreateArgs, effects = [Write]);
 crate::register_shell_command_context!(
     NotebookCreateArgs,
     ShellCommandContextRequirement::new::<NotebookCreateArgs>().with_required_contexts(&[

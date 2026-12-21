@@ -102,12 +102,7 @@ impl Operation for AzureDevOpsOrganizationListArgs {
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsOrganizationListArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsOrganizationListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsOrganizationListArgs, cli);
 
 #[cfg(test)]
 mod tests {

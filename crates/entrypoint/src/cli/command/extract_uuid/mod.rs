@@ -81,12 +81,7 @@ impl Operation for ExtractUuidArgs {
 
 cloud_terrastodon_registry::register_thing!(ExtractUuidArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    ExtractUuidArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(ExtractUuidArgs, cli);
 
 /// Return unique UUIDs found in `data` in order of first appearance
 pub fn extract_uuids(data: &str) -> Vec<String> {

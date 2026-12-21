@@ -85,9 +85,4 @@ impl Operation for AccountAddWorkloadIdentityArgs {
 
 cloud_terrastodon_registry::register_thing!(AccountAddWorkloadIdentityArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AccountAddWorkloadIdentityArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AccountAddWorkloadIdentityArgs, cli);

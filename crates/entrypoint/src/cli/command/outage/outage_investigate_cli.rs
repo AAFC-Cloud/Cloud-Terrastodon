@@ -189,12 +189,7 @@ async fn prepare_outage_investigate(
 
 cloud_terrastodon_registry::register_thing!(OutageInvestigateArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    OutageInvestigateArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(OutageInvestigateArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     OutageInvestigateArgs,

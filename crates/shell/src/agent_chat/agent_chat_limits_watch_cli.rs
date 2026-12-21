@@ -90,7 +90,7 @@ fn threshold(high: Option<u8>, low: Option<u8>) -> Result<impl FnMut(Option<u64>
 }
 
 cloud_terrastodon_registry::register_thing!(AgentChatLimitsWatchArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentChatLimitsWatchArgs, ask_by_default: true, effects = [Read]);
+cloud_terrastodon_registry::register_agent_command!(AgentChatLimitsWatchArgs, effects = [Read]);
 
 #[test]
 fn chat_usage_crossings_rearm_only_below_reset() -> Result<()> {

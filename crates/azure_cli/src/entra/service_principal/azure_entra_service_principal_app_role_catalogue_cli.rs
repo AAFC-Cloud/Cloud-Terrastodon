@@ -95,9 +95,7 @@ async fn prepare_entra_service_principal_app_role_catalogue(
 cloud_terrastodon_registry::register_thing!(AzureEntraServicePrincipalAppRoleCatalogueArgs);
 cloud_terrastodon_registry::register_operation!(
     AzureEntraServicePrincipalAppRoleCatalogueArgs,
-    cli {
-        ask_by_default: true,
-    },
+    cli,
 );
 cloud_terrastodon_app::register_cli_prepare!(
     AzureEntraServicePrincipalAppRoleCatalogueArgs,

@@ -93,12 +93,7 @@ async fn prepare_team_list(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsTeamListArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsTeamListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsTeamListArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(AzureDevOpsTeamListArgs, prepare_team_list);
 

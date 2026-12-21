@@ -154,12 +154,7 @@ async fn prepare_work_item_create(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsWorkItemCreateArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsWorkItemCreateArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsWorkItemCreateArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     AzureDevOpsWorkItemCreateArgs,

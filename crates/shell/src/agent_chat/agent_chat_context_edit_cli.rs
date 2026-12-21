@@ -103,4 +103,4 @@ impl AgentChatContextEditArgs {
     }
 }
 cloud_terrastodon_registry::register_thing!(AgentChatContextEditArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentChatContextEditArgs,ask_by_default:true,effects=[Write]);
+cloud_terrastodon_registry::register_agent_command!(AgentChatContextEditArgs, effects = [Write]);

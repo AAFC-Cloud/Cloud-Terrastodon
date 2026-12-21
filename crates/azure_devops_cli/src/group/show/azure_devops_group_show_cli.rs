@@ -112,11 +112,6 @@ async fn prepare_group_show(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsGroupShowArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsGroupShowArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsGroupShowArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(AzureDevOpsGroupShowArgs, prepare_group_show);

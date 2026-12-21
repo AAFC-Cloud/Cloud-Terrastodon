@@ -81,12 +81,7 @@ async fn prepare_entra_principal_list(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureEntraPrincipalListArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureEntraPrincipalListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureEntraPrincipalListArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureEntraPrincipalListArgs,
     prepare_entra_principal_list

@@ -102,7 +102,6 @@ cloud_terrastodon_registry::register_thing!(AzureEntraUserLookupAddressArgs);
 cloud_terrastodon_app::register_cli_leaf!(
     AzureEntraUserLookupAddressArgs,
     agent_review = {
-        ask_by_default: true,
         local_effects: &[],
         requests: &[EntraUserAddressLookupRequest::REGISTERED_EXECUTABLE_REQUEST.descriptor()],
         output_shape: None,

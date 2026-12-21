@@ -185,7 +185,7 @@ fn canonical(wrapper: &Value) -> Option<CanonicalOperationArguments> {
     ))
 }
 
-cloud_terrastodon_registry::register_agent_command!(IsCommand, ask_by_default: false, effects = []);
+cloud_terrastodon_registry::register_agent_command!(IsCommand, effects = []);
 
 #[cfg(test)]
 mod tests {

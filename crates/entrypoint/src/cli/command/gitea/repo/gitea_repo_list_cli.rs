@@ -203,9 +203,4 @@ impl GiteaRepoListArgs {
 
 cloud_terrastodon_registry::register_thing!(GiteaRepoListArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    GiteaRepoListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(GiteaRepoListArgs, cli);

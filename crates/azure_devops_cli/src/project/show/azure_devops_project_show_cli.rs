@@ -98,11 +98,6 @@ async fn prepare_project_show(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsProjectShowArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsProjectShowArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsProjectShowArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(AzureDevOpsProjectShowArgs, prepare_project_show);

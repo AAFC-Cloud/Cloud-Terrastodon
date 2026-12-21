@@ -92,12 +92,7 @@ async fn prepare_entra_role_definition_list(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureEntraRoleDefinitionListArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureEntraRoleDefinitionListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureEntraRoleDefinitionListArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureEntraRoleDefinitionListArgs,
     prepare_entra_role_definition_list

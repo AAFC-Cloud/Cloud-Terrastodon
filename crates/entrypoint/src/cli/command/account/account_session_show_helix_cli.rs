@@ -83,9 +83,4 @@ impl Operation for AccountSessionShowHelixArgs {
 
 cloud_terrastodon_registry::register_thing!(AccountSessionShowHelixArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AccountSessionShowHelixArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AccountSessionShowHelixArgs, cli);

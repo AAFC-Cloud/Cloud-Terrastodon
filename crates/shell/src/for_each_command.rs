@@ -224,11 +224,7 @@ impl ForEachCommand {
 }
 
 cloud_terrastodon_registry::register_thing!(ForEachCommand);
-cloud_terrastodon_registry::register_agent_command!(
-    ForEachCommand,
-    ask_by_default: true,
-    effects = [Read],
-);
+cloud_terrastodon_registry::register_agent_command!(ForEachCommand, effects = [Read]);
 crate::register_shell_command_context!(
     ForEachCommand,
     ShellCommandContextRequirement::new::<ForEachCommand>()

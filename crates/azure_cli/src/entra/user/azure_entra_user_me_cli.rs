@@ -88,12 +88,7 @@ async fn prepare_entra_user_me(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureEntraUserMeArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureEntraUserMeArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureEntraUserMeArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureEntraUserMeArgs,
     prepare_entra_user_me

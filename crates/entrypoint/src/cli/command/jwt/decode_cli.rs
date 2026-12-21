@@ -78,12 +78,7 @@ impl Operation for JwtDecodeArgs {
 
 cloud_terrastodon_registry::register_thing!(JwtDecodeArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    JwtDecodeArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(JwtDecodeArgs, cli);
 
 fn read_token(input: &str) -> Result<String> {
     let token = if input == "-" {

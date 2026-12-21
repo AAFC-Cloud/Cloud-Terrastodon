@@ -133,12 +133,7 @@ async fn prepare_public_ip_show(
 }
 
 cloud_terrastodon_registry::register_thing!(AzurePublicIpShowArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzurePublicIpShowArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzurePublicIpShowArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzurePublicIpShowArgs,
     prepare_public_ip_show

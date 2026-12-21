@@ -3,4 +3,4 @@ use facet::Facet;
 #[derive(Clone, Facet)]
 pub struct SnapshotCommand {}
 cloud_terrastodon_registry::register_thing!(SnapshotCommand);
-cloud_terrastodon_registry::register_agent_command!(SnapshotCommand, ask_by_default: false, effects = []);
+cloud_terrastodon_registry::register_agent_command!(SnapshotCommand, effects = []);

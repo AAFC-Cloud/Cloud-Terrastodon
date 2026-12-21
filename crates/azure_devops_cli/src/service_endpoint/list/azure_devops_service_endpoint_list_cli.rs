@@ -100,12 +100,7 @@ async fn prepare_service_endpoint_list(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsServiceEndpointListArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsServiceEndpointListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsServiceEndpointListArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     AzureDevOpsServiceEndpointListArgs,

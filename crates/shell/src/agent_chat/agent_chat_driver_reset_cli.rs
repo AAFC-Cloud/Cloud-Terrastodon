@@ -7,4 +7,4 @@ pub struct AgentChatDriverResetArgs {
     pub chat_id: crate::AgentChatThreadId,
 }
 cloud_terrastodon_registry::register_thing!(AgentChatDriverResetArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentChatDriverResetArgs, ask_by_default: true, effects = [Write]);
+cloud_terrastodon_registry::register_agent_command!(AgentChatDriverResetArgs, effects = [Write]);

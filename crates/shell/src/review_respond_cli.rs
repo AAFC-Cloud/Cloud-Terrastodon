@@ -343,4 +343,4 @@ impl ReviewRespondArgs {
     }
 }
 cloud_terrastodon_registry::register_thing!(ReviewRespondArgs);
-cloud_terrastodon_registry::register_agent_command!(ReviewRespondArgs,ask_by_default: true, effects = [Write]);
+cloud_terrastodon_registry::register_agent_command!(ReviewRespondArgs, effects = [Write]);

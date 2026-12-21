@@ -111,11 +111,7 @@ impl FromStringCommand {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(
-    FromStringCommand,
-    ask_by_default: false,
-    effects = [],
-);
+cloud_terrastodon_registry::register_agent_command!(FromStringCommand, effects = []);
 
 #[cfg(test)]
 mod tests {

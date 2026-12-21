@@ -60,7 +60,7 @@ impl WhereCommand {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(WhereCommand, ask_by_default: false, effects = []);
+cloud_terrastodon_registry::register_agent_command!(WhereCommand, effects = []);
 
 impl PipelinePlanner for WhereCommand {
     fn plan(&self, input: PipelineInput) -> Result<PipelineStagePlan> {

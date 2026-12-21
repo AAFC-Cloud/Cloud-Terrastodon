@@ -136,12 +136,7 @@ async fn prepare_build_list(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsBuildListArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsBuildListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsBuildListArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(AzureDevOpsBuildListArgs, prepare_build_list);
 

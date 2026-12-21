@@ -88,12 +88,7 @@ async fn prepare_public_ip_list(
 }
 
 cloud_terrastodon_registry::register_thing!(AzurePublicIpListArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzurePublicIpListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzurePublicIpListArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzurePublicIpListArgs,
     prepare_public_ip_list

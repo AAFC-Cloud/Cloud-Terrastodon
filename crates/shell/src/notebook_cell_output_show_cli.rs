@@ -125,7 +125,7 @@ impl NotebookCellOutputShowArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(NotebookCellOutputShowArgs);
-cloud_terrastodon_registry::register_agent_command!(NotebookCellOutputShowArgs, ask_by_default: false, effects = [Read]);
+cloud_terrastodon_registry::register_agent_command!(NotebookCellOutputShowArgs, effects = [Read]);
 crate::register_shell_command_context!(
     NotebookCellOutputShowArgs,
     ShellCommandContextRequirement::new::<NotebookCellOutputShowArgs>().with_required_contexts(&[

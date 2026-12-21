@@ -93,9 +93,7 @@ async fn prepare_entra_application_registration_api_permissions(
 cloud_terrastodon_registry::register_thing!(AzureEntraApplicationRegistrationApiPermissionsArgs);
 cloud_terrastodon_registry::register_operation!(
     AzureEntraApplicationRegistrationApiPermissionsArgs,
-    cli {
-        ask_by_default: true,
-    },
+    cli,
 );
 cloud_terrastodon_app::register_cli_prepare!(
     AzureEntraApplicationRegistrationApiPermissionsArgs,

@@ -140,12 +140,7 @@ async fn prepare_policy_definition_show(
 }
 
 cloud_terrastodon_registry::register_thing!(AzurePolicyDefinitionShowArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzurePolicyDefinitionShowArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzurePolicyDefinitionShowArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzurePolicyDefinitionShowArgs,
     prepare_policy_definition_show

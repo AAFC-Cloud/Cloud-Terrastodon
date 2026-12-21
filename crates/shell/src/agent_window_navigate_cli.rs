@@ -11,4 +11,4 @@ pub struct AgentWindowNavigateArgs {
     pub pid: Option<u32>,
 }
 cloud_terrastodon_registry::register_thing!(AgentWindowNavigateArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentWindowNavigateArgs, ask_by_default: true, effects = [Write]);
+cloud_terrastodon_registry::register_agent_command!(AgentWindowNavigateArgs, effects = [Write]);

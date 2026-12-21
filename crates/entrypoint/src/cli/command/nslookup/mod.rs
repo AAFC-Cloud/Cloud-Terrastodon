@@ -79,12 +79,7 @@ impl Operation for NslookupArgs {
 
 cloud_terrastodon_registry::register_thing!(NslookupArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    NslookupArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(NslookupArgs, cli);
 
 cloud_terrastodon_app::register_cli_text_formatter!(
     NslookupArgs,

@@ -59,12 +59,7 @@ macro_rules! management_operation {
             }
         }
         cloud_terrastodon_registry::register_thing!($args);
-        cloud_terrastodon_registry::register_operation!(
-            $args,
-            cli {
-                ask_by_default: $write
-            }
-        );
+        cloud_terrastodon_registry::register_operation!($args, cli);
     };
 }
 

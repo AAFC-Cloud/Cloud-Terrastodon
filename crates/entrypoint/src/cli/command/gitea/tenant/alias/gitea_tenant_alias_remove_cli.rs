@@ -67,9 +67,4 @@ impl GiteaTenantAliasRemoveArgs {
 
 cloud_terrastodon_registry::register_thing!(GiteaTenantAliasRemoveArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    GiteaTenantAliasRemoveArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(GiteaTenantAliasRemoveArgs, cli);

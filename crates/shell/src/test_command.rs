@@ -94,7 +94,7 @@ impl TestCommand {
         Ok(CliOutput::facet(results))
     }
 }
-cloud_terrastodon_registry::register_agent_command!(TestCommand, ask_by_default: true, effects = [Read]);
+cloud_terrastodon_registry::register_agent_command!(TestCommand, effects = [Read]);
 
 #[cfg(test)]
 mod tests {

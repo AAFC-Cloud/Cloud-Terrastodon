@@ -88,12 +88,7 @@ async fn prepare_private_endpoint_list(
 }
 
 cloud_terrastodon_registry::register_thing!(AzurePrivateEndpointListArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzurePrivateEndpointListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzurePrivateEndpointListArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzurePrivateEndpointListArgs,
     prepare_private_endpoint_list

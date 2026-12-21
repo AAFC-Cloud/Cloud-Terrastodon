@@ -84,9 +84,4 @@ impl Operation for AccountAddGiteaArgs {
 
 cloud_terrastodon_registry::register_thing!(AccountAddGiteaArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AccountAddGiteaArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AccountAddGiteaArgs, cli);

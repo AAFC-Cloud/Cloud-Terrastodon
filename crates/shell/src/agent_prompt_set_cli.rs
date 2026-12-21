@@ -29,4 +29,4 @@ impl AgentPromptSetArgs {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(AgentPromptSetArgs, ask_by_default: true, effects = [Write]);
+cloud_terrastodon_registry::register_agent_command!(AgentPromptSetArgs, effects = [Write]);

@@ -67,11 +67,7 @@ impl NotebookShowArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(NotebookShowArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    NotebookShowArgs,
-    ask_by_default: false,
-    effects = [Read],
-);
+cloud_terrastodon_registry::register_agent_command!(NotebookShowArgs, effects = [Read]);
 crate::register_shell_command_context!(
     NotebookShowArgs,
     ShellCommandContextRequirement::new::<NotebookShowArgs>().with_required_contexts(&[

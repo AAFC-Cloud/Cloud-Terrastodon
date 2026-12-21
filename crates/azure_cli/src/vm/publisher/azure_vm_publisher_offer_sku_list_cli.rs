@@ -157,12 +157,7 @@ async fn prepare_vm_publisher_offer_sku_list(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureVmPublisherOfferSkuListArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureVmPublisherOfferSkuListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureVmPublisherOfferSkuListArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureVmPublisherOfferSkuListArgs,
     prepare_vm_publisher_offer_sku_list

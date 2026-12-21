@@ -7,4 +7,4 @@ pub struct AgentChatCancelArgs {
     pub chat_id: crate::AgentChatThreadId,
 }
 cloud_terrastodon_registry::register_thing!(AgentChatCancelArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentChatCancelArgs, ask_by_default: true, effects = [Write]);
+cloud_terrastodon_registry::register_agent_command!(AgentChatCancelArgs, effects = [Write]);

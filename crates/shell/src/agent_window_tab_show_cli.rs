@@ -8,7 +8,7 @@ pub struct AgentWindowTabShowArgs {
     pub pid: Option<u32>,
 }
 cloud_terrastodon_registry::register_thing!(AgentWindowTabShowArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentWindowTabShowArgs, ask_by_default:true,effects=[Read]);
+cloud_terrastodon_registry::register_agent_command!(AgentWindowTabShowArgs, effects = [Read]);
 crate::register_shell_command_context!(
     AgentWindowTabShowArgs,
     crate::ShellCommandContextRequirement::new::<AgentWindowTabShowArgs>()

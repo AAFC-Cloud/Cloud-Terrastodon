@@ -11,4 +11,4 @@ pub struct RepoSetArgs {
     pub name: Option<String>,
 }
 cloud_terrastodon_registry::register_thing!(RepoSetArgs);
-cloud_terrastodon_registry::register_agent_command!(RepoSetArgs, ask_by_default: true, effects = [Write]);
+cloud_terrastodon_registry::register_agent_command!(RepoSetArgs, effects = [Write]);

@@ -74,9 +74,4 @@ impl Operation for AccountImportLegacyArgs {
 
 cloud_terrastodon_registry::register_thing!(AccountImportLegacyArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AccountImportLegacyArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AccountImportLegacyArgs, cli);

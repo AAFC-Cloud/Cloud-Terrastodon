@@ -61,11 +61,7 @@ impl NotebookCellListArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(NotebookCellListArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    NotebookCellListArgs,
-    ask_by_default: false,
-    effects = [Read],
-);
+cloud_terrastodon_registry::register_agent_command!(NotebookCellListArgs, effects = [Read]);
 crate::register_shell_command_context!(
     NotebookCellListArgs,
     ShellCommandContextRequirement::new::<NotebookCellListArgs>().with_required_contexts(&[

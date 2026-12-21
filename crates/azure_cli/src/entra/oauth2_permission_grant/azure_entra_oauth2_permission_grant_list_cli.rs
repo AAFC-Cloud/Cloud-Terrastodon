@@ -164,12 +164,7 @@ async fn prepare_entra_oauth2_permission_grant_list(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureEntraOAuth2PermissionGrantListArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureEntraOAuth2PermissionGrantListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureEntraOAuth2PermissionGrantListArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureEntraOAuth2PermissionGrantListArgs,
     prepare_entra_oauth2_permission_grant_list

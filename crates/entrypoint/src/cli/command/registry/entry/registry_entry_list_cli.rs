@@ -220,12 +220,7 @@ fn write_registry_entries(
 cloud_terrastodon_registry::register_thing!(RegistryEntryListArgs);
 cloud_terrastodon_registry::register_arbitrary!(RegistryEntryListArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    RegistryEntryListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(RegistryEntryListArgs, cli);
 
 cloud_terrastodon_app::register_cli_text_formatter!(
     RegistryEntryListArgs,

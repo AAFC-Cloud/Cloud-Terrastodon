@@ -26,4 +26,4 @@ impl ToolResultShowCommand {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(ToolResultShowCommand, ask_by_default: false, effects = [Read]);
+cloud_terrastodon_registry::register_agent_command!(ToolResultShowCommand, effects = [Read]);

@@ -81,12 +81,7 @@ async fn prepare_resource_group_list(
 
 cloud_terrastodon_registry::register_thing!(AzureResourceGroupListArgs);
 cloud_terrastodon_registry::register_arbitrary!(AzureResourceGroupListArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureResourceGroupListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureResourceGroupListArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureResourceGroupListArgs,
     prepare_resource_group_list

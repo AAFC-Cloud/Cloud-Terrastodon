@@ -90,12 +90,7 @@ async fn prepare_entra_group_owners(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureEntraGroupOwnersArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureEntraGroupOwnersArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureEntraGroupOwnersArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureEntraGroupOwnersArgs,
     prepare_entra_group_owners

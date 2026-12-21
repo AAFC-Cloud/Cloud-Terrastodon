@@ -74,12 +74,7 @@ fn write_server_ready(
 
 cloud_terrastodon_registry::register_thing!(OllamaServerStartArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    OllamaServerStartArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(OllamaServerStartArgs, cli);
 
 cloud_terrastodon_app::register_cli_text_formatter!(
     OllamaServerStartArgs,

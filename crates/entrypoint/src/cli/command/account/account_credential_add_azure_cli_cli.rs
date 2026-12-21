@@ -90,9 +90,4 @@ impl Operation for AccountCredentialAddAzureCliArgs {
 
 cloud_terrastodon_registry::register_thing!(AccountCredentialAddAzureCliArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AccountCredentialAddAzureCliArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AccountCredentialAddAzureCliArgs, cli);

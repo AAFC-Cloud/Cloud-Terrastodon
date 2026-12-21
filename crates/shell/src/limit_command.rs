@@ -90,7 +90,7 @@ impl LimitCommand {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(LimitCommand, ask_by_default: false, effects = []);
+cloud_terrastodon_registry::register_agent_command!(LimitCommand, effects = []);
 
 #[cfg(test)]
 mod tests {

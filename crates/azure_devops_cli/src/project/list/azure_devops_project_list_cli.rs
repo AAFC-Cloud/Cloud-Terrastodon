@@ -86,12 +86,7 @@ async fn prepare_project_list(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsProjectListArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsProjectListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsProjectListArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(AzureDevOpsProjectListArgs, prepare_project_list);
 

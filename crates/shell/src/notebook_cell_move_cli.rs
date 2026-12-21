@@ -54,11 +54,7 @@ impl NotebookCellMoveArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(NotebookCellMoveArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    NotebookCellMoveArgs,
-    ask_by_default: true,
-    effects = [Write],
-);
+cloud_terrastodon_registry::register_agent_command!(NotebookCellMoveArgs, effects = [Write]);
 crate::register_shell_command_context!(
     NotebookCellMoveArgs,
     ShellCommandContextRequirement::new::<NotebookCellMoveArgs>().with_required_contexts(&[

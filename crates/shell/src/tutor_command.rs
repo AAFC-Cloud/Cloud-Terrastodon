@@ -44,4 +44,4 @@ Use --mode append for write --text, or --mode write for write --text TEXT --trun
     }
 }
 cloud_terrastodon_registry::register_thing!(TutorCommand);
-cloud_terrastodon_registry::register_agent_command!(TutorCommand,ask_by_default:false,effects=[]);
+cloud_terrastodon_registry::register_agent_command!(TutorCommand, effects = []);

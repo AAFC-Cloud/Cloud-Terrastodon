@@ -86,12 +86,7 @@ async fn prepare_azure_application_gateway_list(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureApplicationGatewayListArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureApplicationGatewayListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureApplicationGatewayListArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureApplicationGatewayListArgs,
     prepare_azure_application_gateway_list

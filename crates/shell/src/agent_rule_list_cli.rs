@@ -36,7 +36,7 @@ impl AgentRuleListArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AgentRuleListArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentRuleListArgs, ask_by_default: true, effects = [Read]);
+cloud_terrastodon_registry::register_agent_command!(AgentRuleListArgs, effects = [Read]);
 crate::register_shell_command_context!(
     AgentRuleListArgs,
     ShellCommandContextRequirement::new::<AgentRuleListArgs>()

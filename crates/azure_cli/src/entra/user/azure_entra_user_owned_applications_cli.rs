@@ -91,12 +91,7 @@ async fn prepare_entra_user_owned_applications(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureEntraUserOwnedApplicationsArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureEntraUserOwnedApplicationsArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureEntraUserOwnedApplicationsArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureEntraUserOwnedApplicationsArgs,
     prepare_entra_user_owned_applications

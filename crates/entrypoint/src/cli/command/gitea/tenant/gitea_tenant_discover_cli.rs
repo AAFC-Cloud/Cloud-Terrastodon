@@ -59,9 +59,4 @@ impl GiteaTenantDiscoverArgs {
 
 cloud_terrastodon_registry::register_thing!(GiteaTenantDiscoverArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    GiteaTenantDiscoverArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(GiteaTenantDiscoverArgs, cli);

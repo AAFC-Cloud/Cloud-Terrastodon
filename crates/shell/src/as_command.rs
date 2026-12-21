@@ -59,11 +59,7 @@ impl AsCommand {
 }
 
 cloud_terrastodon_registry::register_thing!(AsCommand);
-cloud_terrastodon_registry::register_agent_command!(
-    AsCommand,
-    ask_by_default: true,
-    effects = [],
-);
+cloud_terrastodon_registry::register_agent_command!(AsCommand, effects = []);
 
 #[cfg(test)]
 mod tests {

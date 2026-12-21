@@ -97,12 +97,7 @@ async fn prepare_role_operation_list(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureRoleOperationListArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureRoleOperationListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureRoleOperationListArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureRoleOperationListArgs,
     prepare_role_operation_list

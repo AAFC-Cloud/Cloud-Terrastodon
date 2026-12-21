@@ -111,4 +111,4 @@ impl ReadCommand {
     }
 }
 cloud_terrastodon_registry::register_thing!(ReadCommand);
-cloud_terrastodon_registry::register_agent_command!(ReadCommand,ask_by_default:false,effects=[Read]);
+cloud_terrastodon_registry::register_agent_command!(ReadCommand, effects = [Read]);

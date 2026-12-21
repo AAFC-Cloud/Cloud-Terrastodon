@@ -30,9 +30,6 @@ pub struct ShellHelpCommand {
     pub subcommands: Vec<ShellHelpCommand>,
     #[facet(default, skip_serializing_if = Vec::is_empty)]
     pub effects: Vec<Effect>,
-    /// The registered default for a leaf, before applying any approval rules.
-    #[facet(default, skip_serializing_if = Option::is_none)]
-    pub ask_by_default: Option<bool>,
     /// Whether a leaf is available to agents in addition to the human shell.
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub available_to_agent: Option<bool>,
@@ -126,7 +123,6 @@ impl ShellHelpCommand {
             arguments: Vec::new(),
             subcommands: Vec::new(),
             effects: Vec::new(),
-            ask_by_default: None,
             available_to_agent: None,
         };
         let mut pending = vec![(schema.args(), &mut root)];
@@ -206,7 +202,6 @@ impl ShellHelpCommand {
                     arguments: Vec::new(),
                     subcommands: Vec::new(),
                     effects,
-                    ask_by_default: leaf.map(|_| true),
                     available_to_agent: leaf.map(AgentShellCommand::is_available_to_agent),
                 });
                 children.push(subcommand.args());

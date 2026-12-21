@@ -58,9 +58,4 @@ impl Operation for CleanArgs {
 
 cloud_terrastodon_registry::register_thing!(CleanArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    CleanArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(CleanArgs, cli);

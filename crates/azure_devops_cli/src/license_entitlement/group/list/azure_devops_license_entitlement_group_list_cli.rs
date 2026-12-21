@@ -88,12 +88,7 @@ async fn prepare_license_entitlement_group_list(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsLicenseEntitlementGroupListArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsLicenseEntitlementGroupListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsLicenseEntitlementGroupListArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     AzureDevOpsLicenseEntitlementGroupListArgs,

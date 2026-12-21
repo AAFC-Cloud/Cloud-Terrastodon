@@ -101,9 +101,7 @@ cloud_terrastodon_registry::register_thing!(
 );
 cloud_terrastodon_registry::register_operation!(
     AzureEntraApplicationRegistrationAzureRoleAssignmentsArgs,
-    cli {
-        ask_by_default: true,
-    },
+    cli,
 );
 cloud_terrastodon_app::register_cli_prepare!(
     AzureEntraApplicationRegistrationAzureRoleAssignmentsArgs,

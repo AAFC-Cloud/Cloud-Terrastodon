@@ -53,11 +53,7 @@ impl NotebookCellWaitArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(NotebookCellWaitArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    NotebookCellWaitArgs,
-    ask_by_default: false,
-    effects = [Read],
-);
+cloud_terrastodon_registry::register_agent_command!(NotebookCellWaitArgs, effects = [Read]);
 crate::register_shell_command_context!(
     NotebookCellWaitArgs,
     ShellCommandContextRequirement::new::<NotebookCellWaitArgs>().with_required_contexts(&[

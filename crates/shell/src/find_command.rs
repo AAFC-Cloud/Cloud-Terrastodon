@@ -100,4 +100,4 @@ impl FindCommand {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(FindCommand, ask_by_default: false, effects = []);
+cloud_terrastodon_registry::register_agent_command!(FindCommand, effects = []);

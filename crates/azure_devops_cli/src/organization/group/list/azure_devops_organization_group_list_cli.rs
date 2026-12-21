@@ -90,12 +90,7 @@ async fn prepare_organization_group_list(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsOrganizationGroupListArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsOrganizationGroupListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsOrganizationGroupListArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     AzureDevOpsOrganizationGroupListArgs,

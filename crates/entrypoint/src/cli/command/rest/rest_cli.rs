@@ -528,12 +528,7 @@ mod test {
 cloud_terrastodon_registry::register_thing!(RestArgs);
 cloud_terrastodon_registry::register_arbitrary!(RestArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    RestArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(RestArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(RestArgs, prepare_rest);
 

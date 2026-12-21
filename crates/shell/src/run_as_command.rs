@@ -12,4 +12,4 @@ pub struct RunAsCommand {
 
 cloud_terrastodon_registry::register_thing!(RunAsCommand);
 // Resolving a local agent profile reads saved rules. Keep this out of rule evaluation itself.
-cloud_terrastodon_registry::register_agent_command!(RunAsCommand, ask_by_default: false, effects = [Read]);
+cloud_terrastodon_registry::register_agent_command!(RunAsCommand, effects = [Read]);

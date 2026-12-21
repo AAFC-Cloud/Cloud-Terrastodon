@@ -37,7 +37,6 @@ impl PipelinePlanner for ShapeListCommand {
 cloud_terrastodon_registry::register_thing!(ShapeListCommand);
 cloud_terrastodon_registry::register_agent_command!(
     ShapeListCommand,
-    ask_by_default: false,
     effects = [],
     requests = [],
     output_shape = Vec::<RegisteredShape>::SHAPE,

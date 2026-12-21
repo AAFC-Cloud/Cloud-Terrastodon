@@ -124,12 +124,7 @@ async fn prepare_virtual_network_show(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureVirtualNetworkShowArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureVirtualNetworkShowArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureVirtualNetworkShowArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureVirtualNetworkShowArgs,
     prepare_virtual_network_show

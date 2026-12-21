@@ -12,7 +12,10 @@ pub struct AgentChatContextAutoMeterArgs {
     pub threshold_percent: Option<u8>,
 }
 cloud_terrastodon_registry::register_thing!(AgentChatContextAutoMeterArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentChatContextAutoMeterArgs,ask_by_default:true,effects=[Write]);
+cloud_terrastodon_registry::register_agent_command!(
+    AgentChatContextAutoMeterArgs,
+    effects = [Write]
+);
 use super::super::ChatChange;
 use crate::AgentApprovalStore;
 use cloud_terrastodon_app::CliOutput;

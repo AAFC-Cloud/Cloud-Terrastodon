@@ -40,8 +40,4 @@ impl AgentChatContextRemoveArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AgentChatContextRemoveArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    AgentChatContextRemoveArgs,
-    ask_by_default: true,
-    effects = [Write],
-);
+cloud_terrastodon_registry::register_agent_command!(AgentChatContextRemoveArgs, effects = [Write]);

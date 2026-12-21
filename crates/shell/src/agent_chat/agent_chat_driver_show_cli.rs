@@ -7,4 +7,4 @@ pub struct AgentChatDriverShowArgs {
     pub chat_id: crate::AgentChatThreadId,
 }
 cloud_terrastodon_registry::register_thing!(AgentChatDriverShowArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentChatDriverShowArgs, ask_by_default: true, effects = [Read]);
+cloud_terrastodon_registry::register_agent_command!(AgentChatDriverShowArgs, effects = [Read]);

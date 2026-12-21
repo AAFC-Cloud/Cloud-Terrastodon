@@ -36,4 +36,4 @@ impl EchoCommand {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(EchoCommand, ask_by_default: false, effects = []);
+cloud_terrastodon_registry::register_agent_command!(EchoCommand, effects = []);

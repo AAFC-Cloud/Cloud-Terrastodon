@@ -47,4 +47,4 @@ impl NotebookCellApproveArgs {
     }
 }
 cloud_terrastodon_registry::register_thing!(NotebookCellApproveArgs);
-cloud_terrastodon_registry::register_agent_command!(NotebookCellApproveArgs,ask_by_default:true,effects=[Write]);
+cloud_terrastodon_registry::register_agent_command!(NotebookCellApproveArgs, effects = [Write]);

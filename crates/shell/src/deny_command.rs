@@ -110,11 +110,7 @@ impl Operation for DenyCommand {
 }
 
 cloud_terrastodon_registry::register_thing!(DenyCommand);
-cloud_terrastodon_registry::register_agent_command!(
-    DenyCommand,
-    ask_by_default: false,
-    effects = [],
-);
+cloud_terrastodon_registry::register_agent_command!(DenyCommand, effects = []);
 crate::register_shell_command_context!(
     DenyCommand,
     ShellCommandContextRequirement::new::<DenyCommand>()

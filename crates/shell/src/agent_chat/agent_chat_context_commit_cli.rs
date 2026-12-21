@@ -59,8 +59,4 @@ impl AgentChatContextCommitArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AgentChatContextCommitArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    AgentChatContextCommitArgs,
-    ask_by_default: true,
-    effects = [Write],
-);
+cloud_terrastodon_registry::register_agent_command!(AgentChatContextCommitArgs, effects = [Write]);

@@ -95,9 +95,4 @@ impl Operation for OllamaApprovalsSettingsArgs {
 
 cloud_terrastodon_registry::register_thing!(OllamaApprovalsSettingsArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    OllamaApprovalsSettingsArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(OllamaApprovalsSettingsArgs, cli);

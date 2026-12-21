@@ -90,12 +90,7 @@ async fn prepare_entra_group_search(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureEntraGroupSearchArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureEntraGroupSearchArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureEntraGroupSearchArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureEntraGroupSearchArgs,
     prepare_entra_group_search

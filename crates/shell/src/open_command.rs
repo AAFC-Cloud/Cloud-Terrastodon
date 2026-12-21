@@ -33,4 +33,4 @@ impl OpenCommand {
     }
 }
 cloud_terrastodon_registry::register_thing!(OpenCommand);
-cloud_terrastodon_registry::register_agent_command!(OpenCommand,ask_by_default:true,effects=[Read,Write]);
+cloud_terrastodon_registry::register_agent_command!(OpenCommand, effects = [Read, Write]);

@@ -22,4 +22,4 @@ pub struct AgentChatLimitsSetArgs {
     pub share_tokens: Option<u64>,
 }
 cloud_terrastodon_registry::register_thing!(AgentChatLimitsSetArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentChatLimitsSetArgs, ask_by_default: true, effects = [Write]);
+cloud_terrastodon_registry::register_agent_command!(AgentChatLimitsSetArgs, effects = [Write]);

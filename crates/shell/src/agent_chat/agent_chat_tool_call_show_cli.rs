@@ -11,4 +11,4 @@ pub struct AgentChatToolCallShowArgs {
     pub call: ChatCallId,
 }
 cloud_terrastodon_registry::register_thing!(AgentChatToolCallShowArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentChatToolCallShowArgs, ask_by_default: true, effects = [Read]);
+cloud_terrastodon_registry::register_agent_command!(AgentChatToolCallShowArgs, effects = [Read]);

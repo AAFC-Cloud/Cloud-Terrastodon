@@ -103,12 +103,7 @@ async fn prepare_work_item_type_form(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsWorkItemTypeFormArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsWorkItemTypeFormArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsWorkItemTypeFormArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     AzureDevOpsWorkItemTypeFormArgs,

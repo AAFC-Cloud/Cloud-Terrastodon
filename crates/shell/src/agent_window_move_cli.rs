@@ -11,7 +11,7 @@ pub struct AgentWindowMoveArgs {
     pub pid: Option<u32>,
 }
 cloud_terrastodon_registry::register_thing!(AgentWindowMoveArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentWindowMoveArgs, ask_by_default: true, effects = [Write]);
+cloud_terrastodon_registry::register_agent_command!(AgentWindowMoveArgs, effects = [Write]);
 crate::register_shell_command_context!(
     AgentWindowMoveArgs,
     crate::ShellCommandContextRequirement::new::<AgentWindowMoveArgs>()

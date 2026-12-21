@@ -16,4 +16,4 @@ impl ExtendCommand {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(ExtendCommand, ask_by_default: false, effects = []);
+cloud_terrastodon_registry::register_agent_command!(ExtendCommand, effects = []);

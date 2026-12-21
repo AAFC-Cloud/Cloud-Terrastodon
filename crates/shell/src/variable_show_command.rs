@@ -24,11 +24,7 @@ impl VariableShowCommand {
 }
 
 cloud_terrastodon_registry::register_thing!(VariableShowCommand);
-cloud_terrastodon_registry::register_agent_command!(
-    VariableShowCommand,
-    ask_by_default: false,
-    effects = [Read],
-);
+cloud_terrastodon_registry::register_agent_command!(VariableShowCommand, effects = [Read]);
 crate::register_shell_command_context!(
     VariableShowCommand,
     ShellCommandContextRequirement::new::<VariableShowCommand>()

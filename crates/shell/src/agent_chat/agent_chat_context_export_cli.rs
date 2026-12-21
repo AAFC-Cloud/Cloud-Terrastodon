@@ -30,8 +30,4 @@ impl AgentChatContextExportArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AgentChatContextExportArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    AgentChatContextExportArgs,
-    ask_by_default: true,
-    effects = [Read],
-);
+cloud_terrastodon_registry::register_agent_command!(AgentChatContextExportArgs, effects = [Read]);

@@ -8,4 +8,4 @@ pub struct JobShowCommand {
 }
 
 cloud_terrastodon_registry::register_thing!(JobShowCommand);
-cloud_terrastodon_registry::register_agent_command!(JobShowCommand, ask_by_default: false, effects = [Read]);
+cloud_terrastodon_registry::register_agent_command!(JobShowCommand, effects = [Read]);

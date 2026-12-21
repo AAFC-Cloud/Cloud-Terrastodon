@@ -83,12 +83,7 @@ async fn prepare_work_item_relation_update(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsWorkItemRelationUpdateArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsWorkItemRelationUpdateArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsWorkItemRelationUpdateArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     AzureDevOpsWorkItemRelationUpdateArgs,

@@ -64,11 +64,7 @@ impl VariableSetCommand {
 }
 
 cloud_terrastodon_registry::register_thing!(VariableSetCommand);
-cloud_terrastodon_registry::register_agent_command!(
-    VariableSetCommand,
-    ask_by_default: true,
-    effects = [Write],
-);
+cloud_terrastodon_registry::register_agent_command!(VariableSetCommand, effects = [Write]);
 crate::register_shell_command_context!(
     VariableSetCommand,
     ShellCommandContextRequirement::new::<VariableSetCommand>()

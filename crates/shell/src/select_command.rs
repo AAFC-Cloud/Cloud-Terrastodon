@@ -396,7 +396,7 @@ impl SelectCommand {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(SelectCommand, ask_by_default: false, effects = []);
+cloud_terrastodon_registry::register_agent_command!(SelectCommand, effects = []);
 
 #[cfg(test)]
 mod tests {

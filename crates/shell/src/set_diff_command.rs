@@ -135,11 +135,7 @@ impl SetDiffCommand {
 }
 
 cloud_terrastodon_registry::register_thing!(SetDiffCommand);
-cloud_terrastodon_registry::register_agent_command!(
-    SetDiffCommand,
-    ask_by_default: false,
-    effects = [Read],
-);
+cloud_terrastodon_registry::register_agent_command!(SetDiffCommand, effects = [Read]);
 crate::register_shell_command_context!(
     SetDiffCommand,
     ShellCommandContextRequirement::new::<SetDiffCommand>()

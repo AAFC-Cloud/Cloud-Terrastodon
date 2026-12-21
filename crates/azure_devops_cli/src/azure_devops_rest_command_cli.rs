@@ -128,12 +128,7 @@ async fn prepare_azure_devops_rest(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsRestArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsRestArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsRestArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(AzureDevOpsRestArgs, prepare_azure_devops_rest);
 

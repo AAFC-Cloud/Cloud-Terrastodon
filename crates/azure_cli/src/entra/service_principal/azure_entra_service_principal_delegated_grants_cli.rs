@@ -102,12 +102,7 @@ async fn prepare_entra_service_principal_delegated_grants(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureEntraServicePrincipalDelegatedGrantsArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureEntraServicePrincipalDelegatedGrantsArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureEntraServicePrincipalDelegatedGrantsArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureEntraServicePrincipalDelegatedGrantsArgs,
     prepare_entra_service_principal_delegated_grants

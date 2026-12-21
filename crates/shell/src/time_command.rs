@@ -23,4 +23,4 @@ impl TimeCommand {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(TimeCommand, ask_by_default: false, effects = [Read]);
+cloud_terrastodon_registry::register_agent_command!(TimeCommand, effects = [Read]);

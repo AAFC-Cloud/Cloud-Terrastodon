@@ -80,9 +80,4 @@ impl Operation for AccountDefaultHelixSetArgs {
 
 cloud_terrastodon_registry::register_thing!(AccountDefaultHelixSetArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AccountDefaultHelixSetArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AccountDefaultHelixSetArgs, cli);

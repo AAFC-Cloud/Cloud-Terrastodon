@@ -137,7 +137,10 @@ impl AccountLoginAzureArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AccountLoginAzureArgs);
-cloud_terrastodon_registry::register_agent_command!(AccountLoginAzureArgs, ask_by_default: true, effects = [Write, Solicit]);
+cloud_terrastodon_registry::register_agent_command!(
+    AccountLoginAzureArgs,
+    effects = [Write, Solicit]
+);
 
 #[cfg(test)]
 mod tests {

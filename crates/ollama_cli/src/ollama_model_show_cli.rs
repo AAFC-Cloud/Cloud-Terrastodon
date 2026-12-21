@@ -91,9 +91,4 @@ impl Operation for OllamaModelShowArgs {
 
 cloud_terrastodon_registry::register_thing!(OllamaModelShowArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    OllamaModelShowArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(OllamaModelShowArgs, cli);

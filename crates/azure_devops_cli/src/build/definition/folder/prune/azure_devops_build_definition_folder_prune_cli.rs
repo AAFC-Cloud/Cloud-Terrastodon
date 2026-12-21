@@ -106,12 +106,7 @@ async fn prepare_build_folder_prune(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsBuildDefinitionFolderPruneArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsBuildDefinitionFolderPruneArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsBuildDefinitionFolderPruneArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     AzureDevOpsBuildDefinitionFolderPruneArgs,

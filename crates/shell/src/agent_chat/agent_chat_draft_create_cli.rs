@@ -58,8 +58,4 @@ impl AgentChatDraftCreateArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AgentChatDraftCreateArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    AgentChatDraftCreateArgs,
-    ask_by_default: true,
-    effects = [Write],
-);
+cloud_terrastodon_registry::register_agent_command!(AgentChatDraftCreateArgs, effects = [Write]);

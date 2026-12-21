@@ -15,4 +15,7 @@ pub struct AgentChatToolCallReplaceArgs {
     pub revision: u64,
 }
 cloud_terrastodon_registry::register_thing!(AgentChatToolCallReplaceArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentChatToolCallReplaceArgs, ask_by_default: true, effects = [Write]);
+cloud_terrastodon_registry::register_agent_command!(
+    AgentChatToolCallReplaceArgs,
+    effects = [Write]
+);

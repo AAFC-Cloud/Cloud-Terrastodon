@@ -114,12 +114,7 @@ async fn prepare_work_item_relation_remove(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsWorkItemRelationRemoveArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsWorkItemRelationRemoveArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsWorkItemRelationRemoveArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     AzureDevOpsWorkItemRelationRemoveArgs,

@@ -58,4 +58,4 @@ impl PathJoinArgs {
     }
 }
 cloud_terrastodon_registry::register_thing!(PathJoinArgs);
-cloud_terrastodon_registry::register_agent_command!(PathJoinArgs,ask_by_default:false,effects=[]);
+cloud_terrastodon_registry::register_agent_command!(PathJoinArgs, effects = []);

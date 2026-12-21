@@ -106,12 +106,7 @@ async fn prepare_entra_sp_list(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureEntraSpListArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureEntraSpListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureEntraSpListArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureEntraSpListArgs,
     prepare_entra_sp_list

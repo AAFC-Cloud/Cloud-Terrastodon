@@ -77,9 +77,4 @@ impl AzureDevOpsOrganizationAddArgs {
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsOrganizationAddArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsOrganizationAddArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsOrganizationAddArgs, cli);

@@ -244,12 +244,7 @@ async fn prepare_azure_pim_setup(
 }
 
 cloud_terrastodon_registry::register_thing!(AzurePimSetupArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzurePimSetupArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzurePimSetupArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(AzurePimSetupArgs, prepare_azure_pim_setup);
 
 async fn find_pim_application(

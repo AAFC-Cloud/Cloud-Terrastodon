@@ -96,10 +96,5 @@ async fn prepare_dump_azure_devops(
 }
 
 cloud_terrastodon_registry::register_thing!(DumpAzureDevOpsArgs);
-cloud_terrastodon_registry::register_operation!(
-    DumpAzureDevOpsArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(DumpAzureDevOpsArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(DumpAzureDevOpsArgs, prepare_dump_azure_devops);

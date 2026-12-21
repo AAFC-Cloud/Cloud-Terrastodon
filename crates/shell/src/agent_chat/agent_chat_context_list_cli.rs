@@ -20,8 +20,4 @@ impl AgentChatContextListArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AgentChatContextListArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    AgentChatContextListArgs,
-    ask_by_default: true,
-    effects = [Read],
-);
+cloud_terrastodon_registry::register_agent_command!(AgentChatContextListArgs, effects = [Read]);

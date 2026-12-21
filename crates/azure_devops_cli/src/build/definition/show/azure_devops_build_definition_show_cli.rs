@@ -114,12 +114,7 @@ async fn prepare_build_definition_show(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsBuildDefinitionShowArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsBuildDefinitionShowArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsBuildDefinitionShowArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     AzureDevOpsBuildDefinitionShowArgs,

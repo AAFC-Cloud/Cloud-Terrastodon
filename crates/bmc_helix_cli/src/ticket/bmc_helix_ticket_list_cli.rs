@@ -95,9 +95,4 @@ impl Operation for BmcHelixTicketListArgs {
 
 cloud_terrastodon_registry::register_thing!(BmcHelixTicketListArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    BmcHelixTicketListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(BmcHelixTicketListArgs, cli);

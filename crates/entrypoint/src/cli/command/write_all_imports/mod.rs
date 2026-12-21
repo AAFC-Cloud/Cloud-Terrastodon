@@ -87,10 +87,5 @@ async fn prepare_write_all_imports(
 }
 
 cloud_terrastodon_registry::register_thing!(WriteAllImportsArgs);
-cloud_terrastodon_registry::register_operation!(
-    WriteAllImportsArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(WriteAllImportsArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(WriteAllImportsArgs, prepare_write_all_imports);

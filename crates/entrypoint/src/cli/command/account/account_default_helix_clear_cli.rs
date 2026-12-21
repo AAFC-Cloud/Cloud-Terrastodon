@@ -69,9 +69,4 @@ impl Operation for AccountDefaultHelixClearArgs {
 
 cloud_terrastodon_registry::register_thing!(AccountDefaultHelixClearArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AccountDefaultHelixClearArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AccountDefaultHelixClearArgs, cli);

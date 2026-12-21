@@ -96,9 +96,7 @@ async fn prepare_entra_service_principal_app_role_assignment_remove(
 cloud_terrastodon_registry::register_thing!(AzureEntraServicePrincipalAppRoleAssignmentRemoveArgs);
 cloud_terrastodon_registry::register_operation!(
     AzureEntraServicePrincipalAppRoleAssignmentRemoveArgs,
-    cli {
-        ask_by_default: true,
-    },
+    cli,
 );
 cloud_terrastodon_app::register_cli_prepare!(
     AzureEntraServicePrincipalAppRoleAssignmentRemoveArgs,

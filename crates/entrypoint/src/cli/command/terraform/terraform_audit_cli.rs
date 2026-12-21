@@ -70,9 +70,4 @@ impl TerraformAuditArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(TerraformAuditArgs);
-cloud_terrastodon_registry::register_operation!(
-    TerraformAuditArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(TerraformAuditArgs, cli);

@@ -7,4 +7,4 @@ pub struct AgentChatSupersedeArgs {
     pub chat_id: crate::AgentChatThreadId,
 }
 cloud_terrastodon_registry::register_thing!(AgentChatSupersedeArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentChatSupersedeArgs, ask_by_default: true, effects = [Write]);
+cloud_terrastodon_registry::register_agent_command!(AgentChatSupersedeArgs, effects = [Write]);

@@ -39,4 +39,4 @@ impl UniqueCommand {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(UniqueCommand, ask_by_default: false, effects = []);
+cloud_terrastodon_registry::register_agent_command!(UniqueCommand, effects = []);

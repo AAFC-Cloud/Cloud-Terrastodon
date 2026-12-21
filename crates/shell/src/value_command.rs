@@ -58,4 +58,4 @@ impl ValueCommand {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(ValueCommand, ask_by_default: false, effects = []);
+cloud_terrastodon_registry::register_agent_command!(ValueCommand, effects = []);

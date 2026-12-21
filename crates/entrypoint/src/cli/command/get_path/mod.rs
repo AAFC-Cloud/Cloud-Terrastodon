@@ -64,9 +64,4 @@ impl Operation for GetPathArgs {
 
 cloud_terrastodon_registry::register_thing!(GetPathArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    GetPathArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(GetPathArgs, cli);

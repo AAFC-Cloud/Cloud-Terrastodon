@@ -129,12 +129,7 @@ async fn prepare_azure_application_gateway_show_backend_health(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureApplicationGatewayShowBackendHealthArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureApplicationGatewayShowBackendHealthArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureApplicationGatewayShowBackendHealthArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureApplicationGatewayShowBackendHealthArgs,
     prepare_azure_application_gateway_show_backend_health

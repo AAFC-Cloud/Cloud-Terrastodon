@@ -313,4 +313,4 @@ impl HelpCommand {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(HelpCommand, ask_by_default: false, effects = []);
+cloud_terrastodon_registry::register_agent_command!(HelpCommand, effects = []);

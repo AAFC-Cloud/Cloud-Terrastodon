@@ -218,12 +218,7 @@ async fn prepare_terraform_show(
 }
 
 cloud_terrastodon_registry::register_thing!(TerraformShowArgs);
-cloud_terrastodon_registry::register_operation!(
-    TerraformShowArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(TerraformShowArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(TerraformShowArgs, prepare_terraform_show);
 
 #[allow(

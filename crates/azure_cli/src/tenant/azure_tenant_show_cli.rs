@@ -78,10 +78,5 @@ async fn prepare_tenant_show(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureTenantShowArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureTenantShowArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureTenantShowArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(AzureTenantShowArgs, prepare_tenant_show);

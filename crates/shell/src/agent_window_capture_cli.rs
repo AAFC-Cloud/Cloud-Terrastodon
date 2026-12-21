@@ -11,7 +11,7 @@ pub struct AgentWindowCaptureArgs {
     pub pid: Option<u32>,
 }
 cloud_terrastodon_registry::register_thing!(AgentWindowCaptureArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentWindowCaptureArgs, ask_by_default: true, effects = [Write]);
+cloud_terrastodon_registry::register_agent_command!(AgentWindowCaptureArgs, effects = [Write]);
 crate::register_shell_command_context!(
     AgentWindowCaptureArgs,
     crate::ShellCommandContextRequirement::new::<AgentWindowCaptureArgs>()

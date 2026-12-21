@@ -411,4 +411,4 @@ impl AuthPreflightArgs {
     }
 }
 cloud_terrastodon_registry::register_thing!(AuthPreflightArgs);
-cloud_terrastodon_registry::register_agent_command!(AuthPreflightArgs, ask_by_default: false, effects = []);
+cloud_terrastodon_registry::register_agent_command!(AuthPreflightArgs, effects = []);

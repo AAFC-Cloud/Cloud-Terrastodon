@@ -34,8 +34,4 @@ impl FromHtmlCommand {
     }
 }
 
-cloud_terrastodon_registry::register_agent_command!(
-    FromHtmlCommand,
-    ask_by_default: false,
-    effects = [],
-);
+cloud_terrastodon_registry::register_agent_command!(FromHtmlCommand, effects = []);

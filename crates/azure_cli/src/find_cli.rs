@@ -124,10 +124,5 @@ async fn prepare_azure_find(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureFindArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureFindArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureFindArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(AzureFindArgs, prepare_azure_find);

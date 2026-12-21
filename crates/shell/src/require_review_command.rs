@@ -71,11 +71,7 @@ impl Operation for RequireReviewCommand {
 }
 
 cloud_terrastodon_registry::register_thing!(RequireReviewCommand);
-cloud_terrastodon_registry::register_agent_command!(
-    RequireReviewCommand,
-    ask_by_default: false,
-    effects = [],
-);
+cloud_terrastodon_registry::register_agent_command!(RequireReviewCommand, effects = []);
 crate::register_shell_command_context!(
     RequireReviewCommand,
     ShellCommandContextRequirement::new::<RequireReviewCommand>()

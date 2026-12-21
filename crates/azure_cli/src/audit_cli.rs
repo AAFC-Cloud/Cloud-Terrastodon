@@ -95,12 +95,7 @@ async fn prepare_azure_audit(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureAuditArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureAuditArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureAuditArgs, cli);
 cloud_terrastodon_app::register_cli_text_formatter!(
     AzureAuditArgs,
     AzureAuditReport,

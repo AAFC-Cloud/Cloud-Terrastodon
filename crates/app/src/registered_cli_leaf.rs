@@ -30,7 +30,7 @@ pub struct RegisteredCliLeaf {
 
 impl RegisteredCliLeaf {
     #[doc(hidden)]
-    pub const fn for_operation<T>(effects: fn() -> &'static [Effect], ask_by_default: bool) -> Self
+    pub const fn for_operation<T>(effects: fn() -> &'static [Effect]) -> Self
     where
         T: Operation<Error = eyre::Report> + Facet<'static> + Clone + Send + Sync + 'static,
         T::Output: Facet<'static> + Send + Sync + 'static,
@@ -40,7 +40,6 @@ impl RegisteredCliLeaf {
             output_shape: Some(T::Output::SHAPE),
             streams_rows: T::STREAMS_ROWS,
             page_eligible: T::PAGE_ELIGIBLE,
-            ask_by_default,
             effects: AgentCommandEffects::Invocation(effects),
             read_only_usage: None,
         })
@@ -205,7 +204,6 @@ impl RegisteredCliLeaf {
 #[macro_export]
 macro_rules! register_cli_leaf {
     ($args:ty, agent_review = {
-        ask_by_default: $ask:expr,
         local_effects: $effects:expr,
         requests: $requests:expr,
         output_shape: $output:expr,
@@ -214,7 +212,7 @@ macro_rules! register_cli_leaf {
     } $(,)?) => {
         $crate::register_cli_leaf!(@register $args,
             $crate::__registry::AgentCommandRegistration::of::<$args>(
-                $ask, $effects, $requests, $output,
+                $effects, $requests, $output,
             ).with_read_only_usage($usage)
             $(.with_page_eligibility($page_eligible))?
         );

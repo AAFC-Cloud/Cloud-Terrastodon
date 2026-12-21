@@ -5,4 +5,4 @@ pub struct StreamPauseArgs {
     pub id: String,
 }
 cloud_terrastodon_registry::register_thing!(StreamPauseArgs);
-cloud_terrastodon_registry::register_agent_command!(StreamPauseArgs, ask_by_default: true, effects = [Write]);
+cloud_terrastodon_registry::register_agent_command!(StreamPauseArgs, effects = [Write]);

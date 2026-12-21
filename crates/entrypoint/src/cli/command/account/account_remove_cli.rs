@@ -66,9 +66,4 @@ impl Operation for AccountRemoveArgs {
 
 cloud_terrastodon_registry::register_thing!(AccountRemoveArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AccountRemoveArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AccountRemoveArgs, cli);

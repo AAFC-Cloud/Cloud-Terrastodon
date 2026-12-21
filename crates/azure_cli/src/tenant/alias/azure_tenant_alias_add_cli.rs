@@ -69,9 +69,4 @@ impl AzureTenantAliasAddArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AzureTenantAliasAddArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureTenantAliasAddArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureTenantAliasAddArgs, cli);

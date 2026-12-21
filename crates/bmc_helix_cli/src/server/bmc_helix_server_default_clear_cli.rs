@@ -57,9 +57,4 @@ impl Operation for BmcHelixServerDefaultClearArgs {
 
 cloud_terrastodon_registry::register_thing!(BmcHelixServerDefaultClearArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    BmcHelixServerDefaultClearArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(BmcHelixServerDefaultClearArgs, cli);

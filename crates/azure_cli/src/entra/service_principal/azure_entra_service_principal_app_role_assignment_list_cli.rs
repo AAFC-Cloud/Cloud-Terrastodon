@@ -97,9 +97,7 @@ async fn prepare_entra_service_principal_app_role_assignment_list(
 cloud_terrastodon_registry::register_thing!(AzureEntraServicePrincipalAppRoleAssignmentListArgs);
 cloud_terrastodon_registry::register_operation!(
     AzureEntraServicePrincipalAppRoleAssignmentListArgs,
-    cli {
-        ask_by_default: true,
-    },
+    cli,
 );
 cloud_terrastodon_app::register_cli_prepare!(
     AzureEntraServicePrincipalAppRoleAssignmentListArgs,

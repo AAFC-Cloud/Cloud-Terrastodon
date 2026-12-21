@@ -93,12 +93,7 @@ async fn prepare_entra_group_member_list(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureEntraGroupMemberListArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureEntraGroupMemberListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureEntraGroupMemberListArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureEntraGroupMemberListArgs,
     prepare_entra_group_member_list

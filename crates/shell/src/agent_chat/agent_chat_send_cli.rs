@@ -19,4 +19,4 @@ pub struct AgentChatSendArgs {
     pub queue: bool,
 }
 cloud_terrastodon_registry::register_thing!(AgentChatSendArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentChatSendArgs, ask_by_default: true, effects = [Write]);
+cloud_terrastodon_registry::register_agent_command!(AgentChatSendArgs, effects = [Write]);

@@ -67,11 +67,7 @@ impl NotebookCellUpdateArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(NotebookCellUpdateArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    NotebookCellUpdateArgs,
-    ask_by_default: true,
-    effects = [Write],
-);
+cloud_terrastodon_registry::register_agent_command!(NotebookCellUpdateArgs, effects = [Write]);
 crate::register_shell_command_context!(
     NotebookCellUpdateArgs,
     ShellCommandContextRequirement::new::<NotebookCellUpdateArgs>().with_required_contexts(&[

@@ -69,9 +69,4 @@ impl AzureTenantAliasRemoveArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AzureTenantAliasRemoveArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureTenantAliasRemoveArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureTenantAliasRemoveArgs, cli);

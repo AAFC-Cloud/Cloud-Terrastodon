@@ -259,12 +259,7 @@ async fn prepare_terraform_reflow(
 }
 
 cloud_terrastodon_registry::register_thing!(TerraformReflowArgs);
-cloud_terrastodon_registry::register_operation!(
-    TerraformReflowArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(TerraformReflowArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     TerraformReflowArgs,
     prepare_terraform_reflow

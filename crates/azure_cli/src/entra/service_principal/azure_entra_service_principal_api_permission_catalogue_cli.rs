@@ -95,9 +95,7 @@ async fn prepare_entra_service_principal_api_permission_catalogue(
 cloud_terrastodon_registry::register_thing!(AzureEntraServicePrincipalApiPermissionCatalogueArgs);
 cloud_terrastodon_registry::register_operation!(
     AzureEntraServicePrincipalApiPermissionCatalogueArgs,
-    cli {
-        ask_by_default: true,
-    },
+    cli,
 );
 cloud_terrastodon_app::register_cli_prepare!(
     AzureEntraServicePrincipalApiPermissionCatalogueArgs,

@@ -35,11 +35,7 @@ impl NotebookStopArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(NotebookStopArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    NotebookStopArgs,
-    ask_by_default: true,
-    effects = [Write],
-);
+cloud_terrastodon_registry::register_agent_command!(NotebookStopArgs, effects = [Write]);
 crate::register_shell_command_context!(
     NotebookStopArgs,
     ShellCommandContextRequirement::new::<NotebookStopArgs>().with_required_contexts(&[

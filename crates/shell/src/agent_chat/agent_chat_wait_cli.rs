@@ -13,4 +13,4 @@ pub struct AgentChatWaitArgs {
     pub yield_on_approval: bool,
 }
 cloud_terrastodon_registry::register_thing!(AgentChatWaitArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentChatWaitArgs, ask_by_default: true, effects = [Write]);
+cloud_terrastodon_registry::register_agent_command!(AgentChatWaitArgs, effects = [Write]);

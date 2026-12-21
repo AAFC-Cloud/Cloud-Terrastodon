@@ -28,8 +28,4 @@ impl AgentChatContextDiffArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AgentChatContextDiffArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    AgentChatContextDiffArgs,
-    ask_by_default: true,
-    effects = [Read],
-);
+cloud_terrastodon_registry::register_agent_command!(AgentChatContextDiffArgs, effects = [Read]);

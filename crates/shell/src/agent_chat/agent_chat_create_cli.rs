@@ -14,4 +14,4 @@ pub struct AgentChatCreateArgs {
     pub title: Option<crate::AgentChatThreadTitle>,
 }
 cloud_terrastodon_registry::register_thing!(AgentChatCreateArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentChatCreateArgs, ask_by_default: true, effects = [Write]);
+cloud_terrastodon_registry::register_agent_command!(AgentChatCreateArgs, effects = [Write]);

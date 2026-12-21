@@ -96,9 +96,4 @@ impl Operation for AccountCredentialAddBrowserArgs {
 
 cloud_terrastodon_registry::register_thing!(AccountCredentialAddBrowserArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AccountCredentialAddBrowserArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AccountCredentialAddBrowserArgs, cli);

@@ -62,9 +62,4 @@ impl Operation for TestListArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(TestListArgs);
-cloud_terrastodon_registry::register_operation!(
-    TestListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(TestListArgs, cli);

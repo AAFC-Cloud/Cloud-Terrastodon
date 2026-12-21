@@ -158,11 +158,6 @@ async fn prepare_azure_devops_audit(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsAuditArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsAuditArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsAuditArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(AzureDevOpsAuditArgs, prepare_azure_devops_audit);

@@ -37,8 +37,4 @@ impl AgentChatDraftReorderArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AgentChatDraftReorderArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    AgentChatDraftReorderArgs,
-    ask_by_default: true,
-    effects = [Write],
-);
+cloud_terrastodon_registry::register_agent_command!(AgentChatDraftReorderArgs, effects = [Write]);

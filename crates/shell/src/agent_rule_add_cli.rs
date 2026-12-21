@@ -128,7 +128,7 @@ impl AgentRuleAddArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AgentRuleAddArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentRuleAddArgs, ask_by_default: true, effects = [Read, Write]);
+cloud_terrastodon_registry::register_agent_command!(AgentRuleAddArgs, effects = [Read, Write]);
 crate::register_shell_command_context!(
     AgentRuleAddArgs,
     ShellCommandContextRequirement::new::<AgentRuleAddArgs>()

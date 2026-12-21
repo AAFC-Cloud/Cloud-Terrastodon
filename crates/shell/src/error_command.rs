@@ -8,4 +8,4 @@ pub struct ErrorCommand {
 }
 
 cloud_terrastodon_registry::register_thing!(ErrorCommand);
-cloud_terrastodon_registry::register_agent_command!(ErrorCommand, ask_by_default: true, effects = [Write]);
+cloud_terrastodon_registry::register_agent_command!(ErrorCommand, effects = [Write]);

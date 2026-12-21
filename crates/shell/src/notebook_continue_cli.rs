@@ -45,11 +45,7 @@ impl NotebookContinueArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(NotebookContinueArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    NotebookContinueArgs,
-    ask_by_default: true,
-    effects = [Write],
-);
+cloud_terrastodon_registry::register_agent_command!(NotebookContinueArgs, effects = [Write]);
 crate::register_shell_command_context!(
     NotebookContinueArgs,
     ShellCommandContextRequirement::new::<NotebookContinueArgs>().with_required_contexts(&[

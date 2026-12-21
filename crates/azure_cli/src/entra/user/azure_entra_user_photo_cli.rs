@@ -165,12 +165,7 @@ async fn prepare_entra_user_photo(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureEntraUserPhotoArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureEntraUserPhotoArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureEntraUserPhotoArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureEntraUserPhotoArgs,
     prepare_entra_user_photo

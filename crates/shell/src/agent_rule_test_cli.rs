@@ -59,7 +59,7 @@ impl AgentRuleTestArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AgentRuleTestArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentRuleTestArgs, ask_by_default: false, effects = [Read]);
+cloud_terrastodon_registry::register_agent_command!(AgentRuleTestArgs, effects = [Read]);
 crate::register_shell_command_context!(
     AgentRuleTestArgs,
     ShellCommandContextRequirement::new::<AgentRuleTestArgs>()

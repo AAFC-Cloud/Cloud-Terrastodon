@@ -79,9 +79,4 @@ impl Operation for CopyResultsArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(CopyResultsArgs);
-cloud_terrastodon_registry::register_operation!(
-    CopyResultsArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(CopyResultsArgs, cli);

@@ -100,12 +100,7 @@ async fn prepare_work_item_field_list(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsWorkItemFieldListArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsWorkItemFieldListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsWorkItemFieldListArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     AzureDevOpsWorkItemFieldListArgs,

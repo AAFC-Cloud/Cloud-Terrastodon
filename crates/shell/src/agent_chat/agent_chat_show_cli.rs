@@ -10,4 +10,4 @@ pub struct AgentChatShowArgs {
     pub revision: Option<u64>,
 }
 cloud_terrastodon_registry::register_thing!(AgentChatShowArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentChatShowArgs, ask_by_default: true, effects = [Read]);
+cloud_terrastodon_registry::register_agent_command!(AgentChatShowArgs, effects = [Read]);

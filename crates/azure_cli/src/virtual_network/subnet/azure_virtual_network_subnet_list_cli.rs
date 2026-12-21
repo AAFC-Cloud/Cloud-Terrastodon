@@ -105,12 +105,7 @@ async fn prepare_virtual_network_subnet_list(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureVirtualNetworkSubnetListArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureVirtualNetworkSubnetListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureVirtualNetworkSubnetListArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureVirtualNetworkSubnetListArgs,
     prepare_virtual_network_subnet_list

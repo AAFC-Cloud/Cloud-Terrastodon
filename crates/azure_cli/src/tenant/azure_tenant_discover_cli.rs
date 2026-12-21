@@ -56,9 +56,4 @@ impl AzureTenantDiscoverArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AzureTenantDiscoverArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureTenantDiscoverArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureTenantDiscoverArgs, cli);

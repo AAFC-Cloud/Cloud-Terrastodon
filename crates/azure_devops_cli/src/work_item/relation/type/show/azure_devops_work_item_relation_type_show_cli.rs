@@ -94,12 +94,7 @@ async fn prepare_work_item_relation_type_show(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsWorkItemRelationTypeShowArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsWorkItemRelationTypeShowArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsWorkItemRelationTypeShowArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     AzureDevOpsWorkItemRelationTypeShowArgs,

@@ -118,12 +118,7 @@ async fn prepare_azure_cognitive_services_show(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureCognitiveServicesShowArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureCognitiveServicesShowArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureCognitiveServicesShowArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureCognitiveServicesShowArgs,
     prepare_azure_cognitive_services_show

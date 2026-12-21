@@ -35,11 +35,7 @@ impl NotebookPauseArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(NotebookPauseArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    NotebookPauseArgs,
-    ask_by_default: true,
-    effects = [Write],
-);
+cloud_terrastodon_registry::register_agent_command!(NotebookPauseArgs, effects = [Write]);
 crate::register_shell_command_context!(
     NotebookPauseArgs,
     ShellCommandContextRequirement::new::<NotebookPauseArgs>().with_required_contexts(&[

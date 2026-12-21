@@ -145,11 +145,7 @@ impl IfCommand {
 }
 
 cloud_terrastodon_registry::register_thing!(IfCommand);
-cloud_terrastodon_registry::register_agent_command!(
-    IfCommand,
-    ask_by_default: false,
-    effects = [],
-);
+cloud_terrastodon_registry::register_agent_command!(IfCommand, effects = []);
 crate::register_shell_command_context!(
     IfCommand,
     ShellCommandContextRequirement::new::<IfCommand>().with_local_rule_evaluation(true),

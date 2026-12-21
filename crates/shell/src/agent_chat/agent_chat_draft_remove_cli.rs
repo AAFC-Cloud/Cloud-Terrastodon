@@ -40,8 +40,4 @@ impl AgentChatDraftRemoveArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(AgentChatDraftRemoveArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    AgentChatDraftRemoveArgs,
-    ask_by_default: true,
-    effects = [Write],
-);
+cloud_terrastodon_registry::register_agent_command!(AgentChatDraftRemoveArgs, effects = [Write]);

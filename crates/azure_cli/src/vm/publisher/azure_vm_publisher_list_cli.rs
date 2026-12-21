@@ -144,12 +144,7 @@ async fn prepare_vm_publisher_list(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureVmPublisherListArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureVmPublisherListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureVmPublisherListArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(AzureVmPublisherListArgs, prepare_vm_publisher_list);
 cloud_terrastodon_app::register_cli_text_formatter!(
     AzureVmPublisherListArgs,

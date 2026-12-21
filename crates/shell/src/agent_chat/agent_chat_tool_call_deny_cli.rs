@@ -14,4 +14,4 @@ pub struct AgentChatToolCallDenyArgs {
     pub revision: u64,
 }
 cloud_terrastodon_registry::register_thing!(AgentChatToolCallDenyArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentChatToolCallDenyArgs, ask_by_default: true, effects = [Write]);
+cloud_terrastodon_registry::register_agent_command!(AgentChatToolCallDenyArgs, effects = [Write]);

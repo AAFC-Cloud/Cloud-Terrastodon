@@ -13,7 +13,7 @@ pub struct AgentWindowHistoryArgs {
     pub pid: Option<u32>,
 }
 cloud_terrastodon_registry::register_thing!(AgentWindowHistoryArgs);
-cloud_terrastodon_registry::register_agent_command!(AgentWindowHistoryArgs, ask_by_default: true, effects = [Write]);
+cloud_terrastodon_registry::register_agent_command!(AgentWindowHistoryArgs, effects = [Write]);
 crate::register_shell_command_context!(
     AgentWindowHistoryArgs,
     crate::ShellCommandContextRequirement::new::<AgentWindowHistoryArgs>()

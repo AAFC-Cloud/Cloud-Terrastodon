@@ -90,12 +90,7 @@ async fn prepare_azure_devops_agent_package_list(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsAgentPackageListArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsAgentPackageListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsAgentPackageListArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     AzureDevOpsAgentPackageListArgs,

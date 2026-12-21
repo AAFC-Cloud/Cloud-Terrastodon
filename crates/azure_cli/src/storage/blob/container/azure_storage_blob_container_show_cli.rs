@@ -99,12 +99,7 @@ async fn prepare_storage_blob_container_show(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureStorageBlobContainerShowArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureStorageBlobContainerShowArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureStorageBlobContainerShowArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureStorageBlobContainerShowArgs,
     prepare_storage_blob_container_show

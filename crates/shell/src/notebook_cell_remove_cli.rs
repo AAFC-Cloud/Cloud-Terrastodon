@@ -53,11 +53,7 @@ impl NotebookCellRemoveArgs {
 }
 
 cloud_terrastodon_registry::register_thing!(NotebookCellRemoveArgs);
-cloud_terrastodon_registry::register_agent_command!(
-    NotebookCellRemoveArgs,
-    ask_by_default: true,
-    effects = [Write],
-);
+cloud_terrastodon_registry::register_agent_command!(NotebookCellRemoveArgs, effects = [Write]);
 crate::register_shell_command_context!(
     NotebookCellRemoveArgs,
     ShellCommandContextRequirement::new::<NotebookCellRemoveArgs>().with_required_contexts(&[

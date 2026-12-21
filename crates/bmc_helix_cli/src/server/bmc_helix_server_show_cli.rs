@@ -62,9 +62,4 @@ impl Operation for BmcHelixServerShowArgs {
 
 cloud_terrastodon_registry::register_thing!(BmcHelixServerShowArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    BmcHelixServerShowArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(BmcHelixServerShowArgs, cli);

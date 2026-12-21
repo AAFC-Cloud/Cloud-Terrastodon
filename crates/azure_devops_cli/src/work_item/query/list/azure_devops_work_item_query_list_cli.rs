@@ -94,12 +94,7 @@ async fn prepare_work_item_query_list(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsWorkItemQueryListArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsWorkItemQueryListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsWorkItemQueryListArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     AzureDevOpsWorkItemQueryListArgs,

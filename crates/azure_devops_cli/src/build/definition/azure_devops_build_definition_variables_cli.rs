@@ -161,12 +161,7 @@ async fn prepare_build_definition_variables(
 
 cloud_terrastodon_registry::register_thing!(AzureDevOpsBuildDefinitionVariablesArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AzureDevOpsBuildDefinitionVariablesArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureDevOpsBuildDefinitionVariablesArgs, cli);
 
 cloud_terrastodon_app::register_cli_prepare!(
     AzureDevOpsBuildDefinitionVariablesArgs,

@@ -691,7 +691,6 @@ mod tests {
         let organization_show = AgentShellCommand::resolve("az devops org show").unwrap();
         assert!(organization_show.is_available_to_agent());
         assert!(organization_show.is_read_only());
-        assert!(organization_show.registration.ask_by_default);
         let as_command = AgentShellCommand::resolve("as").unwrap();
         for alias in ["format", "render", "display", "to", "into"] {
             assert!(

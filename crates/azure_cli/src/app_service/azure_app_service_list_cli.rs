@@ -83,12 +83,7 @@ async fn prepare_azure_app_service_list(
 }
 
 cloud_terrastodon_registry::register_thing!(AzureAppServiceListArgs);
-cloud_terrastodon_registry::register_operation!(
-    AzureAppServiceListArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AzureAppServiceListArgs, cli);
 cloud_terrastodon_app::register_cli_prepare!(
     AzureAppServiceListArgs,
     prepare_azure_app_service_list

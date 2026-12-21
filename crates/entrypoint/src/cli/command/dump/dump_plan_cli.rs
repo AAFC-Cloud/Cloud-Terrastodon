@@ -200,12 +200,7 @@ impl Operation for DumpPlanArgs {
     }
 }
 
-cloud_terrastodon_registry::register_operation!(
-    DumpPlanArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(DumpPlanArgs, cli);
 
 cloud_terrastodon_app::register_cli_text_formatter!(
     DumpPlanArgs,

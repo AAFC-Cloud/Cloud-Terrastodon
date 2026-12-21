@@ -48,4 +48,4 @@ impl WriteCommand {
     }
 }
 cloud_terrastodon_registry::register_thing!(WriteCommand);
-cloud_terrastodon_registry::register_agent_command!(WriteCommand,ask_by_default:false,effects=[Write]);
+cloud_terrastodon_registry::register_agent_command!(WriteCommand, effects = [Write]);

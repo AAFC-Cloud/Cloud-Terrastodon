@@ -73,9 +73,4 @@ impl Operation for AccountCredentialPreferArgs {
 
 cloud_terrastodon_registry::register_thing!(AccountCredentialPreferArgs);
 
-cloud_terrastodon_registry::register_operation!(
-    AccountCredentialPreferArgs,
-    cli {
-        ask_by_default: true,
-    },
-);
+cloud_terrastodon_registry::register_operation!(AccountCredentialPreferArgs, cli);
