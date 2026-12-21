@@ -223,7 +223,7 @@ impl PortalAddress {
                 return RegistryView::Types.command().map(Some);
             }
             PortalTabTarget::Registry(view) => return view.command().map(Some),
-            PortalTabTarget::ModAdd => return Ok(Some("ct mod add".into())),
+            PortalTabTarget::ModAdd => return Ok(Some("ct mod add --help".into())),
             PortalTabTarget::ModVersion(key) => return Ok(Some(format!("ct mod inspect {key}"))),
             PortalTabTarget::Operation { address, .. } => return Ok(Some(address.to_string())),
             PortalTabTarget::Page(PortalPage::Mods) => return Ok(Some("ct mod list".into())),

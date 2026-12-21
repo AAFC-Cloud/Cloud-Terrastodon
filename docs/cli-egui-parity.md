@@ -101,6 +101,9 @@ field and `is null` for an explicit null. `is --present` includes null fields.
 **Shell** opens **Chats**. Its sidebar also lists **Notebooks**, **Examples**,
 **Models**, **Rules & Profiles**, **System prompt**, **Commands**, **Registry**
 and **Mods**. **Add mod** opens its own page from the Mods inventory.
+After reviewing a build, **Copy command** includes the reviewed digest and
+your storage choice. A change to the executable invalidates that command.
+Adding a build leaves permission and activation as separate actions.
 Use **Group by · Family** on Commands to browse a command family. Click its
 heading to collapse the group or an individual command's arrow to read its help.
 

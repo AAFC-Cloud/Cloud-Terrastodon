@@ -658,28 +658,37 @@ mod tests {
             .unwrap_or_else(|| panic!("missing {label}"))
     }
 
-    fn click_row(page: &mut ModManager, context: &Context, label: &str, modifiers: Modifiers) {
-        let mut draw = |events, modifiers| draw_page(page, context, events, modifiers);
-        let mut click = |label: &str, modifiers: Modifiers| {
-            draw(vec![], modifiers);
-            let frame = draw(vec![], modifiers);
-            let pos = text_pos(&frame, label);
-            for pressed in [true, false] {
-                draw(
-                    vec![
-                        Event::PointerMoved(pos),
-                        Event::PointerButton {
-                            pos,
-                            button: PointerButton::Primary,
-                            pressed,
-                            modifiers,
-                        },
-                    ],
-                    modifiers,
-                );
-            }
+    fn click_output(
+        page: &mut ModManager,
+        context: &Context,
+        label: &str,
+        modifiers: Modifiers,
+    ) -> Vec<OutputCommand> {
+        draw_page(page, context, vec![], modifiers);
+        let frame = draw_page(page, context, vec![], modifiers);
+        let pos = text_pos(&frame, label);
+        let mut click = |pressed| {
+            draw_page(
+                page,
+                context,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers,
+                    },
+                ],
+                modifiers,
+            )
         };
-        click(label, modifiers);
+        click(true);
+        click(false).platform_output.commands
+    }
+
+    fn click_row(page: &mut ModManager, context: &Context, label: &str, modifiers: Modifiers) {
+        click_output(page, context, label, modifiers);
         if let Some(rx) = page.pending.take() {
             page.finish_action(rx.recv_timeout(Duration::from_secs(30)).unwrap());
         }
@@ -830,6 +839,25 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(15));
         }
+        let digest = cloud_terrastodon_ctmp::file_digest(&candidate)?;
+        for in_place in [false, true] {
+            if in_place {
+                click(&mut page, "Track in place");
+            }
+            let output = click_output(&mut page, &context, "Copy command", Modifiers::NONE);
+            let copied = output
+                .iter()
+                .find_map(|command| match command {
+                    OutputCommand::CopyText(text) => Some(text),
+                    _ => None,
+                })
+                .expect("copy the reviewed add command");
+            assert!(copied.starts_with("ct mod add "), "{copied}");
+            assert!(copied.contains("test provider.exe'"), "{copied}");
+            assert!(copied.contains(&format!("--digest {digest}")), "{copied}");
+            assert_eq!(copied.contains("--in-place"), in_place, "{copied}");
+        }
+        click(&mut page, "Keep a managed copy");
         assert_eq!(store.snapshot()?.rows.len(), 2);
         click(&mut page, "Add build");
         assert!(page.wizard.is_none(), "{:?}", page.error);
@@ -990,26 +1018,9 @@ mod tests {
         assert!(frame.shapes.iter().any(|shape| matches!(&shape.shape,
             Shape::Text(t) if t.galley.text() == plain && t.galley.job.sections.windows(2).any(|s| s[0].format.color != s[1].format.color)
         )));
-        let pos = text_pos(&frame, "Copy error");
-        let mut copy = |pressed| {
-            draw_page(
-                &mut page,
-                &ctx,
-                vec![
-                    Event::PointerMoved(pos),
-                    Event::PointerButton {
-                        pos,
-                        button: PointerButton::Primary,
-                        pressed,
-                        modifiers: Modifiers::NONE,
-                    },
-                ],
-                Modifiers::NONE,
-            )
-        };
-        copy(true);
+        let output = click_output(&mut page, &ctx, "Copy error", Modifiers::NONE);
         assert!(
-            copy(false).platform_output.commands.iter().any(|command| {
+            output.iter().any(|command| {
                 matches!(command, OutputCommand::CopyText(text) if text == &plain)
             })
         );

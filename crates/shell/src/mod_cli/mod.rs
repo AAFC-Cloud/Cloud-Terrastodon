@@ -80,7 +80,7 @@ mod mod_revoke_cli;
 use cloud_terrastodon_ctmp::ModDescriptor;
 use cloud_terrastodon_mods::InventoryRow;
 use mod_activate_cli::ModActivateArgs;
-use mod_add_cli::ModAddArgs;
+pub use mod_add_cli::ModAddArgs;
 use mod_deactivate_cli::ModDeactivateArgs;
 use mod_discover_cli::ModDiscoverArgs;
 use mod_event_cli::ModEventArgs;

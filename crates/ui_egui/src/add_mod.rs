@@ -4,11 +4,13 @@ use crate::capture_gui_failure::capture_gui_failure;
 use crate::mod_manager::primary;
 use crate::mod_progress::ModProgress;
 use crate::path_executable::PathExecutable;
+use crate::portal_address::format_shell_command;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 #[cfg(windows)]
 use crate::sta_apartment::StaApartment;
 use cloud_terrastodon_mods::Build;
+use cloud_terrastodon_shell::ModAddArgs;
 use eframe::egui::Button;
 use eframe::egui::Frame;
 use eframe::egui::Id;
@@ -148,11 +150,39 @@ impl AddMod {
                     ui.radio_value(&mut self.in_place, true, "Track in place");
                     ui.weak("Use the original files. Changing them can suspend this build.");
                     ui.add_space(10.0);
-                    ui.label("Permit and activate the build in the mod list.");
-                    ui.horizontal(|ui| {
+                    ui.label("After adding the build, you can permit and activate it in Mods.");
+                    ui.horizontal_wrapped(|ui| {
                         back = ui.button("Back").clicked();
                         add = ui.add(primary("Add build")).clicked();
+                        if ui
+                            .button("Copy command")
+                            .on_hover_text(
+                                "Copy the add command with the reviewed digest and storage choice",
+                            )
+                            .clicked()
+                        {
+                            let args = ModAddArgs {
+                                executable: path.to_owned(),
+                                in_place: self.in_place,
+                                digest: Some(build.digest.clone()),
+                            };
+                            match format_shell_command("ct mod add".into(), &args) {
+                                Ok(command) => {
+                                    self.error = None;
+                                    ui.ctx().copy_text(command);
+                                }
+                                Err(error) => {
+                                    self.error = Some(capture_gui_failure(
+                                        error,
+                                        "Could not format the mod command",
+                                    ))
+                                }
+                            }
+                        }
                     });
+                    if let Some(error) = &self.error {
+                        DiagnosticReportView::new(error).show(ui);
+                    }
                 });
             });
             if add {
