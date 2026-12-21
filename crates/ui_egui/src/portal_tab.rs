@@ -107,6 +107,20 @@ impl PortalTab {
     }
 
     /// Replace the displayed visit while preserving the back and forward history.
+    /// Back and Forward must not return to deleted resources.
+    pub fn redirect_deleted(&mut self, deleted: &impl Fn(&PortalTabTarget) -> bool) {
+        let mut active = false;
+        for (index, visit) in self.visits.iter_mut().enumerate() {
+            if deleted(visit) {
+                *visit = PortalTabTarget::Page(visit.page());
+                active |= self.position == index;
+            }
+        }
+        if active {
+            self.reset_ui();
+        }
+    }
+
     pub fn replace_current(&mut self, target: PortalTabTarget) {
         self.visits[self.position] = target;
         self.reset_ui();

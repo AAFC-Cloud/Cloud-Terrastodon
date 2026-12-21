@@ -62,6 +62,8 @@ mod chat_inventory;
 pub use chat_inventory::ChatInventory;
 mod chat_store;
 pub use chat_store::ChatStore;
+mod agent_chat_delete_cli;
+pub use agent_chat_delete_cli::AgentChatDeleteArgs;
 mod agent_chat_rename_cli;
 pub use agent_chat_rename_cli::AgentChatRenameArgs;
 mod agent_chat_model_cli;

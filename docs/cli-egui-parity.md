@@ -110,6 +110,28 @@ inventory and the shared Shell sidebar. The window navigation command accepts
 `ct agent window navigate shell` and the individual page names documented in
 `ct agent window navigate --help`.
 
+### Managing saved chats and notebooks
+
+**Chats** and **Notebooks** open in descending order of **Last activity**.
+Both timestamps come from saved events. Click **Created** to sort by the
+first event. Search, group, or filter the table and check the items to remove.
+**Delete selected** shows each title, ID, and reviewed revision, including
+checked items outside the current filter. **Delete permanently** removes the
+selected journals and their revision histories. Independent forks and
+authorization records remain. Previously archived chats appear in the list.
+
+The corresponding terminal commands require the current revision shown by
+`ct agent chat list` or `ct notebook list`.
+
+```text
+ct agent chat delete <chat-id> --revision <number> --confirm
+ct notebook delete <notebook-id> --revision <number> --confirm
+```
+
+A later edit blocks deletion of that item. Stop active work and refresh the
+list before reviewing it again. When a batch partly succeeds, the remaining
+items stay visible with the errors from their individual deletions.
+
 ### Rule profiles
 
 Open **Rules & Profiles** to create a profile or fork an existing one. Open a

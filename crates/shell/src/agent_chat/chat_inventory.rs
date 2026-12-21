@@ -11,24 +11,10 @@ use std::time::SystemTime;
 #[derive(Default)]
 pub struct ChatInventory {
     pub rows: Vec<ChatStatus>,
-    pub updated: HashMap<AgentChatThreadId, SystemTime>,
-    pub archived: std::collections::HashSet<AgentChatThreadId>,
     stamps: HashMap<PathBuf, (u64, SystemTime)>,
 }
 
 impl ChatStore {
-    /// Archive only changes inventory visibility. The append-only journal stays in place.
-    pub fn set_archived(&self, id: AgentChatThreadId, archived: bool) -> Result<()> {
-        let journal = self.path(id);
-        let marker = journal.with_extension("archived");
-        if archived {
-            fs::metadata(journal)?;
-            fs::File::create_new(marker)?;
-        } else {
-            fs::remove_file(marker)?;
-        }
-        Ok(())
-    }
     /// Retain the latest revision of each consecutive run of identical rich content.
     pub fn rich_revisions(&self, id: AgentChatThreadId, through: u64) -> Result<Vec<u64>> {
         let events = self.history(id)?;
@@ -65,7 +51,10 @@ impl ChatStore {
                 && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
                 && let Ok(id) = stem.parse::<AgentChatThreadId>()
             {
-                let metadata = entry.metadata()?;
+                let metadata = match entry.metadata() {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    result => result?,
+                };
                 let stamp = (metadata.len(), metadata.modified()?);
                 let status = if let Some(prior) = previous
                     && prior.stamps.get(&path) == Some(&stamp)
@@ -73,12 +62,11 @@ impl ChatStore {
                 {
                     status.clone()
                 } else {
-                    self.shared_snapshot(id)?.status.clone()
+                    match self.shared_snapshot(id) {
+                        Err(_) if !path.try_exists()? => continue,
+                        result => result?.status.clone(),
+                    }
                 };
-                if path.with_extension("archived").try_exists()? {
-                    inventory.archived.insert(id);
-                }
-                inventory.updated.insert(id, stamp.1);
                 inventory.stamps.insert(path, stamp);
                 inventory.rows.push(status);
             }

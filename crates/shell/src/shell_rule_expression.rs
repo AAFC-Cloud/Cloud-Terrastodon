@@ -81,6 +81,7 @@ impl ShellRuleExpression {
             AgentChatDriverSetArgs::SHAPE,
             AgentChatForkCreateArgs::SHAPE,
             AgentChatRenameArgs::SHAPE,
+            AgentChatDeleteArgs::SHAPE,
             AgentChatStatusArgs::SHAPE,
             AgentChatShowArgs::SHAPE,
             AgentChatExportArgs::SHAPE,
@@ -371,7 +372,7 @@ impl ShellRuleExpression {
             ),
             (
                 Self::CHAT_SCOPE_ID,
-                5,
+                6,
                 "Protect chat ownership and private drafts",
                 Self::chat_scope()?,
             ),

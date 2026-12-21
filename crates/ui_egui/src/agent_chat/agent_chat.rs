@@ -9,6 +9,7 @@ use crate::app::MyApp;
 use crate::background_load;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::chat_view::ChatView;
+use crate::journal_inventory::JournalInventory;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_tabs::PortalTabs;
@@ -25,7 +26,9 @@ use cloud_terrastodon_shell::SystemPromptSelection;
 use cloud_terrastodon_shell::agent_chat::ChatCallId;
 use cloud_terrastodon_shell::agent_chat::ChatDraft;
 use cloud_terrastodon_shell::agent_chat::ChatDraftLock;
+use cloud_terrastodon_shell::agent_chat::ChatInventory;
 use cloud_terrastodon_shell::agent_chat::ChatMessageId;
+use cloud_terrastodon_shell::agent_chat::ChatSnapshot;
 use cloud_terrastodon_shell::agent_chat::ChatStatus;
 use eframe::egui::Context;
 use eframe::egui::Id;
@@ -57,6 +60,7 @@ pub(crate) struct AgentChat {
         HashMap<(PortalTabId, AgentChatThreadId), (u64, u64, DurableReview)>,
     pub(super) composers: HashMap<AgentChatThreadId, AgentChatComposer>,
     pub(super) live: ChatUpdates,
+    pub(super) inventory: JournalInventory<AgentChatThreadId>,
     pub(crate) headers: HashMap<AgentChatThreadId, (String, CommandProfileId)>,
     pub(crate) selected: HashMap<PortalTabId, AgentChatThreadId>,
     pub(super) models: AgentChatModelCatalogue,
@@ -266,6 +270,27 @@ impl AgentChat {
 
 impl MyApp {
     pub(crate) fn poll_agent_chat(&mut self, ctx: &Context) {
+        if let Some(deleted) = self.agent_chat.inventory.poll() {
+            background_load::forget::<ChatInventory>(
+                ctx,
+                Id::new(("durable-chat-inventory", self.notebooks.store().directory())),
+            );
+            self.tabs.redirect_deleted(
+                |target| matches!(target, PortalTabTarget::Chat { id, .. } if deleted.contains(id)),
+            );
+            let chat = &mut self.agent_chat;
+            chat.selected.retain(|_, id| !deleted.contains(id));
+            chat.follow_latest.retain(|_, id| !deleted.contains(id));
+            chat.pending_reviews
+                .retain(|(_, id), _| !deleted.contains(id));
+            chat.editors.retain(|(_, id, _), _| !deleted.contains(id));
+            for id in deleted {
+                chat.headers.remove(&id);
+                chat.composers.remove(&id);
+                chat.live.previews.remove(&id);
+                background_load::forget::<ChatSnapshot>(ctx, Id::new(("chat-projection", id)));
+            }
+        }
         // Keep draining accepted writes after the user navigates away from Agent Chat.
         if self.agent_chat.updating_rules() {
             self.agent_chat

@@ -8,6 +8,8 @@ use facet::Facet;
 pub struct ChatStatus {
     pub chat_id: AgentChatThreadId,
     pub created_at: jiff::Timestamp,
+    /// Time of the most recent event at this revision.
+    pub updated_at: jiff::Timestamp,
     pub title: String,
     pub model: OllamaModelName,
     /// Governs tool execution and sharing. The default follows the workspace.

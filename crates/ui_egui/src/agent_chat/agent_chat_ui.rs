@@ -117,6 +117,10 @@ fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
                 if ui.button("+ Create chat").clicked() {
                     open = Some(PortalTabTarget::ChatCreate);
                 }
+                if ui.button("Refresh").clicked() {
+                    app.agent_chat.inventory.generation =
+                        app.agent_chat.inventory.generation.wrapping_add(1);
+                }
             });
             match super::durable_chat::inventory(app, ui) {
                 Ok(Some(0)) => {

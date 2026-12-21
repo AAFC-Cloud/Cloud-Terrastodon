@@ -4,6 +4,7 @@ use super::agent_chat_token_rate::AgentChatTokenRate;
 use super::agent_chat_tool_result::AgentChatToolResult;
 use super::agent_chat_tool_result_status::AgentChatToolResultStatus;
 use super::agent_chat_transcript::show_message;
+use super::chat_row::ChatRow;
 use super::chat_write_guard::ChatWriteGuard;
 use super::durable_page::DurablePage;
 use super::estimate_text_tokens::estimate_text_tokens;
@@ -12,8 +13,13 @@ use crate::app::MyApp;
 use crate::background_load::load;
 use crate::background_load::load_with_activity;
 use crate::chat_view::ChatView;
+use crate::icons::page_icon;
 use crate::load_state::LoadState;
+use crate::portal_page::PortalPage;
+use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::reflected_table::ReflectedTable;
+use crate::reflected_table_column::ReflectedTableColumn;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
 use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::ExecutionOrigin::User;
@@ -75,11 +81,11 @@ pub(crate) fn load_inventory(
     app: &MyApp,
     store: ChatStore,
 ) -> Result<Option<Arc<ChatInventory>>> {
-    let key = ui.make_persistent_id("durable-chat-inventory");
+    let key = egui::Id::new(("durable-chat-inventory", app.notebooks.store().directory()));
     let inventory = load_with_activity(
         ui,
         key,
-        0,
+        app.agent_chat.inventory.generation,
         Duration::from_millis(450),
         Some((
             &app.work_tracker,
@@ -89,11 +95,10 @@ pub(crate) fn load_inventory(
         move |previous| store.inventory(previous.as_deref()).map(Arc::new),
     )?
     .visible();
-    if inventory.as_ref().is_some_and(|list| {
-        list.rows
-            .iter()
-            .any(|row| running(row) && !list.archived.contains(&row.chat_id))
-    }) {
+    if inventory
+        .as_ref()
+        .is_some_and(|list| list.rows.iter().any(running))
+    {
         ui.ctx().request_repaint_after(Duration::from_millis(500));
     }
     Ok(inventory)
@@ -104,162 +109,51 @@ pub(super) fn inventory(app: &mut MyApp, ui: &mut Ui) -> Result<Option<usize>> {
         ui.weak("Loading chats...");
         return Ok(None);
     };
-    let key = ui.make_persistent_id("chat-filters");
-    let inventory_key = ui.make_persistent_id("durable-chat-inventory");
-    let (mut search, mut sort, mut archived) = ui
-        .data(|d| d.get_temp::<(String, u8, bool)>(key))
-        .unwrap_or_default();
-    ui.horizontal_wrapped(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut search).hint_text("Search chats"));
-        for (i, label) in ["Updated", "Created", "Title"].iter().enumerate() {
-            ui.selectable_value(&mut sort, i as u8, *label);
-        }
-        ui.checkbox(&mut archived, "Archived");
-        if ui.button("Refresh").clicked() {
-            ui.data_mut(|data| invalidate_chat(data, inventory_key));
-            ui.ctx().request_repaint();
-        }
-    });
-    ui.data_mut(|d| d.insert_temp(key, (search.clone(), sort, archived)));
-    if inventory.rows.is_empty() {
-        return Ok(Some(0));
-    }
-    let search = search.to_lowercase();
-    let mut rows: Vec<_> = inventory
+    let active = app
+        .agent_chat
+        .ready_rules()
+        .map(|rules| rules.active_profile_id());
+    let rows = inventory
         .rows
         .iter()
-        .filter(|s| {
-            inventory.archived.contains(&s.chat_id) == archived
-                && (s.title.to_lowercase().contains(&search)
-                    || s.model.as_str().to_lowercase().contains(&search)
-                    || s.chat_id.to_string().contains(&search))
-        })
-        .collect();
-    match sort {
-        0 => rows.sort_by_key(|s| std::cmp::Reverse(inventory.updated.get(&s.chat_id))),
-        2 => rows.sort_by_cached_key(|s| s.title.to_lowercase()),
-        _ => {}
-    }
-    let confirmation = key.with("confirm");
-    let failure = key.with("error");
-    if let Some(error) = ui.data(|d| d.get_temp::<String>(failure)) {
-        ui.horizontal_wrapped(|ui| {
-            ui.colored_label(ui.visuals().error_fg_color, error);
-            if ui.button("Dismiss").clicked() {
-                ui.data_mut(|d| d.remove::<String>(failure));
-            }
-        });
-    }
-    if let Some((id, title, value)) =
-        ui.data(|d| d.get_temp::<(AgentChatThreadId, String, bool)>(confirmation))
-    {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!(
-                "{} {title}?",
-                if value { "Archive" } else { "Restore" }
-            ));
-            let confirm = ui.button("Confirm").clicked();
-            if confirm || ui.button("Cancel").clicked() {
-                ui.data_mut(|d| d.remove::<(AgentChatThreadId, String, bool)>(confirmation));
-            }
-            if confirm {
-                let store = app.agent_chat.approval_store().chats();
-                let ctx = ui.ctx().clone();
-                tokio::task::spawn_blocking(move || {
-                    let result = store.set_archived(id, value);
-                    ctx.data_mut(|d| {
-                        if let Err(e) = result {
-                            d.insert_temp(failure, format!("{e:#}"));
-                        } else {
-                            d.insert_temp(egui::Id::new(("chat-archived", id)), value);
-                            invalidate_chat(d, inventory_key);
-                        }
-                    });
-                    ctx.request_repaint();
-                });
-            }
-        });
-    }
-    use egui_extras::Column;
-    let mut open = None;
-    crate::inventory_table::show_inventory_table(ui, |table| {
-        table
-            .sense(egui::Sense::click())
-            .column(Column::initial(290.).clip(true))
-            .column(Column::initial(164.).clip(true))
-            .column(Column::initial(160.).clip(true))
-            .column(Column::initial(70.))
-            .column(Column::initial(130.))
-            .column(Column::remainder())
-            .header(28., |mut h| {
-                for title in ["Title", "Created", "Model", "Queued", "State", "Actions"] {
-                    h.col(|ui| {
-                        ui.strong(title);
-                    });
-                }
-            })
-            .body(|body| {
-                body.rows(30., rows.len(), |mut row| {
-                    let status = &rows[row.index()];
-                    let target = PortalTabTarget::Chat {
-                        id: status.chat_id,
-                        view: ChatView::Conversation,
-                    };
-                    row.col(|ui| {
-                        if ui.link(&status.title).clicked() {
-                            open = Some(target.clone());
-                        }
-                    });
-                    row.col(|ui| {
-                        ui.label(
-                            status
-                                .created_at
-                                .to_zoned_datetime(jiff::tz::TimeZone::system())
-                                .strftime("%Y-%m-%d %H:%M:%S")
-                                .to_string(),
-                        );
-                    });
-                    row.col(|ui| {
-                        ui.label(status.model.as_str());
-                    });
-                    row.col(|ui| {
-                        ui.label(status.pending.to_string());
-                    });
-                    row.col(|ui| {
-                        ui.label(if status.paused {
-                            "Paused".to_string()
-                        } else {
-                            status.state.label().to_string()
-                        });
-                    });
-                    let mut clicked = false;
-                    row.col(|ui| {
-                        clicked = ui
-                            .button(if archived { "Restore" } else { "Archive" })
-                            .clicked();
-                        if clicked {
-                            ui.data_mut(|d| {
-                                d.insert_temp(
-                                    confirmation,
-                                    (status.chat_id, status.title.clone(), !archived),
-                                )
-                            });
-                        }
-                    });
-                    if !clicked && row.response().clicked() {
-                        open = Some(target);
-                    }
-                })
-            });
-    });
-    if let Some(target) = open {
-        if let PortalTabTarget::Chat { id, .. } = &target
-            && let Some(row) = rows.iter().find(|r| r.chat_id == *id)
+        .map(|status| ChatRow::new(status, active))
+        .collect::<Vec<_>>();
+    let columns = [
+        ReflectedTableColumn::new("Title", "title")
+            .with_width(240.0)
+            .with_icon(|_, _| Some(page_icon(PortalPage::AgentChat)))
+            .with_link("target"),
+        ReflectedTableColumn::new("Last activity", "updated_at").with_width(190.0),
+        ReflectedTableColumn::new("Created", "created_at").with_width(190.0),
+        ReflectedTableColumn::new("Revision", "revision").with_width(88.0),
+        ReflectedTableColumn::new("State", "state").with_width(140.0),
+        ReflectedTableColumn::new("Rule profile", "profile").with_width(205.0),
+        ReflectedTableColumn::new("Model", "model").with_width(160.0),
+        ReflectedTableColumn::new("Pending", "pending").with_width(80.0),
+        ReflectedTableColumn::new("Chat ID", "id").with_width(290.0),
+    ];
+    let ctx = ui.ctx().clone();
+    let store = app.agent_chat.approval_store().chats();
+    if let Some(open) = app.agent_chat.inventory.show(
+        ui,
+        "chat",
+        ReflectedTable::new("chat-inventory", &columns).with_search_hint("Search chats"),
+        &rows,
+        |row| (row.id, row.revision, &row.title),
+        |id| ChatWriteGuard::pending(&ctx, id),
+        move |id, revision| store.delete(id, revision),
+    ) {
+        if let PortalTabOpen::Current(PortalTabTarget::Chat { id, .. })
+        | PortalTabOpen::Background(PortalTabTarget::Chat { id, .. })
+        | PortalTabOpen::Split {
+            target: PortalTabTarget::Chat { id, .. },
+            ..
+        } = &open
+            && let Some(row) = inventory.rows.iter().find(|row| row.chat_id == *id)
         {
             app.agent_chat.remember_header(ui.ctx(), row);
-            ui.data_mut(|data| data.insert_temp(egui::Id::new(("chat-archived", id)), archived));
         }
-        app.navigate_current_tab(target)
+        open.apply(app);
     }
     Ok(Some(inventory.rows.len()))
 }
@@ -346,6 +240,10 @@ pub(super) fn show_tab(
     id: AgentChatThreadId,
     view: ChatView,
 ) -> Result<()> {
+    if app.agent_chat.inventory.deleting(id) {
+        ui.weak("Deleting chat…");
+        return Ok(());
+    }
     let rules = app.agent_chat.approval_store();
     let mut page = DurablePage {
         tab: app.tabs.active_id(),
@@ -522,7 +420,7 @@ pub(super) fn render(
             }
             if rev != status.revision || view == ChatView::History || json {
                 ui.strong(if rev != status.revision {
-                    "Archive · read only"
+                    "History · read only"
                 } else {
                     "Read only"
                 });
@@ -559,12 +457,7 @@ pub(super) fn render(
         }
     }
     if view != ChatView::History {
-        if running(status)
-            && !ui.data(|data| {
-                data.get_temp::<bool>(egui::Id::new(("chat-archived", id)))
-                    .unwrap_or_default()
-            })
-        {
+        if running(status) {
             ui.ctx().request_repaint_after(Duration::from_millis(350));
         }
         show_status(ui, &chat, false);

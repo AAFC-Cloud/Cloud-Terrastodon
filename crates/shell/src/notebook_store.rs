@@ -21,7 +21,10 @@ use std::fs::OpenOptions;
 use std::io::BufRead;
 use std::io::BufReader;
 use std::io::ErrorKind;
+use std::io::Seek;
+use std::io::SeekFrom;
 use std::io::Write;
+use std::path::Path;
 use std::path::PathBuf;
 use teamy_cancellation::CancellationScope;
 use tracing::warn;
@@ -117,7 +120,11 @@ impl NotebookStore {
                 agent_profile_id: profile,
             },
         };
-        self.write_event(id, &event)?;
+        fs::create_dir_all(&self.directory)?;
+        let mut file = tempfile::NamedTempFile::new_in(&self.directory)?;
+        Self::write_event(&path, file.as_file_mut(), &event)?;
+        file.persist_noclobber(&path)
+            .wrap_err_with(|| format!("creating notebook {id}"))?;
         NotebookSnapshot::replay(id, &[event], None)
     }
 
@@ -131,18 +138,17 @@ impl NotebookStore {
         actor: ExecutionOrigin,
         kind: NotebookEventKind,
     ) -> Result<NotebookEvent> {
-        let (events, truncate_offset) = self.load_events_with_tail_offset(id)?;
+        let path = self.notebook_path(id);
+        // Append and delete serialize on the same journal. An editor holding
+        // an obsolete snapshot must never recreate a deleted notebook.
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .wrap_err_with(|| format!("opening notebook {id} for editing"))?;
+        file.lock()?;
+        let (events, truncate_offset) = Self::read_events(&file, id, &path)?;
         if let Some(offset) = truncate_offset {
-            let path = self.notebook_path(id);
-            let file = OpenOptions::new()
-                .write(true)
-                .open(&path)
-                .wrap_err_with(|| {
-                    format!(
-                        "opening notebook log `{}` to repair torn trailing line",
-                        path.display()
-                    )
-                })?;
             file.set_len(offset).wrap_err_with(|| {
                 format!(
                     "truncating torn trailing line in notebook log `{}` to {offset} bytes",
@@ -160,7 +166,8 @@ impl NotebookStore {
             actor,
             kind,
         };
-        self.write_event(id, &event)?;
+        file.seek(SeekFrom::End(0))?;
+        Self::write_event(&path, &mut file, &event)?;
         Ok(event)
     }
 
@@ -170,14 +177,6 @@ impl NotebookStore {
     /// by recovering all preceding complete events and logging a warning. Corruption
     /// in any non-final line fails fast with line-number context.
     pub fn load_events(&self, id: NotebookId) -> Result<Vec<NotebookEvent>> {
-        let (events, _) = self.load_events_with_tail_offset(id)?;
-        Ok(events)
-    }
-
-    fn load_events_with_tail_offset(
-        &self,
-        id: NotebookId,
-    ) -> Result<(Vec<NotebookEvent>, Option<u64>)> {
         let path = self.notebook_path(id);
         let file = match File::open(&path) {
             Ok(file) => file,
@@ -189,6 +188,37 @@ impl NotebookStore {
                     .wrap_err_with(|| format!("opening notebook log `{}`", path.display()));
             }
         };
+        file.lock_shared()?;
+        Ok(Self::read_events(&file, id, &path)?.0)
+    }
+
+    /// Permanently remove the notebook journal only if it is still at the
+    /// reviewed revision. Independent audit logs and other notebooks are retained.
+    pub fn delete(&self, id: NotebookId, expected: NotebookRevision) -> Result<()> {
+        let path = self.notebook_path(id);
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .wrap_err_with(|| format!("opening notebook {id} for deletion"))?;
+        file.try_lock().wrap_err_with(|| {
+            format!("Notebook {id} is busy. Retry when the current edit finishes")
+        })?;
+        let (events, _) = Self::read_events(&file, id, &path)?;
+        ensure!(
+            events
+                .last()
+                .is_some_and(|event| event.revision == expected),
+            "Notebook {id} changed since revision {expected}. Refresh and review it before deleting"
+        );
+        fs::remove_file(&path).wrap_err_with(|| format!("permanently deleting notebook {id}"))
+    }
+
+    fn read_events(
+        file: &File,
+        id: NotebookId,
+        path: &Path,
+    ) -> Result<(Vec<NotebookEvent>, Option<u64>)> {
         let mut reader = BufReader::new(file);
         let mut raw_lines: Vec<(usize, u64, String)> = Vec::new();
         let mut offset = 0_u64;
@@ -440,22 +470,10 @@ impl NotebookStore {
         Ok(summaries)
     }
 
-    fn write_event(&self, id: NotebookId, event: &NotebookEvent) -> Result<()> {
-        fs::create_dir_all(&self.directory).wrap_err_with(|| {
-            format!(
-                "creating notebooks directory `{}`",
-                self.directory.display()
-            )
-        })?;
-        let path = self.notebook_path(id);
+    fn write_event(path: &Path, file: &mut File, event: &NotebookEvent) -> Result<()> {
         let mut line =
             facet_json::to_string(event).wrap_err("encoding notebook event to NDJSON")?;
         line.push('\n');
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .wrap_err_with(|| format!("opening notebook log `{}` for append", path.display()))?;
         file.write_all(line.as_bytes())
             .wrap_err_with(|| format!("appending event to notebook log `{}`", path.display()))?;
         file.flush()
@@ -482,6 +500,39 @@ mod tests {
     use std::fs::OpenOptions;
     use std::io::Write;
     use tempfile::tempdir;
+
+    #[test]
+    fn deletion_checks_the_reviewed_notebook_and_never_resurrects_a_stale_editor() -> Result<()> {
+        let dir = tempdir()?;
+        let store = NotebookStore::new(dir.path().join("notebooks"));
+        let actor = ExecutionOrigin::User;
+        let notebook = store.create("Same title", actor)?;
+        let keep = store.create("Same title", actor)?;
+        let rename = || {
+            store.append_event(
+                notebook.id,
+                actor,
+                NotebookEventKind::Renamed {
+                    title: "New title".into(),
+                },
+            )
+        };
+        let last = rename()?;
+        assert!(store.delete(notebook.id, notebook.revision).is_err());
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(store.notebook_path(notebook.id))?;
+        file.lock()?;
+        assert!(store.delete(notebook.id, last.revision).is_err());
+        drop(file);
+        assert_eq!(store.snapshot(notebook.id, None)?.title, "New title");
+        store.delete(notebook.id, last.revision)?;
+        assert!(rename().is_err());
+        assert!(!store.notebook_path(notebook.id).try_exists()?);
+        assert_eq!(store.snapshot(keep.id, None)?.title, "Same title");
+        Ok(())
+    }
 
     #[test]
     fn append_only_ndjson_replays_revisions_tolerates_torn_tail_and_keeps_heavy_outputs_in_memory()

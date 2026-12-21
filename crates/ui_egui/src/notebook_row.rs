@@ -1,6 +1,7 @@
 use crate::notebook_view::NotebookView;
 use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_shell::CommandProfileId;
+use cloud_terrastodon_shell::NotebookId;
 use cloud_terrastodon_shell::NotebookSummary;
 use facet::Facet;
 use jiff::Timestamp;
@@ -9,7 +10,9 @@ use jiff::Timestamp;
 #[derive(Facet)]
 pub(crate) struct NotebookRow {
     pub title: String,
-    pub revision: String,
+    pub id: NotebookId,
+    pub revision: u64,
+    pub created_at: Timestamp,
     pub cells: usize,
     pub profile: String,
     pub write_grants: Option<usize>,
@@ -46,7 +49,9 @@ impl NotebookRow {
         };
         Self {
             title: summary.title.clone(),
-            revision: format!("r{}", summary.revision),
+            id: summary.id,
+            revision: summary.revision.as_u64(),
+            created_at: summary.created_at,
             cells: summary.cell_count,
             profile,
             write_grants,

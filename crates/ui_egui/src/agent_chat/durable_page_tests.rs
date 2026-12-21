@@ -259,14 +259,14 @@ async fn chat_parity_standalone_review_and_read_only_history() -> Result<()> {
             assert_eq!(frame(ChatView::History, vec![]).1, None);
             // Scrubbing an ordinary conversation must not drive its queued message.
             ctx.data_mut(|data| data.insert_temp(revision_key.get(), 1_u64));
-            let (archive, run) = frame(ChatView::Conversation, vec![]);
+            let (history, run) = frame(ChatView::Conversation, vec![]);
             assert_eq!(run, None);
-            let archive = archive.accesskit_update.unwrap();
-            assert!(archive.nodes.iter().any(|(_, node)| {
-                node.label().or(node.value()) == Some("Archive · read only")
+            let history = history.accesskit_update.unwrap();
+            assert!(history.nodes.iter().any(|(_, node)| {
+                node.label().or(node.value()) == Some("History · read only")
             }));
             assert!(
-                !archive
+                !history
                     .nodes
                     .iter()
                     .any(|(_, node)| { matches!(node.label(), Some("Run" | "Send" | "Submit")) })

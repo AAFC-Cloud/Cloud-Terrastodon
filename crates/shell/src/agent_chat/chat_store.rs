@@ -23,6 +23,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 #[cfg(test)]
 thread_local! {
@@ -34,6 +35,11 @@ thread_local! {
 // A driver or viewer holding a session always keeps its live workspace.
 const RECENT_CHATS: usize = 16;
 
+type Stamp = (u64, SystemTime, Option<SystemTime>, (u64, u64));
+type Entry = (PathBuf, Stamp, u64, Arc<ChatSnapshot>);
+static RECENT: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+static SESSIONS: Mutex<Vec<(PathBuf, ShellToolResults)>> = Mutex::new(Vec::new());
+
 /// A newline commits one event. The writer locks only for the compare-and-append.
 /// Readers ignore an unterminated tail, including a partial UTF-8 code point.
 #[derive(Debug, Clone)]
@@ -43,7 +49,6 @@ pub struct ChatStore {
 
 impl ChatStore {
     pub fn session(&self, id: AgentChatThreadId) -> Result<ShellToolResults> {
-        static SESSIONS: Mutex<Vec<(PathBuf, ShellToolResults)>> = Mutex::new(Vec::new());
         let path = self.path(id);
         let mut sessions = SESSIONS
             .lock()
@@ -220,10 +225,6 @@ impl ChatStore {
     // Writers hold the journal lock. Only newline-terminated bytes advance the
     // cursor, so a torn final event is reread after repair or completion.
     fn project(&self, mut file: &File, id: AgentChatThreadId) -> Result<(Arc<ChatSnapshot>, u64)> {
-        use std::time::SystemTime;
-        type Stamp = (u64, SystemTime, Option<SystemTime>, (u64, u64));
-        type Entry = (PathBuf, Stamp, u64, Arc<ChatSnapshot>);
-        static RECENT: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
         let path = self.path(id);
         let metadata = file.metadata()?;
         #[cfg(unix)]
@@ -295,6 +296,41 @@ impl ChatStore {
     pub fn list(&self) -> Result<Vec<ChatStatus>> {
         Ok(self.inventory(None)?.rows)
     }
+    /// Remove exactly the reviewed chat journal, excluding concurrent drivers,
+    /// message edits and unsaved drafts. Forks have independent journals.
+    pub fn delete(&self, id: AgentChatThreadId, expected: u64) -> Result<()> {
+        let _owner = self.claim(id)?;
+        let path = self.path(id);
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .wrap_err_with(|| format!("opening chat {id} for deletion"))?;
+        file.try_lock()
+            .wrap_err_with(|| format!("Chat {id} is busy. Retry when the current edit finishes"))?;
+        let (chat, _) = self.project(&file, id)?;
+        ensure!(
+            chat.status.revision == expected,
+            "Chat {id} changed since revision {expected}. Refresh and review it before deleting"
+        );
+        let _editors = chat
+            .edits
+            .drafts
+            .iter()
+            .map(|draft| self.lock_draft(id, draft.id(), false))
+            .collect::<Result<Vec<_>>>()?;
+        fs::remove_file(&path).wrap_err_with(|| format!("permanently deleting chat {id}"))?;
+        RECENT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|entry| entry.0 != path);
+        SESSIONS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|entry| entry.0 != path);
+        Ok(())
+    }
+
     pub fn append(
         &self,
         id: AgentChatThreadId,
@@ -711,6 +747,39 @@ mod tests {
     }
 
     #[test]
+    fn deletion_checks_the_reviewed_chat_and_excludes_active_drivers() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let store = ChatStore::new(tmp.path().into());
+        let actor = ExecutionOrigin::User;
+        let create = || store.create("local".parse()?, "Same title".into(), String::new(), actor);
+        let old = create()?;
+        let keep = create()?;
+        let id = old.chat_id;
+        // An old visibility marker does not hide a journal or delete any data.
+        fs::write(store.path(id).with_extension("archived"), b"")?;
+        let before = store.inventory(None)?;
+        assert_eq!(before.rows.len(), 2);
+        let current = store.append(id, None, actor, ChatChange::Paused)?.status;
+        assert!(store.delete(id, old.revision).is_err());
+        let driver = store.claim(id)?;
+        assert!(store.delete(id, current.revision).is_err());
+        assert!(store.snapshot(id)?.status.paused);
+        drop(driver);
+        let session = store.session(id)?;
+        store.delete(id, current.revision)?;
+        assert!(!Arc::ptr_eq(
+            &session.variables,
+            &store.session(id)?.variables
+        ));
+        assert!(store.snapshot(id).is_err());
+        assert!(store.append(id, None, actor, ChatChange::Resumed).is_err());
+        let after = store.inventory(Some(&before))?;
+        assert_eq!(after.rows.len(), 1);
+        assert_eq!(after.rows[0].chat_id, keep.chat_id);
+        Ok(())
+    }
+
+    #[test]
     fn inventory_refresh_uses_creation_time_and_replay_checks_changed_prefixes() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let store = ChatStore::new(tmp.path().into());
@@ -725,6 +794,11 @@ mod tests {
         store.append(id, None, ExecutionOrigin::User, ChatChange::Paused)?;
         let current = store.inventory(Some(&old))?;
         assert_eq!(current.rows[0].created_at, created.created_at);
+        assert_eq!(old.rows[0].updated_at, created.created_at);
+        assert_eq!(
+            current.rows[0].updated_at,
+            store.history(id)?.last().unwrap().timestamp
+        );
         assert!(current.rows[0].paused && !old.rows[0].paused);
         let path = store.path(id);
         let text = fs::read_to_string(&path)?;

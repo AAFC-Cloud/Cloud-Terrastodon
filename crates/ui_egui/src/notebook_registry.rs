@@ -2,9 +2,12 @@ use crate::app::MyApp;
 use crate::background_load::launch;
 use crate::background_load::receive;
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::journal_inventory::JournalInventory;
 use crate::notebook_view::NotebookView;
 use crate::notebook_workspace::NotebookWorkspace;
 use crate::portal_tab_open::PortalTabOpen;
+use crate::portal_tab_target::PortalTabTarget;
+use crate::portal_tabs::PortalTabs;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_execution::ExecutionOrigin;
@@ -37,6 +40,7 @@ type PendingVariable = (Id, Receiver<Result<(NotebookSnapshot, CliOutput)>>);
 pub(crate) struct NotebookRegistry {
     store: NotebookStore,
     pub summaries: Vec<NotebookSummary>,
+    pub inventory: JournalInventory<NotebookId>,
     summaries_loaded: bool,
     listing: Option<Receiver<Result<Vec<NotebookSummary>>>>,
     pub(crate) creating: Option<Receiver<Result<NotebookSnapshot>>>,
@@ -65,6 +69,7 @@ impl NotebookRegistry {
         Self {
             store,
             summaries: Vec::new(),
+            inventory: JournalInventory::default(),
             summaries_loaded: false,
             listing: None,
             creating: None,
@@ -80,6 +85,26 @@ impl NotebookRegistry {
 
     pub fn store(&self) -> &NotebookStore {
         &self.store
+    }
+
+    pub fn poll_deletions(&mut self, ctx: &Context, tabs: &mut PortalTabs) {
+        let Some(deleted) = self.inventory.poll() else {
+            return;
+        };
+        self.listing = None;
+        self.summaries.retain(|item| !deleted.contains(&item.id));
+        self.refresh_summaries();
+        tabs.redirect_deleted(
+            |target| matches!(target, PortalTabTarget::Notebook { id, .. } if deleted.contains(id)),
+        );
+        for id in deleted {
+            self.open.remove(&id);
+            if self.active_variable_notebook == Some(id) {
+                self.active_variable_notebook = None;
+            }
+            let key = Id::new(("notebook", self.store.notebook_path(id)));
+            crate::background_load::forget::<((u64, SystemTime), NotebookSnapshot)>(ctx, key);
+        }
     }
 
     pub fn refresh_summaries(&mut self) {

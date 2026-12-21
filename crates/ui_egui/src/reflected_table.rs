@@ -75,6 +75,14 @@ impl<'a> ReflectedTable<'a> {
         }
     }
 
+    /// Set a default sort field without overriding a user's saved column choice.
+    pub fn initially_sorted_by(mut self, field: &str) -> Self {
+        if let Some(column) = self.columns.iter().position(|column| column.field == field) {
+            self.initial_sort.column = column;
+        }
+        self
+    }
+
     pub fn initially_descending(mut self) -> Self {
         self.initial_sort.descending = true;
         self

@@ -22,6 +22,7 @@ use crate::reflected_table_column::ReflectedTableColumn;
 use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_shell::NotebookId;
+use cloud_terrastodon_shell::NotebookRevision;
 use cloud_terrastodon_shell::ShellNotebookCell;
 use cloud_terrastodon_shell::agent_chat::ChatChange;
 use eframe::egui::Align;
@@ -43,7 +44,6 @@ use eframe::egui::TextEdit;
 use eframe::egui::Ui;
 use eframe::egui::UiBuilder;
 use eframe::egui::vec2;
-use std::collections::HashMap;
 use teamy_tracing::gui::DiagnosticReportView;
 
 pub(crate) const GROUP_ACCESS_REVIEW_NOTEBOOK: &str =
@@ -296,30 +296,43 @@ fn show_notebooks_list(app: &mut MyApp, ui: &mut Ui) {
             .with_width(240.0)
             .with_icon(|_, _| Some(page_icon(PortalPage::Notebooks)))
             .with_link("target"),
-        ReflectedTableColumn::new("Revision", "revision").with_width(78.0),
+        ReflectedTableColumn::new("Last activity", "updated_at").with_width(190.0),
+        ReflectedTableColumn::new("Created", "created_at").with_width(190.0),
+        ReflectedTableColumn::new("Revision", "revision").with_width(88.0),
         ReflectedTableColumn::new("Cells", "cells").with_width(64.0),
         ReflectedTableColumn::new("Rule profile", "profile").with_width(205.0),
         ReflectedTableColumn::new("Write grants", "write_grants").with_width(96.0),
         ReflectedTableColumn::new("Session", "session").with_width(150.0),
-        ReflectedTableColumn::new("Updated", "updated_at").with_width(190.0),
+        ReflectedTableColumn::new("Notebook ID", "id").with_width(290.0),
     ];
-    if let Some(open) = ReflectedTable::new("notebooks-inventory", &columns)
-        .without_selection()
-        .with_search_hint("Search notebooks")
-        .with_result_count()
-        .show_explorable(
-            ui,
-            &rows,
-            |row| Id::new(("notebook-row", &row.title, &row.revision)),
-            &mut HashMap::new(),
-        )
-    {
+    let store = app.notebooks.store().clone();
+    let workspaces = &app.notebooks.open;
+    if let Some(open) = app.notebooks.inventory.show(
+        ui,
+        "notebook",
+        ReflectedTable::new("notebooks-inventory", &columns).with_search_hint("Search notebooks"),
+        &rows,
+        |row| (row.id, NotebookRevision::new(row.revision), &row.title),
+        |id| {
+            workspaces.get(&id).is_some_and(|workspace| {
+                !workspace.run_all.status(id).idle
+                    || workspace.cells.iter().any(|cell| cell.has_task())
+                    || !workspace.writes.is_empty()
+                    || workspace.permission_change.is_some()
+            })
+        },
+        move |id, revision| store.delete(id, revision),
+    ) {
         open.apply(app);
     }
 }
 
 /// Render a single persisted Notebook with resource-style blades.
 pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: NotebookView) {
+    if app.notebooks.inventory.deleting(id) {
+        ui.weak("Deleting notebook…");
+        return;
+    }
     let store = app.notebooks.store().clone();
     if !app.notebooks.open.contains_key(&id) {
         if app.notebooks.error.is_none() {
@@ -413,6 +426,7 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
 /// Keep executions progressing when a notebook is out of view. UI input and
 /// authorization requests remain attached to the originating cell.
 pub(crate) fn poll_notebook_runs(app: &mut MyApp, ctx: &Context) {
+    app.notebooks.poll_deletions(ctx, &mut app.tabs);
     let store = app.notebooks.store().clone();
     app.notebooks.poll_stored_variable(ctx);
     let mut changed = false;

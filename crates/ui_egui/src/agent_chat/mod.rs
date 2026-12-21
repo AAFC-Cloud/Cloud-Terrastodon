@@ -11,6 +11,7 @@ mod agent_chat_model_status;
 mod agent_chat_output_buffer;
 #[path = "agent_chat.rs"]
 mod agent_chat_state;
+mod chat_row;
 mod chat_update;
 mod chat_updates;
 mod chat_write_guard;

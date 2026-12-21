@@ -1,5 +1,6 @@
 use super::*;
 use crate::AgentApprovalStore;
+use crate::AgentChatThreadId;
 use crate::AgentShellCommand;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::ExecutionOrigin;
@@ -23,6 +24,8 @@ pub enum AgentChatCommand {
     Permissions(AgentChatPermissionsArgs),
     /// Create an idle chat in the current profile.
     Create(AgentChatCreateArgs),
+    /// Permanently delete a reviewed chat and its history.
+    Delete(AgentChatDeleteArgs),
     /// List durable chats in this profile.
     List(AgentChatListArgs),
     /// Show the current chat state without advancing it.
@@ -73,6 +76,7 @@ impl AgentChatArgs {
             AgentChatCommand::Model(a) => AgentShellCommand::for_args(a),
             AgentChatCommand::Permissions(a) => AgentShellCommand::for_args(a),
             AgentChatCommand::Create(a) => AgentShellCommand::for_args(a),
+            AgentChatCommand::Delete(a) => AgentShellCommand::for_args(a),
             AgentChatCommand::List(a) => AgentShellCommand::for_args(a),
             AgentChatCommand::Status(a) => AgentShellCommand::for_args(a),
             AgentChatCommand::Show(a) => AgentShellCommand::for_args(a),
@@ -102,6 +106,7 @@ impl AgentChatArgs {
             AgentChatCommand::Model(_) => <ChatStatus as Facet>::SHAPE,
             AgentChatCommand::Permissions(_) => <ChatStatus as Facet>::SHAPE,
             AgentChatCommand::Create(_a) => <ChatStatus as Facet>::SHAPE,
+            AgentChatCommand::Delete(_) => AgentChatThreadId::SHAPE,
             AgentChatCommand::List(_a) => <Vec<ChatStatus> as Facet>::SHAPE,
             AgentChatCommand::Status(_a) => <ChatDriverStatus as Facet>::SHAPE,
             AgentChatCommand::Show(_a) => <ChatSnapshot as Facet>::SHAPE,
@@ -110,7 +115,7 @@ impl AgentChatArgs {
             AgentChatCommand::Send(_a) => <ChatMessageId as Facet>::SHAPE,
             AgentChatCommand::Pause(_a) => <ChatStatus as Facet>::SHAPE,
             AgentChatCommand::Resume(_a) => <ChatStatus as Facet>::SHAPE,
-            AgentChatCommand::Current(_a) => <crate::AgentChatThreadId as Facet>::SHAPE,
+            AgentChatCommand::Current(_a) => AgentChatThreadId::SHAPE,
             AgentChatCommand::Step(_a) => <ChatStatus as Facet>::SHAPE,
             AgentChatCommand::Wait(_a) => <ChatStatus as Facet>::SHAPE,
             AgentChatCommand::Cancel(_a) => <ChatStatus as Facet>::SHAPE,
@@ -212,6 +217,12 @@ impl AgentChatArgs {
                 ))
             }
             AgentChatCommand::List(_) => Ok(CliOutput::facet(store.list()?)),
+            AgentChatCommand::Delete(a) => a.invoke(
+                &store,
+                executor
+                    .ok_or_else(|| eyre::eyre!("Executor required for deletion"))?
+                    .cancellation(),
+            ),
             AgentChatCommand::Transcript(a) => a.invoke(
                 &store,
                 origin,
@@ -277,7 +288,7 @@ impl AgentChatArgs {
                     .thread_id
                     .as_deref()
                     .ok_or_else(|| eyre::eyre!("No bound chat"))?
-                    .parse::<crate::AgentChatThreadId>()?,
+                    .parse::<AgentChatThreadId>()?,
             )),
             AgentChatCommand::Step(a) => Ok(CliOutput::facet(
                 store

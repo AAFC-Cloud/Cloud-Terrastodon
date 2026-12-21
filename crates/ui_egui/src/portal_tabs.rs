@@ -64,6 +64,17 @@ impl PortalTabs {
     pub fn active_ui_mut(&mut self) -> &mut cloud_terrastodon_shell::PortalTabUiState {
         &mut self.tabs[self.active].ui
     }
+    /// Keep panes, groups, and recently closed tabs usable after a permanent deletion.
+    pub fn redirect_deleted(&mut self, deleted: impl Fn(&PortalTabTarget) -> bool) {
+        for tab in self
+            .tabs
+            .iter_mut()
+            .chain(self.closed.iter_mut().map(|(_, tab)| tab))
+        {
+            tab.redirect_deleted(&deleted);
+        }
+    }
+
     pub fn tab_mut(&mut self, id: PortalTabId) -> Option<&mut PortalTab> {
         self.tabs.iter_mut().find(|tab| tab.id == id)
     }

@@ -121,6 +121,7 @@ impl ChatSnapshot {
             status: ChatStatus {
                 chat_id: first.chat_id,
                 created_at: first.timestamp,
+                updated_at: first.timestamp,
                 title: title.clone(),
                 model: model.clone(),
                 profile: profile.clone(),
@@ -270,6 +271,7 @@ impl ChatSnapshot {
         }
         .to_owned();
         self.status.revision = event.revision;
+        self.status.updated_at = event.timestamp;
         self.status.pending = self.queue.len();
         Ok(())
     }

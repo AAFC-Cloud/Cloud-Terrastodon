@@ -839,6 +839,7 @@ mod tests {
                 .copied()
                 .collect::<Vec<_>>(),
             [
+                "agent chat delete",
                 "agent chat rename",
                 "notebook cancel",
                 "notebook cell add",
@@ -854,6 +855,7 @@ mod tests {
                 "notebook cell wait",
                 "notebook continue",
                 "notebook create",
+                "notebook delete",
                 "notebook event watch",
                 "notebook list",
                 "notebook pause",

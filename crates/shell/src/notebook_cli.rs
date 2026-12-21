@@ -4,7 +4,9 @@ use crate::NotebookCancelArgs;
 use crate::NotebookCellArgs;
 use crate::NotebookContinueArgs;
 use crate::NotebookCreateArgs;
+use crate::NotebookDeleteArgs;
 use crate::NotebookEventArgs;
+use crate::NotebookId;
 use crate::NotebookListArgs;
 use crate::NotebookPauseArgs;
 use crate::NotebookProfileArgs;
@@ -40,6 +42,8 @@ pub enum NotebookCommand {
     Show(NotebookShowArgs),
     /// Create a new persisted Notebook with an explicit title.
     Create(NotebookCreateArgs),
+    /// Permanently delete a reviewed notebook and its history.
+    Delete(NotebookDeleteArgs),
     /// Change the rule profile used by this notebook.
     Profile(NotebookProfileArgs),
     /// Start or attach to the live Notebook host session in a running window.
@@ -84,6 +88,7 @@ impl NotebookArgs {
             NotebookCommand::List(args) => AgentShellCommand::for_args(args),
             NotebookCommand::Show(args) => AgentShellCommand::for_args(args),
             NotebookCommand::Create(args) => AgentShellCommand::for_args(args),
+            NotebookCommand::Delete(args) => AgentShellCommand::for_args(args),
             NotebookCommand::Profile(_) => {
                 eyre::bail!(
                     "Set the notebook profile on the Permissions page or in the standalone CLI"
@@ -113,6 +118,7 @@ impl NotebookArgs {
             NotebookCommand::Profile(_) => {
                 Some(ShellPipelineShape::reflected(NotebookSummary::SHAPE))
             }
+            NotebookCommand::Delete(_) => Some(ShellPipelineShape::reflected(NotebookId::SHAPE)),
             NotebookCommand::Create(args) => {
                 Some(ShellPipelineShape::reflected(args.static_source_shape()))
             }
@@ -159,6 +165,7 @@ impl NotebookArgs {
                 NotebookCommand::List(args) => args.invoke(&store, executor.cancellation()),
                 NotebookCommand::Show(args) => args.invoke(&store, executor),
                 NotebookCommand::Create(args) => args.invoke(&store, rule_store, executor),
+                NotebookCommand::Delete(args) => args.invoke(&store, executor.cancellation()),
                 NotebookCommand::Profile(args) => args.invoke(&store, rule_store, executor),
                 NotebookCommand::Start(args) => args.invoke(executor).await,
                 NotebookCommand::Status(args) => args.invoke(executor).await,

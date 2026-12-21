@@ -74,6 +74,15 @@ pub(crate) fn receive<T>(slot: &mut Option<mpsc::Receiver<Result<T>>>) -> Option
 
 pub(crate) type Loaded<T> = (u64, Instant, Result<Arc<T>, String>);
 
+/// Drop a deleted resource and prevent in-flight reads from republishing it.
+pub(crate) fn forget<T: Send + Sync + 'static>(ctx: &egui::Context, key: egui::Id) {
+    ctx.data_mut(|data| {
+        data.remove::<Loaded<T>>(key);
+        data.remove::<bool>(key.with("stale"));
+        data.remove::<Weak<()>>(key.with("loading"));
+    });
+}
+
 // One background read per slot. Retain the prior frame during refreshes.
 // Revision-specific reads share a slot so dragging the slider cannot retain
 // every snapshot or launch an unbounded number of concurrent replays.
