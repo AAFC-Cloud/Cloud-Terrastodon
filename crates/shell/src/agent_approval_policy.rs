@@ -768,6 +768,32 @@ mod tests {
     }
 
     #[test]
+    fn explicit_identity_rules_apply_to_multiple_matching_shapes() -> Result<()> {
+        let mut policy = AgentApprovalPolicy::default();
+        policy.reconcile_rules(vec![])?;
+        for (source, rule) in [
+            (
+                "az rg list",
+                ShellRuleExpression::BUILT_IN_AZURE_EXPLICIT_IDENTITY_ID,
+            ),
+            (
+                "azdo group list --org example --project Example",
+                ShellRuleExpression::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_ID,
+            ),
+        ] {
+            let mut stage = source
+                .parse::<CloudTerrastodonShellExpression>()?
+                .single_stage()?
+                .clone();
+            stage.argument_shapes.extend_from_within(..);
+            let decision = stage.evaluate(&policy)?.evaluation;
+            assert_eq!(decision.effective_rule, AgentApprovalRule::Deny);
+            assert_eq!(decision.matched_rule_ids, [rule]);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn built_in_explicit_identity_rules_deny_omitted_azure_selectors_and_deny_overrides_permit()
     -> Result<()> {
         let mut policy = AgentApprovalPolicy::default();

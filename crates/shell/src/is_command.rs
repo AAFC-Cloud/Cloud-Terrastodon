@@ -1,5 +1,6 @@
 use crate::AgentShellCommand;
 use crate::RuleEvaluationContext;
+use crate::ShellComparison;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CanonicalOperationArguments;
 use cloud_terrastodon_execution::OperationAuthorizationArgumentMatch;
@@ -17,6 +18,9 @@ pub struct IsCommand {
     /// The JSON value to compare with the previous result.
     #[facet(figue::positional)]
     pub expected: Option<String>,
+    /// Compare with ==, !=, <, <=, >, >= or not. Equality is the default.
+    #[facet(figue::named, default, skip_serializing_if = Option::is_none)]
+    pub comparison: Option<ShellComparison>,
     #[facet(figue::named, default)]
     pub present: bool,
     #[facet(figue::named, default)]
@@ -29,6 +33,27 @@ pub struct IsCommand {
 }
 
 impl IsCommand {
+    /// Keep the original spelling for review while giving Figue a typed operator.
+    pub(crate) fn normalize_comparison(args: &mut Vec<String>) {
+        let Some(operator) = args.get(1) else { return };
+        let name = match operator.as_str() {
+            "==" | "eq" | "-eq" => "eq",
+            "!=" | "not" | "ne" | "-ne" => "ne",
+            "<" | "lt" | "-lt" => "lt",
+            "<=" | "le" | "-le" => "le",
+            ">" | "gt" | "-gt" => "gt",
+            ">=" | "ge" | "-ge" => "ge",
+            _ => return,
+        };
+        args[1] = format!("--comparison={name}");
+        if args
+            .get(2)
+            .is_some_and(|s| s.starts_with('-') && !s.starts_with("--"))
+        {
+            args.insert(2, "--".to_owned());
+        }
+    }
+
     pub(crate) fn prepare(&self) -> Result<(&'static AgentShellCommand, String, bool)> {
         ensure!(
             !self.present
@@ -48,6 +73,11 @@ impl IsCommand {
                 + usize::from(self.expected.is_some())
                 == 1,
             "Choose one comparison or presence check"
+        );
+        ensure!(
+            self.comparison.is_none()
+                || (self.expected.is_some() && !self.one_of && self.except_arguments.is_none()),
+            "A comparison requires a single value and cannot be combined with a presence, set or argument check"
         );
         if let Some(path) = self.expected.as_deref().filter(|s| s.starts_with('$')) {
             RuleEvaluationContext::selectors(path)?;
@@ -109,10 +139,13 @@ impl IsCommand {
                 .iter()
                 .any(|item| item == actual));
         }
-        Ok(match self.constraint(expected)? {
-            Some(rule) => rule.matches_arguments(canonical(actual).as_ref()),
-            None => actual == expected,
-        })
+        match self.constraint(expected)? {
+            Some(rule) => Ok(rule.matches_arguments(canonical(actual).as_ref())),
+            None => self
+                .comparison
+                .unwrap_or(ShellComparison::Eq)
+                .matches(actual, expected),
+        }
     }
     fn constraint(&self, expected: &Value) -> Result<Option<OperationAuthorizationArgumentMatch>> {
         let Some(fields) = &self.except_arguments else {
@@ -161,6 +194,65 @@ mod tests {
     use eyre::Result;
     use std::sync::Arc;
     use teamy_cancellation::CancellationToken;
+
+    #[tokio::test]
+    async fn is_compares_values_and_preserves_null_and_equality() -> Result<()> {
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                for (source, expected) in [
+                    ("1 | is 1", true),
+                    ("1 | is == 1", true),
+                    ("1 | is != 1", false),
+                    ("1 | is < 2", true),
+                    ("1 | is <= 1", true),
+                    ("1 | is > 1", false),
+                    ("1 | is >= 1", true),
+                    ("[1,2] | count | is >= 1", true),
+                    ("[] | count | is >= 1", false),
+                    ("value null | is not null", false),
+                    ("echo hi | is not null", true),
+                    ("1 | is -ge -2", true),
+                    ("1 | is lt 1", false),
+                    ("1 | is --one-of [1,2]", true),
+                ] {
+                    let output = source
+                        .parse::<CloudTerrastodonShellExpression>()?
+                        .prepare(&executor)
+                        .await?
+                        .invoke(&executor)
+                        .await?;
+                    assert_eq!(
+                        *output.peek_facet().unwrap().get::<bool>()?,
+                        expected,
+                        "{source}"
+                    );
+                }
+                for source in [
+                    "1 | is >=",
+                    "1 | is not",
+                    "1 | is < --one-of [1,2]",
+                    "echo hi | is >= 1",
+                ] {
+                    let result = async {
+                        source
+                            .parse::<CloudTerrastodonShellExpression>()?
+                            .prepare(&executor)
+                            .await?
+                            .invoke(&executor)
+                            .await
+                    }
+                    .await;
+                    assert!(result.is_err(), "{source}");
+                }
+                eyre::Ok(())
+            })
+            .await
+    }
 
     #[tokio::test]
     async fn rejects_rule_only_tests_and_invalid_sets_before_execution() -> Result<()> {

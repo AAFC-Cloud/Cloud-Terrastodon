@@ -1,4 +1,5 @@
 use crate::AgentShellCommand;
+use crate::ShellComparison;
 use crate::shell_row_value_expression::ShellRowValueExpression;
 use crate::shell_scalar_list::shell_list_values;
 use cloud_terrastodon_app::CliOutput;
@@ -7,8 +8,6 @@ use eyre::WrapErr;
 use eyre::ensure;
 use eyre::eyre;
 use facet::Facet;
-use facet_value::VNumber;
-use facet_value::Value;
 use facet_value::ValueType;
 use std::cmp::Ordering;
 use teamy_cancellation::CancellationScope;
@@ -78,7 +77,7 @@ impl SortCommand {
                 keyed.push((key.clone(), row));
             }
             keyed.sort_by(|(left, _), (right, _)| {
-                let order = Self::compare(left, right);
+                let order = ShellComparison::ordering(left, right).unwrap_or(Ordering::Equal);
                 if self.descending {
                     order.reverse()
                 } else {
@@ -89,39 +88,6 @@ impl SortCommand {
             Ok(keyed.into_iter().map(|(_, row)| row).collect::<Vec<_>>())
         })
     }
-
-    fn compare(left: &Value, right: &Value) -> Ordering {
-        // Validation admits only scalar types with an ordering and excludes NaN.
-        let order = left.partial_cmp(right).unwrap_or(Ordering::Equal);
-        if order.is_eq()
-            && let (Some(left), Some(right)) = (left.as_number(), right.as_number())
-            && left.is_float() != right.is_float()
-        {
-            // Facet rounds integers to f64 for mixed comparisons. Break ties
-            // against the exact integer represented by the float.
-            return if left.is_float() {
-                Self::compare_integer_to_float(right, left.to_f64_lossy()).reverse()
-            } else {
-                Self::compare_integer_to_float(left, right.to_f64_lossy())
-            };
-        }
-        order
-    }
-
-    fn compare_integer_to_float(integer: &VNumber, float: f64) -> Ordering {
-        if float < 0.0 {
-            return integer
-                .to_i128()
-                .map_or(Ordering::Greater, |value| value.cmp(&(float as i128)));
-        }
-        // u128::MAX rounds up to 2^128 as f64.
-        if float >= u128::MAX as f64 {
-            return Ordering::Less;
-        }
-        integer
-            .to_u128()
-            .map_or(Ordering::Less, |value| value.cmp(&(float as u128)))
-    }
 }
 
 cloud_terrastodon_registry::register_agent_command!(SortCommand, ask_by_default: false, effects = []);
@@ -130,6 +96,7 @@ cloud_terrastodon_registry::register_agent_command!(SortCommand, ask_by_default:
 mod tests {
     use super::*;
     use facet_value::VArray;
+    use facet_value::Value;
     use teamy_cancellation::CancellationToken;
 
     #[test]

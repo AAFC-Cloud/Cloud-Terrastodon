@@ -695,7 +695,7 @@ mod tests {
         })?;
         assert!(
             second
-                .review_rule(&"built-in:azure-explicit-identity".parse()?, 1, false)
+                .review_rule(&"built-in:azure-explicit-identity".parse()?, 2, false)
                 .is_err()
         );
         second.review_rule(

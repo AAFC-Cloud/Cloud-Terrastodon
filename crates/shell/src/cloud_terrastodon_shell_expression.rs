@@ -20,6 +20,7 @@ use crate::ShellRunAs;
 use crate::ShellStageGlobalArgs;
 use crate::ShellToolResults;
 use crate::ShellVariables;
+use crate::is_command::IsCommand;
 use crate::pipeline_behavior::PipelineBehavior;
 use crate::pipeline_rewrite::PipelineRewrite;
 use crate::prepared_shell_call::PreparedShellCall;
@@ -525,6 +526,9 @@ impl CloudTerrastodonShellExpression {
         }
         if ShapeCommand::defaults_to_show(&stage_args[0], stage_args.get(1).map(String::as_str)) {
             stage_args.insert(1, "show".to_owned());
+        }
+        if stage_args[0] == "is" {
+            IsCommand::normalize_comparison(&mut stage_args);
         }
         let args = stage_args.as_mut_slice();
         let name = ShellCommand::normalize_symbol(&args[0]);

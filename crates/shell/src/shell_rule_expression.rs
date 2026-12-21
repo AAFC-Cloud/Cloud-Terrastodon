@@ -139,7 +139,7 @@ impl ShellRuleExpression {
     /// Shipped `ct` shell rule requiring explicit `--tenant` and `--account` on agent Azure commands.
     pub const BUILT_IN_AZURE_EXPLICIT_IDENTITY_EXPRESSION: &str = concat!(
         r#"if { $request.origin | is '"agent"' } { "#,
-        r#"if { $request.argument_shapes | where { $_ == "cloud_terrastodon_auth_cli::azure_authentication_cli::AzureAuthenticationArgs" } | count | is 1 } { "#,
+        r#"if { $request.argument_shapes | where { $_ == "cloud_terrastodon_auth_cli::azure_authentication_cli::AzureAuthenticationArgs" } | count | is >= 1 } { "#,
         r#"if { $request.canonical_arguments | is null } { "#,
         r#"deny --reason "agent Azure commands require an explicit --tenant and --account" "#,
         r#"} { "#,
@@ -189,7 +189,7 @@ impl ShellRuleExpression {
     /// on agent Azure DevOps commands.
     pub const BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_EXPRESSION: &str = concat!(
         r#"if { $request.origin | is '"agent"' } { "#,
-        r#"if { $request.argument_shapes | where { $_ == "cloud_terrastodon_auth_cli::azure_devops_authentication_cli::AzureDevOpsAuthenticationArgs" } | count | is 1 } { "#,
+        r#"if { $request.argument_shapes | where { $_ == "cloud_terrastodon_auth_cli::azure_devops_authentication_cli::AzureDevOpsAuthenticationArgs" } | count | is >= 1 } { "#,
         r#"if { $request.canonical_arguments | is null } { "#,
         r#"deny --reason "agent Azure DevOps commands require an explicit --account and a --tenant or --auth-source pat" "#,
         r#"} { "#,
@@ -345,7 +345,7 @@ impl ShellRuleExpression {
         let built_ins = vec![
             (
                 Self::BUILT_IN_AZURE_EXPLICIT_IDENTITY_ID,
-                1,
+                2,
                 Self::BUILT_IN_AZURE_EXPLICIT_IDENTITY_DESCRIPTION,
                 Self::BUILT_IN_AZURE_EXPLICIT_IDENTITY_EXPRESSION
                     .parse()
@@ -353,7 +353,7 @@ impl ShellRuleExpression {
             ),
             (
                 Self::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_ID,
-                1,
+                2,
                 Self::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_DESCRIPTION,
                 Self::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_EXPRESSION
                     .parse()

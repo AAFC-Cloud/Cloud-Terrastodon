@@ -176,7 +176,7 @@ pub enum ShellCommand {
     If(IfCommand),
     /// Emit an informational log and keep the previous result.
     Info(InfoCommand),
-    /// Compare the previous result with a JSON value.
+    /// Compare the previous result with a JSON value, e.g. is >= 1 or is not null.
     Is(IsCommand),
     /// Take the last N rows in their original order, defaulting to one.
     #[facet(figue::alias = "tail")]

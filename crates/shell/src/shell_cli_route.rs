@@ -34,7 +34,13 @@ impl ShellCliRoute {
     }
 
     pub(crate) fn prefix_length(&self, arguments: &[String]) -> Option<usize> {
+        let first = arguments.first()?;
         self.spellings.iter().find_map(|spelling| {
+            // Most native routes cannot match a built-in stage. Reject them
+            // before splitting and counting every word in every CLI alias.
+            if !spelling.starts_with(first.as_str()) {
+                return None;
+            }
             let words = spelling.split_whitespace();
             let length = words.clone().count();
             arguments

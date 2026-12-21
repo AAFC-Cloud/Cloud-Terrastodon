@@ -67,7 +67,9 @@ contracts before default resolution or execution, producing both a structural
 Shipped `built-in:` `ct` shell rules (`built-in:azure-explicit-identity` and
 `built-in:azure-devops-explicit-identity`) require explicit account and tenant
 selectors for Azure bearer auth, or an explicit account plus tenant or PAT
-selection for Azure DevOps. Users can inspect, author, validate, and toggle
+selection for Azure DevOps. Both rules use `count | is >= 1` so a command
+with multiple matching authentication arguments still receives the check.
+Users can inspect, author, validate, and toggle
 built-in and user `ct` shell rules in Agent Chat's Tools settings or via
 `ct agent rule list`, `add`, `review`, and `test`.
 
@@ -430,7 +432,11 @@ the result of the enclosing command.
 
 `flatten` (or `flat`) unwraps a singleton or joins one level of nested lists.
 `get *` joins one level and always returns a list. `get **` joins all levels.
-`is` compares pipeline output with a JSON value.
+`is` compares pipeline output with a JSON value. Use `is 1` for equality,
+`is not null` to exclude null, or `count | is >= 1` to check for at least
+one row. The operators `==`, `!=`, `<`, `<=`, `>` and `>=` also accept
+`eq`, `ne`, `lt`, `le`, `gt` and `ge` after `is`, with an optional leading
+hyphen as in `is -ge 1`. Ordering requires comparable values of the same type.
 
 `get` and `project` are aliases for `select`. Use `select { ... }` to return
 the calculated values, or `map { ... }` (also spelled `% { ... }`) to keep

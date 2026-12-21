@@ -16,6 +16,12 @@ use std::collections::HashSet;
 #[derive(Debug, Clone, Default, Eq, PartialEq, Facet)]
 pub(crate) struct AgentRuleCatalog {
     records: Vec<AgentRuleRecord>,
+    // The store upgrades mandatory rules in memory until the next edit saves
+    // them. Keep the validated source of each replaced rule alive for that
+    // interval so a new job can re-read the file without rebuilding its AST.
+    // These strings are never active rules, review items, or persisted data.
+    #[facet(skip)]
+    superseded_sources: Vec<ShellRuleExpression>,
 }
 
 impl AgentRuleCatalog {
@@ -47,9 +53,7 @@ impl AgentRuleCatalog {
     /// Build a fresh catalog with shipped `built-in:` `ct` shell rules enabled and
     /// any pre-revamp legacy rule lines preserved as non-executing `Legacy` review items.
     pub(crate) fn migrate(legacy_lines: Vec<String>) -> Result<Self> {
-        let mut catalog = Self {
-            records: Vec::new(),
-        };
+        let mut catalog = Self::default();
         for (id, revision, description, expression) in ShellRuleExpression::shipped_built_ins()? {
             catalog.records.push(AgentRuleRecord {
                 id: id.parse()?,
@@ -140,6 +144,11 @@ impl AgentRuleCatalog {
             };
             if let Some(existing) = self.records.iter_mut().find(|record| record.id == id) {
                 if revision > existing.current.revision {
+                    if Self::mandatory(id_str)
+                        && let Some(source) = existing.current.definition.shell_expression()
+                    {
+                        self.superseded_sources.push(source.clone());
+                    }
                     existing.replace(revision, definition);
                     if Self::mandatory(id_str) {
                         existing.review(revision, true)?;
@@ -281,6 +290,48 @@ impl AgentRuleCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn existing_identity_rules_upgrade_to_at_least_one_match() -> Result<()> {
+        use crate::AgentApprovalPolicy;
+        use crate::AgentApprovalRule;
+        use crate::AgentApprovalStore;
+
+        let shipped = ShellRuleExpression::shipped_built_ins()?;
+        let dir = tempfile::tempdir()?;
+        let store = AgentApprovalStore::new(dir.path().into());
+        {
+            let mut catalog = AgentRuleCatalog::default();
+            for (id, _, description, expression) in &shipped {
+                if *id == ShellRuleExpression::BUILT_IN_AZURE_EXPLICIT_IDENTITY_ID
+                    || *id == ShellRuleExpression::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_ID
+                {
+                    let old = expression
+                        .as_str()
+                        .replace("count | is >= 1", "count | is 1")
+                        .parse()?;
+                    catalog.reconcile_shipped([(*id, 1, *description, old)])?;
+                }
+            }
+            assert!(!AgentRuleCatalog::baseline_valid(
+                &catalog.active_shell_rules()
+            ));
+            let mut prior = AgentApprovalPolicy::default();
+            prior.catalog = Some(catalog);
+            std::fs::write(
+                dir.path().join("approvals.json"),
+                facet_json::to_string(&prior)?,
+            )?;
+        }
+        let loaded = store.load()?;
+        assert!(AgentRuleCatalog::baseline_valid(loaded.shell_rules()));
+        assert_eq!(loaded.rule_records(), store.load()?.rule_records());
+        store.set(&"echo".parse()?, AgentApprovalRule::Deny)?;
+        let saved = std::fs::read_to_string(dir.path().join("approvals.json"))?;
+        assert!(!saved.contains("count | is 1"));
+        assert_eq!(loaded.rule_records(), store.load()?.rule_records());
+        Ok(())
+    }
 
     #[test]
     fn mandatory_upgrades_activate_while_optional_rules_wait_for_review() -> Result<()> {
