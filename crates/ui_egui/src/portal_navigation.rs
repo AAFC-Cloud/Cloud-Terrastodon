@@ -4,8 +4,7 @@ use crate::portal_navigation_drag::PortalNavigationDrag;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
-use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
-use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
+use crate::response_tooltip::ResponseTooltip;
 use eframe::egui::Align2;
 use eframe::egui::Button;
 use eframe::egui::Color32;
@@ -14,7 +13,6 @@ use eframe::egui::FontId;
 use eframe::egui::Frame;
 use eframe::egui::Id;
 use eframe::egui::Image;
-use eframe::egui::Panel;
 use eframe::egui::Rect;
 use eframe::egui::ScrollArea;
 use eframe::egui::Sense;
@@ -64,27 +62,16 @@ fn navigation_order(saved: &[String]) -> Vec<(PortalPage, &'static str)> {
 impl MyApp {
     /// A compact rail can expand to show destination labels without taking content space by default.
     pub fn portal_navigation(&mut self, ui: &mut Ui) {
-        if self.navigation_collapsed_vertically {
-            return;
-        }
-        Panel::left("portal_navigation")
-            .exact_size(if self.navigation_expanded {
-                200.0
-            } else {
-                44.0
-            })
-            .resizable(false)
-            .frame(Frame::new().fill(Color32::from_rgb(250, 250, 250)))
-            .show(ui, |ui| {
+        let mut sidebar = self.navigation;
+        sidebar.show(
+            ui,
+            Id::new("portal_navigation"),
+            "main navigation",
+            200.0,
+            Frame::new().fill(Color32::from_rgb(250, 250, 250)),
+            |ui, expanded| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 ui.spacing_mut().button_padding = Vec2::new(12.0, 8.0);
-                let expanded = self.navigation_expanded;
-                sidebar_expansion_toggle(ui, &mut self.navigation_expanded, "main navigation");
-                sidebar_vertical_collapse_toggle(
-                    ui,
-                    &mut self.navigation_collapsed_vertically,
-                    "main navigation",
-                );
                 ScrollArea::vertical().show(ui, |ui| {
                     let id = Id::new("portal_navigation_order");
                     let saved: Vec<String> = ui
@@ -137,11 +124,11 @@ impl MyApp {
                             .push_id((key, address.to_string()), |ui| {
                                 ui.add_sized(
                                     [ui.available_width(), 40.0],
-                                    Button::new(text).frame(false),
+                                    Button::new(text).truncate().frame(false),
                                 )
                             })
                             .inner
-                            .on_hover_text(item.diagnostic.as_ref().unwrap_or(label));
+                            .tooltip_above(item.diagnostic.as_ref().unwrap_or(label));
                         if let Some(open) =
                             PortalTabOpen::from_navigation_response(&response, || {
                                 PortalTabTarget::Operation {
@@ -158,7 +145,7 @@ impl MyApp {
                             ui.visuals().error_fg_color,
                             if expanded { error } else { "!" },
                         )
-                        .on_hover_text(error);
+                        .tooltip_above(error);
                         if expanded && ui.small_button("Dismiss").clicked() {
                             self.nav_worker.error = None;
                         }
@@ -168,7 +155,7 @@ impl MyApp {
                     let response = ui.add_sized(
                         [ui.available_width(), 40.0],
                         if expanded {
-                            Button::image_and_text(icon, page.title())
+                            Button::image_and_text(icon, page.title()).truncate()
                         } else {
                             Button::image(icon)
                         }
@@ -179,7 +166,7 @@ impl MyApp {
                     let response = if DragAndDrop::has_any_payload(ui.ctx()) {
                         response
                     } else {
-                        response.on_hover_text("About Cloud Terrastodon")
+                        response.tooltip_above("About Cloud Terrastodon")
                     };
                     if let Some(action) = PortalTabOpen::from_navigation_response(&response, || {
                         PortalTabTarget::Page(page)
@@ -187,7 +174,9 @@ impl MyApp {
                         action.apply(self);
                     }
                 });
-            });
+            },
+        );
+        self.navigation = sidebar;
     }
 
     fn portal_navigation_item(
@@ -214,7 +203,7 @@ impl MyApp {
             .and_then(|i| self.nav_worker.current.get(i))
             .and_then(|item| item.diagnostic.as_deref())
         {
-            response.clone().on_hover_text(diagnostic);
+            response.clone().tooltip_above(diagnostic);
         }
         let current = self.current_page();
         let active = current == page
@@ -239,7 +228,7 @@ impl MyApp {
         );
         Image::new(page_icon(page)).paint_at(ui, icon_rect);
         if expanded {
-            ui.painter().text(
+            ui.painter().with_clip_rect(response.rect).text(
                 response.rect.left_center() + Vec2::new(44.0, 0.0),
                 Align2::LEFT_CENTER,
                 if page == PortalPage::Pim {
@@ -295,7 +284,7 @@ impl MyApp {
         let response = if DragAndDrop::has_any_payload(ui.ctx()) {
             response
         } else {
-            response.on_hover_text(page.main_navigation_title())
+            response.tooltip_above(page.main_navigation_title())
         };
         if let Some(action) = PortalTabOpen::from_navigation_item(
             &response,

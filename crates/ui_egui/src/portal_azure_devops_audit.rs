@@ -3,6 +3,7 @@ use crate::portal_audit_output::show_audit_output;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_azure_devops_cli::audit_azure_devops;
 use cloud_terrastodon_azure_devops_cli::audit_cli::DEFAULT_PAID_LICENSE_INACTIVITY_THRESHOLD;
 use cloud_terrastodon_azure_devops_cli::audit_cli::DEFAULT_TEST_LICENSE_INACTIVITY_THRESHOLD;
@@ -75,7 +76,7 @@ fn show_inactivity_threshold(ui: &mut Ui, label: &str, default: Duration) -> Opt
         let response = ui
             .add(TextEdit::singleline(&mut text).desired_width(128.0))
             .labelled_by(label.id)
-            .on_hover_text("Enter a duration such as 60d or 2months");
+            .tooltip_above("Enter a duration such as 60d or 2months");
         if response.changed() {
             ui.data_mut(|data| data.insert_temp(id, text.clone()));
         }

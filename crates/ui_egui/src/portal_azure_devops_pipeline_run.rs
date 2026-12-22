@@ -6,6 +6,7 @@ use crate::entra_directory_ui::loaded;
 use crate::portal_azure_devops_pipeline_run_target::PortalAzureDevOpsPipelineRunTarget;
 use crate::portal_azure_devops_pipeline_view::PortalAzureDevOpsPipelineView;
 use crate::resource_detail_header::resource_detail_header;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_azure_devops::AzureDevOpsBuild;
 use cloud_terrastodon_azure_devops::AzureDevOpsBuildTimelineId;
 use cloud_terrastodon_azure_devops::AzureDevOpsBuildTimelineRecord;
@@ -199,7 +200,7 @@ fn show_timeline_records(
         let label = |ui: &mut Ui, selected: &mut Option<PipelineRecordSelection>| {
             if ui
                 .selectable_label(*selected == Some(key), &record.name)
-                .on_hover_text(format!("{} · {status}", record.r#type))
+                .tooltip_above(format!("{} · {status}", record.r#type))
                 .clicked()
             {
                 *selected = Some(key);
@@ -327,7 +328,7 @@ fn status_dot(ui: &mut Ui, status: &str) {
     let (rect, response) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
     ui.painter()
         .circle_filled(rect.center(), 3.5, status_color(status));
-    response.on_hover_text(status);
+    response.tooltip_above(status);
 }
 
 fn status_text(status: &str) -> RichText {

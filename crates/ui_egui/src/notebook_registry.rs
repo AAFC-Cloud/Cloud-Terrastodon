@@ -8,6 +8,7 @@ use crate::notebook_workspace::NotebookWorkspace;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_tabs::PortalTabs;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
 use cloud_terrastodon_execution::ExecutionOrigin;
@@ -308,7 +309,7 @@ impl NotebookRegistry {
         let mut stored = ui.data(|data| data.get_temp::<(NotebookId, String)>(id));
         if ui
             .add_enabled(capture.is_some() && self.storing_variable.is_none(), button)
-            .on_hover_text(description)
+            .tooltip_above(description)
             .clicked()
             && let Some(capture) = capture
         {

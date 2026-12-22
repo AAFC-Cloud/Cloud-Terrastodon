@@ -7,6 +7,7 @@ use crate::portal_page::PortalPage;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_table_sort::ReflectedTableSort;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_azure::ConsentType;
 use cloud_terrastodon_azure::EntraAppRoleAssignment;
 use cloud_terrastodon_azure::EntraServicePrincipalObjectId;
@@ -272,7 +273,7 @@ fn show_granted_permissions(
                         }
                         Some(Loadable::Failed { .. }) => {
                             ui.label(assignment_role(permission, None))
-                                .on_hover_text("App role name unavailable");
+                                .tooltip_above("App role name unavailable");
                         }
                         _ if permission.app_role_id.is_nil() => {
                             ui.label(assignment_role(permission, None));
@@ -280,7 +281,7 @@ fn show_granted_permissions(
                         _ => {
                             if ui
                                 .link(permission.app_role_id.to_string())
-                                .on_hover_text("Look up app role name")
+                                .tooltip_above("Look up app role name")
                                 .clicked()
                             {
                                 lookup = Some(permission.resource_id);

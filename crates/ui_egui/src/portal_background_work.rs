@@ -5,6 +5,7 @@ pub(crate) use portal_background_work_logs::PortalBackgroundWorkLogs;
 use crate::app::MyApp;
 use crate::inventory_table::show_inventory_table;
 use crate::reflected_table_sort::ReflectedTableSort;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_command::app_work::ActiveAppWork;
 use cloud_terrastodon_command::app_work::AppWorkId;
 use eframe::egui::Align;
@@ -145,7 +146,7 @@ impl MyApp {
                 }
                 if ui
                     .add(Button::new("Copy work ID").frame_when_inactive(false))
-                    .on_hover_text(logs.work_id_text())
+                    .tooltip_above(logs.work_id_text())
                     .clicked()
                 {
                     ui.ctx().copy_text(logs.work_id_text().to_owned());
@@ -250,7 +251,7 @@ fn show_active_work_table(
                                     .sense(Sense::click()),
                             )
                             .on_hover_cursor(CursorIcon::PointingHand)
-                            .on_hover_text(hover);
+                            .tooltip_above(hover);
                         if response.clicked() {
                             clicked_job = Some((job.work_id, job.description.clone()));
                         }

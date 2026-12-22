@@ -1,6 +1,7 @@
 use super::agent_chat_message_body::plain_message_text;
 use super::agent_chat_tool_result::AgentChatToolResult;
 use super::durable_page::DurablePage;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_shell::agent_chat::ChatMessageId;
 use cloud_terrastodon_shell::agent_chat::ChatSnapshot;
 use cloud_terrastodon_shell::agent_chat::ChatTranscriptMode as Mode;
@@ -66,7 +67,7 @@ impl TranscriptCopy {
                     } else {
                         "Copy conversation"
                     })
-                    .on_hover_text("Copies messages and the tool replies the model saw. This button always uses that format.")
+                    .tooltip_above("Copies messages and the tool replies the model saw. This button always uses that format.")
                     .clicked()
                 {
                     mode = Some(Mode::Model);

@@ -1,3 +1,10 @@
+use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
+use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
+use eframe::egui::Frame;
+use eframe::egui::Id;
+use eframe::egui::Panel;
+use eframe::egui::Ui;
+
 /// Independent horizontal (labels vs icons-only) and vertical (shown vs hidden)
 /// layout state for a navigation or browser tab rail.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -16,12 +23,70 @@ impl SidebarState {
         }
     }
 
-    #[cfg(test)]
     pub(crate) const fn icons_only() -> Self {
         Self {
             expanded: false,
             collapsed_vertically: false,
         }
+    }
+
+    /// Panel IDs are global in egui. Scope the resource rail to the containing
+    /// pane and tab, independent of which page is being visited in that tab.
+    pub(crate) fn show_resource<R: Default>(
+        &mut self,
+        ui: &mut Ui,
+        label: &str,
+        default_width: f32,
+        frame: Frame,
+        contents: impl FnOnce(&mut Ui, bool) -> R,
+    ) -> R {
+        let id = ui.make_persistent_id("resource-navigation");
+        self.show(ui, id, label, default_width, frame, contents)
+    }
+
+    /// Keep a single resize handle across both presentations. egui remembers
+    /// the expanded width separately from the icon strip and tracks the same
+    /// pointer through collapse, expansion and release.
+    pub(crate) fn show<R: Default>(
+        &mut self,
+        ui: &mut Ui,
+        id: Id,
+        label: &str,
+        default_width: f32,
+        frame: Frame,
+        contents: impl FnOnce(&mut Ui, bool) -> R,
+    ) -> R {
+        if self.collapsed_vertically {
+            return R::default();
+        }
+        let compact_width = 44.0_f32.min(ui.available_width());
+        let max_width = (ui.available_width() * 0.62).clamp(compact_width, 320.0);
+        let mut toggle = false;
+        let result = Panel::show_switched(
+            ui,
+            &mut self.expanded,
+            Panel::left(id.with("icons"))
+                .exact_size(compact_width)
+                .resizable(true)
+                .frame(frame),
+            Panel::left(id)
+                .default_size(default_width.min(max_width))
+                .size_range(80.0_f32.min(max_width)..=max_width)
+                .resizable(true)
+                .frame(frame),
+            |ui, expanded| {
+                ui.set_min_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 0.0;
+                toggle = sidebar_expansion_toggle(ui, expanded, label);
+                sidebar_vertical_collapse_toggle(ui, &mut self.collapsed_vertically, label);
+                contents(ui, expanded)
+            },
+        );
+        if toggle {
+            self.expanded = !self.expanded;
+            ui.ctx().request_repaint();
+        }
+        result.inner
     }
 
     pub(crate) const fn collapsed_vertically(mut self) -> Self {

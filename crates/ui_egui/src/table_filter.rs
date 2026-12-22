@@ -1,5 +1,6 @@
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_value::ReflectedValue;
+use crate::response_tooltip::ResponseTooltip;
 use eframe::egui::{Button, ComboBox, Id, TextEdit, Ui};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -78,14 +79,14 @@ impl TableFilter {
             let label = format!("{} {} {}", column.label, filter.predicate, filter.value);
             if ui
                 .add(Button::new(label.trim_end()).corner_radius(12))
-                .on_hover_text("Edit filter")
+                .tooltip_above("Edit filter")
                 .clicked()
             {
                 draft = Some((index, filter.clone()));
             }
             if ui
                 .small_button("×")
-                .on_hover_text("Remove filter")
+                .tooltip_above("Remove filter")
                 .clicked()
             {
                 remove = Some(index);
@@ -98,7 +99,7 @@ impl TableFilter {
         }
         if ui
             .add(Button::new("+ Add filter").corner_radius(12))
-            .on_hover_text("All filters must match")
+            .tooltip_above("All filters must match")
             .clicked()
         {
             draft = Some((

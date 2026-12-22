@@ -9,6 +9,7 @@ use super::agent_chat_token_rate::AgentChatTokenRate;
 use super::agent_chat_tool_logs::AgentChatToolLogs;
 use super::estimate_text_tokens::estimate_text_tokens;
 use crate::format_token_count::format_token_count;
+use crate::response_tooltip::ResponseTooltip;
 use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::Color32;
@@ -121,7 +122,7 @@ pub(super) fn show_system_prompt_bubble(
                         .color(palette.system.label),
                 );
                 ui.weak(format!("≈{} text tokens", format_token_count(tokens)))
-                    .on_hover_text("Estimate for the system prompt text sent for this thread.");
+                    .tooltip_above("Estimate for the system prompt text sent for this thread.");
             },
             |ui| {
                 if ui
@@ -153,7 +154,7 @@ pub(super) fn show_system_prompt_bubble(
                         .sense(Sense::click()),
                 )
                 .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text("Click to show the full system prompt");
+                .tooltip_above("Click to show the full system prompt");
             if response.clicked() {
                 ui.data_mut(|data| data.insert_temp(expanded_id, true));
             }
@@ -336,11 +337,11 @@ pub(super) fn show_message_with_pairing(
                         metric.push_str(&rate.format_rate());
                     }
                     let tooltip = token_metrics_tooltip(label, token_rate, streaming);
-                    ui.weak(metric).on_hover_text(tooltip);
+                    ui.weak(metric).tooltip_above(tooltip);
                 }
                 if local_only {
                     ui.weak("· Local only")
-                        .on_hover_text("Shown in this transcript only; not sent to Ollama.");
+                        .tooltip_above("Shown in this transcript only; not sent to Ollama.");
                 } else if label == "Tool"
                     && let Some(sent) = model_text
                 {
@@ -351,7 +352,7 @@ pub(super) fn show_message_with_pairing(
                             call.and_then(|c| c.local_text())
                                 .map_or(model_text_differs, |local| local != sent),
                         );
-                    ui.weak(status.label()).on_hover_text(status.tooltip());
+                    ui.weak(status.label()).tooltip_above(status.tooltip());
                 }
             },
             |ui| {

@@ -8,6 +8,7 @@ use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_value::ReflectedValue;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
 use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_registry::FunctionTraitContract;
@@ -159,7 +160,7 @@ impl RegistryView {
                         let checkbox = ui.checkbox(&mut hide_wrappers, "Hide wrapper types");
                         ui.weak(description);
                         checkbox
-                            .on_hover_text("Hide Vec<T>, Arc<T>, Option<T> and similar containers. Maps and Result stay visible.")
+                            .tooltip_above("Hide Vec<T>, Arc<T>, Option<T> and similar containers. Maps and Result stay visible.")
                             .changed()
                     })
                     .inner;
@@ -508,7 +509,7 @@ pub(crate) fn request_inspector(ui: &mut Ui, open: &mut Option<PortalTabOpen>) {
                 let expression = CallCommand::on_variable("request", method.label);
                 if ui
                     .small_button(&expression)
-                    .on_hover_text(format!(
+                    .tooltip_above(format!(
                         "Copy {expression} → {}",
                         method.output_shape.type_name()
                     ))

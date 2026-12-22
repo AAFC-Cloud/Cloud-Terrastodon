@@ -1,6 +1,7 @@
 use crate::app::MyApp;
 use crate::portal_resource_scope::PortalResourceScope;
 use crate::reflected_table_sort::ReflectedTableSort;
+use crate::response_tooltip::ResponseTooltip;
 use crate::scope_tags_browser::apply_scope_tags;
 use crate::scope_tags_browser::load_scope_tags;
 use crate::scope_tags_browser::supports_tags;
@@ -217,7 +218,7 @@ fn show_tag_editor(ui: &mut Ui, editor: &mut ScopeTagsEditor) -> bool {
                 row.col(|ui| {
                     if ui
                         .add_enabled(!saving, Button::new("Remove").frame_when_inactive(false))
-                        .on_hover_text("Remove tag from draft")
+                        .tooltip_above("Remove tag from draft")
                         .clicked()
                     {
                         remove = Some(index);

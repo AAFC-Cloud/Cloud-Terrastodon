@@ -5,6 +5,7 @@ use crate::background_load::launch;
 use crate::background_load::load_with_activity;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::load_state::LoadState;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_shell::agent_chat::ChatChange;
@@ -328,11 +329,11 @@ fn show_composer_with_limit(
                                     .corner_radius(6)
                                     .min_size(Vec2::new(68.0, 28.0)),
                             )
-                            .on_hover_text("Enter to send · Shift+Enter for a new line")
+                            .tooltip_above("Enter to send · Shift+Enter for a new line")
                             .clicked();
                         thread.steer = ui
                             .add_enabled(can_send && thread.running, Button::new("Steer"))
-                            .on_disabled_hover_text("Steer requires an active run and a message.")
+                            .disabled_tooltip_above("Steer requires an active run and a message.")
                             .clicked();
                         thread.save = ui
                             .add_enabled(can_save, Button::new("Save draft"))
@@ -491,14 +492,14 @@ pub(super) fn show_permissions(
                             summary.push_str(&format!(" · until {}", expiry.strftime("%H:%M UTC")));
                         }
                         ui.add(Label::new(escape_display(&summary)).truncate())
-                            .on_hover_text(escape_display(&permit.operation));
+                            .tooltip_above(escape_display(&permit.operation));
                     });
                 });
             }
         });
     })
     .response
-    .on_hover_text("Inspect or revoke active permits covering this thread");
+    .tooltip_above("Inspect or revoke active permits covering this thread");
     if let Some((permit_id, cancel)) = revoke {
         let log = log.clone();
         super::durable_chat::background(ui, id, move |ctx| {

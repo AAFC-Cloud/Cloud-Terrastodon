@@ -5,6 +5,7 @@ use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::resource_inventory_row::ResourceInventoryRow;
 use crate::resource_snapshot::ResourceSnapshot;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_azure::Scope;
 use eframe::egui::Align2;
 use eframe::egui::Atom;
@@ -191,7 +192,7 @@ fn show_tags(ui: &mut Ui, tags: &HashMap<String, String>) {
             .allocate(ui)
             .paint(ui)
             .response
-            .on_hover_ui(|ui| {
+            .tooltip_ui_above(|ui| {
                 ui.label(key);
                 ui.label(value);
             });

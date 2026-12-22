@@ -2,6 +2,7 @@ use super::NOT_REPORTED;
 use super::resource_link;
 use super::show_networking_table;
 use crate::portal_tab_open::PortalTabOpen;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_azure::AzureStorageAccountProperties;
 use cloud_terrastodon_azure::Scope;
 use eframe::egui::ScrollArea;
@@ -94,7 +95,7 @@ pub(super) fn show_private_endpoints(
                             .and_then(|state| state.description.as_deref())
                             .filter(|description| !description.is_empty())
                         {
-                            response.on_hover_text(escape_display(description));
+                            response.tooltip_above(escape_display(description));
                         }
                         let provisioning_state = properties
                             .and_then(|properties| properties.provisioning_state.as_ref())

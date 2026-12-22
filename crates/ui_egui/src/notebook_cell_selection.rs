@@ -1,5 +1,6 @@
 use crate::notebook_cell::NotebookCell;
 use crate::notebook_workspace::NotebookWorkspace;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_shell::NotebookCellId;
 use cloud_terrastodon_shell::NotebookStore;
 use cloud_terrastodon_shell::ShellNotebookCell;
@@ -178,7 +179,7 @@ impl NotebookCellSelection {
             copy |= ui.add_enabled(any, Button::new("Copy cells").shortcut_text("Ctrl+C")).clicked();
             cut |= ui.add_enabled(can_remove, Button::new("Cut cells").shortcut_text("Ctrl+X")).clicked();
             if ui.add_enabled(idle && clipboard.is_some(), Button::new("Paste cells").shortcut_text("Ctrl+V"))
-                .on_hover_text("Insert copies after the selection, or append. Ctrl+V uses the system clipboard.")
+                .tooltip_above("Insert copies after the selection, or append. Ctrl+V uses the system clipboard.")
                 .clicked() {
                 paste = clipboard.clone();
             }

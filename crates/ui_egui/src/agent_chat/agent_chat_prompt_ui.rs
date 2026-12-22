@@ -5,6 +5,7 @@ use crate::capture_gui_failure::capture_gui_failure;
 use crate::format_timestamp;
 use crate::load_state::LoadState;
 use crate::portal_tab_id::PortalTabId;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_shell::AGENT_CHAT_SYSTEM_PROMPT_TEMPLATE;
 use cloud_terrastodon_shell::AgentPromptStore;
 use cloud_terrastodon_shell::BUILT_IN_SYSTEM_PROMPT_UPDATED_AT;
@@ -222,7 +223,7 @@ fn choose_thread(
             .show_ui(ui, |ui| {
                 for (index, thread) in rows.iter().enumerate().rev() {
                     ui.selectable_value(&mut choice, index, &thread.title)
-                        .on_hover_text(thread.chat_id.to_string());
+                        .tooltip_above(thread.chat_id.to_string());
                 }
             })
             .response

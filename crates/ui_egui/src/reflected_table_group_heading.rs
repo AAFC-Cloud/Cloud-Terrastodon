@@ -1,4 +1,5 @@
 use crate::reflected_table_group::ReflectedTableGroup;
+use crate::response_tooltip::ResponseTooltip;
 use crate::table_row_background::TableRowBackground;
 use eframe::egui::Align;
 use eframe::egui::Button;
@@ -56,7 +57,7 @@ impl ReflectedTableGroupHeading {
             .truncate();
         let clicked = ui
             .add(button)
-            .on_hover_text(format!("{action} {label}"))
+            .tooltip_above(format!("{action} {label}"))
             .clicked();
         if clicked {
             ui.data_mut(|data| data.insert_temp(id, !self.expanded));

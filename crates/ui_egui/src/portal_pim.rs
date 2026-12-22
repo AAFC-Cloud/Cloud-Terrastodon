@@ -12,8 +12,6 @@ use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::scope_navigation::navigation_tile;
-use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
-use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
 use cloud_terrastodon_auth_types::AzureBearerAuthSource;
 use cloud_terrastodon_command::app_work::Loadable;
 use eframe::egui::CentralPanel;
@@ -23,7 +21,6 @@ use eframe::egui::Id;
 use eframe::egui::Image;
 use eframe::egui::Margin;
 use eframe::egui::OpenUrl;
-use eframe::egui::Panel;
 use eframe::egui::RichText;
 use eframe::egui::Ui;
 use eframe::egui::Vec2;
@@ -45,44 +42,32 @@ pub(crate) fn show_portal_pim(app: &mut MyApp, ui: &mut Ui, page: PortalPage) {
 
     let pane = app.tabs.active_pane();
     let mut sidebar = app.tabs.pane_resource_navigation(pane);
-    let destination = if sidebar.collapsed_vertically {
-        None
-    } else {
-        let expanded = sidebar.expanded;
-        let destination = Panel::left(ui.make_persistent_id("pim-navigation"))
-            .exact_size(if expanded { 186.0 } else { 44.0 })
-            .resizable(false)
-            .frame(Frame::new().fill(Color32::WHITE))
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                sidebar_expansion_toggle(ui, &mut sidebar.expanded, "PIM navigation");
-                sidebar_vertical_collapse_toggle(
+    let destination = sidebar.show_resource(
+        ui,
+        "PIM navigation",
+        186.0,
+        Frame::new().fill(Color32::WHITE),
+        |ui, expanded| {
+            [
+                (PortalPage::Pim, "Quick start"),
+                (PortalPage::PimEntraRoles, "Microsoft Entra roles"),
+                (PortalPage::PimAzureResources, "Azure resources"),
+            ]
+            .into_iter()
+            .filter_map(|(section, label)| {
+                navigation_tile(
                     ui,
-                    &mut sidebar.collapsed_vertically,
-                    "PIM navigation",
-                );
-                [
-                    (PortalPage::Pim, "Quick start"),
-                    (PortalPage::PimEntraRoles, "Microsoft Entra roles"),
-                    (PortalPage::PimAzureResources, "Azure resources"),
-                ]
-                .into_iter()
-                .filter_map(|(section, label)| {
-                    navigation_tile(
-                        ui,
-                        label,
-                        page_icon(section),
-                        page == section,
-                        expanded,
-                        || PortalTabTarget::Page(section),
-                    )
-                })
-                .last()
+                    label,
+                    page_icon(section),
+                    page == section,
+                    expanded,
+                    || PortalTabTarget::Page(section),
+                )
             })
-            .inner;
-        app.tabs.set_pane_resource_navigation(pane, sidebar);
-        destination
-    };
+            .last()
+        },
+    );
+    app.tabs.set_pane_resource_navigation(pane, sidebar);
     match destination {
         Some(PortalTabOpen::Current(target)) => {
             app.tabs.replace_current(target);

@@ -13,6 +13,7 @@ use super::review_stage_details::show_stage_details;
 use super::transcript_copy::TranscriptCopy;
 use crate::format_token_count::format_token_count;
 use crate::portal_tab_open::PortalTabOpen;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_shell::AgentApprovalRule;
 use cloud_terrastodon_shell::agent_chat::ChatGate;
@@ -152,7 +153,7 @@ impl DurableToolCallCard {
                     .unwrap_or(&stage.operation_name);
                 let prefix = if index == 0 { "" } else { "| " };
                 ui.monospace(escape_display(&format!("{prefix}{name}")))
-                    .on_hover_text(escape_display(&stage.operation_name));
+                    .tooltip_above(escape_display(&stage.operation_name));
             } else if index == 0 {
                 AgentChatTerminalStyle::show_command(ui, &stage.invocation);
             } else {

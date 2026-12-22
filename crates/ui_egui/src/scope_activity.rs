@@ -2,6 +2,7 @@ use crate::app::MyApp;
 use crate::portal_filter_chip::portal_filter_chip;
 use crate::portal_resource_scope::PortalResourceScope;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::response_tooltip::ResponseTooltip;
 use crate::scope_activity_log::ScopeActivityLog;
 use crate::scope_activity_period::ScopeActivityPeriod;
 use crate::scope_activity_results::show_activity_log_results;
@@ -236,7 +237,7 @@ fn request_scope_picker(
                 let label = request_scope_label(app, &scope);
                 let response = ui.selectable_label(*selected == scope, label);
                 let response = if matches!(&scope, AzureActivityLogScope::ManagementGroup(_)) {
-                    response.on_hover_text("Queries management group activity events")
+                    response.tooltip_above("Queries management group activity events")
                 } else {
                     response
                 };

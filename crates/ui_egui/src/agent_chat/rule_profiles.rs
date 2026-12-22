@@ -7,6 +7,7 @@ use crate::notebook_view::NotebookView;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::response_tooltip::ResponseTooltip;
 use crate::rule_history_view::RuleHistoryView;
 use cloud_terrastodon_shell::AgentApprovalPolicy;
 use cloud_terrastodon_shell::AgentProfileSummary;
@@ -156,7 +157,7 @@ fn inventory(ui: &mut Ui, chat: &mut AgentChat) -> Option<PortalTabOpen> {
                 body.rows(30., rows.len(), |mut row| {
                     let entry = &rows[row.index()];
                     row.col(|ui| {
-                        let response = ui.link(entry.id.as_str()).on_hover_text(format!(
+                        let response = ui.link(entry.id.as_str()).tooltip_above(format!(
                             "{} enabled · {} awaiting review",
                             entry.enabled, entry.awaiting_review
                         ));
@@ -323,7 +324,7 @@ fn linked_notebooks(
                     ui.horizontal(|ui| {
                         let response = ui
                             .link(escape_display(&book.title))
-                            .on_hover_text(book.id.to_string());
+                            .tooltip_above(book.id.to_string());
                         open = PortalTabOpen::from_response(&response, || {
                             NotebookView::Editor.target(book.id)
                         })

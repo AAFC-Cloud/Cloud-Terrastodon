@@ -1,3 +1,4 @@
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_registry::Effect;
 use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
 use eframe::egui::CollapsingHeader;
@@ -31,7 +32,7 @@ fn show_operation(ui: &mut Ui, node: &TransitiveActionSubspaceSnapshot, depth: u
     ui.horizontal_wrapped(|ui| {
         ui.add_space(depth as f32 * 14.0);
         ui.monospace(escape_display(name))
-            .on_hover_text(escape_display(&node.operation));
+            .tooltip_above(escape_display(&node.operation));
         ui.weak(format!(
             "{} · {}",
             node.subspace,

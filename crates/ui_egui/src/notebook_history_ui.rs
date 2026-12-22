@@ -5,6 +5,7 @@ use crate::capture_gui_failure::capture_gui_failure;
 use crate::format_timestamp;
 use crate::notebook_view::NotebookView;
 use crate::portal_tab_open::PortalTabOpen;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_shell::NotebookCellId;
 use cloud_terrastodon_shell::NotebookCellKind;
@@ -118,7 +119,7 @@ pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: N
                         selected_raw < latest_raw,
                         Button::new(format!("Restore r{selected_raw} as new revision")),
                     )
-                    .on_hover_text(
+                    .tooltip_above(
                         "Non-destructive: appends a new RevisionRestored event copying cells from this revision.",
                     )
                     .clicked()
@@ -127,7 +128,7 @@ pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: N
                 }
                 if ui
                     .button(format!("Fork r{selected_raw} as new notebook"))
-                    .on_hover_text(
+                    .tooltip_above(
                         "Create a brand-new independent Notebook initialized from this revision.",
                     )
                     .clicked()
@@ -210,7 +211,7 @@ pub(crate) fn show_notebook_history(app: &mut MyApp, ui: &mut Ui, notebook_id: N
                             .min_size(Vec2::new(ui.available_width(), 26.0)),
                         );
                         if response
-                            .on_hover_text(format!(
+                            .tooltip_above(format!(
                                 "r{} at {} by {}\n{}",
                                 event.revision,
                                 format_timestamp(event.timestamp),

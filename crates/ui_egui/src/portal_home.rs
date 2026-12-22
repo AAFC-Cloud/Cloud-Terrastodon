@@ -3,6 +3,7 @@ use crate::icons::page_icon;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::response_tooltip::ResponseTooltip;
 use crate::windows::resources_window::resources_ui;
 use eframe::egui::Align;
 use eframe::egui::Color32;
@@ -112,5 +113,5 @@ fn service_tile(ui: &mut Ui, page: PortalPage, size: Vec2) -> Response {
         title,
         Color32::from_rgb(0, 95, 184),
     );
-    response.on_hover_text(format!("Browse {}", page.title().to_lowercase()))
+    response.tooltip_above(format!("Browse {}", page.title().to_lowercase()))
 }

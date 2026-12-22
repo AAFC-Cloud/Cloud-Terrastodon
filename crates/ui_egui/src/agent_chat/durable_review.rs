@@ -5,6 +5,7 @@ use super::durable_chat::typed_result;
 use super::durable_grant_promotion::DurableGrantPromotion;
 use super::durable_page::DurablePage;
 use super::review_stage_details::show_stage_details;
+use crate::response_tooltip::ResponseTooltip;
 use crate::review_response_draft_editor::ReviewResponseDraftEditor as Editor;
 use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::ExecutionOrigin;
@@ -360,7 +361,7 @@ impl DurableReview {
                 let submit = Editor::submit(ui, valid);
                 if ui
                     .button("Retry")
-                    .on_hover_text("Re-evaluate the pipeline using current rules")
+                    .tooltip_above("Re-evaluate the pipeline using current rules")
                     .clicked()
                 {
                     return Ok(Some(ChatReviewChoice::Retry));

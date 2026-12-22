@@ -1,3 +1,4 @@
+use crate::response_tooltip::ResponseTooltip;
 use eframe::egui::Button;
 use eframe::egui::Id;
 use eframe::egui::Ui;
@@ -55,7 +56,7 @@ impl ReflectedTableSort {
         let title = format!("{label} {}", self.indicator(column));
         let response = ui
             .add(Button::new(title).frame(false).truncate().min_size(size))
-            .on_hover_ui(|ui| {
+            .tooltip_ui_above(|ui| {
                 if let Some(hint) = hint {
                     ui.label(hint);
                     ui.separator();

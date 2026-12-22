@@ -19,6 +19,7 @@ use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_shell::NotebookId;
@@ -89,7 +90,7 @@ fn show_notebook_examples(app: &mut MyApp, ui: &mut Ui) {
             ui.push_id(title, |ui| {
                 if ui
                     .button("Create copy")
-                    .on_hover_text(format!("Create a notebook from the {title} template"))
+                    .tooltip_above(format!("Create a notebook from the {title} template"))
                     .clicked()
                 {
                     let title = title.to_string();
@@ -357,9 +358,14 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
         return;
     };
     let revision = workspace.revision;
+    let margin = if view == NotebookView::Editor {
+        Margin::symmetric(8, 6)
+    } else {
+        Margin::symmetric(16, 12)
+    };
 
     CentralPanel::default()
-        .frame(Frame::NONE.inner_margin(Margin::symmetric(16, 12)))
+        .frame(Frame::NONE.inner_margin(margin))
         .show(ui, |ui| {
             let mut refresh = false;
             if let Some(workspace) = app.notebooks.open.get_mut(&id) {
@@ -368,7 +374,7 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
                         let title_edit = ui.add(
                             TextEdit::singleline(&mut workspace.title_draft)
                                 .font(FontId::proportional(19.0))
-                                .desired_width(280.0),
+                                .desired_width(280.0_f32.min(ui.available_width())),
                         );
                         if title_edit.lost_focus()
                             || (title_edit.has_focus()
@@ -547,7 +553,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
             if active {
                 let label = if session.paused { "Continue" } else { "Pause" };
                 if ui.button(label)
-                    .on_hover_text("Hold new launches. Running cells finish first.")
+                    .tooltip_above("Hold new launches. Running cells finish first.")
                     .clicked()
                 {
                     if session.paused {
@@ -557,7 +563,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                     }
                 }
                 if ui.button("Cancel run")
-                    .on_hover_text("Cancel the current foreground cell and skip queued cells. Background jobs keep running.")
+                    .tooltip_above("Cancel the current foreground cell and skip queued cells. Background jobs keep running.")
                     .clicked()
                 {
                     workspace.run_all.cancel(&mut workspace.cells, "Cancelled by user");
@@ -573,7 +579,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
             } else {
                 let has_code = workspace.cells.iter().any(|cell| !cell.markdown && !cell.source.trim().is_empty());
                 if ui.add_enabled(has_code, Button::new("Run all"))
-                    .on_hover_text("Run code cells in order. Use | background to continue after a job starts.")
+                    .tooltip_above("Run code cells in order. Use | background to continue after a job starts.")
                     .clicked()
                 {
                     workspace.remember_finished_run();
@@ -603,7 +609,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
             ui.separator();
             if ui
                 .add(Button::new("+ Code").frame_when_inactive(false))
-                .on_hover_text("Append a shell cell")
+                .tooltip_above("Append a shell cell")
                 .clicked()
             {
                 focus = Some(workspace.add_cell_persisted(&store, false));
@@ -611,7 +617,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
             }
             if ui
                 .add(Button::new("+ Markdown").frame_when_inactive(false))
-                .on_hover_text("Append a Markdown cell")
+                .tooltip_above("Append a Markdown cell")
                 .clicked()
             {
                 focus = Some(workspace.add_cell_persisted(&store, true));
@@ -651,7 +657,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
             for (title, _, source) in EXAMPLES {
                 if ui
                     .add(Button::new(title).frame_when_inactive(false))
-                    .on_hover_text(format!("Append the {title} template to this notebook"))
+                    .tooltip_above(format!("Append the {title} template to this notebook"))
                     .clicked()
                 {
                     ui.close();
@@ -689,7 +695,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                     workspace.cells.iter().any(|cell| cell.needs_review()),
                     Button::new("Trust all cells").frame_when_inactive(false),
                 )
-                .on_hover_text(
+                .tooltip_above(
                     "Trust the current code in this window. Run cells when you're ready.",
                 )
                 .clicked()
@@ -707,7 +713,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                     .hint_text("Paste notebook JSON")
                     .desired_width(f32::INFINITY),
             );
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("Append cells").clicked() {
                     let result = workspace.import.as_deref().map(facet_json::from_str);
                     match result {
@@ -769,6 +775,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
         }
     };
 
+    // A wide result in one cell must not push the next cell outside the pane.
     ScrollArea::vertical()
         .id_salt(("notebook-cells", id))
         .auto_shrink([false, false])
@@ -776,7 +783,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
             const VIEWPORT_OVERSCAN: f32 = 240.0;
             ui.spacing_mut().item_spacing.y = 0.0;
             let content_origin_y = ui.min_rect().top();
-            let available_width = ui.available_width();
+            let available_width = viewport.width().min(ui.available_width());
             let visible_top = viewport.min.y - VIEWPORT_OVERSCAN;
             let visible_bottom = viewport.max.y + VIEWPORT_OVERSCAN;
             let Some(workspace) = app.notebooks.open.get_mut(&id) else {
@@ -796,6 +803,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
                     insertion = Some((index, markdown));
                 }
                 let row = ui.push_id(cell.id, |ui| {
+                    ui.set_max_width(available_width);
                     cell.poll_logs(&app.log_capture, app.log_toast_cursor);
                     let cell_top = ui.next_widget_position().y - content_origin_y;
                     let editor_id = ui.make_persistent_id("shell-cell-editor");
@@ -1008,14 +1016,14 @@ fn show_cell_insertion(ui: &mut Ui, empty: bool, dragging: bool) -> Option<bool>
     let button_size = vec2(button_width, controls.height());
     if toolbar
         .add_sized(button_size, Button::new(code).truncate())
-        .on_hover_text("Insert a shell cell here")
+        .tooltip_above("Insert a shell cell here")
         .clicked()
     {
         return Some(false);
     }
     if toolbar
         .add_sized(button_size, Button::new(markdown).truncate())
-        .on_hover_text("Insert a Markdown cell here")
+        .tooltip_above("Insert a Markdown cell here")
         .clicked()
     {
         return Some(true);

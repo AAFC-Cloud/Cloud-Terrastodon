@@ -2,6 +2,7 @@ use crate::background_load::launch;
 use crate::background_load::receive;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_shell::CloudTerrastodonShellExpression;
 use cloud_terrastodon_shell::OperationAddress;
 use cloud_terrastodon_shell::host_catalogue_enabled;
@@ -289,7 +290,7 @@ impl PortalOmnibox {
             output.response.request_focus();
         }
         if !output.response.has_focus() {
-            output.response.response.on_hover_text(format!("{tooltip}\nCtrl+L  Select address\nCtrl+Shift+P  Command (>)\nCtrl+Shift+N  Search (?)"));
+            output.response.response.tooltip_above(format!("{tooltip}\nCtrl+L  Select address\nCtrl+Shift+P  Command (>)\nCtrl+Shift+N  Search (?)"));
         }
         submitted
     }

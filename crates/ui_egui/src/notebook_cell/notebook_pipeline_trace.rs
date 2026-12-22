@@ -2,6 +2,7 @@ use super::NotebookCellOutput;
 use super::NotebookOutputAction;
 use super::notebook_trace_rows;
 use crate::reflected_value::ReflectedValue;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_shell::ShellPipelineTrace;
 use eframe::egui::Ui;
@@ -49,7 +50,7 @@ pub(super) fn show(
             ui.separator();
             if ui
                 .checkbox(&mut show_links, "Row links")
-                .on_hover_text("Select a row to follow it. Clear to inspect full values.")
+                .tooltip_above("Select a row to follow it. Clear to inspect full values.")
                 .changed()
             {
                 ui.data_mut(|data| data.insert_temp(links_id, show_links));

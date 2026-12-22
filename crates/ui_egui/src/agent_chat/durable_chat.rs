@@ -20,6 +20,7 @@ use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
 use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::ExecutionOrigin::User;
@@ -514,7 +515,7 @@ pub(super) fn render(
                             !writing && ready && chat.driver.is_none() && !status.paused,
                             egui::Button::new(label),
                         )
-                        .on_disabled_hover_text(reason)
+                        .disabled_tooltip_above(reason)
                         .clicked()
                     {
                         run = Some(one);
@@ -1123,10 +1124,10 @@ fn show_status(ui: &mut Ui, chat: &ChatSnapshot, read_only: bool) {
                 .collect::<Vec<_>>()
                 .join("  ·  ");
             ui.add(egui::Label::new(egui::RichText::new(&commands).monospace()).truncate())
-                .on_hover_text(commands);
+                .tooltip_above(commands);
         })
         .response
-        .on_hover_text(
+        .tooltip_above(
             "CT adds the assistant call and its tool replies to model context together \
              when all replies are ready.",
         );

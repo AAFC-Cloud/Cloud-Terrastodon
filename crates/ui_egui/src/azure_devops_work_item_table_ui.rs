@@ -8,6 +8,7 @@ use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_table_sort::ReflectedTableSort;
 use crate::reflected_value::ReflectedValue;
+use crate::response_tooltip::ResponseTooltip;
 use crate::table_row_background::TableRowBackground;
 use cloud_terrastodon_azure_devops::AzureDevOpsWorkItemId;
 use eframe::egui::Button;
@@ -163,7 +164,7 @@ pub(crate) fn show_tree_work_items(
                             let indeterminate = selected != 0 && !all;
                             if ui
                                 .add(Checkbox::without_text(&mut all).indeterminate(indeterminate))
-                                .on_hover_text("Select visible work items")
+                                .tooltip_above("Select visible work items")
                                 .changed()
                             {
                                 for node in visible.iter().filter(|node| !node.context) {
@@ -188,7 +189,7 @@ pub(crate) fn show_tree_work_items(
                                 if !node.context
                                     && ui
                                         .add(Checkbox::without_text(&mut is_checked))
-                                        .on_hover_text("Select work item")
+                                        .tooltip_above("Select work item")
                                         .changed()
                                 {
                                     selection = Some((index, is_checked));
@@ -223,7 +224,7 @@ pub(crate) fn show_tree_work_items(
                                                     })
                                                     .frame(false),
                                                 )
-                                                .on_hover_text(if is_expanded {
+                                                .tooltip_above(if is_expanded {
                                                     "Collapse children"
                                                 } else {
                                                     "Expand children"
@@ -251,7 +252,7 @@ pub(crate) fn show_tree_work_items(
                                                 .truncate(),
                                         );
                                         let response = if node.context {
-                                            response.on_hover_text("Ancestor shown for context")
+                                            response.tooltip_above("Ancestor shown for context")
                                         } else {
                                             response
                                         };

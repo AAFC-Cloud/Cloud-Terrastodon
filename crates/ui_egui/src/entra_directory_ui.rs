@@ -30,12 +30,11 @@ use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_value::ReflectedValue;
 use crate::resource_detail_header::resource_detail_header;
+use crate::response_tooltip::ResponseTooltip;
 use crate::scope_iam_thumbnails::load_queued_iam_thumbnails;
 use crate::scope_iam_thumbnails::scope_iam_thumbnail;
 use crate::scope_iam_thumbnails::with_iam_thumbnails;
 use crate::scope_navigation::navigation_tile;
-use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
-use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_auth_types::AzureBearerAuthSource;
 use cloud_terrastodon_azure::EntraApplicationObjectId;
@@ -53,7 +52,6 @@ use eframe::egui::Id;
 use eframe::egui::Image;
 use eframe::egui::ImageSource;
 use eframe::egui::Margin;
-use eframe::egui::Panel;
 use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
@@ -152,22 +150,12 @@ fn show_directory_object_navigation(
 ) -> bool {
     let pane = app.tabs.active_pane();
     let mut sidebar = app.tabs.pane_resource_navigation(pane);
-    if sidebar.collapsed_vertically {
-        return false;
-    }
-    let expanded = sidebar.expanded;
-    let open = Panel::left(ui.make_persistent_id("entra-object-navigation"))
-        .exact_size(if expanded { 228.0 } else { 44.0 })
-        .resizable(false)
-        .frame(Frame::NONE)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            sidebar_expansion_toggle(ui, &mut sidebar.expanded, "resource navigation");
-            sidebar_vertical_collapse_toggle(
-                ui,
-                &mut sidebar.collapsed_vertically,
-                "resource navigation",
-            );
+    let open = sidebar.show_resource(
+        ui,
+        "resource navigation",
+        228.0,
+        Frame::NONE,
+        |ui, expanded| {
             ScrollArea::vertical()
                 .show(ui, |ui| {
                     let mut destination = None;
@@ -181,8 +169,8 @@ fn show_directory_object_navigation(
                     destination
                 })
                 .inner
-        })
-        .inner;
+        },
+    );
     app.tabs.set_pane_resource_navigation(pane, sidebar);
     match open {
         Some(PortalTabOpen::Current(target)) => {
@@ -380,47 +368,35 @@ fn show_directory_page(app: &mut MyApp, ui: &mut Ui, target: &PortalTabTarget) {
 
     let pane = app.tabs.active_pane();
     let mut sidebar = app.tabs.pane_resource_navigation(pane);
-    let destination = if sidebar.collapsed_vertically {
-        None
-    } else {
-        let expanded = sidebar.expanded;
-        let destination = Panel::left(ui.make_persistent_id("entra-directory-navigation"))
-            .exact_size(if expanded { 174.0 } else { 44.0 })
-            .resizable(false)
-            .frame(Frame::NONE)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                sidebar_expansion_toggle(ui, &mut sidebar.expanded, "directory navigation");
-                sidebar_vertical_collapse_toggle(
+    let destination = sidebar.show_resource(
+        ui,
+        "directory navigation",
+        174.0,
+        Frame::NONE,
+        |ui, expanded| {
+            let mut next = None;
+            for (section, label) in [
+                (PortalPage::Entra, "Overview"),
+                (PortalPage::EntraUsers, "Users"),
+                (PortalPage::EntraGroups, "Groups"),
+                (PortalPage::EntraAppRegistrations, "App registrations"),
+                (PortalPage::EntraMyUser, "My User"),
+            ] {
+                if let Some(open) = navigation_tile(
                     ui,
-                    &mut sidebar.collapsed_vertically,
-                    "directory navigation",
-                );
-                let mut next = None;
-                for (section, label) in [
-                    (PortalPage::Entra, "Overview"),
-                    (PortalPage::EntraUsers, "Users"),
-                    (PortalPage::EntraGroups, "Groups"),
-                    (PortalPage::EntraAppRegistrations, "App registrations"),
-                    (PortalPage::EntraMyUser, "My User"),
-                ] {
-                    if let Some(open) = navigation_tile(
-                        ui,
-                        label,
-                        page_icon(section),
-                        section == page,
-                        expanded,
-                        || PortalTabTarget::Page(section),
-                    ) {
-                        next = Some(open);
-                    }
+                    label,
+                    page_icon(section),
+                    section == page,
+                    expanded,
+                    || PortalTabTarget::Page(section),
+                ) {
+                    next = Some(open);
                 }
-                next
-            })
-            .inner;
-        app.tabs.set_pane_resource_navigation(pane, sidebar);
-        destination
-    };
+            }
+            next
+        },
+    );
+    app.tabs.set_pane_resource_navigation(pane, sidebar);
     if destination.is_some_and(|open| open.apply(app)) {
         return;
     }
@@ -789,7 +765,7 @@ pub(crate) fn copyable_id(ui: &mut Ui, name: &str, id: impl ToString) {
         ui.monospace(&id);
         if ui
             .small_button("Copy ID")
-            .on_hover_text(format!("Copy {name}"))
+            .tooltip_above(format!("Copy {name}"))
             .clicked()
         {
             ui.ctx().copy_text(id);

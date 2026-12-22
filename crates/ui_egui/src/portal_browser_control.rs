@@ -3,6 +3,7 @@ use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_tabs::PortalTabs;
+use crate::response_tooltip::ResponseTooltip;
 use eframe::egui::CursorIcon;
 use eframe::egui::Painter;
 use eframe::egui::Pos2;
@@ -76,9 +77,9 @@ impl PortalBrowserControl {
                     }
                     response
                         .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text(label)
+                        .tooltip_above(label)
                 } else {
-                    response.on_disabled_hover_text(label)
+                    response.disabled_tooltip_above(label)
                 }
             })
             .inner

@@ -19,6 +19,7 @@ use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_value::ReflectedValue;
 use crate::resource_output::format_label;
+use crate::response_tooltip::ResponseTooltip;
 use crate::stream_arrival::StreamArrival;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::OutputFormat;
@@ -233,7 +234,7 @@ impl NotebookCellOutput {
             if selection.is_some()
                 && ui
                     .small_button("↺")
-                    .on_hover_text("Use command format")
+                    .tooltip_above("Use command format")
                     .clicked()
             {
                 selection = None;
@@ -557,7 +558,7 @@ impl NotebookCellOutput {
                 ));
             }
             ui.horizontal_wrapped(|ui| {
-                let open_button = ui.button("Open account page").on_hover_text(
+                let open_button = ui.button("Open account page").tooltip_above(
                     "Open this account on the Accounts page. Middle-click or Ctrl+click opens a background tab.",
                 );
                 PortalNavigationDrag::page(&open_button, PortalPage::Accounts, |drag| {

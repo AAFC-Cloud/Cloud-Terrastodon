@@ -265,6 +265,92 @@ fn notebook_cell_id_moves_below_empty_logs_when_the_pane_is_narrow() {
 }
 
 #[test]
+fn split_notebook_keeps_profile_and_cell_address_inside_the_pane() -> Result<()> {
+    use crate::rule_profile_picker::show_rule_profile_picker;
+    use cloud_terrastodon_shell::AgentApprovalStore;
+    use cloud_terrastodon_shell::CommandProfileId;
+    use eframe::egui::ScrollArea;
+    use eframe::egui::UiBuilder;
+
+    let directory = tempfile::tempdir()?;
+    let policy = AgentApprovalStore::new(directory.path().into())
+        .create_profile(CommandProfileId::new("offline")?, None)?;
+    CancellationToken::new().with_scope(|scope| {
+        let executor = CloudTerrastodonExecutor::new(
+            WorkCache::temporary()?,
+            Arc::new(AnonymousAuthenticationProvider),
+            scope,
+        );
+        let profile = super::test_read_profile()?;
+        let log = OperationAuthorizationDecisionLog::in_memory();
+        let tracker = AppWorkTracker::new();
+        let mut variables = ShellVariables::default();
+        let mut cell = NotebookCell::new(1, false, "echo hi".into(), NotebookCellTrust::Trusted);
+        let notebook = NotebookId::new().to_string();
+        let id = cell.cell_uuid.to_string();
+        let ctx = Context::default();
+        let mut selected = CommandProfileId::default();
+        let mut failures = Vec::new();
+        for width in [
+            870., 620., 584., 544., 500., 475., 450., 420., 390., 355., 312., 270., 225.,
+        ] {
+            let bounds = Rect::from_min_size(Pos2::new(98., 35.), vec2(width, 620.));
+            let frame = draw(&ctx, vec![], |ui| {
+                let mut pane = ui.new_child(UiBuilder::new().max_rect(bounds));
+                pane.shrink_clip_rect(bounds);
+                pane.horizontal_wrapped(|ui| {
+                    let _ = ui.button("Run all");
+                    ui.separator();
+                    for title in ["+ Code", "+ Markdown", "Copy notebook", "Import notebook"] {
+                        let _ = ui.button(title);
+                    }
+                    ui.separator();
+                    show_rule_profile_picker(ui, &policy, &mut selected);
+                });
+                ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(&mut pane, |ui| {
+                        cell.show(
+                            ui,
+                            &mut variables,
+                            &executor,
+                            &GuiWorkCache::CallerOwned,
+                            &tracker,
+                            &notebook,
+                            &profile,
+                            &log,
+                            false,
+                            false,
+                            0,
+                            false,
+                            false,
+                            |_, _| {},
+                        );
+                    });
+            });
+            for label in ["Follow default · default", id.as_str()] {
+                let text = frame
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        Shape::Text(text) if text.galley.text() == label => {
+                            Some(text.visual_bounding_rect())
+                        }
+                        _ => None,
+                    });
+                if text.is_none_or(|rect| {
+                    rect.left() < bounds.left() - 1.0 || rect.right() > bounds.right() + 1.0
+                }) {
+                    failures.push((width, label, text));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "off-pane controls {failures:?}");
+        eyre::Ok(())
+    })
+}
+
+#[test]
 fn notebook_gutter_selects_and_drags_separately_from_the_hover_toolbar() -> Result<()> {
     CancellationToken::new().with_scope(|scope| {
         let executor = CloudTerrastodonExecutor::new(

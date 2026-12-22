@@ -8,6 +8,7 @@ use crate::portal_helix_server_view::PortalHelixServerView;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::response_tooltip::ResponseTooltip;
 use eframe::egui::Button;
 use eframe::egui::CursorIcon;
 use eframe::egui::Frame;
@@ -36,7 +37,7 @@ impl MyApp {
                         Image::new(page_icon(PortalPage::History))
                             .fit_to_exact_size(Vec2::splat(14.0)),
                     )
-                    .on_hover_text("Tab history");
+                    .tooltip_above("Tab history");
                     scroll_breadcrumbs(ui, "portal-visit-breadcrumbs", |ui| {
                         let mut destination = None;
                         for (position, visit) in visits[..=current].iter().enumerate() {

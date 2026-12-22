@@ -1,5 +1,6 @@
 use crate::portal_filter_chip::portal_filter_chip;
 use crate::portal_search::portal_search;
+use crate::response_tooltip::ResponseTooltip;
 use crate::scope_role_assignment_grouping::ScopeRoleAssignmentGrouping;
 use crate::scope_role_assignment_row::ScopeRoleAssignmentRow;
 use crate::scope_role_assignment_scope_filter::ScopeRoleAssignmentScopeFilter;
@@ -60,7 +61,7 @@ impl ScopeRoleAssignmentFilters {
                 for (label, id) in roles {
                     if ui
                         .selectable_value(&mut self.role, Some(id), label)
-                        .on_hover_text(id.to_string())
+                        .tooltip_above(id.to_string())
                         .clicked()
                     {
                         ui.close();

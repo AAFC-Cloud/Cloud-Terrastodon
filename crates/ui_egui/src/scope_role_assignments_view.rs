@@ -4,6 +4,7 @@ use crate::portal_search::portal_search;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_value::ReflectedValue;
+use crate::response_tooltip::ResponseTooltip;
 use crate::scope_iam_thumbnails::load_queued_iam_thumbnails;
 use crate::scope_iam_thumbnails::with_iam_thumbnails;
 use crate::scope_role_assignment_filters::ScopeRoleAssignmentFilters;
@@ -108,7 +109,7 @@ pub(crate) fn show_check_access(
                         Some(row.assignment.principal_id),
                         &row.principal_name,
                     )
-                    .on_hover_text(&row.principal_id)
+                    .tooltip_above(&row.principal_id)
                     .clicked()
                 {
                     ui.close();

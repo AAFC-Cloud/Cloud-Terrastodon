@@ -7,9 +7,8 @@ use crate::portal_resource_scope::PortalResourceScope;
 use crate::portal_scope_view::PortalScopeView;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::response_tooltip::ResponseTooltip;
 use crate::scope_tags_browser::supports_tags;
-use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
-use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
 use crate::sidebar_state::SidebarState;
 use eframe::egui::Align2;
 use eframe::egui::Color32;
@@ -18,7 +17,6 @@ use eframe::egui::DragAndDrop;
 use eframe::egui::Frame;
 use eframe::egui::Image;
 use eframe::egui::ImageSource;
-use eframe::egui::Panel;
 use eframe::egui::Rect;
 use eframe::egui::Sense;
 use eframe::egui::Stroke;
@@ -36,22 +34,12 @@ pub(crate) fn scope_navigation(
     sidebar: &mut SidebarState,
     overview_icon: ImageSource<'static>,
 ) -> Option<PortalTabOpen> {
-    if sidebar.collapsed_vertically {
-        return None;
-    }
-    let show_labels = sidebar.expanded;
-    Panel::left(ui.make_persistent_id("scope_details_navigation"))
-        .exact_size(if show_labels { 174.0 } else { 44.0 })
-        .resizable(false)
-        .frame(Frame::new().fill(Color32::WHITE))
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            sidebar_expansion_toggle(ui, &mut sidebar.expanded, "resource navigation");
-            sidebar_vertical_collapse_toggle(
-                ui,
-                &mut sidebar.collapsed_vertically,
-                "resource navigation",
-            );
+    sidebar.show_resource(
+        ui,
+        "resource navigation",
+        174.0,
+        Frame::new().fill(Color32::WHITE),
+        |ui, show_labels| {
             let mut destination = navigation_tile(
                 ui,
                 "Overview",
@@ -91,8 +79,8 @@ pub(crate) fn scope_navigation(
                 }
             }
             destination
-        })
-        .inner
+        },
+    )
 }
 
 pub(crate) fn navigation_tile(
@@ -165,7 +153,7 @@ pub(crate) fn navigation_tile(
     let response = if DragAndDrop::has_any_payload(ui.ctx()) {
         response
     } else {
-        response.on_hover_text(title)
+        response.tooltip_above(title)
     };
     PortalTabOpen::from_navigation_item(&response, target, |drag| {
         drag.title = title.to_owned();

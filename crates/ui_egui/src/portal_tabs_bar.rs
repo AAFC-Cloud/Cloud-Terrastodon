@@ -18,8 +18,7 @@ use crate::portal_tab_menu::REFRESH_TAB_SHORTCUT;
 use crate::portal_tab_menu::REOPEN_TAB_SHORTCUT;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::resource_output::format_label;
-use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
-use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
+use crate::response_tooltip::ResponseTooltip;
 use eframe::egui::Align;
 use eframe::egui::Area;
 use eframe::egui::Atom;
@@ -34,7 +33,6 @@ use eframe::egui::Key;
 use eframe::egui::Margin;
 use eframe::egui::Modifiers;
 use eframe::egui::Order;
-use eframe::egui::Panel;
 use eframe::egui::Rect;
 use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
@@ -76,36 +74,16 @@ impl MyApp {
 
     pub(crate) fn portal_tabs_bar(&mut self, ui: &mut Ui, pane: PortalPaneId) {
         let mut sidebar = self.tabs.pane_tabs_rail(pane);
-        if sidebar.collapsed_vertically {
-            return;
-        }
-        let expanded = sidebar.expanded;
         let mut action = None;
-        let panel_id = ui.make_persistent_id(("portal_vertical_tabs", pane, expanded));
-        let panel = if expanded {
-            let max_width = (ui.available_width() * 0.62).clamp(0.0, 320.0);
-            Panel::left(panel_id)
-                .default_size(188.0_f32.min(max_width))
-                .size_range(142.0_f32.min(max_width)..=max_width)
-                .resizable(true)
-        } else {
-            Panel::left(panel_id)
-                .exact_size(44.0_f32.min(ui.available_width()))
-                .resizable(false)
-        };
-        panel
-            .frame(
-                Frame::new()
-                    .fill(Color32::from_rgb(242, 246, 249))
-                    .inner_margin(Margin::same(6)),
-            )
-            .show(ui, |ui| {
-                sidebar_expansion_toggle(ui, &mut sidebar.expanded, "browser tabs");
-                sidebar_vertical_collapse_toggle(
-                    ui,
-                    &mut sidebar.collapsed_vertically,
-                    "browser tabs",
-                );
+        sidebar.show(
+            ui,
+            Id::new(("portal_vertical_tabs", pane)),
+            "browser tabs",
+            188.0,
+            Frame::new()
+                .fill(Color32::from_rgb(242, 246, 249))
+                .inner_margin(Margin::same(6)),
+            |ui, expanded| {
                 ui.spacing_mut().item_spacing = Vec2::splat(3.0);
                 self.show_pinned_tabs(ui, pane, &mut action);
                 let list_bounds = ui.available_rect_before_wrap();
@@ -128,7 +106,8 @@ impl MyApp {
                 ) {
                     action = Some(drop);
                 }
-            });
+            },
+        );
         self.tabs.set_pane_tabs_rail(pane, sidebar);
         if let Some(action) = action {
             self.apply_portal_tab_action(ui, action);
@@ -283,7 +262,7 @@ impl MyApp {
             let response = if is_dragging {
                 response
             } else {
-                response.on_hover_text(title.as_ref())
+                response.tooltip_above(title.as_ref())
             };
             if !labels_visible {
                 response.widget_info(|| {
@@ -392,7 +371,12 @@ impl MyApp {
     ) {
         let shortcut = ui.ctx().format_shortcut(&NEW_TAB_SHORTCUT);
         let button = if expanded {
-            Button::new(("+", "New tab")).shortcut_text(shortcut.as_str())
+            let button = Button::new(("+", "New tab")).truncate();
+            if ui.available_width() >= 130.0 {
+                button.shortcut_text(shortcut.as_str())
+            } else {
+                button
+            }
         } else {
             Button::new("+")
         };
@@ -401,7 +385,7 @@ impl MyApp {
                 [ui.available_width(), 32.0],
                 button.frame_when_inactive(false),
             )
-            .on_hover_text(format!("New tab ({shortcut})"));
+            .tooltip_above(format!("New tab ({shortcut})"));
         if !expanded {
             response.widget_info(|| {
                 WidgetInfo::labeled(WidgetType::Button, response.enabled(), "New tab")
@@ -613,6 +597,6 @@ fn tab_close_button(ui: &mut Ui, id: Id, title: &str, height: f32) -> bool {
         ui.painter()
             .line_segment([center - arm, center + arm], visuals.fg_stroke);
     }
-    let response = response.on_hover_text(label);
+    let response = response.tooltip_above(label);
     response.clicked() || response.middle_clicked()
 }

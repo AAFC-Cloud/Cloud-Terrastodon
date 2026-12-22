@@ -5,6 +5,7 @@ mod azure_devops_pipeline_log_view_state;
 use self::azure_devops_pipeline_log_line::AzureDevOpsPipelineLogLine;
 use self::azure_devops_pipeline_log_marker::AzureDevOpsPipelineLogMarker;
 use self::azure_devops_pipeline_log_view_state::AzureDevOpsPipelineLogViewState;
+use crate::response_tooltip::ResponseTooltip;
 use crate::terminal_text_style::TerminalTextStyle;
 use cloud_terrastodon_azure_devops::AzureDevOpsBuildLog;
 use eframe::egui::Align;
@@ -268,7 +269,7 @@ impl AzureDevOpsPipelineLogView {
                                         )
                                         .frame(false),
                                     )
-                                    .on_hover_text(caption)
+                                    .tooltip_above(caption)
                                     .clicked()
                                 {
                                     toggled_group = Some(index);

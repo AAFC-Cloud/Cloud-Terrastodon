@@ -1,3 +1,4 @@
+use crate::response_tooltip::ResponseTooltip;
 use eframe::egui::CursorIcon;
 use eframe::egui::Id;
 use eframe::egui::Sense;
@@ -24,7 +25,7 @@ pub(crate) fn show_preview_resize_grip(
     );
     let grip = grip
         .on_hover_and_drag_cursor(CursorIcon::ResizeVertical)
-        .on_hover_text(tooltip);
+        .tooltip_above(tooltip);
     if grip.dragged() {
         let height = (height + grip.drag_delta().y).clamp(*limits.start(), *limits.end());
         ui.data_mut(|data| data.insert_temp(id, height));

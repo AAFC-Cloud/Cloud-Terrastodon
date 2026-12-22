@@ -9,6 +9,7 @@ use crate::portal_scope_view::PortalScopeView;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::response_tooltip::ResponseTooltip;
 use eframe::egui::Atom;
 use eframe::egui::Button;
 use eframe::egui::Image;
@@ -94,7 +95,7 @@ impl MyApp {
                         .min_size(Vec2::new(ui.available_width(), 30.0))
                         .frame_when_inactive(false)
                         .truncate();
-                        let response = ui.add(button).on_hover_text(title);
+                        let response = ui.add(button).tooltip_above(title);
                         if let Some(action) =
                             PortalTabOpen::from_response(&response, || entry.target.clone())
                         {

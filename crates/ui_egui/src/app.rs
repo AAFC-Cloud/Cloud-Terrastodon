@@ -27,6 +27,7 @@ use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_tabs::PortalTabs;
 use crate::portal_work_item_leave::PortalWorkItemLeave;
+use crate::sidebar_state::SidebarState;
 #[cfg(windows)]
 use crate::windows_focus_sync::WindowsFocusSync;
 use cloud_terrastodon_auth::CloudTerrastodonAccountCatalogue;
@@ -119,8 +120,7 @@ pub struct MyApp {
     pub(crate) portal_history: PortalHistory,
     demo_workspace: Option<Box<PortalDemoWorkspace>>,
     demo_workspace_epoch: u64,
-    pub navigation_expanded: bool,
-    pub(crate) navigation_collapsed_vertically: bool,
+    pub(crate) navigation: SidebarState,
     pub(crate) local_path_previews: HashMap<PathBuf, Loadable<LocalPathPreview>>,
     pub tx: UnboundedSender<AppboundWorkFinishedMessage<MyApp>>,
     pub rx: UnboundedReceiver<AppboundWorkFinishedMessage<MyApp>>,
@@ -232,8 +232,7 @@ impl MyApp {
             demo_workspace: None,
             demo_inventory: None,
             demo_workspace_epoch: 0,
-            navigation_expanded: false,
-            navigation_collapsed_vertically: false,
+            navigation: SidebarState::icons_only(),
             local_path_previews: Default::default(),
             tx,
             rx,

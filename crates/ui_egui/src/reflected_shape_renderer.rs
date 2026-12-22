@@ -3,6 +3,7 @@ use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_value::ReflectedValue;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_azure::AzureResourceGroupId;
 use cloud_terrastodon_azure::AzureStorageAccountId;
 use cloud_terrastodon_azure::AzureTenantId;
@@ -145,7 +146,7 @@ impl ReflectedShapeRenderer {
             })
             .inner
         }
-        .on_hover_text(&full_text);
+        .tooltip_above(&full_text);
         response.context_menu(|ui| {
             if ui.selectable_label(!expanded, "Linked value").clicked() {
                 ui.data_mut(|data| data.remove::<bool>(preference));

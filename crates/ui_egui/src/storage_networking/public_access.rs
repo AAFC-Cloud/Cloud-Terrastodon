@@ -5,6 +5,7 @@ use super::resource_target;
 use super::show_networking_table;
 use crate::portal_search::portal_search;
 use crate::portal_tab_open::PortalTabOpen;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_azure::AzureStorageAccountIpRule;
 use cloud_terrastodon_azure::AzureStorageAccountNetworkBypassService;
 use cloud_terrastodon_azure::AzureStorageAccountNetworkDefaultAction;
@@ -161,7 +162,7 @@ fn show_virtual_network_rules(
                         let network = &rule.id.virtual_network_id;
                         destination = resource_link(ui, &network.as_scope_impl()).or(destination);
                         ui.label(escape_display(rule.id.subnet_name.as_str()))
-                            .on_hover_text(escape_display(&rule.id.expanded_form()));
+                            .tooltip_above(escape_display(&rule.id.expanded_form()));
                         let state = rule.state.as_ref().map(String::from);
                         let action = rule.action.as_ref().map(String::from);
                         ui.label(escape_display(state.as_deref().unwrap_or(NOT_REPORTED)));
@@ -245,7 +246,7 @@ fn show_ip_rules(ui: &mut Ui, rules: &AzureStorageAccountNetworkRuleSet) {
         .data(|data| data.get_temp::<String>(check_id))
         .unwrap_or_default();
     if portal_search(ui, &mut input, "Check an IPv4 or IPv6 address", 280.0)
-        .on_hover_text("Compare an address with the firewall rules reported by Azure")
+        .tooltip_above("Compare an address with the firewall rules reported by Azure")
         .changed()
     {
         ui.data_mut(|data| data.insert_temp(check_id, input.clone()));
@@ -293,7 +294,7 @@ fn show_ip_family(
     candidate: Option<IpAddr>,
 ) {
     ui.label(family)
-        .on_hover_text("Configured storage firewall address rules");
+        .tooltip_above("Configured storage firewall address rules");
     let Some(rules) = rules else {
         ui.weak(NOT_REPORTED);
         return;

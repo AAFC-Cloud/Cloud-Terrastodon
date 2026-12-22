@@ -7,6 +7,7 @@ use crate::capture_gui_failure::capture_gui_failure;
 use crate::portal_navigation_drag::PortalNavigationDrag;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_id::PortalTabId;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_auth::CloudTerrastodonAccountCatalogue;
 use cloud_terrastodon_auth::CloudTerrastodonAccountStore;
 use cloud_terrastodon_auth_types::AzureBearerAuthSource;
@@ -240,7 +241,7 @@ impl AzureAccountPicker {
                 .and_then(|profile| profile.display_email(demo_mode))
                 .map_or(String::new(), |email| format!("\n{email}"));
             let alias = Self::display_alias(alias, demo_mode);
-            response.on_hover_text(format!(
+            response.tooltip_above(format!(
                 "{alias}{email}\nTenant {}\n{}",
                 selection.tenant_id,
                 source_label(Self::selected_source(selection))
@@ -275,7 +276,7 @@ impl AzureAccountPicker {
         let tenant = selection.tenant_id.to_string();
         let response = Self::compact_account(ui, alias, Some(&tenant), email, profile, false);
         let email = email.map_or(String::new(), |email| format!("\n{email}"));
-        response.on_hover_text(format!(
+        response.tooltip_above(format!(
             "{alias}{email}\nTenant {tenant}\n{}",
             source_label(Self::selected_source(selection))
         ));
@@ -388,13 +389,13 @@ impl AzureAccountPicker {
                             next = Some(Self::activate_source(selection, registration));
                         }
                         if source == account.preferred_source {
-                            response.on_hover_text("Preferred source");
+                            response.tooltip_above("Preferred source");
                         }
                         if !active
                             && source == CloudTerrastodonCredentialSource::AzureCli
                             && ui
                                 .add(Button::new("Device code").corner_radius(12_u8))
-                                .on_hover_text("Sign in to Azure CLI with a device code")
+                                .tooltip_above("Sign in to Azure CLI with a device code")
                                 .clicked()
                         {
                             next = Some(AzureAccountPickerAction::SignInWithDeviceCode(account.id));

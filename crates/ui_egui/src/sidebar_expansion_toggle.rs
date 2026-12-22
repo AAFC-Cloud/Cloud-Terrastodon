@@ -1,3 +1,4 @@
+use crate::response_tooltip::ResponseTooltip;
 use eframe::egui::Button;
 use eframe::egui::Color32;
 use eframe::egui::CursorIcon;
@@ -16,14 +17,14 @@ use eframe::egui::WidgetType;
 
 /// Reserve a header for the horizontal expand/collapse toggle before laying out
 /// the sidebar's contents.
-pub(crate) fn sidebar_expansion_toggle(ui: &mut Ui, expanded: &mut bool, label: &str) {
+pub(crate) fn sidebar_expansion_toggle(ui: &mut Ui, expanded: bool, label: &str) -> bool {
     Panel::top(ui.make_persistent_id("sidebar_expansion_toggle"))
         .exact_size(32.0)
         .resizable(false)
         .show_separator_line(false)
         .frame(Frame::NONE)
         .show(ui, |ui| {
-            let (arrow, action) = if *expanded {
+            let (arrow, action) = if expanded {
                 ("«", "Collapse")
             } else {
                 ("»", "Expand")
@@ -32,11 +33,9 @@ pub(crate) fn sidebar_expansion_toggle(ui: &mut Ui, expanded: &mut bool, label: 
             let response = ui.add_sized(ui.available_size(), Button::new(arrow).frame(false));
             response
                 .widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), &label));
-            if response.on_hover_text(label).clicked() {
-                *expanded = !*expanded;
-                ui.ctx().request_repaint();
-            }
-        });
+            response.tooltip_above(label).clicked()
+        })
+        .inner
 }
 
 /// Reserve a footer for the upward vertical-collapse toggle before laying out
@@ -77,7 +76,7 @@ pub(crate) fn sidebar_vertical_collapse_toggle(
             );
             if response
                 .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(tooltip)
+                .tooltip_above(tooltip)
                 .clicked()
             {
                 *collapsed_vertically = true;
@@ -124,7 +123,7 @@ pub(crate) fn sidebar_vertical_expand_button(
     );
     if response
         .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(tooltip)
+        .tooltip_above(tooltip)
         .clicked()
     {
         *collapsed_vertically = false;
@@ -154,6 +153,7 @@ mod tests {
     use crate::sidebar_state::SidebarState;
     use eframe::egui::Context;
     use eframe::egui::Event;
+    use eframe::egui::Id;
     use eframe::egui::RawInput;
     use eframe::egui::Rect;
     use eframe::egui::accesskit::Action;
@@ -182,14 +182,14 @@ mod tests {
                             true,
                         );
                     } else {
-                        Panel::left("test-sidebar").exact_size(44.0).show(ui, |ui| {
-                            sidebar_expansion_toggle(ui, &mut sidebar.expanded, "browser tabs");
-                            sidebar_vertical_collapse_toggle(
-                                ui,
-                                &mut sidebar.collapsed_vertically,
-                                "browser tabs",
-                            );
-                        });
+                        sidebar.show(
+                            ui,
+                            Id::new("test-sidebar"),
+                            "browser tabs",
+                            188.0,
+                            Frame::NONE,
+                            |_, _| {},
+                        );
                     }
                 },
             );

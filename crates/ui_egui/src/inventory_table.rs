@@ -1,3 +1,4 @@
+use crate::response_tooltip::ResponseTooltip;
 use eframe::egui::Align;
 use eframe::egui::AsId;
 use eframe::egui::Frame;
@@ -54,7 +55,7 @@ pub(crate) fn show_inventory_footer(
                 if let Some(status) = status {
                     ui.add(Spinner::new().size(12.0));
                     ui.add(Label::new(RichText::new(status).weak().small()).truncate())
-                        .on_hover_text(status);
+                        .tooltip_above(status);
                 }
             });
         });

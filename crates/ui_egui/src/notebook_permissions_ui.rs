@@ -12,6 +12,7 @@ use crate::portal_page::PortalPage;
 use crate::portal_search::portal_search;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::response_tooltip::ResponseTooltip;
 use crate::rule_profile_picker::show_rule_profile_picker;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_shell::NotebookId;
@@ -212,7 +213,7 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
             for permit in &cache.running {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(format!("{} · {}", permit.operation, permit.scope))
-                        .on_hover_text(permit.permit_id.to_string());
+                        .tooltip_above(permit.permit_id.to_string());
                     if ui
                         .add_enabled(can_change, Button::new("Revoke and cancel"))
                         .clicked()
@@ -319,7 +320,7 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
                         } else if row.granted || row.denied {
                             let link = ui
                                 .link("View rules")
-                                .on_hover_text("Review or disable rules in this profile");
+                                .tooltip_above("Review or disable rules in this profile");
                             if let Some(open) =
                                 PortalTabOpen::from_navigation_response(&link, || {
                                     PortalTabTarget::RuleProfile {
@@ -336,7 +337,7 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
                                     Button::new(format!("Grant ({})", row.principal.label()))
                                         .frame_when_inactive(false),
                                 )
-                                .on_hover_text(format!(
+                                .tooltip_above(format!(
                                     "Grant `{}` for {} in this Notebook only.",
                                     row.command_name,
                                     row.principal.label()
@@ -381,11 +382,11 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
                             row.source_label.clone()
                         };
                         ui.add(Label::new(text).truncate())
-                            .on_hover_text(&row.source_label);
+                            .tooltip_above(&row.source_label);
                     });
                     row_ui.col(|ui| {
                         ui.add(Label::new(RichText::new(&row.display_name).monospace()).truncate())
-                            .on_hover_text(&row.description);
+                            .tooltip_above(&row.description);
                     });
                 });
             });

@@ -20,6 +20,7 @@ use crate::portal_scope_view::PortalScopeView;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::registry_view::RegistryView;
 use crate::resource_group_list_command::resource_group_list_command;
+use crate::response_tooltip::ResponseTooltip;
 use crate::storage_account_show_command::storage_account_show_command;
 use cloud_terrastodon_app::OutputFormat;
 use cloud_terrastodon_auth_cli::AzureAuthenticationArgs;
@@ -937,7 +938,7 @@ impl PortalAddress {
                         }
                     })
                     .0
-                    .on_hover_text("Address format")
+                    .tooltip_above("Address format")
             })
             .inner;
         (format, picker)
@@ -977,7 +978,7 @@ fn open_in_browser(ui: &mut Ui, url: &str) {
     ));
     if response
         .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(label)
+        .tooltip_above(label)
         .clicked()
     {
         ui.ctx().open_url(OpenUrl::new_tab(url));

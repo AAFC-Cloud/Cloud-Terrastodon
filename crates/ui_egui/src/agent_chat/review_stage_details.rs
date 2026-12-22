@@ -1,5 +1,6 @@
 use crate::action_subspace_view::show_action_subspace;
 use crate::format_timestamp;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_shell::agent_chat::ChatReviewStage;
 use eframe::egui::ComboBox;
 use eframe::egui::Ui;
@@ -56,11 +57,11 @@ pub(super) fn show_stage_details(ui: &mut Ui, stage: &ChatReviewStage) {
                             }
                         })
                         .response
-                        .on_hover_text(escape_display(&slot.canonical_value));
+                        .tooltip_above(escape_display(&slot.canonical_value));
                     ui.data_mut(|data| data.insert_temp(id, selected));
                 } else {
                     ui.monospace(escape_display(&slot.display))
-                        .on_hover_text(escape_display(&slot.canonical_value));
+                        .tooltip_above(escape_display(&slot.canonical_value));
                 }
                 if let Some(note) = &slot.unresolved_note {
                     ui.colored_label(ui.visuals().warn_fg_color, escape_display(note));

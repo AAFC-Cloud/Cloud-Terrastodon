@@ -8,9 +8,8 @@ use crate::notebook_workspace::NotebookWorkspace;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::response_tooltip::ResponseTooltip;
 use crate::scope_navigation::navigation_tile;
-use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
-use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
 use crate::sidebar_state::SidebarState;
 use cloud_terrastodon_shell::AgentChatThreadId;
 use cloud_terrastodon_shell::CommandProfileId;
@@ -19,7 +18,6 @@ use eframe::egui::Image;
 use eframe::egui::ImageSource;
 use eframe::egui::Label;
 use eframe::egui::Margin;
-use eframe::egui::Panel;
 use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
@@ -84,10 +82,10 @@ pub(crate) fn show_shell_header_bar(ui: &mut Ui, chat: Option<(&str, AgentChatTh
                         |(title, _)| title,
                     );
                     ui.add(Label::new(RichText::new(title).strong().size(22.)).truncate())
-                        .on_hover_text(title);
+                        .tooltip_above(title);
                     if let Some((_, id)) = chat {
                         let text = id.to_string();
-                        if ui.link(&text).on_hover_text("Copy chat ID").clicked() {
+                        if ui.link(&text).tooltip_above("Copy chat ID").clicked() {
                             ui.ctx().copy_text(text);
                         }
                     }
@@ -104,22 +102,12 @@ pub(crate) fn show_sidebar(
     notebook: Option<&NotebookWorkspace>,
     mods_badge: Option<&str>,
 ) -> Option<PortalTabOpen> {
-    if sidebar.collapsed_vertically {
-        return None;
-    }
-    let expanded = sidebar.expanded;
-    Panel::left(ui.make_persistent_id("shell-navigation"))
-        .exact_size(if expanded { 188.0 } else { 44.0 })
-        .resizable(false)
-        .frame(Frame::NONE)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            sidebar_expansion_toggle(ui, &mut sidebar.expanded, "Shell navigation");
-            sidebar_vertical_collapse_toggle(
-                ui,
-                &mut sidebar.collapsed_vertically,
-                "Shell navigation",
-            );
+    sidebar.show_resource(
+        ui,
+        "Shell navigation",
+        188.0,
+        Frame::NONE,
+        |ui, expanded| {
             ScrollArea::vertical()
                 .show(ui, |ui| match target {
                     PortalTabTarget::Chat { id, view } => {
@@ -133,7 +121,7 @@ pub(crate) fn show_sidebar(
                                     ui.add(
                                         Label::new(RichText::new(&book.title).strong()).truncate(),
                                     )
-                                    .on_hover_text(format!("{} (r{})", book.title, book.revision));
+                                    .tooltip_above(format!("{} (r{})", book.title, book.revision));
                                     ui.weak(format!("r{}", book.revision));
                                 });
                         }
@@ -185,8 +173,8 @@ pub(crate) fn show_sidebar(
                     ),
                 })
                 .inner
-        })
-        .inner
+        },
+    )
 }
 
 fn shell_links(

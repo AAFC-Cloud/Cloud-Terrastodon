@@ -6,13 +6,10 @@ use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_typography;
 use crate::scope_navigation::navigation_tile;
-use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
-use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
 use crate::sidebar_state::SidebarState;
 use eframe::egui::CentralPanel;
 use eframe::egui::Frame;
 use eframe::egui::Margin;
-use eframe::egui::Panel;
 use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
@@ -73,23 +70,12 @@ fn about_navigation(
     current: &PortalTabTarget,
     sidebar: &mut SidebarState,
 ) -> Option<PortalTabOpen> {
-    if sidebar.collapsed_vertically {
-        return None;
-    }
-    let show_labels = sidebar.expanded;
-    // egui uses panel IDs as-is, even when the containing Ui is scoped.
-    Panel::left(ui.make_persistent_id("portal-about-navigation"))
-        .exact_size(if show_labels { 174.0 } else { 44.0 })
-        .resizable(false)
-        .frame(Frame::NONE)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            sidebar_expansion_toggle(ui, &mut sidebar.expanded, "about navigation");
-            sidebar_vertical_collapse_toggle(
-                ui,
-                &mut sidebar.collapsed_vertically,
-                "about navigation",
-            );
+    sidebar.show_resource(
+        ui,
+        "about navigation",
+        174.0,
+        Frame::NONE,
+        |ui, show_labels| {
             let mut destination = None;
             for page in [
                 PortalPage::About,
@@ -111,8 +97,8 @@ fn about_navigation(
                 }
             }
             destination
-        })
-        .inner
+        },
+    )
 }
 
 #[cfg(test)]
@@ -125,6 +111,112 @@ mod tests {
     use eframe::egui::Shape;
     use eframe::egui::UiBuilder;
     use eframe::egui::Vec2;
+
+    #[test]
+    fn resource_edge_resizes_and_crosses_both_label_states_in_one_drag() {
+        use eframe::egui::Event;
+        use eframe::egui::Modifiers;
+        use eframe::egui::PointerButton;
+        use eframe::egui::pos2;
+
+        let context = Context::default();
+        context.global_style_mut(|style| style.animation_time = 0.0);
+        let mut sidebar = SidebarState::expanded();
+        let mut draw = |events| {
+            let mut width = 0.0;
+            let mut output = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(760.0, 440.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let before = ui.available_width();
+                    assert!(
+                        about_navigation(
+                            ui,
+                            &PortalTabTarget::Page(PortalPage::Logs),
+                            &mut sidebar
+                        )
+                        .is_none()
+                    );
+                    width = before - ui.available_width();
+                },
+            );
+            output.textures_delta.clear();
+            (width, sidebar.expanded)
+        };
+        let edge = |width| pos2(width, 120.0);
+        let button = |width, pressed| Event::PointerButton {
+            pos: edge(width),
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let (start, _) = draw(vec![]);
+        draw(vec![Event::PointerMoved(edge(start)), button(start, true)]);
+        let (wide, _) = draw(vec![Event::PointerMoved(edge(255.0))]);
+        assert!((wide - 255.0).abs() < 2.0, "resized to {wide}");
+        draw(vec![Event::PointerMoved(edge(25.0))]);
+        let (compact, labels) = draw(vec![]);
+        assert!(
+            !labels && (compact - 44.0).abs() < 2.0,
+            "{compact} wide with labels={labels}"
+        );
+        draw(vec![Event::PointerMoved(edge(216.0))]);
+        draw(vec![Event::PointerMoved(edge(235.0)), button(235.0, false)]);
+        let (restored, labels) = draw(vec![]);
+        assert!(
+            labels && (restored - 235.0).abs() < 2.0,
+            "{restored} wide with labels={labels}"
+        );
+    }
+
+    #[test]
+    fn compact_navigation_tooltip_clears_the_top_of_its_item() {
+        use eframe::egui::Event;
+        use eframe::egui::pos2;
+
+        let context = Context::default();
+        context.global_style_mut(|style| {
+            style.animation_time = 0.0;
+            style.interaction.tooltip_delay = 0.0;
+            style.interaction.show_tooltips_only_when_still = false;
+        });
+        let mut sidebar = SidebarState::icons_only();
+        let mut draw = |events| {
+            let mut output = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(760.0, 440.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    about_navigation(ui, &PortalTabTarget::Page(PortalPage::Logs), &mut sidebar);
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        draw(vec![]);
+        draw(vec![Event::PointerMoved(pos2(18.0, 90.0))]);
+        draw(vec![]);
+        let frame = draw(vec![]);
+        let bounds = frame
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Text(t) if t.galley.text() == PortalPage::Logs.title() => {
+                    Some(t.visual_bounding_rect())
+                }
+                _ => None,
+            })
+            .expect("hover label for the icon");
+        assert!(
+            bounds.bottom() < 66.0,
+            "tooltip overlaps or follows the row {bounds:?}"
+        );
+    }
 
     #[test]
     fn logs_and_background_work_can_render_their_navigation_together() {

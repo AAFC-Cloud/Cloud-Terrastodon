@@ -7,6 +7,7 @@ use crate::path_executable::PathExecutable;
 use crate::portal_address::format_shell_command;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
+use crate::response_tooltip::ResponseTooltip;
 #[cfg(windows)]
 use crate::sta_apartment::StaApartment;
 use cloud_terrastodon_mods::Build;
@@ -156,7 +157,7 @@ impl AddMod {
                         add = ui.add(primary("Add build")).clicked();
                         if ui
                             .button("Copy command")
-                            .on_hover_text(
+                            .tooltip_above(
                                 "Copy the add command with the reviewed digest and storage choice",
                             )
                             .clicked()

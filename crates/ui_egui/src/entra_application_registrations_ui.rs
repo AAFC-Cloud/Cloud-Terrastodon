@@ -10,6 +10,7 @@ use crate::portal_section_tabs::portal_section_tabs;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use crate::reflected_value::ReflectedValue;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_azure::ArbitraryJson;
 use cloud_terrastodon_azure::EntraApplicationObjectId;
 use eframe::egui::Grid;
@@ -192,7 +193,7 @@ fn copyable_app_id(ui: &mut Ui, name: &str, id: impl ToString) {
     let id = id.to_string();
     ui.add(Label::new(name).wrap_mode(TextWrapMode::Extend));
     ui.add(Label::new(RichText::new(&id).monospace()).wrap_mode(TextWrapMode::Extend));
-    if ui.small_button("Copy").on_hover_text(name).clicked() {
+    if ui.small_button("Copy").tooltip_above(name).clicked() {
         ui.ctx().copy_text(id);
     }
     ui.end_row();

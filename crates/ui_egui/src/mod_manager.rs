@@ -9,6 +9,7 @@ use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_mods::Change;
 use cloud_terrastodon_mods::InventoryRow;
 use cloud_terrastodon_mods::Snapshot;
@@ -191,7 +192,7 @@ impl ModManager {
             if !shipped.is_empty() {
                 if ui
                     .add_enabled(!busy, Button::new("Enable built-ins"))
-                    .on_hover_ui(|ui| {
+                    .tooltip_ui_above(|ui| {
                         ui.strong("Permit and activate shipped built-ins");
                         for row in &shipped {
                             ui.label(&row.id);
@@ -215,11 +216,11 @@ impl ModManager {
             Button::new("Update built-ins").corner_radius(6),
         );
         if updates.is_empty() {
-            update.on_disabled_hover_text(
+            update.disabled_tooltip_above(
                 "No selected built-ins need to move to this Cloud Terrastodon build.",
             );
         } else if update
-            .on_hover_ui(|ui| {
+            .tooltip_ui_above(|ui| {
                 ui.strong("Permit and activate on this Cloud Terrastodon build");
                 for (_, row) in &updates {
                     ui.label(&row.id);
@@ -357,7 +358,7 @@ impl ModManager {
             }
             discover = ui
                 .add_enabled(!busy, Button::new("Check for updates").corner_radius(6))
-                .on_hover_text("Inspect known sources and matching names on PATH")
+                .tooltip_above("Inspect known sources and matching names on PATH")
                 .clicked();
             if let Some(snapshot) = &self.snapshot {
                 builtins = Self::update_builtins(ui, snapshot, busy);
@@ -427,7 +428,7 @@ impl ModManager {
                             single.is_some_and(|r| r.permitted && &r.key != old),
                             Button::new("Replace and activate"),
                         )
-                        .on_hover_text(format!(
+                        .tooltip_above(format!(
                             "Deactivate {old} and activate the checked build in one change"
                         ))
                         .clicked()
@@ -447,7 +448,7 @@ impl ModManager {
                         single.is_some_and(|row| row.selected),
                         Button::new("Mark for replacement"),
                     )
-                    .on_hover_text("Mark the selected build, then check its permitted replacement")
+                    .tooltip_above("Mark the selected build, then check its permitted replacement")
                     .clicked()
                     && let Some(row) = single
                 {
@@ -598,7 +599,7 @@ fn legend(ui: &mut Ui) {
                             eframe::egui::Align::Center,
                         );
                     }
-                    ui.label(label).on_hover_text(tip);
+                    ui.label(label).tooltip_above(tip);
                 }
             });
         });

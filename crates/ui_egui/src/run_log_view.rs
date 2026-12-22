@@ -5,6 +5,7 @@ use crate::portal_log_ui::log_scopes;
 use crate::portal_log_ui::log_time_text;
 use crate::portal_log_ui::show_record;
 use crate::reflected_table_sort::ReflectedTableSort;
+use crate::response_tooltip::ResponseTooltip;
 use eframe::egui::Button;
 use eframe::egui::ComboBox;
 use eframe::egui::RichText;
@@ -189,7 +190,7 @@ impl RunLogView {
             ui.weak(count);
             if ui
                 .add_enabled(!self.visible.is_empty(), Button::new("Copy filtered"))
-                .on_hover_text("Copy every matching log, including details and offscreen rows")
+                .tooltip_above("Copy every matching log, including details and offscreen rows")
                 .clicked()
             {
                 ui.ctx().copy_text(self.filtered_text());
@@ -257,7 +258,7 @@ impl RunLogView {
                         row.col(|ui| {
                             if ui
                                 .small_button("Copy")
-                                .on_hover_text("Copy this log with details")
+                                .tooltip_above("Copy this log with details")
                                 .clicked()
                             {
                                 ui.ctx().copy_text(log_record_text(record));
@@ -278,7 +279,7 @@ impl RunLogView {
                         row.col(|ui| {
                             let scopes = log_scopes(record);
                             ui.add(eframe::egui::Label::new(&scopes).truncate())
-                                .on_hover_text(format!(
+                                .tooltip_above(format!(
                                     "{scopes}\n{}",
                                     escape_display(&record.target)
                                 ));
@@ -288,7 +289,7 @@ impl RunLogView {
                                 escape_display(&record.message).replace(['\r', '\n'], " ");
                             if ui
                                 .add(Button::selectable(active, message).truncate())
-                                .on_hover_text("Show log details")
+                                .tooltip_above("Show log details")
                                 .clicked()
                             {
                                 self.selected = (!active).then_some(id);

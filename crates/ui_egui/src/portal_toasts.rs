@@ -5,6 +5,7 @@ use crate::portal_log_toast::PortalLogToast;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_command::app_work::ActiveAppWork;
 use cloud_terrastodon_command::app_work::AppWorkId;
 use eframe::egui::Align;
@@ -161,7 +162,7 @@ fn show_activity_bar(
                                             .truncate()
                                             .sense(Sense::click()),
                                     )
-                                    .on_hover_text(&toast.text)
+                                    .tooltip_above(&toast.text)
                                 })
                                 .inner;
                             toast.tick(now, response.contains_pointer());
@@ -379,7 +380,7 @@ fn show_background_work_toast(
     response.widget_info(|| {
         WidgetInfo::labeled(WidgetType::Button, response.enabled(), &accessible_text)
     });
-    response.on_hover_text(accessible_text)
+    response.tooltip_above(accessible_text)
 }
 
 fn toast_frame(ui: &mut Ui, page: PortalPage, text: RichText) -> Response {
@@ -402,7 +403,7 @@ fn toast_frame(ui: &mut Ui, page: PortalPage, text: RichText) -> Response {
     response.widget_info(|| {
         WidgetInfo::labeled(WidgetType::Button, response.enabled(), &accessible_text)
     });
-    response.on_hover_text(accessible_text)
+    response.tooltip_above(accessible_text)
 }
 
 #[cfg(test)]

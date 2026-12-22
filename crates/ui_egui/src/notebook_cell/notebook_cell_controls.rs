@@ -1,5 +1,6 @@
 use super::NotebookCell;
 use super::NotebookCellAction;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_shell::ShellVariables;
 use eframe::egui::Align;
 use eframe::egui::Align2;
@@ -50,7 +51,7 @@ impl NotebookCell {
                     .min_size(vec2(29.0, 21.0))
                     .frame_when_inactive(false),
             )
-            .on_hover_text("Delete cell");
+            .tooltip_above("Delete cell");
         response.widget_info(|| {
             WidgetInfo::labeled(WidgetType::Button, response.enabled(), "Delete cell")
         });
@@ -134,7 +135,7 @@ impl NotebookCell {
         if !batch_running {
             gutter
                 .on_hover_cursor(CursorIcon::Grab)
-                .on_hover_text("Drag to move · Ctrl-click to toggle · Shift-click for a range");
+                .tooltip_above("Drag to move · Ctrl-click to toggle · Shift-click for a range");
         }
         action
     }
@@ -171,7 +172,7 @@ impl NotebookCell {
                     || (!self.needs_response() && !self.source.trim().is_empty()),
                 button,
             )
-            .on_hover_text(hint);
+            .tooltip_above(hint);
         if play.clicked() {
             if self.detached {
                 self.detached = false;
@@ -200,11 +201,13 @@ impl NotebookCell {
     ) -> Option<NotebookCellAction> {
         let popup = ui.make_persistent_id("cell-actions");
         let on_left = Self::toolbar_on_left(ui);
-        let position = if on_left {
-            rect.left_top() + vec2(Self::TOOLBAR_LEFT, -28.0)
+        let right_aligned = (rect.width() - Self::TOOLBAR_WIDTH - 5.0).max(0.0);
+        let offset = if on_left {
+            Self::TOOLBAR_LEFT.min(right_aligned)
         } else {
-            rect.right_top() - vec2(Self::TOOLBAR_WIDTH + 5.0, 28.0)
+            right_aligned
         };
+        let position = rect.left_top() + vec2(offset, -28.0);
         let bar = Rect::from_min_size(position, vec2(Self::TOOLBAR_WIDTH, 27.0));
         let focused = ui.memory(|memory| {
             memory.has_focus(ui.make_persistent_id("shell-cell-editor"))
@@ -228,18 +231,18 @@ impl NotebookCell {
         Frame::popup(ui.style()).inner_margin(2).show(&mut toolbar, |ui| {
             let icon = |text: &str| Button::new(text).min_size(vec2(29.0, 21.0)).frame_when_inactive(false);
             if ui.add_enabled(!batch_running && index > 0, icon("▶↑"))
-                .on_hover_text("Run all code cells above this cell").clicked() {
+                .tooltip_above("Run all code cells above this cell").clicked() {
                 action = Some(NotebookCellAction::RunAbove);
             }
             let playable = self.pending.is_none() && !self.needs_response() && !self.source.trim().is_empty();
-            if ui.add_enabled(playable, icon("▶")).on_hover_text("Run this cell · Ctrl+Enter").clicked() {
+            if ui.add_enabled(playable, icon("▶")).tooltip_above("Run this cell · Ctrl+Enter").clicked() {
                 *run = true;
             }
             if ui.add_enabled(!batch_running, icon("▶↓"))
-                .on_hover_text("Run this cell and all code cells below").clicked() {
+                .tooltip_above("Run this cell and all code cells below").clicked() {
                 action = Some(NotebookCellAction::RunFromHere);
             }
-            let more = ui.add(icon("…")).on_hover_text("More cell actions");
+            let more = ui.add(icon("…")).tooltip_above("More cell actions");
             Popup::menu(&more).id(popup).show(|ui| {
                 let direction = if on_left { "right" } else { "left" };
                 if ui.button(format!("Move cell toolbar to the {direction}")).clicked() {
@@ -254,7 +257,7 @@ impl NotebookCell {
                     }
                 } else {
                     if ui.checkbox(&mut self.auto_evaluate, "Auto-evaluate")
-                        .on_hover_text("Evaluate read-only edits after a short pause. Review pasted or imported code first.")
+                        .tooltip_above("Evaluate read-only edits after a short pause. Review pasted or imported code first.")
                         .changed() {
                         if !self.auto_evaluate {
                             self.stop_automatic_run("notebook auto-evaluation disabled");
@@ -262,7 +265,7 @@ impl NotebookCell {
                         self.schedule_automatic_run(ui.ctx(), Instant::now());
                     }
                     if ui.checkbox(&mut self.trace_enabled, "Trace pipeline")
-                        .on_hover_text("Inspect intermediate results locally on the next run")
+                        .tooltip_above("Inspect intermediate results locally on the next run")
                         .changed() && !self.trace_enabled {
                         self.trace = None;
                     }
@@ -272,7 +275,7 @@ impl NotebookCell {
                         ui.close();
                     }
                     if self.background_admitted && !self.needs_response() {
-                        if ui.button("Run again").on_hover_text("Existing readers keep the previous stream.").clicked() {
+                        if ui.button("Run again").tooltip_above("Existing readers keep the previous stream.").clicked() {
                             self.clear_runtime();
                             *run = true;
                             ui.close();
@@ -284,7 +287,7 @@ impl NotebookCell {
                     }
                     if let Some(value) = self.live_output.as_ref()
                         && value.can_force_terminate()
-                        && ui.button("Force terminate").on_hover_text("Kill only this run’s dedicated provider process. Unfinished work may be lost.").clicked() {
+                        && ui.button("Force terminate").tooltip_above("Kill only this run’s dedicated provider process. Unfinished work may be lost.").clicked() {
                         if value.force_terminate() {
                             self.cancel_execution("provider forcibly terminated");
                         }
@@ -321,7 +324,7 @@ impl NotebookCell {
             }
             if self.needs_review() {
                 ui.weak(self.trust.label())
-                    .on_hover_text(self.trust.tooltip());
+                    .tooltip_above(self.trust.tooltip());
             }
             if self.disclosure.allows_agent_read() {
                 ui.small(self.disclosure.label());
@@ -347,7 +350,7 @@ impl NotebookCell {
                 ui.monospace(crate::portal_background_work::format_elapsed_duration(
                     job.started_at.elapsed(),
                 ))
-                .on_hover_text(
+                .tooltip_above(
                     "Total time since the cell started, including setup and final processing",
                 );
                 ui.ctx().request_repaint_after(Duration::from_millis(250));

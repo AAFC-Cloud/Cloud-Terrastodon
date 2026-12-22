@@ -1,5 +1,6 @@
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::response_tooltip::ResponseTooltip;
 use eframe::egui::Button;
 use eframe::egui::CursorIcon;
 use eframe::egui::Frame;
@@ -35,7 +36,7 @@ pub(crate) fn resource_detail_header(
                 let icon = ui
                     .add(Button::image(icon).frame_when_inactive(false))
                     .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text(inventory_title);
+                    .tooltip_above(inventory_title);
                 icon.widget_info(|| {
                     WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), inventory_title)
                 });
@@ -49,7 +50,7 @@ pub(crate) fn resource_detail_header(
                                 .frame(false),
                         )
                         .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text(inventory_title)
+                        .tooltip_above(inventory_title)
                     })
                     .inner;
                 PortalTabOpen::from_response(&icon, || inventory.clone())

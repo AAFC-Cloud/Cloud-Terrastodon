@@ -4,6 +4,7 @@ use crate::portal_log_exclusion::DEFAULT_LOG_EXCLUSIONS;
 use crate::portal_log_exclusion::PortalLogExclusion;
 use crate::portal_search::portal_search;
 use crate::reflected_table_sort::ReflectedTableSort;
+use crate::response_tooltip::ResponseTooltip;
 use crate::table_row_background::TableRowBackground;
 use eframe::egui::Button;
 use eframe::egui::Checkbox;
@@ -73,7 +74,7 @@ impl MyApp {
             portal_search(ui, &mut self.log_view.filter, "Search logs", 210.0);
             ui.label("Exclude");
             if portal_search(ui, &mut exclusions, "Text to exclude", 145.0)
-                .on_hover_text(
+                .tooltip_above(
                     "Separate rules with commas. Use target[message] for an exact target and message match.",
                 )
                 .changed()
@@ -105,7 +106,7 @@ impl MyApp {
                     !checked.is_empty(),
                     Button::new(format!("Copy selected ({})", checked.len())),
                 )
-                .on_hover_text("Copy checked log entries with their details")
+                .tooltip_above("Copy checked log entries with their details")
                 .clicked()
             {
                 ui.ctx().copy_text(selected_log_text(&records, start, &checked));
@@ -137,7 +138,7 @@ impl MyApp {
                         ui.strong("Log details");
                         if ui
                             .small_button("Copy")
-                            .on_hover_text("Copy this log entry with its details")
+                            .tooltip_above("Copy this log entry with its details")
                             .clicked()
                         {
                             ui.ctx().copy_text(log_record_text(record));
@@ -282,7 +283,7 @@ fn show_log_records(
                                 !visible.is_empty(),
                                 Checkbox::without_text(&mut all).indeterminate(indeterminate),
                             )
-                            .on_hover_text("Select all matching logs")
+                            .tooltip_above("Select all matching logs")
                             .changed()
                         {
                             for &(id, _) in visible.iter() {
@@ -312,7 +313,7 @@ fn show_log_records(
                             let mut is_checked = checked.contains(&identity);
                             if ui
                                 .add(Checkbox::without_text(&mut is_checked))
-                                .on_hover_text("Select log entry")
+                                .tooltip_above("Select log entry")
                                 .changed()
                             {
                                 if is_checked {
@@ -335,11 +336,11 @@ fn show_log_records(
                         });
                         row.col(|ui| {
                             let target = escape_display(&record.target);
-                            ui.add(Label::new(&target).truncate()).on_hover_text(target);
+                            ui.add(Label::new(&target).truncate()).tooltip_above(target);
                         });
                         row.col(|ui| {
                             let scopes = log_scopes(record);
-                            ui.add(Label::new(&scopes).truncate()).on_hover_text(scopes);
+                            ui.add(Label::new(&scopes).truncate()).tooltip_above(scopes);
                         });
                         row.col(|ui| {
                             let message = escape_display(&record.message);
@@ -350,7 +351,7 @@ fn show_log_records(
                             } else {
                                 label
                             };
-                            if ui.link(label).on_hover_text(message).clicked() {
+                            if ui.link(label).tooltip_above(message).clicked() {
                                 *selected = (*selected != Some(identity)).then_some(identity);
                                 ui.ctx().request_repaint();
                             }

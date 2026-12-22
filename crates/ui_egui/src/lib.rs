@@ -258,6 +258,7 @@ mod resource_inventory_row;
 mod resource_output;
 mod resource_output_ui;
 mod resource_snapshot;
+mod response_tooltip;
 mod review_response_draft_editor;
 mod rule_history_row;
 mod rule_history_view;

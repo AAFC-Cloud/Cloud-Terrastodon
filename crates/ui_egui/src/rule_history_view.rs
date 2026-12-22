@@ -12,6 +12,7 @@ use crate::reflected_table_row_details::ReflectedTableRowDetails;
 use crate::reflected_value::ReflectedValue;
 use crate::registry_view::RegistryView;
 use crate::registry_view::request_type;
+use crate::response_tooltip::ResponseTooltip;
 use crate::rule_history_row::RuleHistoryRow;
 use cloud_terrastodon_registry::RegisteredShape;
 use cloud_terrastodon_shell::CommandProfileId;
@@ -229,14 +230,14 @@ impl RuleHistoryView {
             Ok(shape) => {
                 let link = ui
                     .link(shape.shape().type_name().to_string())
-                    .on_hover_text(name);
+                    .tooltip_above(name);
                 PortalTabOpen::from_navigation_response(&link, || {
                     RegistryView::Definition(shape).target()
                 })
             }
             Err(error) => {
                 ui.monospace(name)
-                    .on_hover_text(format!("Unavailable in this build. {error}"));
+                    .tooltip_above(format!("Unavailable in this build. {error}"));
                 None
             }
         }
@@ -252,7 +253,7 @@ impl RuleHistoryView {
             for contribution in &entry.contributions {
                 let link = ui
                     .link(contribution.to_string())
-                    .on_hover_text("Open the current rule definition");
+                    .tooltip_above("Open the current rule definition");
                 open = PortalTabOpen::from_navigation_response(&link, || {
                     PortalTabTarget::RuleProfile {
                         profile: entry.profile.clone(),

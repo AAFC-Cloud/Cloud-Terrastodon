@@ -1,7 +1,9 @@
+use crate::response_tooltip::ResponseTooltip;
 use crate::run_log_view::RunLogView;
 use cloud_terrastodon_shell::NotebookCellOutputShowArgs;
 use eframe::egui::Align;
 use eframe::egui::FontId;
+use eframe::egui::Label;
 use eframe::egui::Layout;
 use eframe::egui::RichText;
 use eframe::egui::TextWrapMode;
@@ -71,7 +73,7 @@ impl NotebookCellLogs {
                 ui.style_mut().wrap_mode = Some(TextWrapMode::Wrap);
                 if ui
                     .link(RichText::new(&id).font(font.clone()))
-                    .on_hover_text(format!(
+                    .tooltip_above(format!(
                         "Copy command to inspect this cell’s result\n{}",
                         command.command()
                     ))
@@ -86,7 +88,7 @@ impl NotebookCellLogs {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let inline = ui
                     .horizontal(|ui| {
-                        ui.label(label);
+                        ui.add(Label::new(label).wrap());
                         if ui.available_width() >= id_width {
                             cell_link(ui);
                             true

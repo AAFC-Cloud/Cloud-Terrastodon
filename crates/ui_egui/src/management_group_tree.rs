@@ -7,6 +7,7 @@ use crate::portal_search::portal_search;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_table_sort::ReflectedTableSort;
+use crate::response_tooltip::ResponseTooltip;
 use crate::table_row_background::TableRowBackground;
 use cloud_terrastodon_azure::ManagementGroupId;
 use cloud_terrastodon_azure::Scope;
@@ -106,7 +107,7 @@ pub(crate) fn show_management_group_tree(
                                                 Button::new(if *open { "▾" } else { "▸" })
                                                     .frame(false),
                                             )
-                                            .on_hover_text(if *open {
+                                            .tooltip_above(if *open {
                                                 "Collapse group"
                                             } else {
                                                 "Expand group"
@@ -129,7 +130,7 @@ pub(crate) fn show_management_group_tree(
                                     );
                                     if let Some(action) = PortalTabOpen::from_response(
                                         &ui.link(&group.display_name)
-                                            .on_hover_text(&group.display_name),
+                                            .tooltip_above(&group.display_name),
                                         || PortalTabTarget::ManagementGroup(group.id()),
                                     ) {
                                         destination = Some(action);
@@ -166,7 +167,7 @@ pub(crate) fn show_management_group_tree(
                                     );
                                     if let Some(action) = PortalTabOpen::from_response(
                                         &ui.link(subscription.name.as_str())
-                                            .on_hover_text(subscription.name.as_str()),
+                                            .tooltip_above(subscription.name.as_str()),
                                         || PortalTabTarget::Subscription(subscription.id),
                                     ) {
                                         destination = Some(action);
@@ -184,7 +185,7 @@ pub(crate) fn show_management_group_tree(
                                             subscription.management_group_ancestors_chain.first()
                                             && let Some(action) = PortalTabOpen::from_response(
                                                 &ui.link(&parent.display_name)
-                                                    .on_hover_text(&parent.display_name),
+                                                    .tooltip_above(&parent.display_name),
                                                 || PortalTabTarget::ManagementGroup(parent.id()),
                                             )
                                         {
@@ -331,7 +332,7 @@ fn matches_query(name: &str, id: &str, query: &str) -> bool {
 
 fn copyable_id(ui: &mut Ui, value: &str, expanded: impl FnOnce() -> String) {
     ui.add(Label::new(value).truncate())
-        .on_hover_text(value)
+        .tooltip_above(value)
         .context_menu(|ui| {
             if ui.button("Copy resource ID").clicked() {
                 ui.ctx().copy_text(expanded());

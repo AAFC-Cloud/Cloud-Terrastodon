@@ -8,8 +8,6 @@ use crate::portal_azure_devops_work_items::show_azure_devops_work_items;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::resource_detail_header::resource_detail_header;
 use crate::scope_navigation::navigation_tile;
-use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
-use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
 use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
 use cloud_terrastodon_azure_devops::AzureDevOpsProjectId;
 use cloud_terrastodon_command::app_work::Loadable;
@@ -17,7 +15,6 @@ use eframe::egui::CentralPanel;
 use eframe::egui::Color32;
 use eframe::egui::Frame;
 use eframe::egui::Margin;
-use eframe::egui::Panel;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
 use std::borrow::Cow;
@@ -49,45 +46,33 @@ pub(crate) fn show_azure_devops_project(
 
     let pane = app.tabs.active_pane();
     let mut sidebar = app.tabs.pane_resource_navigation(pane);
-    let open = if sidebar.collapsed_vertically {
-        None
-    } else {
-        let expanded = sidebar.expanded;
-        let open = Panel::left(ui.make_persistent_id("devops-project-navigation"))
-            .exact_size(if expanded { 174.0 } else { 44.0 })
-            .resizable(false)
-            .frame(Frame::new().fill(Color32::WHITE))
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                sidebar_expansion_toggle(ui, &mut sidebar.expanded, "project navigation");
-                sidebar_vertical_collapse_toggle(
-                    ui,
-                    &mut sidebar.collapsed_vertically,
-                    "project navigation",
-                );
-                ScrollArea::vertical()
-                    .show(ui, |ui| {
-                        let mut destination = None;
-                        for section in PortalAzureDevOpsProjectView::ALL {
-                            if let Some(open) = navigation_tile(
-                                ui,
-                                section.label(),
-                                section.icon(),
-                                section == view,
-                                expanded,
-                                || section.target(organization, project),
-                            ) {
-                                destination = Some(open);
-                            }
+    let open = sidebar.show_resource(
+        ui,
+        "project navigation",
+        174.0,
+        Frame::new().fill(Color32::WHITE),
+        |ui, expanded| {
+            ScrollArea::vertical()
+                .show(ui, |ui| {
+                    let mut destination = None;
+                    for section in PortalAzureDevOpsProjectView::ALL {
+                        if let Some(open) = navigation_tile(
+                            ui,
+                            section.label(),
+                            section.icon(),
+                            section == view,
+                            expanded,
+                            || section.target(organization, project),
+                        ) {
+                            destination = Some(open);
                         }
-                        destination
-                    })
-                    .inner
-            })
-            .inner;
-        app.tabs.set_pane_resource_navigation(pane, sidebar);
-        open
-    };
+                    }
+                    destination
+                })
+                .inner
+        },
+    );
+    app.tabs.set_pane_resource_navigation(pane, sidebar);
     match open {
         Some(PortalTabOpen::Current(target)) => {
             app.tabs.replace_current(target);

@@ -1,3 +1,4 @@
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_mods::AddProgress;
 use eframe::egui::Frame;
 use eframe::egui::Label;
@@ -82,10 +83,10 @@ impl ModProgress {
                         column.weak(heading);
                         column
                             .add(Label::new(RichText::new(byte_count).monospace()).truncate())
-                            .on_hover_text("Bytes");
+                            .tooltip_above("Bytes");
                         column
                             .add(Label::new(RichText::new(file_count).monospace()).truncate())
-                            .on_hover_text("Files");
+                            .tooltip_above("Files");
                     }
                 });
             });

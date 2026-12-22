@@ -14,6 +14,7 @@ use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_table_sort::ReflectedTableSort;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_ollama_types::OllamaModel;
 use cloud_terrastodon_ollama_types::OllamaModelCapability;
 use cloud_terrastodon_shell::AgentChatSettings;
@@ -291,7 +292,7 @@ fn show_model_card(ui: &mut Ui, model: &OllamaModel, width: f32, needs_vision: b
         .corner_radius(8)
         .stroke(ui.visuals().widgets.inactive.bg_stroke);
     ui.add_enabled(unavailable.is_none(), card)
-        .on_hover_text(model.name.as_str())
+        .tooltip_above(model.name.as_str())
         .clicked()
 }
 
@@ -402,21 +403,21 @@ fn show_models(ui: &mut Ui, app: &mut MyApp) {
                     row.col(|ui| {
                         if let Some(maximum) = maximum {
                             ui.label(format_token_count(*maximum))
-                                .on_hover_text("Maximum token context advertised by the model");
+                                .tooltip_above("Maximum token context advertised by the model");
                         } else {
-                            ui.weak("—").on_hover_text("Model maximum unavailable");
+                            ui.weak("—").tooltip_above("Model maximum unavailable");
                         }
                     });
                     row.col(|ui| {
                         if let Some(loaded) = runner {
                             ui.label(format_token_count(*loaded))
-                                .on_hover_text("Runner context last reported by Ollama");
+                                .tooltip_above("Runner context last reported by Ollama");
                         } else if let Some(configured) = configured {
                             ui.add(Label::new(format!("{} configured", format_token_count(*configured))).truncate())
-                                .on_hover_text("Saved Modelfile num_ctx. Actual allocation becomes available when the model runs.");
+                                .tooltip_above("Saved Modelfile num_ctx. Actual allocation becomes available when the model runs.");
                         } else {
                             ui.weak("—")
-                                .on_hover_text("No loaded context or saved Modelfile override reported by Ollama");
+                                .tooltip_above("No loaded context or saved Modelfile override reported by Ollama");
                         }
                     });
                     let mut edited = None;
@@ -456,7 +457,7 @@ fn show_models(ui: &mut Ui, app: &mut MyApp) {
                     row.col(|ui| {
                         let description = capabilities_label(model);
                         ui.add(Label::new(&description).truncate())
-                            .on_hover_text(description);
+                            .tooltip_above(description);
                     });
                 });
             });
@@ -518,7 +519,7 @@ fn edit_model_context_default(
         && defaults.context_tokens != Some(maximum)
         && ui
             .small_button("Max")
-            .on_hover_text(format!(
+            .tooltip_above(format!(
                 "Set this model's default context to its maximum ({} tokens)",
                 format_token_count(maximum)
             ))
@@ -632,7 +633,7 @@ fn show_result_limits(
             let mut tokens = max_result_tokens_edit.unwrap_or(settings.max_result_tokens);
             if ui
                 .add(DragValue::new(&mut tokens).speed(128).suffix(" tokens"))
-                .on_hover_text(
+                .tooltip_above(
                     "Maximum estimated tokens shared for one tool result. Per-model defaults on the Models page and per-thread overrides in Limits inherit from this global default. Zero disables sharing.",
                 )
                 .changed()
@@ -647,7 +648,7 @@ fn show_result_limits(
                 unknown_context_tokens_edit.unwrap_or(settings.unknown_context_tokens);
             if ui
                 .add(DragValue::new(&mut tokens).speed(128).suffix(" tokens"))
-                .on_hover_text(
+                .tooltip_above(
                     "Total estimated tokens available between model replies when the active context window is unknown.",
                 )
                 .changed()

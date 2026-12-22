@@ -5,6 +5,7 @@ use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_table_sort::ReflectedTableSort;
 use crate::resource_snapshot::ResourceSnapshot;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_azure::AzureStorageAccountId;
 use cloud_terrastodon_azure::AzureStorageAccountProperties;
 use cloud_terrastodon_azure::Scope;
@@ -110,7 +111,7 @@ fn resource_link(ui: &mut Ui, scope: &ScopeImpl) -> Option<PortalTabOpen> {
     };
     let link = ui
         .link(escape_display(&target.title()))
-        .on_hover_text(escape_display(&id));
+        .tooltip_above(escape_display(&id));
     PortalTabOpen::from_response(&link, || target)
 }
 

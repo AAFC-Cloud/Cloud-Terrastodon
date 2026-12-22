@@ -4,6 +4,7 @@ use crate::gui_work_cache::GuiWorkCache;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_app::output::CommandError;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
@@ -767,7 +768,7 @@ impl NotebookCell {
             .corner_radius(4)
             .inner_margin(Margin {
                 left: Self::GUTTER,
-                right: 6,
+                right: 3,
                 top: 3,
                 bottom: 3,
             });
@@ -775,7 +776,8 @@ impl NotebookCell {
         let remove = matches!(toolbar, Some(NotebookCellAction::Remove));
         self.show_play(ui, area, editor_id, &mut run);
         let cell = frame.show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
+            let body_width = ui.available_width();
+            ui.set_min_width(body_width);
             ui.set_min_height(44.0);
             ui.spacing_mut().item_spacing.y = 5.0;
             let source_committed = self.show_source(ui, editor_id);
@@ -837,7 +839,7 @@ impl NotebookCell {
                 ui.horizontal_wrapped(|ui| {
                     let run_once = ui.button("Run once").clicked();
                     let trust = ui.button("Trust this cell and run")
-                        .on_hover_text("Keep this cell trusted while editing it in this window. A new paste requires review again.")
+                        .tooltip_above("Keep this cell trusted while editing it in this window. A new paste requires review again.")
                         .clicked();
                     if run_once || trust {
                         let advance = self.advance_after_review;
@@ -970,10 +972,15 @@ impl NotebookCell {
 
             if !demo_mode {
                 if let Some(notebook) = notebook {
-                    NotebookCellLogs::show(self.logs.as_mut(), ui, NotebookCellOutputShowArgs {
-                        pid: None,
-                        notebook: Some(notebook),
-                        cell: self.cell_uuid,
+                    // Output renderers can expand the parent Ui. Align the cell
+                    // address to the original editor width even for wide output.
+                    ui.scope(|ui| {
+                        ui.set_max_width(body_width);
+                        NotebookCellLogs::show(self.logs.as_mut(), ui, NotebookCellOutputShowArgs {
+                            pid: None,
+                            notebook: Some(notebook),
+                            cell: self.cell_uuid,
+                        });
                     });
                 }
                 if self.pending.is_some() {
@@ -1114,7 +1121,7 @@ impl NotebookCell {
                     .selected(shared)
                     .frame_when_inactive(shared),
             )
-            .on_hover_text(tooltip)
+            .tooltip_above(tooltip)
             .clicked()
         {
             let next = self.disclosure.toggled();
@@ -1135,9 +1142,9 @@ impl NotebookCell {
                 }
             })
             .response
-            .on_hover_text(trust.tooltip());
+            .tooltip_above(trust.tooltip());
         } else {
-            ui.weak(trust.label()).on_hover_text(trust.tooltip());
+            ui.weak(trust.label()).tooltip_above(trust.tooltip());
         }
     }
 

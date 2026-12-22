@@ -13,6 +13,7 @@ use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_auth::CloudTerrastodonAccountCatalogue;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountNamespace;
@@ -312,7 +313,7 @@ impl AzureTenantManager {
             let tenant = self.tenant_input.trim().parse::<AzureTenantId>().ok();
             if ui
                 .add_enabled(tenant.is_some(), Button::new("Track tenant"))
-                .on_disabled_hover_text("Enter the tenant's UUID")
+                .disabled_tooltip_above("Enter the tenant's UUID")
                 .clicked()
             {
                 return tenant.map(AzureTenantManagementAction::Track);

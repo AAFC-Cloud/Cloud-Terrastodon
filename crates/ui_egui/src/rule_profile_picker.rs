@@ -1,10 +1,15 @@
 use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_shell::AgentApprovalPolicy;
 use cloud_terrastodon_shell::CommandProfileId;
+use eframe::egui::Align;
 use eframe::egui::ComboBox;
+use eframe::egui::Layout;
+use eframe::egui::TextStyle;
 use eframe::egui::Ui;
+use eframe::egui::vec2;
 
 /// Pick a pinned profile or follow the default. The management link never
 /// changes a selection, even if the previously pinned name is unavailable.
@@ -27,26 +32,51 @@ pub(crate) fn show_rule_profile_picker(
         selected.to_string()
     };
     let mut manage = None;
-    ui.label("Profile");
-    ComboBox::from_id_salt("rule-profile")
-        .selected_text(label)
-        .width(170.0)
-        .show_ui(ui, |ui| {
-            ui.selectable_value(selected, CommandProfileId::default(), follows);
-            for id in profiles {
-                let name = id.to_string();
-                ui.selectable_value(selected, id, name);
+    // ComboBox starts a nested horizontal layout. Reserve the caption and the
+    // button together so a wrapping toolbar can move both to the next row.
+    let caption_width = ui
+        .painter()
+        .layout_no_wrap(
+            "Profile".to_owned(),
+            TextStyle::Body.resolve(ui.style()),
+            ui.visuals().text_color(),
+        )
+        .size()
+        .x
+        + ui.spacing().item_spacing.x;
+    let button_width = 170.0;
+    let width = ui.available_width().min(caption_width + button_width);
+    ui.allocate_ui_with_layout(
+        vec2(width, ui.spacing().interact_size.y),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            if width >= caption_width + button_width {
+                ui.label("Profile");
             }
-            ui.separator();
-            manage = PortalTabOpen::from_response(&ui.button("Manage profiles…"), || {
-                PortalTabTarget::Page(PortalPage::AgentChatTools)
-            });
-            if manage.is_some() {
-                ui.close();
-            }
-        })
-        .response
-        .on_hover_text("Controls execution and sharing of future tool results");
+            ComboBox::from_id_salt("rule-profile")
+                .selected_text(&label)
+                .truncate()
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(selected, CommandProfileId::default(), follows);
+                    for id in profiles {
+                        let name = id.to_string();
+                        ui.selectable_value(selected, id, name);
+                    }
+                    ui.separator();
+                    manage = PortalTabOpen::from_response(&ui.button("Manage profiles…"), || {
+                        PortalTabTarget::Page(PortalPage::AgentChatTools)
+                    });
+                    if manage.is_some() {
+                        ui.close();
+                    }
+                })
+                .response
+                .tooltip_above(format!(
+                    "Profile · {label}\nControls execution and sharing of future tool results"
+                ));
+        },
+    );
     manage
 }
 

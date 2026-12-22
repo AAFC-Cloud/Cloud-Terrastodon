@@ -1,5 +1,6 @@
 use crate::portal_filter_chip::portal_filter_chip;
 use crate::portal_search::portal_search;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_azure::AzureLocationName;
 use cloud_terrastodon_azure::AzureResourceGroup;
 use cloud_terrastodon_azure::SubscriptionId;
@@ -43,7 +44,7 @@ impl ResourceGroupFilters {
                                     let mut selected = self.subscriptions.contains_key(&id);
                                     if ui
                                         .checkbox(&mut selected, name.as_str())
-                                        .on_hover_text(id.to_string())
+                                        .tooltip_above(id.to_string())
                                         .changed()
                                     {
                                         changed = true;
@@ -93,7 +94,7 @@ impl ResourceGroupFilters {
                     let remove = ui
                         .push_id(id, |ui| {
                             ui.small_button(format!("Subscription · {name} ×"))
-                                .on_hover_text(format!("Remove filter for {id}"))
+                                .tooltip_above(format!("Remove filter for {id}"))
                                 .clicked()
                         })
                         .inner;

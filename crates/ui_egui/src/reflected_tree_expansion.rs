@@ -1,3 +1,4 @@
+use crate::response_tooltip::ResponseTooltip;
 use eframe::egui::Button;
 use eframe::egui::Id;
 use eframe::egui::Ui;
@@ -15,11 +16,11 @@ impl ReflectedTreeExpansion {
         ui.horizontal(|ui| {
             let expand_clicked = ui
                 .add_enabled(expand.is_some(), Button::new("+"))
-                .on_hover_text("Expand one level")
+                .tooltip_above("Expand one level")
                 .clicked();
             let collapse_clicked = ui
                 .add_enabled(collapse.is_some(), Button::new("-"))
-                .on_hover_text("Collapse one level")
+                .tooltip_above("Collapse one level")
                 .clicked();
             let change = if expand_clicked {
                 expand.map(|level| (level, true))

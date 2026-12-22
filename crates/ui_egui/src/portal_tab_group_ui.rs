@@ -4,6 +4,7 @@ use crate::portal_tab_group::PortalTabGroup;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_menu::menu_item;
 use crate::portal_tabs::PortalTabs;
+use crate::response_tooltip::ResponseTooltip;
 use eframe::egui::Atom;
 use eframe::egui::Button;
 use eframe::egui::Rect;
@@ -48,7 +49,7 @@ pub(crate) fn show_tab_group_header(
                             .gamma_multiply(if contains_active { 0.24 } else { 0.13 }),
                     ),
                 )
-                .on_hover_text(group.label());
+                .tooltip_above(group.label());
             response.widget_info(|| {
                 WidgetInfo::selected(
                     WidgetType::Button,
@@ -75,7 +76,7 @@ pub(crate) fn show_tab_group_header(
             if expanded {
                 ui.menu_button("⋯", |ui| show_group_menu(ui, group, action))
                     .response
-                    .on_hover_text("Tab group settings");
+                    .tooltip_above("Tab group settings");
             }
         });
     });
@@ -89,7 +90,7 @@ fn show_group_menu(ui: &mut Ui, group: &PortalTabGroup, action: &mut Option<Port
                 .hint_text("Tab group")
                 .desired_width(178.0),
         )
-        .on_hover_text("Group name");
+        .tooltip_above("Group name");
     if rename.changed() {
         *action = Some(PortalTabAction::RenameGroup(group.id, name));
     }
@@ -99,7 +100,7 @@ fn show_group_menu(ui: &mut Ui, group: &PortalTabGroup, action: &mut Option<Port
         ];
         for (color, title) in PortalTabGroup::COLORS.into_iter().zip(titles) {
             let swatch = Button::selectable(group.color == color, RichText::new("●").color(color));
-            if ui.add(swatch).on_hover_text(title).clicked() {
+            if ui.add(swatch).tooltip_above(title).clicked() {
                 *action = Some(PortalTabAction::SetGroupColor(group.id, color));
             }
         }

@@ -3,6 +3,7 @@ use crate::portal_filter_chip::portal_filter_chip;
 use crate::portal_search::portal_search;
 use crate::reflected_value::ReflectedValue;
 use crate::resource_inventory_row::ResourceInventoryRow;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_azure::AzureActivityLogEvent;
 use cloud_terrastodon_azure::AzureActivityLogScope;
 use cloud_terrastodon_azure::AzureResourceGroupId;
@@ -85,7 +86,7 @@ impl ScopeActivityFilters {
                             if ui
                                 .push_id(&canonical, |ui| {
                                     ui.selectable_label(selected, name)
-                                        .on_hover_text(scope.expanded_form())
+                                        .tooltip_above(scope.expanded_form())
                                         .clicked()
                                 })
                                 .inner

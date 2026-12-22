@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::OutputFormat;
 use cloud_terrastodon_command::app_work::Loadable;
@@ -90,7 +91,7 @@ pub(crate) fn show_audit_result<T, F>(
             let submit = ui.add_enabled(!loading, Button::new("Run audit")).clicked();
             if ui
                 .add_enabled(!loading, Checkbox::new(&mut clean, "Refresh cached data"))
-                .on_hover_text("Refresh audit inventories before fetching results (--clean)")
+                .tooltip_above("Refresh audit inventories before fetching results (--clean)")
                 .changed()
             {
                 ui.data_mut(|data| data.insert_temp(clean_id, clean));

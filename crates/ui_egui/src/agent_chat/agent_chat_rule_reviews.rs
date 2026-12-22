@@ -8,6 +8,7 @@ use crate::inventory_table::show_inventory_table;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::registry_view::request_inspector;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_shell::AgentRuleDefinition;
 use cloud_terrastodon_shell::AgentRuleId;
 use cloud_terrastodon_shell::AgentRuleRecord;
@@ -67,7 +68,7 @@ pub(super) fn show_rules(
             if !record.mandatory()
                 && ui
                     .small_button("Disable rule")
-                    .on_hover_text(
+                    .tooltip_above(
                         "Stop enforcing this revision and keep the proposed update disabled",
                     )
                     .clicked()
@@ -198,7 +199,7 @@ fn actions(ui: &mut Ui, record: &AgentRuleRecord) -> Option<SafetyRuleReviewDeci
     use SafetyRuleReviewDecision::KeepDisabled;
     if record.mandatory() {
         ui.weak("Built in")
-            .on_hover_text("Always enforced in this profile");
+            .tooltip_above("Always enforced in this profile");
         return None;
     }
     let current = &record.current;
@@ -293,7 +294,7 @@ fn show_rule_reviews<'a>(
                     let record = ordered[row.index()];
                     let current = &record.current;
                     row.col(|ui| {
-                        let response = ui.link(record.id.as_str()).on_hover_text(format!(
+                        let response = ui.link(record.id.as_str()).tooltip_above(format!(
                             "{} · {}\n{}",
                             record.id,
                             current.definition.target().label(),
@@ -315,7 +316,7 @@ fn show_rule_reviews<'a>(
                             state(current)
                         };
                         ui.add(Label::new(status).truncate())
-                            .on_hover_text(format!("Revision {}", current.revision));
+                            .tooltip_above(format!("Revision {}", current.revision));
                     });
                     if !compact {
                         row.col(|ui| {
@@ -326,7 +327,7 @@ fn show_rule_reviews<'a>(
                         row.col(|ui| {
                             let description = escape_display(&current.definition.summary());
                             ui.add(Label::new(&description).truncate())
-                                .on_hover_text(description);
+                                .tooltip_above(description);
                         });
                     }
                     if !compact {

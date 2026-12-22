@@ -95,10 +95,10 @@ impl MyApp {
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        if self.navigation_collapsed_vertically {
+                        if self.navigation.collapsed_vertically {
                             sidebar_vertical_expand_button(
                                 ui,
-                                &mut self.navigation_collapsed_vertically,
+                                &mut self.navigation.collapsed_vertically,
                                 "main navigation",
                                 false,
                             );

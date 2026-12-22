@@ -11,6 +11,7 @@ use crate::reflected_table_row_details::ReflectedTableRowDetails;
 use crate::reflected_table_rows::ReflectedTableRows;
 use crate::reflected_table_sort::ReflectedTableSort;
 use crate::reflected_value::ReflectedValue;
+use crate::response_tooltip::ResponseTooltip;
 use crate::table_filter::TableFilter;
 use crate::table_row_background::TableRowBackground;
 use eframe::egui::Align;
@@ -262,11 +263,11 @@ impl<'a> ReflectedTable<'a> {
         ui.horizontal(|ui| {
             let expand = ui
                 .add_enabled(can_expand, Button::new("+"))
-                .on_hover_text("Expand matching rows")
+                .tooltip_above("Expand matching rows")
                 .clicked();
             let collapse = ui
                 .add_enabled(can_collapse, Button::new("-"))
-                .on_hover_text("Collapse matching rows")
+                .tooltip_above("Collapse matching rows")
                 .clicked();
             if expand || collapse {
                 ui.data_mut(|data| {
@@ -754,7 +755,7 @@ impl<'a> ReflectedTable<'a> {
                                         Checkbox::without_text(&mut all)
                                             .indeterminate(indeterminate),
                                     )
-                                    .on_hover_text("Select visible rows")
+                                    .tooltip_above("Select visible rows")
                                     .changed()
                                 {
                                     for index in 0..row_count {
@@ -849,7 +850,7 @@ impl<'a> ReflectedTable<'a> {
                                                 Checkbox::without_text(&mut all)
                                                     .indeterminate(partial),
                                             )
-                                            .on_hover_text("Check all rows in this group")
+                                            .tooltip_above("Check all rows in this group")
                                             .changed()
                                         {
                                             for index in heading.visible_rows.clone() {
@@ -872,7 +873,7 @@ impl<'a> ReflectedTable<'a> {
                                 background.first_cell(&mut row, |ui| {
                                     if ui
                                         .add(Checkbox::without_text(&mut checked))
-                                        .on_hover_text("Select row")
+                                        .tooltip_above("Select row")
                                         .changed()
                                     {
                                         selection = Some((index, checked));
@@ -885,7 +886,7 @@ impl<'a> ReflectedTable<'a> {
                                     let open = expanded.contains(&id);
                                     if ui
                                         .add(Button::new(if open { "▾" } else { "▸" }).frame(false))
-                                        .on_hover_text(if open {
+                                        .tooltip_above(if open {
                                             "Collapse result"
                                         } else {
                                             "Expand result"
@@ -1021,7 +1022,7 @@ impl<'a> ReflectedTable<'a> {
                                                 )
                                                 .truncate(),
                                             )
-                                            .on_hover_text(secondary_text);
+                                            .tooltip_above(secondary_text);
                                             response
                                         })
                                         .inner
@@ -1034,7 +1035,7 @@ impl<'a> ReflectedTable<'a> {
                                         .and_then(|field| reflected.column(field))
                                         .and_then(ReflectedValue::table_text)
                                     {
-                                        response.on_hover_text(&identity).context_menu(|ui| {
+                                        response.tooltip_above(&identity).context_menu(|ui| {
                                             if ui.button("Copy identifier").clicked() {
                                                 ui.ctx().copy_text(identity);
                                                 ui.close();
@@ -1046,7 +1047,7 @@ impl<'a> ReflectedTable<'a> {
                                         });
                                     } else if let Some(cell) = inspect {
                                         response
-                                            .on_hover_text("Right-click to inspect")
+                                            .tooltip_above("Right-click to inspect")
                                             .context_menu(|ui| {
                                                 ScrollArea::both()
                                                     .max_width(360.0)
@@ -1054,7 +1055,7 @@ impl<'a> ReflectedTable<'a> {
                                                     .show(ui, |ui| cell.show(ui));
                                             });
                                     } else {
-                                        response.on_hover_text(text);
+                                        response.tooltip_above(text);
                                     }
                                 };
                                 if column_index == 0 && !self.selection_enabled && !expandable {

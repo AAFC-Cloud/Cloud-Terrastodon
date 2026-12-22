@@ -4,6 +4,7 @@ use crate::portal_storage_audit_row::PortalStorageAuditRow;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_table_sort::ReflectedTableSort;
+use crate::response_tooltip::ResponseTooltip;
 use crate::table_row_background::TableRowBackground;
 use crate::workers::load_subscriptions::load_subscriptions;
 use cloud_terrastodon_azure::Scope;
@@ -158,7 +159,7 @@ pub(crate) fn show_storage_audit_findings(
                                 };
                                 if ui
                                     .add(Button::new(arrow).frame(false))
-                                    .on_hover_text(action)
+                                    .tooltip_above(action)
                                     .clicked()
                                 {
                                     ui.data_mut(|data| {
@@ -187,13 +188,13 @@ pub(crate) fn show_storage_audit_findings(
                                 } else {
                                     text.weak()
                                 };
-                                ui.add(Label::new(text).truncate()).on_hover_text(label);
+                                ui.add(Label::new(text).truncate()).tooltip_above(label);
                             });
                             row.col(|ui| {
                                 if let Some(count) = count {
                                     ui.label(count.to_string());
                                 } else {
-                                    ui.weak("—").on_hover_text("Container count unavailable");
+                                    ui.weak("—").tooltip_above("Container count unavailable");
                                 }
                             });
                             row.col(|ui| {
@@ -223,7 +224,7 @@ pub(crate) fn show_storage_audit_findings(
                                 ui.add_space(22.0);
                                 let text = escape_display(label);
                                 ui.add(Label::new(RichText::new(&text).weak()).truncate())
-                                    .on_hover_text(text);
+                                    .tooltip_above(text);
                                 false
                             });
                             row.col(|ui| {
@@ -234,7 +235,7 @@ pub(crate) fn show_storage_audit_findings(
                                     .or(navigation.take());
                                 } else {
                                     let text = escape_display(value);
-                                    ui.add(Label::new(&text).truncate()).on_hover_text(text);
+                                    ui.add(Label::new(&text).truncate()).tooltip_above(text);
                                 }
                             });
                         }
@@ -272,6 +273,6 @@ fn audit_link(
     ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
     let link = ui
         .link(escape_display(label))
-        .on_hover_text(escape_display(&identifier));
+        .tooltip_above(escape_display(&identifier));
     PortalTabOpen::from_response(&link, target)
 }

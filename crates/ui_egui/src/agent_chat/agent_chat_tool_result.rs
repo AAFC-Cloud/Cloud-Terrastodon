@@ -9,6 +9,7 @@ use crate::preview_resize_grip::show_preview_resize_grip;
 use crate::reflected_output_table::ReflectedOutputTable;
 use crate::reflected_value::ReflectedValue;
 use crate::resource_output::format_label;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_app::OutputFormat;
 use cloud_terrastodon_app::OutputPresentation;
@@ -120,10 +121,10 @@ impl AgentChatToolResult {
         response
             .header_response
             .clone()
-            .on_hover_text(self.status.tooltip());
+            .tooltip_above(self.status.tooltip());
         if let Some(rate) = self.token_rate() {
             let tooltip = rate.format_detail("Command produced", Some("of tool output"));
-            response.header_response.on_hover_text(tooltip);
+            response.header_response.tooltip_above(tooltip);
         }
     }
 
@@ -184,7 +185,7 @@ impl AgentChatToolResult {
             if self.model_text.is_some() {
                 let choice = AgentChatResultPreviewFormat::ModelInput;
                 ui.selectable_value(&mut format, choice, choice.label())
-                    .on_hover_text("Exact text sent to Ollama as the tool message.");
+                    .tooltip_above("Exact text sent to Ollama as the tool message.");
             }
             if table.is_some() {
                 let choice = AgentChatResultPreviewFormat::Table;

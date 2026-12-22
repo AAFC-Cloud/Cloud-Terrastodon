@@ -11,15 +11,12 @@ use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::resource_detail_header::resource_detail_header;
 use crate::scope_navigation::navigation_tile;
-use crate::sidebar_expansion_toggle::sidebar_expansion_toggle;
-use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
 use crate::windows::azure_devops_projects_window::azure_devops_projects_ui;
 use cloud_terrastodon_azure_devops::AzureDevOpsOrganizationUrl;
 use eframe::egui::CentralPanel;
 use eframe::egui::Frame;
 use eframe::egui::Grid;
 use eframe::egui::Margin;
-use eframe::egui::Panel;
 use eframe::egui::Ui;
 
 pub(crate) fn show_azure_devops_organization(
@@ -60,52 +57,40 @@ pub(crate) fn show_azure_devops_organization(
 
     let pane = app.tabs.active_pane();
     let mut sidebar = app.tabs.pane_resource_navigation(pane);
-    let open = if sidebar.collapsed_vertically {
-        None
-    } else {
-        let expanded = sidebar.expanded;
-        let open = Panel::left(ui.make_persistent_id("devops-organization-navigation"))
-            .exact_size(if expanded { 174.0 } else { 44.0 })
-            .resizable(false)
-            .frame(Frame::NONE)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                sidebar_expansion_toggle(ui, &mut sidebar.expanded, "organization navigation");
-                sidebar_vertical_collapse_toggle(
-                    ui,
-                    &mut sidebar.collapsed_vertically,
-                    "organization navigation",
-                );
-                let overview = navigation_tile(
-                    ui,
-                    "Overview",
-                    DEVOPS_ICON,
-                    view == Overview,
-                    expanded,
-                    || Overview.target(organization),
-                );
-                let projects = navigation_tile(
-                    ui,
-                    "Projects",
-                    DEVOPS_PROJECT_ICON,
-                    view == Projects,
-                    expanded,
-                    || Projects.target(organization),
-                );
-                let users = navigation_tile(
-                    ui,
-                    "Users",
-                    page_icon(PortalPage::EntraUsers),
-                    view == Users,
-                    expanded,
-                    || Users.target(organization),
-                );
-                overview.or(projects).or(users)
-            })
-            .inner;
-        app.tabs.set_pane_resource_navigation(pane, sidebar);
-        open
-    };
+    let open = sidebar.show_resource(
+        ui,
+        "organization navigation",
+        174.0,
+        Frame::NONE,
+        |ui, expanded| {
+            let overview = navigation_tile(
+                ui,
+                "Overview",
+                DEVOPS_ICON,
+                view == Overview,
+                expanded,
+                || Overview.target(organization),
+            );
+            let projects = navigation_tile(
+                ui,
+                "Projects",
+                DEVOPS_PROJECT_ICON,
+                view == Projects,
+                expanded,
+                || Projects.target(organization),
+            );
+            let users = navigation_tile(
+                ui,
+                "Users",
+                page_icon(PortalPage::EntraUsers),
+                view == Users,
+                expanded,
+                || Users.target(organization),
+            );
+            overview.or(projects).or(users)
+        },
+    );
+    app.tabs.set_pane_resource_navigation(pane, sidebar);
     match open {
         Some(PortalTabOpen::Current(next)) => {
             app.tabs.replace_current(next);

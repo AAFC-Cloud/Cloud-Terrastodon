@@ -1,4 +1,5 @@
 use crate::notebook_value_preview::notebook_value_preview;
+use crate::response_tooltip::ResponseTooltip;
 use cloud_terrastodon_shell::ShellPipelineStep;
 use eframe::egui::Align2;
 use eframe::egui::Rect;
@@ -91,7 +92,7 @@ pub(super) fn show(
                         visuals.text_color(),
                     );
                     if bounds.right() > row.right() {
-                        response.on_hover_text(text);
+                        response.tooltip_above(text);
                     }
                 }
             });
