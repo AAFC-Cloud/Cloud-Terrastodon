@@ -115,7 +115,7 @@ pub struct MyApp {
     pub(crate) log_toasts: Vec<PortalLogToast>,
     pub(crate) pending_log_jumps: HashMap<PortalTabId, usize>,
     pub(crate) tabs: PortalTabs,
-    pub(crate) portal_address: Option<PortalAddress>,
+    pub(crate) portal_addresses: HashMap<PortalTabId, PortalAddress>,
     pub(crate) work_item_leave: Option<PortalWorkItemLeave>,
     pub(crate) portal_history: PortalHistory,
     demo_workspace: Option<Box<PortalDemoWorkspace>>,
@@ -226,7 +226,7 @@ impl MyApp {
             log_toasts: Vec::new(),
             pending_log_jumps: HashMap::new(),
             tabs,
-            portal_address: None,
+            portal_addresses: HashMap::new(),
             work_item_leave: None,
             portal_history: PortalHistory::default(),
             demo_workspace: None,
@@ -369,7 +369,7 @@ impl MyApp {
         self.background_work_logs = None;
         self.log_toasts.clear();
         self.log_capture.records_since(&mut self.log_toast_cursor);
-        self.portal_address = None;
+        self.portal_addresses.clear();
         self.apply_demo_inventory(catalogue);
         Ok(())
     }
@@ -584,7 +584,6 @@ impl MyApp {
         target: PortalTabTarget,
         destination: PortalPaneId,
         side: PortalSplitSide,
-        collapse_navigation: bool,
         source: Option<PortalTabId>,
         configure: impl FnOnce(&mut Self, PortalTabId),
     ) -> PortalTabId {
@@ -595,9 +594,7 @@ impl MyApp {
                 PortalTabTarget::Page(PortalPage::AzureDevOpsOrganizations)
             )
         });
-        let tab = self
-            .tabs
-            .open_in_split(target.clone(), destination, side, collapse_navigation);
+        let tab = self.tabs.open_in_split(target.clone(), destination, side);
         self.sync_azure_content();
         self.seed_tab_content(tab, source);
         if from_devops_list
@@ -646,6 +643,8 @@ impl MyApp {
     pub(crate) fn retain_open_tab_data(&mut self) {
         self.sync_azure_content();
         self.azure_tabs.retain(|id, _| self.tabs.retains_tab(*id));
+        self.portal_addresses
+            .retain(|id, _| self.tabs.tab(*id).is_some());
         self.helix.retain_tabs(|id| self.tabs.retains_tab(id));
         self.account_picker
             .retain_tabs(|id| self.tabs.tab(id).is_some());

@@ -5,6 +5,7 @@ use crate::sidebar_state::SidebarState;
 pub(crate) struct PortalPane {
     pub active: PortalTabId,
     pub tabs_rail: SidebarState,
+    pub main_navigation: SidebarState,
     pub resource_navigation: SidebarState,
 }
 
@@ -13,6 +14,7 @@ impl PortalPane {
         Self {
             active,
             tabs_rail: SidebarState::expanded(),
+            main_navigation: SidebarState::icons_only(),
             resource_navigation: SidebarState::expanded(),
         }
     }

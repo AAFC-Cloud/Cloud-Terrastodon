@@ -2,9 +2,11 @@ use crate::app::MyApp;
 use crate::icons::page_icon;
 use crate::portal_navigation_drag::PortalNavigationDrag;
 use crate::portal_page::PortalPage;
+use crate::portal_pane_id::PortalPaneId;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::response_tooltip::ResponseTooltip;
+use crate::sidebar_state::SidebarState;
 use eframe::egui::Align2;
 use eframe::egui::Button;
 use eframe::egui::Color32;
@@ -60,12 +62,31 @@ fn navigation_order(saved: &[String]) -> Vec<(PortalPage, &'static str)> {
 }
 
 impl MyApp {
-    /// A compact rail can expand to show destination labels without taking content space by default.
+    pub(crate) fn main_navigation_state(&self, pane: PortalPaneId) -> SidebarState {
+        if self.tabs.navigation.main_per_pane {
+            self.tabs.pane_main_navigation(pane)
+        } else {
+            self.navigation
+        }
+    }
+
+    pub(crate) fn set_main_navigation_state(&mut self, pane: PortalPaneId, state: SidebarState) {
+        if self.tabs.navigation.main_per_pane {
+            self.tabs.set_pane_main_navigation(pane, state);
+        } else {
+            self.navigation = state;
+        }
+    }
+
     pub fn portal_navigation(&mut self, ui: &mut Ui) {
-        let mut sidebar = self.navigation;
+        let pane = self.tabs.active_pane();
+        let mut sidebar = self.main_navigation_state(pane);
         sidebar.show(
             ui,
-            Id::new("portal_navigation"),
+            Id::new((
+                "portal_navigation",
+                self.tabs.navigation.main_per_pane.then_some(pane),
+            )),
             "main navigation",
             200.0,
             Frame::new().fill(Color32::from_rgb(250, 250, 250)),
@@ -176,7 +197,7 @@ impl MyApp {
                 });
             },
         );
-        self.navigation = sidebar;
+        self.set_main_navigation_state(pane, sidebar);
     }
 
     fn portal_navigation_item(

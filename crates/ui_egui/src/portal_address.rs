@@ -10,6 +10,7 @@ use crate::portal_azure_devops_organization_view::PortalAzureDevOpsOrganizationV
 use crate::portal_azure_devops_pipeline_view::PortalAzureDevOpsPipelineView;
 use crate::portal_azure_devops_project_view::PortalAzureDevOpsProjectView;
 use crate::portal_helix_server_view::PortalHelixServerView;
+use crate::portal_navigation_preferences::PortalNavigationPreferences;
 use crate::portal_omnibox::OMNIBOX_CONTENT_HEIGHT;
 use crate::portal_omnibox::PortalOmnibox;
 use crate::portal_page::PortalPage;
@@ -86,7 +87,6 @@ use eframe::egui::Align;
 use eframe::egui::Button;
 use eframe::egui::Color32;
 use eframe::egui::CursorIcon;
-use eframe::egui::Id;
 use eframe::egui::Layout;
 use eframe::egui::OpenUrl;
 use eframe::egui::Response;
@@ -816,7 +816,8 @@ impl PortalAddress {
     }
 
     fn show(&self, ui: &mut Ui, search: &str, omnibox: &mut PortalOmnibox) -> bool {
-        let format_id = Id::new("portal-address-format");
+        let preferences = PortalNavigationPreferences::load(ui.ctx());
+        let format_id = ui.make_persistent_id("portal-address-format");
         let selected = ui.data(|data| data.get_temp::<PortalAddressFormat>(format_id));
         let mut format = selected
             .filter(|&format| self.value(format).is_some())
@@ -835,10 +836,14 @@ impl PortalAddress {
                 .max_rect(rect.shrink(border.width))
                 .layout(Layout::right_to_left(Align::Center)),
         );
+        content.shrink_clip_rect(rect);
         content.spacing_mut().item_spacing.x = 0.0;
         content.spacing_mut().interact_size.y = OMNIBOX_CONTENT_HEIGHT;
-        content.add_space(8.0);
-        if let Some(url) = &self.azure_portal_url {
+        content.add_space(6.0);
+        if preferences.open_in_browser
+            && content.available_width() >= 100.0
+            && let Some(url) = &self.azure_portal_url
+        {
             open_in_browser(&mut content, url);
             content.add_space(4.0);
         }
@@ -846,7 +851,10 @@ impl PortalAddress {
         let mut leading_segment = None;
         let changed = content
             .with_layout(Layout::left_to_right(Align::Center), |ui| {
-                if let Some(current) = format {
+                if preferences.address_format
+                    && ui.available_width() >= 84.0
+                    && let Some(current) = format
+                {
                     let background = ui.painter().add(Shape::Noop);
                     let (choice, picker) = self.show_format_picker(ui, current);
                     let fill = ui.style().interact(&picker).weak_bg_fill;
@@ -856,7 +864,7 @@ impl PortalAddress {
                         ui.data_mut(|data| data.insert_temp(format_id, choice));
                     }
                 }
-                ui.add_space(10.0);
+                ui.add_space(6.0);
                 let title = self.target.title();
                 let address = format
                     .and_then(|format| self.value(format))
@@ -901,7 +909,8 @@ impl PortalAddress {
         let mut format = current;
         let picker = ui
             .scope(|ui| {
-                ui.spacing_mut().button_padding.x = 12.0;
+                let compact = ui.available_width() < 175.0;
+                ui.spacing_mut().button_padding.x = if compact { 6.0 } else { 10.0 };
                 let widgets = &mut ui.visuals_mut().widgets;
                 for visuals in [
                     &mut widgets.inactive,
@@ -912,10 +921,15 @@ impl PortalAddress {
                     visuals.expansion = 0.0;
                     visuals.bg_stroke = Stroke::NONE;
                 }
-                let button = Button::new(current.label())
-                    .right_text(RichText::new("▼").size(8.0))
-                    .min_size(Vec2::new(96.0, OMNIBOX_CONTENT_HEIGHT))
-                    .fill(Color32::TRANSPARENT);
+                let button = if compact {
+                    Button::new(RichText::new("▼").size(9.0))
+                        .min_size(Vec2::splat(OMNIBOX_CONTENT_HEIGHT))
+                } else {
+                    Button::new(current.label())
+                        .right_text(RichText::new("▼").size(8.0))
+                        .min_size(Vec2::new(86.0, OMNIBOX_CONTENT_HEIGHT))
+                }
+                .fill(Color32::TRANSPARENT);
                 MenuButton::from_button(button)
                     .ui(ui, |ui| {
                         ui.set_style(menu_style);
@@ -1339,7 +1353,8 @@ impl MyApp {
                 .map(|principal| principal.app_id),
             _ => None,
         };
-        if self.portal_address.as_ref().is_none_or(|address| {
+        let tab = self.tabs.active_id();
+        if self.portal_addresses.get(&tab).is_none_or(|address| {
             &address.target != target
                 || address.authentication != authentication
                 || address.devops_authentication != devops_authentication
@@ -1347,7 +1362,7 @@ impl MyApp {
                 || address.devops_project_name.as_deref() != devops_project_name
                 || address.application_client_id != application_client_id
         }) {
-            self.portal_address = Some(PortalAddress {
+            let address = PortalAddress {
                 target: target.clone(),
                 authentication,
                 devops_authentication,
@@ -1374,10 +1389,11 @@ impl MyApp {
                         application_client_id,
                     ),
                 },
-            });
+            };
+            self.portal_addresses.insert(tab, address);
         }
-        self.portal_address
-            .as_ref()
+        self.portal_addresses
+            .get(&tab)
             .is_some_and(|address| address.show(ui, &self.azure.resource_search, omnibox))
     }
 }

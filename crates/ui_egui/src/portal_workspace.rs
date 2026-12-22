@@ -29,10 +29,10 @@ use eframe::egui::UiBuilder;
 use std::sync::Arc;
 
 impl MyApp {
-    pub(crate) fn show_portal_workspace(&mut self, ui: &mut Ui, split_rails: bool) {
+    pub(crate) fn show_portal_workspace(&mut self, ui: &mut Ui) {
         let bounds = ui.available_rect_before_wrap();
         ui.set_min_size(bounds.size());
-        self.show_workspace_node(ui, &self.tabs.layout().clone(), bounds, split_rails);
+        self.show_workspace_node(ui, &self.tabs.layout().clone(), bounds);
         let mut handles = Vec::new();
         self.tabs.layout().split_handles(bounds, &mut handles);
         show_split_junctions(ui, &handles, |marker, bounds, center| {
@@ -40,18 +40,12 @@ impl MyApp {
         });
     }
 
-    fn show_workspace_node(
-        &mut self,
-        ui: &mut Ui,
-        layout: &PortalPaneLayout,
-        bounds: Rect,
-        split_rails: bool,
-    ) {
+    fn show_workspace_node(&mut self, ui: &mut Ui, layout: &PortalPaneLayout, bounds: Rect) {
         if !bounds.is_positive() {
             return;
         }
         match layout {
-            PortalPaneLayout::Pane(id) => self.show_workspace_pane(ui, *id, bounds, split_rails),
+            PortalPaneLayout::Pane(id) => self.show_workspace_pane(ui, *id, bounds),
             PortalPaneLayout::Split {
                 marker,
                 divider,
@@ -86,22 +80,16 @@ impl MyApp {
                         Color32::from_gray(224)
                     },
                 );
-                self.show_workspace_node(ui, &children[0], first, split_rails);
-                self.show_workspace_node(ui, &children[1], second, split_rails);
+                self.show_workspace_node(ui, &children[0], first);
+                self.show_workspace_node(ui, &children[1], second);
             }
         }
     }
 
-    fn show_workspace_pane(
-        &mut self,
-        ui: &mut Ui,
-        id: PortalPaneId,
-        bounds: Rect,
-        split_rails: bool,
-    ) {
-        if self.tabs.pane_active(id).is_none() {
+    fn show_workspace_pane(&mut self, ui: &mut Ui, id: PortalPaneId, bounds: Rect) {
+        let Some(initial_tab) = self.tabs.pane_active(id) else {
             return;
-        }
+        };
         let mut pane = ui.new_child(
             UiBuilder::new()
                 .id_salt(("portal-pane", id))
@@ -109,31 +97,28 @@ impl MyApp {
                 .layout(Layout::top_down(Align::Min)),
         );
         pane.shrink_clip_rect(bounds);
-        if split_rails {
-            self.portal_tabs_bar(&mut pane, id);
+        self.handle_pane_history_buttons(&pane, initial_tab);
+        if self.tabs.navigation.toolbar_per_pane {
+            self.pane_browser_toolbar(&mut pane, initial_tab);
         }
+        self.portal_tabs_bar(&mut pane, id);
         let Some(tab) = self.tabs.pane_active(id) else {
             return;
         };
         let Some(target) = self.tabs.tab(tab).map(|tab| tab.target().clone()) else {
             return;
         };
-        let content_bounds = pane.available_rect_before_wrap();
-        if !content_bounds.is_positive() {
-            return;
-        }
         let pressed = pane.input(|input| {
             input.pointer.any_pressed() && !input.pointer.button_pressed(PointerButton::Middle)
         });
         if pressed
             && self.tabs.active_id() != tab
-            && pane.rect_contains_pointer(content_bounds)
+            && pane.rect_contains_pointer(pane.available_rect_before_wrap())
             && let Some(index) = self.tabs.index_of(tab)
         {
             self.tabs.select(index);
             pane.ctx().request_repaint();
         }
-        track_alt_tab_drag(&pane, tab, content_bounds);
 
         let previous = self.tabs.active_id();
         self.tabs.set_active_for_render(tab);
@@ -145,32 +130,43 @@ impl MyApp {
         pane.ctx().data_mut(|data| {
             data.insert_temp(PortalNavigationDrag::rendering_tab_id(), tab);
         });
-        let margin = match &target {
-            PortalTabTarget::Page(page)
-                if *page != PortalPage::Home
-                    && !page.is_entra()
-                    && !page.is_about_section()
-                    && !page.is_audit_section()
-                    && !page.is_pim_section()
-                    && !page.is_shell_section() =>
-            {
-                Margin::symmetric(16, 12)
-            }
-            PortalTabTarget::ResourcesOfType(_) | PortalTabTarget::LocalPath(_) => {
-                Margin::symmetric(16, 12)
-            }
-            _ => Margin::ZERO,
-        };
-        let mut content = pane.new_child(
-            UiBuilder::new()
-                .id_salt(("portal-tab-content", tab))
-                .max_rect(content_bounds)
-                .layout(Layout::top_down(Align::Min)),
-        );
-        content.shrink_clip_rect(content_bounds);
-        Frame::NONE.inner_margin(margin).show(&mut content, |ui| {
-            self.show_portal_tab(ui, target.clone());
-        });
+        if self.tabs.navigation.main_per_pane {
+            self.portal_navigation(&mut pane);
+        }
+        let content_bounds = pane.available_rect_before_wrap();
+        // A navigation item can change the active tab while laying out the rail.
+        if content_bounds.is_positive()
+            && self.tabs.active_id() == tab
+            && self.tabs.active() == &target
+        {
+            track_alt_tab_drag(&pane, tab, content_bounds);
+            let margin = match &target {
+                PortalTabTarget::Page(page)
+                    if *page != PortalPage::Home
+                        && !page.is_entra()
+                        && !page.is_about_section()
+                        && !page.is_audit_section()
+                        && !page.is_pim_section()
+                        && !page.is_shell_section() =>
+                {
+                    Margin::symmetric(16, 12)
+                }
+                PortalTabTarget::ResourcesOfType(_) | PortalTabTarget::LocalPath(_) => {
+                    Margin::symmetric(16, 12)
+                }
+                _ => Margin::ZERO,
+            };
+            let mut content = pane.new_child(
+                UiBuilder::new()
+                    .id_salt(("portal-tab-content", tab))
+                    .max_rect(content_bounds)
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            content.shrink_clip_rect(content_bounds);
+            Frame::NONE.inner_margin(margin).show(&mut content, |ui| {
+                self.show_portal_tab(ui, target.clone());
+            });
+        }
         pane.ctx().data_mut(|data| {
             data.remove::<PortalTabId>(PortalNavigationDrag::rendering_tab_id());
         });
@@ -180,6 +176,32 @@ impl MyApp {
         }
         self.sync_azure_content();
         self.show_workspace_drop_target(&pane, id, bounds, content_bounds);
+    }
+
+    /// Render with this pane's tab and account. Only the focused pane may
+    /// consume address shortcuts. A click anywhere on the bar, including its
+    /// text editor, transfers focus before the next frame.
+    fn pane_browser_toolbar(&mut self, ui: &mut Ui, tab: PortalTabId) {
+        let previous = self.tabs.active_id();
+        self.tabs.set_active_for_render(tab);
+        self.sync_azure_content();
+        ui.data_mut(|data| data.insert_temp(PortalNavigationDrag::rendering_tab_id(), tab));
+        let bar = self.portal_browser_toolbar(ui, previous == tab);
+        ui.data_mut(|data| data.remove::<PortalTabId>(PortalNavigationDrag::rendering_tab_id()));
+        if previous != tab && self.tabs.active_id() == tab {
+            if ui.rect_contains_pointer(bar)
+                && ui.input(|input| {
+                    input.pointer.primary_pressed() || input.pointer.secondary_pressed()
+                })
+                && let Some(index) = self.tabs.index_of(tab)
+            {
+                self.tabs.select(index);
+                ui.ctx().request_repaint();
+            } else {
+                self.tabs.set_active_for_render(previous);
+            }
+            self.sync_azure_content();
+        }
     }
 
     fn show_workspace_drop_target(
@@ -196,9 +218,6 @@ impl MyApp {
             return;
         }
         if let Some(drag) = DragAndDrop::payload::<PortalTabDrag>(ui.ctx()) {
-            let Some(source) = drag.source_pane(&self.tabs) else {
-                return;
-            };
             let tabs = drag.tabs(&self.tabs);
             if tabs.is_empty() {
                 return;
@@ -216,7 +235,7 @@ impl MyApp {
                 if join {
                     self.tabs.move_tabs_to_pane(&tabs, destination);
                 } else {
-                    self.tabs.split_tabs(&tabs, source, destination, side);
+                    self.tabs.split_tabs(&tabs, destination, side);
                 }
                 self.sync_azure_content();
                 ui.ctx().request_repaint();
@@ -229,14 +248,7 @@ impl MyApp {
             let target = drag.open.target().clone();
             let configure = |app: &mut MyApp, tab| drag.seed_tab(app, tab);
             if let Some(side) = split {
-                self.open_split_tab_with(
-                    target,
-                    destination,
-                    side,
-                    true,
-                    drag.source_tab,
-                    configure,
-                );
+                self.open_split_tab_with(target, destination, side, drag.source_tab, configure);
             } else {
                 self.open_pane_tab_with(target, destination, drag.source_tab, configure);
             }
@@ -246,7 +258,7 @@ impl MyApp {
 }
 
 /// Show the destination before accepting a primary release. A side creates a
-/// collapsed split. The center of an existing split joins that pane instead.
+/// split with the chosen navigation defaults. A center drop joins an existing pane.
 fn navigation_drop(
     ui: &Ui,
     bounds: Rect,

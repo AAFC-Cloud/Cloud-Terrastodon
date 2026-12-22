@@ -1,36 +1,70 @@
 use crate::app::MyApp;
 use crate::portal_browser_control::PortalBrowserControl;
+use crate::portal_navigation_preferences::PortalNavigationPreferences;
 use crate::portal_omnibox::PortalOmnibox;
 use crate::portal_page::PortalPage;
+use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::portal_tabs::PortalTabs;
-use crate::sidebar_expansion_toggle::sidebar_vertical_expand_button;
 use eframe::egui::Align;
+use eframe::egui::Color32;
+use eframe::egui::Frame;
+use eframe::egui::Id;
 use eframe::egui::Key;
 use eframe::egui::Layout;
+use eframe::egui::Margin;
 use eframe::egui::Modifiers;
+use eframe::egui::Panel;
 use eframe::egui::PointerButton;
+use eframe::egui::Rect;
+use eframe::egui::Response;
+use eframe::egui::Sense;
 use eframe::egui::Ui;
+use eframe::egui::UiBuilder;
 use eframe::egui::Vec2;
 
 impl MyApp {
     pub(crate) fn handle_history_input(&mut self, ui: &Ui) {
         if ui.input_mut(|input| input.consume_key(Modifiers::CTRL, Key::H)) {
-            self.navigate(PortalPage::History);
+            self.navigate_current_tab(PortalTabTarget::Page(PortalPage::History));
             return;
         }
         let (back, forward) = ui.input_mut(|input| {
             let back = input.consume_key(Modifiers::ALT, Key::ArrowLeft)
-                || input.pointer.button_pressed(PointerButton::Extra1);
+                || (!self.tabs.is_split() && input.pointer.button_pressed(PointerButton::Extra1));
             let forward = input.consume_key(Modifiers::ALT, Key::ArrowRight)
-                || input.pointer.button_pressed(PointerButton::Extra2);
+                || (!self.tabs.is_split() && input.pointer.button_pressed(PointerButton::Extra2));
             (back, forward)
         });
         if back {
             self.step_portal_history(true);
         } else if forward {
             self.step_portal_history(false);
+        }
+    }
+
+    /// Side mouse buttons belong to the pane under the pointer even if
+    /// keyboard focus is still in another tab.
+    pub(crate) fn handle_pane_history_buttons(&mut self, ui: &Ui, tab: PortalTabId) {
+        if self.work_item_leave.is_some()
+            || !self.tabs.is_split()
+            || !ui.rect_contains_pointer(ui.max_rect())
+        {
+            return;
+        }
+        let (back, forward) = ui.input(|input| {
+            (
+                input.pointer.button_pressed(PointerButton::Extra1),
+                input.pointer.button_pressed(PointerButton::Extra2),
+            )
+        });
+        if (back || forward)
+            && let Some(index) = self.tabs.index_of(tab)
+        {
+            self.tabs.select(index);
+            self.sync_azure_content();
+            self.step_portal_history(back);
         }
     }
 
@@ -57,6 +91,7 @@ impl MyApp {
         let tab = self.tabs.active_id();
         self.confirm_work_item_leave([tab], move |app| {
             if app.select_tab_for_navigation(tab) && navigate(&mut app.tabs) {
+                app.record_portal_visit();
                 app.after_history_navigation();
             }
         })
@@ -67,16 +102,23 @@ impl MyApp {
         self.retain_open_tab_data();
     }
 
-    /// Render browser navigation and the address and resource search field.
-    pub(crate) fn show_portal_browser_toolbar(&mut self, ui: &mut Ui, target: &PortalTabTarget) {
-        let (visits, current) = self.tabs.history();
-        let can_go_back = current > 0;
-        let can_go_forward = current + 1 < visits.len();
-        let can_refresh = self.can_refresh_portal_view(target);
-        let can_go_home = *target != PortalTabTarget::Page(PortalPage::Home);
-        let can_open_history = *target != PortalTabTarget::Page(PortalPage::History);
+    pub(crate) fn portal_browser_toolbar(&mut self, ui: &mut Ui, focused: bool) -> Rect {
+        toolbar_panel(ui, |ui| {
+            let target = self.tabs.active().clone();
+            self.show_portal_browser_toolbar(ui, &target, focused);
+        })
+    }
 
-        let id = ui.make_persistent_id((
+    fn show_portal_browser_toolbar(
+        &mut self,
+        ui: &mut Ui,
+        target: &PortalTabTarget,
+        focused: bool,
+    ) {
+        let can_refresh = self.tabs.navigation.refresh && self.can_refresh_portal_view(target);
+        // Drafts belong to their tab, including when switching between one
+        // toolbar per window and one per pane.
+        let id = Id::new((
             "omnibox",
             self.tabs.active_id(),
             self.tabs
@@ -86,72 +128,20 @@ impl MyApp {
         let mut omnibox = ui
             .data_mut(|d| d.remove_temp::<PortalOmnibox>(id))
             .unwrap_or_default();
-        omnibox.shortcuts(ui);
+        if focused {
+            omnibox.shortcuts(ui);
+        }
         let (action, submit) = omnibox.with_toolbar(ui, id, |ui, omnibox| {
-            let mut submit = false;
-            let action = ui
-                .allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), PortalBrowserControl::SIZE),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        if self.navigation.collapsed_vertically {
-                            sidebar_vertical_expand_button(
-                                ui,
-                                &mut self.navigation.collapsed_vertically,
-                                "main navigation",
-                                false,
-                            );
-                        }
-                        let mut action = None;
-                        for (control, enabled) in [
-                            (PortalBrowserControl::Back, can_go_back),
-                            (PortalBrowserControl::Forward, can_go_forward),
-                            (PortalBrowserControl::Refresh, can_refresh),
-                            (PortalBrowserControl::Home, can_go_home),
-                        ] {
-                            if matches!(control, PortalBrowserControl::Forward) && !enabled {
-                                continue;
-                            }
-                            let response = control.show(ui, enabled, &self.tabs);
-                            if response.clicked() || response.middle_clicked() {
-                                action = Some((control, response));
-                            }
-                        }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let response = PortalBrowserControl::History.show(
-                                ui,
-                                can_open_history,
-                                &self.tabs,
-                            );
-                            if response.clicked() || response.middle_clicked() {
-                                action = Some((PortalBrowserControl::History, response));
-                            }
-                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                if ui.selectable_label(omnibox.studio, "Studio").clicked() {
-                                    let expression = match target {
-                                        PortalTabTarget::Operation { address, .. } => {
-                                            Some(address.to_string())
-                                        }
-                                        _ => None,
-                                    };
-                                    omnibox.toggle_studio(expression);
-                                    ui.ctx().request_repaint();
-                                }
-                                if !omnibox.studio {
-                                    submit = ui
-                                        .push_id(id, |ui| {
-                                            self.show_portal_address(ui, target, omnibox)
-                                        })
-                                        .inner;
-                                }
-                            });
-                        });
-                        action
-                    },
-                )
-                .inner;
-
+            let (action, address) = browser_toolbar_row(ui, &self.tabs, omnibox, can_refresh);
+            let submit = address.is_some_and(|rect| {
+                let mut editor = ui.new_child(
+                    UiBuilder::new()
+                        .id_salt(("address", self.tabs.active_id()))
+                        .max_rect(rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                self.show_portal_address(&mut editor, target, omnibox)
+            });
             (action, submit)
         });
         if let Some((target, search)) = omnibox.submission(ui, submit) {
@@ -200,8 +190,234 @@ impl MyApp {
                 self.navigate_current_tab(PortalTabTarget::Page(PortalPage::Home));
             }
             PortalBrowserControl::History => {
-                self.navigate(PortalPage::History);
+                self.navigate_current_tab(PortalTabTarget::Page(PortalPage::History));
             }
         }
+    }
+}
+
+fn toolbar_panel(ui: &mut Ui, controls: impl FnOnce(&mut Ui)) -> Rect {
+    let toolbar = Panel::top(ui.make_persistent_id("portal_browser_toolbar"))
+        .resizable(false)
+        .frame(
+            Frame::new()
+                .fill(Color32::from_rgb(245, 248, 251))
+                .inner_margin(Margin::symmetric(6, 2)),
+        )
+        .show(ui, controls);
+    PortalNavigationPreferences::toolbar_context_menu(ui, &toolbar.response);
+    toolbar.response.rect
+}
+
+/// Fit the address editor to the space after the visible controls. When
+/// there is too little room, move it and History together to a second row.
+fn browser_toolbar_row(
+    ui: &mut Ui,
+    tabs: &PortalTabs,
+    omnibox: &mut PortalOmnibox,
+    can_refresh: bool,
+) -> (Option<(PortalBrowserControl, Response)>, Option<Rect>) {
+    let prefs = tabs.navigation;
+    let (visits, current) = tabs.history();
+    let target = tabs.active();
+    let mut action = None;
+    let mut address = None;
+    let height = PortalBrowserControl::SIZE;
+    ui.horizontal_wrapped(|ui| {
+        ui.set_min_height(height);
+        ui.spacing_mut().item_spacing = Vec2::splat(2.0);
+        ui.spacing_mut().interact_size.y = height;
+        for (control, visible, enabled) in [
+            (PortalBrowserControl::Back, prefs.back, current > 0),
+            (
+                PortalBrowserControl::Forward,
+                prefs.forward,
+                current + 1 < visits.len(),
+            ),
+            (PortalBrowserControl::Refresh, prefs.refresh, can_refresh),
+            (
+                PortalBrowserControl::Home,
+                prefs.home,
+                *target != PortalTabTarget::Page(PortalPage::Home),
+            ),
+        ] {
+            if visible {
+                let response = control.show(ui, enabled, tabs);
+                if response.clicked() || response.middle_clicked() {
+                    action = Some((control, response));
+                }
+            }
+        }
+        if (prefs.studio || omnibox.studio)
+            && ui.selectable_label(omnibox.studio, "Studio").clicked()
+        {
+            let expression = match target {
+                PortalTabTarget::Operation { address, .. } => Some(address.to_string()),
+                _ => None,
+            };
+            omnibox.toggle_studio(expression);
+            ui.ctx().request_repaint();
+        }
+        let show_address = !omnibox.studio && (prefs.address || omnibox.editing());
+        if show_address || prefs.history {
+            let remaining = ui.available_size_before_wrap().x;
+            let history_width = if prefs.history {
+                height + ui.spacing().item_spacing.x
+            } else {
+                0.0
+            };
+            let preferred = history_width + if show_address { 150.0 } else { 0.0 };
+            let width = if remaining < preferred {
+                ui.available_width()
+            } else {
+                remaining
+            };
+            ui.allocate_ui_with_layout(
+                Vec2::new(width, height),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    if prefs.history {
+                        let response = PortalBrowserControl::History.show(
+                            ui,
+                            *target != PortalTabTarget::Page(PortalPage::History),
+                            tabs,
+                        );
+                        if response.clicked() || response.middle_clicked() {
+                            action = Some((PortalBrowserControl::History, response));
+                        }
+                    }
+                    if show_address && ui.available_width() > 0.0 {
+                        address = Some(
+                            ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), height),
+                                Sense::hover(),
+                            )
+                            .0,
+                        );
+                    }
+                },
+            );
+        }
+    });
+    (action, address)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::portal_split_side::PortalSplitSide;
+    use eframe::egui::Context;
+    use eframe::egui::Event;
+    use eframe::egui::Pos2;
+    use eframe::egui::RawInput;
+    use eframe::egui::Shape;
+    use eframe::egui::TextEdit;
+    use eframe::egui::pos2;
+    use eframe::egui::vec2;
+
+    #[test]
+    fn split_toolbars_keep_their_history_and_wrap_before_clipping_the_address() {
+        let ctx = Context::default();
+        let mut tabs = PortalTabs::default();
+        let left = tabs.active_id();
+        tabs.navigate_current(PortalTabTarget::Page(PortalPage::Resources));
+        let right = tabs.open_in_split(
+            PortalTabTarget::Page(PortalPage::Logs),
+            tabs.active_pane(),
+            PortalSplitSide::Right,
+        );
+        tabs.navigate_current(PortalTabTarget::Page(PortalPage::BackgroundWork));
+        assert!(tabs.back());
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1024., 420.))),
+                ..Default::default()
+            },
+            |ui| {
+                for (tab, x, width) in [(left, 0., 736.), (right, 740., 272.)] {
+                    tabs.set_active_for_render(tab);
+                    let bounds = Rect::from_min_size(pos2(x, 0.), vec2(width, 420.));
+                    let mut pane = ui.new_child(UiBuilder::new().id_salt(tab).max_rect(bounds));
+                    pane.shrink_clip_rect(bounds);
+                    let rect = toolbar_panel(&mut pane, |ui| {
+                        let (_, address) =
+                            browser_toolbar_row(ui, &tabs, &mut PortalOmnibox::default(), true);
+                        let address = address.unwrap();
+                        assert!(
+                            bounds.contains_rect(address),
+                            "address {address:?} outside {bounds:?}"
+                        );
+                        assert!(address.width() > 150.0, "address {address:?}");
+                        if tab == left {
+                            assert_eq!(
+                                PortalBrowserControl::Back.destination(&tabs),
+                                Some(PortalTabTarget::Page(PortalPage::Home))
+                            );
+                            assert_eq!(PortalBrowserControl::Forward.destination(&tabs), None);
+                        } else {
+                            assert_eq!(PortalBrowserControl::Back.destination(&tabs), None);
+                            assert_eq!(
+                                PortalBrowserControl::Forward.destination(&tabs),
+                                Some(PortalTabTarget::Page(PortalPage::BackgroundWork))
+                            );
+                        }
+                    });
+                    assert!(bounds.contains_rect(rect));
+                    assert_eq!(rect.height() > 50., tab == right, "panel {rect:?}");
+                }
+            },
+        );
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn right_click_on_an_address_edits_visibility_and_placement_independently() {
+        let ctx = Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.);
+        let run = |events| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(620., 510.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    toolbar_panel(ui, |ui| {
+                        let mut address = "ct example".to_owned();
+                        ui.add(TextEdit::singleline(&mut address).desired_width(f32::INFINITY));
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let click = |pos, button| {
+            let event = |pressed| Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            run(vec![Event::PointerMoved(pos), event(true)]);
+            run(vec![event(false)]);
+            run(vec![])
+        };
+        run(vec![]);
+        let mut output = click(pos2(60., 10.), PointerButton::Secondary);
+        for label in ["Home", "Browser toolbar per split"] {
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing toolbar setting {label}"));
+            output = click(pos, PointerButton::Primary);
+        }
+        let prefs = PortalNavigationPreferences::load(&ctx);
+        assert!(prefs.home && !prefs.toolbar_per_pane && prefs.main_per_pane);
     }
 }

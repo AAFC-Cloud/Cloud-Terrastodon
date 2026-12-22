@@ -195,6 +195,7 @@ mod portal_log_toast;
 mod portal_log_ui;
 pub mod portal_navigation;
 mod portal_navigation_drag;
+mod portal_navigation_preferences;
 mod portal_omnibox;
 pub mod portal_page;
 mod portal_pane;
@@ -299,6 +300,7 @@ mod shell_command_details;
 mod shell_command_row;
 mod shell_navigation;
 mod sidebar_expansion_toggle;
+mod sidebar_presentation;
 mod sidebar_state;
 #[cfg(windows)]
 mod sta_apartment;

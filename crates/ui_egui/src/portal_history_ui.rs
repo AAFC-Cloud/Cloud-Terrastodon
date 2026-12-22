@@ -51,6 +51,7 @@ impl MyApp {
             .and_then(|content| content.authentication)
             .filter(|_| PortalHistoryEntry::uses_azure_authentication(&target));
         self.portal_history.record(PortalHistoryEntry {
+            tab: Some(tab),
             target,
             title,
             visited_at: Timestamp::now(),
@@ -60,13 +61,28 @@ impl MyApp {
     }
 
     pub(crate) fn show_portal_history(&mut self, ui: &mut Ui) {
-        let entries = self.portal_history.visible(self.azure.authentication);
+        let tab = self.tabs.active_id();
+        let view = ui.make_persistent_id(("history-this-tab", tab));
+        let mut this_tab = ui.data(|data| data.get_temp::<bool>(view)).unwrap_or(true);
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut this_tab, true, "This tab");
+            ui.selectable_value(&mut this_tab, false, "All history");
+        });
+        ui.data_mut(|data| data.insert_temp(view, this_tab));
+        ui.separator();
+        let entries = self
+            .portal_history
+            .visible(self.azure.authentication, this_tab.then_some(tab));
         if entries.is_empty() {
-            ui.label("No pages visited yet.");
+            ui.label(if this_tab {
+                "No pages visited in this tab yet."
+            } else {
+                "No pages visited yet."
+            });
             return;
         }
         let target = ScrollArea::vertical()
-            .id_salt("portal_history")
+            .id_salt(("portal_history", this_tab))
             .show(ui, |ui| {
                 let mut target = None;
                 let zone = TimeZone::system();
@@ -97,7 +113,9 @@ impl MyApp {
                         .truncate();
                         let response = ui.add(button).tooltip_above(title);
                         if let Some(action) =
-                            PortalTabOpen::from_response(&response, || entry.target.clone())
+                            PortalTabOpen::from_navigation_response(&response, || {
+                                entry.target.clone()
+                            })
                         {
                             target = Some(action);
                         }

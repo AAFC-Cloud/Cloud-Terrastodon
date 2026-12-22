@@ -39,16 +39,6 @@ impl PortalTabDrag {
         }
     }
 
-    /// Find the rail where the drag started, even for a selection spanning panes.
-    pub fn source_pane(self, tabs: &PortalTabs) -> Option<PortalPaneId> {
-        match self {
-            Self::Tab(id) | Self::PinnedTab(id) | Self::Tabs(id) => {
-                tabs.tab(id).map(|tab| tab.pane)
-            }
-            Self::Group(group) => tabs.group_pane(group),
-        }
-    }
-
     fn transfer(self, tabs: &PortalTabs, target: PortalPaneId) -> Option<PortalTabAction> {
         let crosses_panes = match self {
             Self::Tab(id) | Self::PinnedTab(id) => {
@@ -363,7 +353,6 @@ mod tests {
         tabs.split_tabs(
             &[destination_tab],
             tabs.active_pane(),
-            tabs.active_pane(),
             PortalSplitSide::Right,
         );
         let destination = tabs.active_pane();
@@ -447,23 +436,22 @@ mod tests {
     }
 
     #[test]
-    fn splitting_a_cross_pane_selection_copies_the_drag_anchor_rail() {
+    fn splitting_a_cross_pane_selection_uses_the_new_pane_preference() {
         let mut tabs = PortalTabs::default();
         let home = tabs.active_id();
         let left = tabs.active_pane();
         tabs.open_kept(PortalTabTarget::Page(PortalPage::Logs));
         let logs = tabs.active_id();
-        tabs.split_tabs(&[logs], left, left, PortalSplitSide::Right);
+        tabs.split_tabs(&[logs], left, PortalSplitSide::Right);
         let right = tabs.active_pane();
-        tabs.set_pane_expanded(right, false);
+        tabs.set_pane_expanded(right, true);
         tabs.select_from_rail(home, Modifiers::CTRL);
         tabs.select_from_rail(logs, Modifiers::CTRL);
 
         let drag = PortalTabDrag::Tabs(logs);
         let moving = drag.tabs(&tabs);
         assert_eq!(moving, [home, logs]);
-        let source = drag.source_pane(&tabs).unwrap();
-        tabs.split_tabs(&moving, source, left, PortalSplitSide::Bottom);
+        tabs.split_tabs(&moving, left, PortalSplitSide::Bottom);
 
         assert!(tabs.pane_expanded(left));
         assert!(!tabs.pane_expanded(tabs.active_pane()));
@@ -476,7 +464,7 @@ mod tests {
         let destination = tabs.active_pane();
         tabs.open_kept(PortalTabTarget::Page(PortalPage::Logs));
         let logs = tabs.active_id();
-        tabs.split_tabs(&[logs], destination, destination, PortalSplitSide::Right);
+        tabs.split_tabs(&[logs], destination, PortalSplitSide::Right);
 
         let action = drag_to(
             PortalTabDrag::Tab(logs),

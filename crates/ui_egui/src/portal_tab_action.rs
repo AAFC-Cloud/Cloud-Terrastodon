@@ -97,7 +97,7 @@ impl MyApp {
             PortalTabAction::ExitSplit(tab) => self.tabs.exit_split(tab),
             PortalTabAction::Split(tab, side) => {
                 if let Some(pane) = self.tabs.tab(tab).map(|tab| tab.pane) {
-                    self.tabs.split_tabs(&[tab], pane, pane, side);
+                    self.tabs.split_tabs(&[tab], pane, side);
                 }
             }
             PortalTabAction::Refresh(tab) => {

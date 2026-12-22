@@ -774,7 +774,6 @@ mod tests {
         tabs.split_tabs(
             &[second],
             pane,
-            pane,
             crate::portal_split_side::PortalSplitSide::Right,
         );
         let mut pages = HashMap::new();

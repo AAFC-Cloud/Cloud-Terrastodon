@@ -1,3 +1,4 @@
+use crate::portal_navigation_preferences::PortalNavigationPreferences;
 use crate::portal_page::PortalPage;
 use crate::portal_pane::PortalPane;
 use crate::portal_pane_id::PortalPaneId;
@@ -30,6 +31,7 @@ pub(crate) struct PortalTabs {
     active: usize,
     layout: PortalPaneLayout,
     panes: HashMap<PortalPaneId, PortalPane>,
+    pub navigation: PortalNavigationPreferences,
     selected: HashSet<PortalTabId>,
     // Pinned tabs occupy the first positions. Each tab group's members are contiguous.
     groups: Vec<PortalTabGroup>,
@@ -50,6 +52,7 @@ impl Default for PortalTabs {
             active: 0,
             layout: PortalPaneLayout::Pane(PortalPaneId::default()),
             panes: HashMap::from([(PortalPaneId::default(), PortalPane::new(PortalTabId(0)))]),
+            navigation: PortalNavigationPreferences::default(),
             selected: HashSet::new(),
             groups: Vec::new(),
             closed: Vec::new(),
@@ -163,6 +166,18 @@ impl PortalTabs {
         }
     }
 
+    pub fn pane_main_navigation(&self, pane: PortalPaneId) -> SidebarState {
+        self.panes
+            .get(&pane)
+            .map_or(SidebarState::icons_only(), |pane| pane.main_navigation)
+    }
+
+    pub fn set_pane_main_navigation(&mut self, pane: PortalPaneId, state: SidebarState) {
+        if let Some(pane) = self.panes.get_mut(&pane) {
+            pane.main_navigation = state;
+        }
+    }
+
     pub fn pane_resource_navigation(&self, pane: PortalPaneId) -> SidebarState {
         self.panes
             .get(&pane)
@@ -232,10 +247,26 @@ impl PortalTabs {
         }
     }
 
+    /// All new panes, including dragged tab selections, use the same defaults.
+    /// A center drop into an existing pane leaves its layout alone.
+    fn split_pane(
+        &mut self,
+        active: PortalTabId,
+        destination: PortalPaneId,
+        side: PortalSplitSide,
+    ) -> Option<PortalPaneId> {
+        let new = PortalPaneId(self.next_pane_id);
+        if !self.layout.split(destination, new, side) {
+            return None;
+        }
+        self.next_pane_id += 1;
+        self.panes.insert(new, self.navigation.new_split(active));
+        Some(new)
+    }
+
     pub fn split_tabs(
         &mut self,
         tabs: &[PortalTabId],
-        source: PortalPaneId,
         destination: PortalPaneId,
         side: PortalSplitSide,
     ) {
@@ -246,17 +277,9 @@ impl PortalTabs {
         else {
             return;
         };
-        let pane = PortalPane {
-            active: first,
-            tabs_rail: self.pane_tabs_rail(source),
-            resource_navigation: self.pane_resource_navigation(source),
-        };
-        let new = PortalPaneId(self.next_pane_id);
-        if !self.layout.split(destination, new, side) {
+        let Some(new) = self.split_pane(first, destination, side) else {
             return;
-        }
-        self.next_pane_id += 1;
-        self.panes.insert(new, pane);
+        };
         if !self
             .tabs
             .iter()
@@ -487,7 +510,6 @@ impl PortalTabs {
         target: PortalTabTarget,
         destination: PortalPaneId,
         side: PortalSplitSide,
-        collapse_navigation: bool,
     ) -> PortalTabId {
         let destination = if self.panes.contains_key(&destination) {
             destination
@@ -496,28 +518,9 @@ impl PortalTabs {
         };
         let mut tab = self.new_tab(target, false);
         let id = tab.id;
-        let new_pane = PortalPaneId(self.next_pane_id);
-        if !self.layout.split(destination, new_pane, side) {
-            tab.pane = destination;
-            self.insert_and_select(self.tabs.len(), tab);
-            return id;
-        }
-        self.next_pane_id += 1;
-        let mut tabs_rail = self.pane_tabs_rail(destination);
-        let mut resource_navigation = self.pane_resource_navigation(destination);
-        if collapse_navigation {
-            tabs_rail = tabs_rail.collapsed_vertically();
-            resource_navigation = resource_navigation.collapsed_vertically();
-        }
-        self.panes.insert(
-            new_pane,
-            PortalPane {
-                active: id,
-                tabs_rail,
-                resource_navigation,
-            },
-        );
-        tab.pane = new_pane;
+        tab.pane = self
+            .split_pane(id, destination, side)
+            .unwrap_or(destination);
         self.insert_and_select(self.tabs.len(), tab);
         id
     }
@@ -984,7 +987,7 @@ mod tests {
         let logs = tabs.open_background(PortalTabTarget::Page(PortalPage::Logs));
         let resources = tabs.open_background(PortalTabTarget::Page(PortalPage::Resources));
         let about = tabs.open_background(PortalTabTarget::Page(PortalPage::About));
-        tabs.split_tabs(&[logs], left, left, PortalSplitSide::Right);
+        tabs.split_tabs(&[logs], left, PortalSplitSide::Right);
         let right = tabs.active_pane();
         assert_eq!(tabs.adjacent_tab(false), None);
         assert_eq!(tabs.adjacent_tab(true), None);
@@ -1007,7 +1010,7 @@ mod tests {
         tabs.open_kept(logs.clone());
         let active = tabs.active_id();
         let left = tabs.active_pane();
-        tabs.split_tabs(&[active], left, left, PortalSplitSide::Right);
+        tabs.split_tabs(&[active], left, PortalSplitSide::Right);
         let right = tabs.active_pane();
         let (visits, cursor) = tabs.history();
         let visits = visits.to_vec();
@@ -1034,7 +1037,7 @@ mod tests {
         tabs.open_kept(PortalTabTarget::Page(PortalPage::Logs));
         let logs = tabs.active_id();
         let left = tabs.active_pane();
-        tabs.split_tabs(&[logs], left, left, PortalSplitSide::Right);
+        tabs.split_tabs(&[logs], left, PortalSplitSide::Right);
         let right = tabs.active_pane();
         assert_eq!(tabs.pane_active(left), Some(home));
         assert_eq!(tabs.pane_active(right), Some(logs));
@@ -1073,12 +1076,11 @@ mod tests {
         tabs.select_from_rail(resources, Modifiers::SHIFT);
         let moving = tabs.dragged_tabs(resources);
         assert_eq!(moving, [resources, logs]);
-        tabs.split_tabs(&moving, left, left, PortalSplitSide::Right);
+        tabs.split_tabs(&moving, left, PortalSplitSide::Right);
         let right = tabs.active_pane();
-        assert!(tabs.pane_expanded(right));
-        tabs.set_pane_expanded(right, false);
-        assert!(tabs.pane_expanded(left));
         assert!(!tabs.pane_expanded(right));
+        tabs.set_pane_expanded(right, true);
+        assert!(tabs.pane_expanded(left));
         assert_eq!(tabs.pane_active(left), Some(home));
         assert_eq!(
             tabs.iter_in_pane(right)
@@ -1087,11 +1089,10 @@ mod tests {
             moving
         );
 
-        tabs.split_tabs(&[logs], right, right, PortalSplitSide::Bottom);
+        tabs.split_tabs(&[logs], right, PortalSplitSide::Bottom);
         let below = tabs.active_pane();
         assert!(!tabs.pane_expanded(below));
-        tabs.set_pane_expanded(below, true);
-        assert!(!tabs.pane_expanded(right));
+        assert!(tabs.pane_expanded(right));
         assert_eq!(tabs.pane_active(left), Some(home));
         assert_eq!(tabs.pane_active(right), Some(resources));
         assert_eq!(tabs.pane_active(below), Some(logs));
@@ -1114,7 +1115,7 @@ mod tests {
         let group = tabs.tab(home).unwrap().group.unwrap();
         tabs.move_tab_to_group(about, group);
 
-        tabs.split_tabs(&[resources], original, original, PortalSplitSide::Right);
+        tabs.split_tabs(&[resources], original, PortalSplitSide::Right);
         assert_eq!(tabs.group_members(group), [home, about]);
         assert_eq!(tabs.group_range(group).unwrap().len(), 2);
         assert!(tabs.tab(resources).unwrap().group.is_none());
@@ -1514,62 +1515,57 @@ mod tests {
     }
 
     #[test]
-    fn open_in_split_collapses_only_the_new_panes_navigation_vertically() {
+    fn split_defaults_apply_to_links_and_dragged_tabs_without_overwriting_existing_panes() {
+        use crate::sidebar_presentation::SidebarPresentation;
         let mut tabs = PortalTabs::default();
-        let root_pane = tabs.active_pane();
-        assert!(!tabs.pane_tabs_rail(root_pane).collapsed_vertically);
-        assert!(
-            !tabs
-                .pane_resource_navigation(root_pane)
-                .collapsed_vertically
-        );
-
-        let right_tab = tabs.open_in_split(
+        let left = tabs.active_pane();
+        let notebook = tabs.open_in_split(
             PortalTabTarget::Page(PortalPage::Notebooks),
-            root_pane,
+            left,
             PortalSplitSide::Right,
-            true,
         );
-        let right_pane = tabs.tab(right_tab).unwrap().pane;
-        assert_ne!(right_pane, root_pane);
-        assert!(tabs.is_split());
-        assert_eq!(tabs.active_id(), right_tab);
-        assert!(!tabs.pane_tabs_rail(root_pane).collapsed_vertically);
-        assert!(
-            !tabs
-                .pane_resource_navigation(root_pane)
-                .collapsed_vertically
-        );
-        assert!(tabs.pane_tabs_rail(right_pane).collapsed_vertically);
-        assert!(tabs.pane_tabs_rail(right_pane).expanded);
-        assert!(
-            tabs.pane_resource_navigation(right_pane)
-                .collapsed_vertically
-        );
-        assert!(tabs.pane_resource_navigation(right_pane).expanded);
-
-        // Repositioning the collapsed pane preserves its vertical collapse state.
-        tabs.split_tabs(&[right_tab], right_pane, root_pane, PortalSplitSide::Bottom);
-        let moved_pane = tabs.tab(right_tab).unwrap().pane;
-        assert!(tabs.pane_tabs_rail(moved_pane).collapsed_vertically);
-        assert!(
-            tabs.pane_resource_navigation(moved_pane)
-                .collapsed_vertically
+        let right = tabs.active_pane();
+        assert_ne!(left, right);
+        assert_eq!(tabs.pane_active(right), Some(notebook));
+        assert_eq!(tabs.pane_tabs_rail(right), SidebarState::icons_only());
+        assert_eq!(tabs.pane_main_navigation(right), SidebarState::icons_only());
+        assert_eq!(
+            tabs.pane_resource_navigation(right),
+            SidebarState::icons_only()
         );
 
-        // Normal split keeps the destination pane's non-collapsed vertical state.
-        let uncollapsed_tab = tabs.open_in_split(
+        tabs.navigation.browser_tabs = SidebarPresentation::Collapsed;
+        tabs.navigation.main_navigation = SidebarPresentation::Shown;
+        let logs = tabs.open_background(PortalTabTarget::Page(PortalPage::Logs));
+        tabs.split_tabs(&[logs], left, PortalSplitSide::Bottom);
+        let below = tabs.active_pane();
+        assert!(tabs.pane_tabs_rail(below).collapsed_vertically);
+        assert_eq!(tabs.pane_main_navigation(below), SidebarState::expanded());
+        assert_eq!(
+            tabs.pane_resource_navigation(below),
+            SidebarState::icons_only()
+        );
+        tabs.navigation.resource_navigation = SidebarPresentation::Collapsed;
+        tabs.open_in_split(
             PortalTabTarget::Page(PortalPage::Resources),
-            root_pane,
+            right,
             PortalSplitSide::Right,
-            false,
         );
-        let uncollapsed_pane = tabs.tab(uncollapsed_tab).unwrap().pane;
-        assert!(!tabs.pane_tabs_rail(uncollapsed_pane).collapsed_vertically);
         assert!(
-            !tabs
-                .pane_resource_navigation(uncollapsed_pane)
+            tabs.pane_resource_navigation(tabs.active_pane())
                 .collapsed_vertically
         );
+        assert_eq!(tabs.pane_tabs_rail(left), SidebarState::expanded());
+        assert_eq!(
+            tabs.pane_resource_navigation(left),
+            SidebarState::expanded()
+        );
+        assert_eq!(tabs.pane_main_navigation(right), SidebarState::icons_only());
+        assert_eq!(
+            tabs.pane_resource_navigation(right),
+            SidebarState::icons_only()
+        );
+        tabs.move_tabs_to_pane(&[logs], right);
+        assert_eq!(tabs.pane_tabs_rail(right), SidebarState::icons_only());
     }
 }

@@ -26,7 +26,7 @@ pub(crate) enum PortalBrowserControl {
 }
 
 impl PortalBrowserControl {
-    pub(crate) const SIZE: f32 = 32.0;
+    pub(crate) const SIZE: f32 = 28.0;
 
     pub fn destination(self, tabs: &PortalTabs) -> Option<PortalTabTarget> {
         let (visits, current) = tabs.history();
@@ -60,10 +60,10 @@ impl PortalBrowserControl {
                 let painter = ui.painter();
                 let visuals = ui.style().interact(&response);
                 if response.hovered() || response.is_pointer_button_down_on() {
-                    painter.circle_filled(center, 15.0, visuals.weak_bg_fill);
+                    painter.circle_filled(center, Self::SIZE * 0.5 - 1.0, visuals.weak_bg_fill);
                 }
                 if response.has_focus() {
-                    painter.circle_stroke(center, 15.0, visuals.fg_stroke);
+                    painter.circle_stroke(center, Self::SIZE * 0.5 - 1.0, visuals.fg_stroke);
                 }
                 self.paint(painter, center, Stroke::new(1.5, visuals.fg_stroke.color));
 

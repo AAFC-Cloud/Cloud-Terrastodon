@@ -1,3 +1,4 @@
+use crate::portal_navigation_preferences::PortalNavigationPreferences;
 use crate::response_tooltip::ResponseTooltip;
 use eframe::egui::Button;
 use eframe::egui::Color32;
@@ -33,6 +34,7 @@ pub(crate) fn sidebar_expansion_toggle(ui: &mut Ui, expanded: bool, label: &str)
             let response = ui.add_sized(ui.available_size(), Button::new(arrow).frame(false));
             response
                 .widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), &label));
+            response.context_menu(PortalNavigationPreferences::split_settings);
             response.tooltip_above(label).clicked()
         })
         .inner

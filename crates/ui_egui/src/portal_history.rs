@@ -1,4 +1,5 @@
 use crate::portal_history_entry::PortalHistoryEntry;
+use crate::portal_tab_id::PortalTabId;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use eframe::Storage;
 use std::cmp::Reverse;
@@ -52,10 +53,12 @@ impl PortalHistory {
     pub fn visible(
         &self,
         authentication: Option<AzureBearerAuthenticationSelection>,
+        tab: Option<PortalTabId>,
     ) -> Vec<&PortalHistoryEntry> {
         let mut entries: Vec<_> = self
             .entries
             .iter()
+            .filter(|entry| tab.is_none_or(|id| entry.tab == Some(id)))
             .filter(|entry| entry.is_visible(authentication))
             .collect();
         entries.sort_by_key(|entry| Reverse(entry.visited_at));
@@ -96,6 +99,7 @@ mod tests {
         let target = PortalTabTarget::Page(PortalPage::AzureDevOpsOrganizations);
         let mut history = PortalHistory::default();
         history.record(PortalHistoryEntry {
+            tab: None,
             target: target.clone(),
             title: "DevOps projects".to_owned(),
             visited_at: Timestamp::UNIX_EPOCH,
@@ -111,7 +115,7 @@ mod tests {
             serialized.replace("AzureDevOpsOrganizations", "AzureDevOpsProjects"),
         );
         assert_eq!(
-            PortalHistory::restore(Some(&storage)).visible(None)[0].target,
+            PortalHistory::restore(Some(&storage)).visible(None, None)[0].target,
             target
         );
         Ok(())
@@ -126,6 +130,7 @@ mod tests {
         let project = "00000000-0000-0000-0000-000000000001".parse()?;
         let mut history = PortalHistory::default();
         history.record(PortalHistoryEntry {
+            tab: None,
             target: PortalAzureDevOpsOrganizationView::Project(project).target(&organization),
             title: "Synthetic project".to_owned(),
             visited_at: Timestamp::UNIX_EPOCH,
@@ -135,7 +140,7 @@ mod tests {
         let mut storage = TestStorage::default();
         history.save(&mut storage);
         let history = PortalHistory::restore(Some(&storage));
-        let entries = history.visible(None);
+        let entries = history.visible(None, None);
         assert_eq!(entries[0].title, "Synthetic project");
         assert_eq!(
             entries[0].target,
@@ -162,6 +167,11 @@ mod tests {
         let mut history = PortalHistory::default();
         for (seconds, target) in [(172800, &about), (86400, &subscription), (0, &path)] {
             history.record(PortalHistoryEntry {
+                tab: Some(if seconds == 0 {
+                    PortalTabId(3)
+                } else {
+                    PortalTabId(1)
+                }),
                 target: target.clone(),
                 title: target.title().into_owned(),
                 visited_at: Timestamp::from_second(seconds).unwrap(),
@@ -169,10 +179,24 @@ mod tests {
                 authentication: Some(first_account),
             });
         }
+        assert_eq!(
+            history
+                .visible(Some(first_account), Some(PortalTabId(1)))
+                .len(),
+            2
+        );
+        let other_account = history.visible(Some(second_account), Some(PortalTabId(1)));
+        assert_eq!(other_account.len(), 1);
+        assert_eq!(other_account[0].target, about);
         let mut storage = TestStorage::default();
         history.save(&mut storage);
         let history = PortalHistory::restore(Some(&storage));
-        let matching = history.visible(Some(first_account));
+        assert!(
+            history
+                .visible(Some(first_account), Some(PortalTabId(1)))
+                .is_empty()
+        );
+        let matching = history.visible(Some(first_account), None);
         assert_eq!(
             matching
                 .iter()
@@ -187,7 +211,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [172800, 86400, 0]
         );
-        let other = history.visible(Some(second_account));
+        let other = history.visible(Some(second_account), None);
         assert_eq!(
             other.iter().map(|entry| &entry.target).collect::<Vec<_>>(),
             [&about, &path]

@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::portal_navigation_preferences::PortalNavigationPreferences;
 use crate::portal_split_side::PortalSplitSide;
 use crate::portal_tab::PortalTab;
 use crate::portal_tab_action::PortalTabAction;
@@ -82,6 +83,8 @@ impl MyApp {
         if self.tabs.is_split() && menu_item(ui, "Exit split view", None) {
             *action = Some(PortalTabAction::ExitSplit(id));
         }
+        ui.separator();
+        PortalNavigationPreferences::split_menu(ui);
         ui.separator();
         if menu_item(ui, "Close tab", Some(CLOSE_TAB_SHORTCUT)) {
             *action = Some(PortalTabAction::Close(id));

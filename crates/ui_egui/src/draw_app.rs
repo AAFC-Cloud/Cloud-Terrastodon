@@ -16,6 +16,7 @@ use crate::portal_azure_devops_work_item::show_azure_devops_work_item;
 use crate::portal_helix_server_ui::show_helix_server;
 use crate::portal_helix_servers_ui::show_helix_servers;
 use crate::portal_home::portal_home;
+use crate::portal_navigation_preferences::PortalNavigationPreferences;
 use crate::portal_page::PortalPage;
 use crate::portal_pim::show_portal_pim;
 use crate::portal_resource_scope::PortalResourceScope;
@@ -41,7 +42,6 @@ use eframe::egui::CentralPanel;
 use eframe::egui::Color32;
 use eframe::egui::Frame;
 use eframe::egui::Margin;
-use eframe::egui::Panel;
 use eframe::egui::RichText;
 use eframe::egui::Ui;
 
@@ -53,28 +53,22 @@ impl MyApp {
             self.handle_history_input(ui);
             self.handle_portal_tab_shortcuts(ui);
         }
-        Panel::top(ui.make_persistent_id("portal_browser_toolbar"))
-            .frame(
-                Frame::new()
-                    .fill(Color32::from_rgb(245, 248, 251))
-                    .inner_margin(Margin::symmetric(12, 4)),
-            )
-            .show(ui, |ui| {
-                let target = self.tabs.active().clone();
-                self.show_portal_browser_toolbar(ui, &target);
-            });
-        let split_rails = self.tabs.is_split();
-        if !split_rails {
-            self.portal_tabs_bar(ui, self.tabs.active_pane());
+        // Keep placement consistent across all panes for this frame, even
+        // when a menu changes the preference midway through rendering.
+        self.tabs.navigation = PortalNavigationPreferences::load(ui.ctx());
+        if !self.tabs.navigation.toolbar_per_pane {
+            self.portal_browser_toolbar(ui, true);
         }
-        self.portal_navigation(ui);
+        if !self.tabs.navigation.main_per_pane {
+            self.portal_navigation(ui);
+        }
         let dock_activity = self.tabs.chat_visible();
         if dock_activity {
             self.show_toasts(ui, true);
         }
         CentralPanel::default()
             .frame(Frame::new().fill(Color32::WHITE))
-            .show(ui, |ui| self.show_portal_workspace(ui, split_rails));
+            .show(ui, |ui| self.show_portal_workspace(ui));
         ui_file_drag_and_drop(self, ui.ctx());
         self.show_portal_tab_drag_preview(ui);
         self.agent_chat.retain_visible_editors(&self.tabs);
@@ -116,12 +110,13 @@ impl MyApp {
         // Home places its account control beside the services heading.
         let show_picker = target.page() != PortalPage::Home && show_account_in_tab_header(&target);
         let tabs_collapsed = self.tabs.pane_tabs_rail(pane).collapsed_vertically;
+        let mut main = self.main_navigation_state(pane);
         let resource_collapsed = target_has_resource_navigation(&target)
             && self
                 .tabs
                 .pane_resource_navigation(pane)
                 .collapsed_vertically;
-        let navigated = if tabs_collapsed || resource_collapsed {
+        let navigated = if tabs_collapsed || main.collapsed_vertically || resource_collapsed {
             let mut navigated = false;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -135,6 +130,15 @@ impl MyApp {
                         true,
                     );
                     self.tabs.set_pane_tabs_rail(pane, sidebar);
+                }
+                if main.collapsed_vertically {
+                    sidebar_vertical_expand_button(
+                        ui,
+                        &mut main.collapsed_vertically,
+                        "main navigation",
+                        false,
+                    );
+                    self.set_main_navigation_state(pane, main);
                 }
                 if resource_collapsed {
                     let mut sidebar = self.tabs.pane_resource_navigation(pane);

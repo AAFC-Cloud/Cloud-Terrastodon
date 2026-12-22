@@ -1,4 +1,5 @@
 use crate::portal_page::PortalPage;
+use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_azure::ResourceType;
@@ -9,6 +10,10 @@ use jiff::Timestamp;
 /// authentication selection that was active when they were visited.
 #[derive(Facet)]
 pub(crate) struct PortalHistoryEntry {
+    /// A tab ID is unique only during this session. Restored visits belong
+    /// to All history and must not match a newly allocated tab ID.
+    #[facet(skip, opaque, default)]
+    pub tab: Option<PortalTabId>,
     pub target: PortalTabTarget,
     pub title: String,
     pub visited_at: Timestamp,

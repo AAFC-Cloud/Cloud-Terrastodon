@@ -1,5 +1,6 @@
 use crate::background_load::launch;
 use crate::background_load::receive;
+use crate::portal_navigation_preferences::PortalNavigationPreferences;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::response_tooltip::ResponseTooltip;
@@ -45,6 +46,11 @@ pub(crate) struct PortalOmnibox {
 }
 
 impl PortalOmnibox {
+    /// Explicit address shortcuts can temporarily reveal a hidden address bar.
+    pub fn editing(&self) -> bool {
+        self.focus || self.draft.is_some()
+    }
+
     pub fn shortcuts(&mut self, ui: &Ui) {
         if ui.ctx().egui_wants_keyboard_input() {
             return;
@@ -278,6 +284,12 @@ impl PortalOmnibox {
         } else if !self.focus && output.response.gained_focus() && self.draft.is_none() {
             self.focus = true;
             self.select_all = true;
+        }
+        if self.focus
+            && self.draft.is_none()
+            && !PortalNavigationPreferences::load(ui.ctx()).address
+        {
+            self.draft = Some(text.clone());
         }
         self.apply_focus(ui, &mut output, text.chars().count());
         let submitted = !escaped
