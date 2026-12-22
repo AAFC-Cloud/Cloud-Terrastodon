@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::portal_navigation_drag::PortalNavigationDrag;
 use crate::portal_split_side::PortalSplitSide;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_menu::menu_item;
@@ -37,6 +38,16 @@ pub(crate) enum PortalTabOpen {
 }
 
 impl PortalTabOpen {
+    pub fn target(&self) -> &PortalTabTarget {
+        match self {
+            Self::Current(target)
+            | Self::Background(target)
+            | Self::Split { target, .. }
+            | Self::AzureLink { target, .. }
+            | Self::DirectoryLink { target, .. } => target,
+        }
+    }
+
     pub fn with_directory_account(
         self,
         account: Option<AzureBearerAuthenticationSelection>,
@@ -114,19 +125,45 @@ impl PortalTabOpen {
         response: &Response,
         target: impl FnOnce() -> PortalTabTarget,
     ) -> Option<Self> {
+        Self::from_link_response(response, || Some(Self::Current(target())))
+    }
+
+    /// Use the same destination for a primary click, background open or drag.
+    /// Starting a drag doesn't navigate or run the caller's click action.
+    pub fn from_link_response(
+        response: &Response,
+        link: impl FnOnce() -> Option<Self>,
+    ) -> Option<Self> {
+        Self::from_link_with_drag(response, link, |_| {})
+    }
+
+    pub fn from_link_with_drag(
+        response: &Response,
+        link: impl FnOnce() -> Option<Self>,
+        configure: impl FnOnce(&mut PortalNavigationDrag),
+    ) -> Option<Self> {
         if Self::opens_in_background(response) {
-            Some(Self::Background(target()))
+            link().map(Self::in_background)
         } else if response.clicked() {
-            Some(Self::Current(target()))
+            link()
         } else {
+            PortalNavigationDrag::register(response, link, configure);
             None
         }
     }
 
-    /// Handle click, middle/Ctrl-click, and a right-click split menu for a navigation item.
+    /// Handle drag, click, middle/Ctrl-click, and a right-click split menu for a navigation item.
     pub fn from_navigation_response(
         response: &Response,
         target: impl FnOnce() -> PortalTabTarget,
+    ) -> Option<Self> {
+        Self::from_navigation_item(response, target, |_| {})
+    }
+
+    pub fn from_navigation_item(
+        response: &Response,
+        target: impl FnOnce() -> PortalTabTarget,
+        configure: impl FnOnce(&mut PortalNavigationDrag),
     ) -> Option<Self> {
         let mut menu_choice: Option<Option<(PortalSplitSide, bool)>> = None;
         response.context_menu(|ui| {
@@ -157,7 +194,7 @@ impl PortalTabOpen {
                 },
             });
         }
-        Self::from_response(response, target)
+        Self::from_link_with_drag(response, || Some(Self::Current(target())), configure)
     }
 
     /// Apply the navigation and report whether the current view should stop drawing.
@@ -203,17 +240,10 @@ impl PortalTabOpen {
                 );
                 true
             }
-            Self::DirectoryLink {
-                target,
-                background,
-                account,
-            } => {
+            Self::DirectoryLink { background, .. } | Self::AzureLink { background, .. } => {
+                let target = self.target().clone();
                 let seed_tab = move |app: &mut MyApp, tab| {
-                    if app.demo_allows_account(account.account_id)
-                        && app.demo_allows_tenant(account.tenant_id)
-                    {
-                        Self::seed_authentication(app, tab, Some(account));
-                    }
+                    self.seed_tab(app, tab);
                     after_open(app, tab);
                 };
                 if background {
@@ -221,32 +251,35 @@ impl PortalTabOpen {
                     true
                 } else {
                     app.navigate_tab_with(target, seed_tab)
+                }
+            }
+        }
+    }
+
+    pub(crate) fn seed_tab(&self, app: &mut MyApp, tab: PortalTabId) {
+        match self {
+            Self::DirectoryLink { account, .. } => {
+                if app.demo_allows_account(account.account_id)
+                    && app.demo_allows_tenant(account.tenant_id)
+                {
+                    Self::seed_authentication(app, tab, Some(*account));
                 }
             }
             Self::AzureLink {
-                target,
-                background,
                 tenant_id,
                 subscription_search,
+                ..
             } => {
-                let seed_tab = move |app: &mut MyApp, tab| {
-                    if let Some(tenant_id) = tenant_id {
-                        Self::seed_tenant(app, tab, tenant_id);
-                    }
-                    if let Some(name) = subscription_search
-                        && let Some(content) = app.azure_content_for_tab_mut(tab)
-                    {
-                        content.resource_search = name.to_string();
-                    }
-                    after_open(app, tab);
-                };
-                if background {
-                    app.open_background_tab_with(target, seed_tab);
-                    true
-                } else {
-                    app.navigate_tab_with(target, seed_tab)
+                if let Some(tenant_id) = tenant_id {
+                    Self::seed_tenant(app, tab, *tenant_id);
+                }
+                if let Some(name) = subscription_search
+                    && let Some(content) = app.azure_content_for_tab_mut(tab)
+                {
+                    content.resource_search = name.to_string();
                 }
             }
+            Self::Current(_) | Self::Background(_) | Self::Split { .. } => {}
         }
     }
 

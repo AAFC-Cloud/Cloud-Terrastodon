@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::azure_account_management::sign_in_again_button;
 use crate::icons::RESOURCE_GROUP_ICON;
 use crate::inventory_table::show_inventory_result_count;
 use crate::reflected_table::ReflectedTable;
@@ -48,7 +49,7 @@ fn show_resource_groups(app: &mut MyApp, ui: &mut Ui, subscription: Option<Subsc
         }
         Loadable::Failed { error, .. } => {
             ui.label("Resource groups could not be loaded.");
-            let sign_in = ui.button("Sign in again").clicked();
+            let sign_in = sign_in_again_button(ui);
             ui.collapsing("Error details", |ui| {
                 DiagnosticReportView::new(error).show(ui)
             });

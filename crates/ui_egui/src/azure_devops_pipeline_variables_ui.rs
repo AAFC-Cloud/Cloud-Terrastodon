@@ -52,7 +52,17 @@ pub(crate) fn show_azure_devops_pipeline_variables(
             .groupable(),
         ReflectedTableColumn::new("Settable at queue time", "allow_override"),
     ];
+    let tenant_id = graph_authentication.map(|auth| auth.tenant_id);
     if let Some(open) = ReflectedTable::new(id, &columns)
+        .scope_links(&|link| match link {
+            PortalTabOpen::Current(target) => PortalTabOpen::AzureLink {
+                target,
+                background: false,
+                tenant_id,
+                subscription_search: None,
+            },
+            link => link,
+        })
         .with_search_hint("Search variables")
         .with_result_count()
         .show_explorable(
@@ -62,22 +72,7 @@ pub(crate) fn show_azure_devops_pipeline_variables(
             &mut app.azure.checkboxes,
         )
     {
-        let tenant_id = graph_authentication.map(|auth| auth.tenant_id);
-        let background = matches!(open, PortalTabOpen::Background(_));
-        match open {
-            PortalTabOpen::Current(target) | PortalTabOpen::Background(target) => {
-                PortalTabOpen::AzureLink {
-                    target,
-                    background,
-                    tenant_id,
-                    subscription_search: None,
-                }
-                .apply(app);
-            }
-            open => {
-                open.apply(app);
-            }
-        }
+        open.apply(app);
     }
 }
 

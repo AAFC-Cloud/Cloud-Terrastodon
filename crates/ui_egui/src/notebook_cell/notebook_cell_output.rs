@@ -10,6 +10,8 @@ use crate::azure_account_registration_form::source_label;
 use crate::entra_directory_ui::entra_group_columns;
 use crate::entra_directory_ui::entra_group_header;
 use crate::entra_directory_ui::show_entra_group_overview;
+use crate::portal_navigation_drag::PortalNavigationDrag;
+use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_output_table::ReflectedOutputTable;
@@ -558,6 +560,12 @@ impl NotebookCellOutput {
                 let open_button = ui.button("Open account page").on_hover_text(
                     "Open this account on the Accounts page. Middle-click or Ctrl+click opens a background tab.",
                 );
+                PortalNavigationDrag::page(&open_button, PortalPage::Accounts, |drag| {
+                    let reauthenticate = sign_in.reauthenticate;
+                    drag.after_open(move |app, _| {
+                        app.show_account_sign_in_details(authentication, reauthenticate);
+                    });
+                });
                 if PortalTabOpen::opens_in_background(&open_button) {
                     ui.data_mut(|data| data.remove::<String>(status_id));
                     action = Some(NotebookOutputAction::OpenAccount {
@@ -623,7 +631,8 @@ impl NotebookCellOutput {
     ) -> Option<NotebookOutputAction> {
         let mut columns = entra_group_columns(demo_mode);
         StreamArrival::prepend_columns(&mut columns, arrivals);
-        let target = ReflectedTable::new("shell-entra-groups", &columns)
+        ReflectedTable::new("shell-entra-groups", &columns)
+            .scope_links(&|link| link.with_directory_account(account))
             .with_search_hint("Search groups by name or ID")
             .without_selection()
             .show_inline_rows(
@@ -635,10 +644,8 @@ impl NotebookCellOutput {
                         .map(|row| ReflectedValue::from_peek(row).with_arrival(arrivals.get(index)))
                 },
                 None,
-            )?;
-        Some(NotebookOutputAction::OpenDirectory(
-            target.with_directory_account(account),
-        ))
+            )
+            .map(NotebookOutputAction::OpenDirectory)
     }
 }
 
@@ -654,6 +661,7 @@ mod tests {
     use cloud_terrastodon_shell::ShellVariables;
     use eframe::egui::Context;
     use eframe::egui::CursorIcon;
+    use eframe::egui::DragAndDrop;
     use eframe::egui::Event;
     use eframe::egui::FullOutput;
     use eframe::egui::Label;
@@ -921,6 +929,20 @@ mod tests {
                     })) if target == member_target && selected == account
                 ));
             }
+            draw(vec![
+                Event::PointerMoved(member),
+                Event::PointerButton {
+                    pos: member, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE,
+                }
+            ]);
+            let (_, action) = draw(vec![Event::PointerMoved(Pos2::new(1170., 310.))]);
+            assert!(action.is_none());
+            let drag = DragAndDrop::payload::<PortalNavigationDrag>(&context).unwrap();
+            assert_eq!(drag.open, PortalTabOpen::DirectoryLink {
+                target: member_target,
+                background: false,
+                account,
+            });
             Ok(())
         })
     }

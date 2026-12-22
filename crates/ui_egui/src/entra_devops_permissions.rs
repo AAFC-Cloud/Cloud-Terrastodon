@@ -8,6 +8,8 @@ pub(crate) use entra_devops_permission_organization::EntraDevOpsPermissionOrgani
 use self::entra_devops_permission_subject::EntraDevOpsPermissionSubject;
 use crate::app::MyApp;
 use crate::portal_page::PortalPage;
+use crate::portal_tab_open::PortalTabOpen;
+use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use cloud_terrastodon_auth_types::AuthSource;
@@ -182,16 +184,17 @@ fn show_entra_devops_permissions(
             ui.spinner();
         }
         Some(Loadable::Failed { error, .. }) => {
-            if ui.link("Manage accounts").clicked() {
-                navigate = Some(PortalPage::Accounts);
-            }
+            navigate = PortalTabOpen::from_navigation_response(&ui.link("Manage accounts"), || {
+                PortalTabTarget::Page(PortalPage::Accounts)
+            });
             DiagnosticReportView::new(error).show(ui);
         }
         Some(Loadable::Loaded { value, .. }) if value.is_empty() => {
             ui.label("No tracked Azure DevOps organizations are associated with this tenant.");
-            if ui.link("Azure DevOps organizations").clicked() {
-                navigate = Some(PortalPage::AzureDevOpsOrganizations);
-            }
+            navigate = PortalTabOpen::from_navigation_response(
+                &ui.link("Azure DevOps organizations"),
+                || PortalTabTarget::Page(PortalPage::AzureDevOpsOrganizations),
+            );
         }
         Some(Loadable::Loaded { value, .. }) => {
             ScrollArea::vertical().show(ui, |ui| {
@@ -206,8 +209,8 @@ fn show_entra_devops_permissions(
             });
         }
     }
-    if let Some(page) = navigate {
-        app.navigate(page);
+    if let Some(open) = navigate {
+        open.apply(app);
     }
 }
 

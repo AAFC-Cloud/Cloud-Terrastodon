@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::azure_account_management::sign_in_again_button;
 use crate::icons::page_icon;
 use crate::management_group_inventory_row::ManagementGroupInventoryRow;
 use crate::portal_page::PortalPage;
@@ -42,7 +43,7 @@ pub(crate) fn management_groups_ui(app: &mut MyApp, ui: &mut Ui) {
             ui.collapsing("Error details", |ui| {
                 DiagnosticReportView::new(error).show(ui);
             });
-            if ui.button("Sign in again").clicked() {
+            if sign_in_again_button(ui) {
                 app.open_selected_account_sign_in();
             }
         }

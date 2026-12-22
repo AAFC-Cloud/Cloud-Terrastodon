@@ -1,5 +1,7 @@
 use crate::azure_account_action::AzureAccountAction;
 use crate::azure_account_registration::AzureAccountRegistration;
+use crate::portal_navigation_drag::PortalNavigationDrag;
+use crate::portal_page::PortalPage;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountCredential;
 use cloud_terrastodon_auth_types::CloudTerrastodonCredentialFile;
 use cloud_terrastodon_auth_types::CloudTerrastodonCredentialSource;
@@ -108,7 +110,9 @@ impl AzureAccountRegistrationForm {
                         });
                     });
                 }
-                if ui.button("Manage tenants").clicked() {
+                if PortalNavigationDrag::page_button(ui, "Manage tenants", PortalPage::AzureTenants)
+                    .clicked()
+                {
                     *open_tenants = true;
                 }
             });

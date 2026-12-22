@@ -66,24 +66,7 @@ pub(crate) fn show_shell_navigation(
         mods_badge,
     );
     app.tabs.set_pane_resource_navigation(pane, sidebar);
-    let Some(open) = open else { return false };
-    if matches!(
-        open,
-        PortalTabOpen::Background(PortalTabTarget::Page(PortalPage::AgentChatPrompt))
-            | PortalTabOpen::Split {
-                target: PortalTabTarget::Page(PortalPage::AgentChatPrompt),
-                ..
-            }
-    ) {
-        let thread = app.agent_chat.selected.get(&app.tabs.active_id()).copied();
-        let background = matches!(open, PortalTabOpen::Background(_));
-        return open.open_with(app, move |app, tab| {
-            if let Some(thread) = thread {
-                app.agent_chat.selected.insert(tab, thread);
-            }
-        }) && !background;
-    }
-    open.apply(app)
+    open.is_some_and(|open| open.apply(app))
 }
 
 pub(crate) fn show_shell_header_bar(ui: &mut Ui, chat: Option<(&str, AgentChatThreadId)>) {

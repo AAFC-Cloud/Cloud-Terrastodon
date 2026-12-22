@@ -1,3 +1,6 @@
+use crate::portal_page::PortalPage;
+use crate::portal_tab_open::PortalTabOpen;
+use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_shell::AgentApprovalPolicy;
 use cloud_terrastodon_shell::CommandProfileId;
 use eframe::egui::ComboBox;
@@ -9,12 +12,12 @@ pub(crate) fn show_rule_profile_picker(
     ui: &mut Ui,
     policy: &AgentApprovalPolicy,
     selected: &mut CommandProfileId,
-) -> bool {
+) -> Option<PortalTabOpen> {
     let profiles = match policy.profile_ids() {
         Ok(profiles) => profiles,
         Err(error) => {
             ui.colored_label(ui.visuals().error_fg_color, format!("{error:#}"));
-            return false;
+            return None;
         }
     };
     let follows = format!("Follow default · {}", policy.active_profile_id());
@@ -23,7 +26,7 @@ pub(crate) fn show_rule_profile_picker(
     } else {
         selected.to_string()
     };
-    let mut manage = false;
+    let mut manage = None;
     ui.label("Profile");
     ComboBox::from_id_salt("rule-profile")
         .selected_text(label)
@@ -35,8 +38,10 @@ pub(crate) fn show_rule_profile_picker(
                 ui.selectable_value(selected, id, name);
             }
             ui.separator();
-            if ui.button("Manage profiles…").clicked() {
-                manage = true;
+            manage = PortalTabOpen::from_response(&ui.button("Manage profiles…"), || {
+                PortalTabTarget::Page(PortalPage::AgentChatTools)
+            });
+            if manage.is_some() {
                 ui.close();
             }
         })
@@ -66,7 +71,7 @@ mod tests {
         let ctx = Context::default();
         ctx.global_style_mut(|style| style.animation_time = 0.);
         let frame = |selected: &mut CommandProfileId, events| {
-            let mut manage = false;
+            let mut manage = None;
             let mut output = ctx.run_ui(
                 RawInput {
                     events,
@@ -74,7 +79,7 @@ mod tests {
                 },
                 |ui| {
                     ui.horizontal(|ui| {
-                        manage |= show_rule_profile_picker(ui, &policy, selected);
+                        manage = show_rule_profile_picker(ui, &policy, selected).or(manage.take());
                     });
                 },
             );
@@ -105,11 +110,16 @@ mod tests {
             frame(selected, vec![button(false)]).1
         };
         let mut selected = CommandProfileId::default();
-        assert!(!click(&mut selected, "Follow default · default"));
-        assert!(!click(&mut selected, "local"));
+        assert!(click(&mut selected, "Follow default · default").is_none());
+        assert!(click(&mut selected, "local").is_none());
         assert_eq!(selected, local);
-        assert!(!click(&mut selected, "local"));
-        assert!(click(&mut selected, "Manage profiles…"));
+        assert!(click(&mut selected, "local").is_none());
+        assert_eq!(
+            click(&mut selected, "Manage profiles…"),
+            Some(PortalTabOpen::Current(PortalTabTarget::Page(
+                PortalPage::AgentChatTools
+            )))
+        );
         assert_eq!(selected, local);
         assert_eq!(store.load()?.active_profile_id(), &CommandProfileId::base());
         Ok(())

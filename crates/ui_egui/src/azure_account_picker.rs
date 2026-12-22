@@ -4,6 +4,8 @@ use crate::azure_account_profile::AzureAccountProfile;
 use crate::azure_account_profiles::AzureAccountProfiles;
 use crate::azure_account_registration_form::source_label;
 use crate::capture_gui_failure::capture_gui_failure;
+use crate::portal_navigation_drag::PortalNavigationDrag;
+use crate::portal_page::PortalPage;
 use crate::portal_tab_id::PortalTabId;
 use cloud_terrastodon_auth::CloudTerrastodonAccountCatalogue;
 use cloud_terrastodon_auth::CloudTerrastodonAccountStore;
@@ -218,7 +220,13 @@ impl AzureAccountPicker {
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.add_enabled_ui(!busy, |ui| {
-                        if ui.button("Manage accounts").clicked() {
+                        if PortalNavigationDrag::page_button(
+                            ui,
+                            "Manage accounts",
+                            PortalPage::Accounts,
+                        )
+                        .clicked()
+                        {
                             action = Some(ManageAccounts);
                         }
                         if ui.button("Reload").clicked() {

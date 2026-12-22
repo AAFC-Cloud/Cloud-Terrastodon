@@ -113,13 +113,17 @@ impl MyApp {
                             if matches!(control, PortalBrowserControl::Forward) && !enabled {
                                 continue;
                             }
-                            let response = control.show(ui, enabled);
+                            let response = control.show(ui, enabled, &self.tabs);
                             if response.clicked() || response.middle_clicked() {
                                 action = Some((control, response));
                             }
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let response = PortalBrowserControl::History.show(ui, can_open_history);
+                            let response = PortalBrowserControl::History.show(
+                                ui,
+                                can_open_history,
+                                &self.tabs,
+                            );
                             if response.clicked() || response.middle_clicked() {
                                 action = Some((PortalBrowserControl::History, response));
                             }
@@ -179,18 +183,7 @@ impl MyApp {
         if !matches!(control, PortalBrowserControl::Refresh)
             && PortalTabOpen::opens_in_background(&response)
         {
-            let (visits, current) = self.tabs.history();
-            let destination = match control {
-                PortalBrowserControl::Back => current
-                    .checked_sub(1)
-                    .and_then(|position| visits.get(position))
-                    .cloned(),
-                PortalBrowserControl::Forward => visits.get(current + 1).cloned(),
-                PortalBrowserControl::Home => Some(PortalTabTarget::Page(PortalPage::Home)),
-                PortalBrowserControl::History => Some(PortalTabTarget::Page(PortalPage::History)),
-                PortalBrowserControl::Refresh => None,
-            };
-            if let Some(destination) = destination {
+            if let Some(destination) = control.destination(&self.tabs) {
                 self.open_background_tab(destination);
             }
             return;

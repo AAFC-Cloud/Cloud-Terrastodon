@@ -1385,6 +1385,7 @@ impl MyApp {
 mod tests {
     use super::*;
     use crate::portal_browser_control::PortalBrowserControl;
+    use crate::portal_tabs::PortalTabs;
     use cloud_terrastodon_auth_types::AzureBearerAuthSource;
     use cloud_terrastodon_azure::AzureResourceGroupId;
     use cloud_terrastodon_azure::AzureStorageAccountBlobContainerId;
@@ -1410,6 +1411,7 @@ mod tests {
             identifier: None,
             azure_portal_url: Some("https://portal.azure.com/".to_owned()),
         };
+        let tabs = PortalTabs::default();
         let mut centers = [0.0; 2];
         let mut output = context.run_ui(
             RawInput {
@@ -1421,10 +1423,17 @@ mod tests {
                     Vec2::new(ui.available_width(), PortalBrowserControl::SIZE),
                     Layout::left_to_right(Align::Center),
                     |ui| {
-                        centers[0] = PortalBrowserControl::Back.show(ui, true).rect.center().y;
+                        centers[0] = PortalBrowserControl::Back
+                            .show(ui, true, &tabs)
+                            .rect
+                            .center()
+                            .y;
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            centers[1] =
-                                PortalBrowserControl::History.show(ui, true).rect.center().y;
+                            centers[1] = PortalBrowserControl::History
+                                .show(ui, true, &tabs)
+                                .rect
+                                .center()
+                                .y;
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                 address.show(ui, "", &mut PortalOmnibox::default());
                             });

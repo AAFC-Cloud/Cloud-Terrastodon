@@ -8,6 +8,7 @@ use crate::azure_account_picker_action::AzureAccountPickerAction;
 use crate::azure_account_sign_in_method::AzureAccountSignInMethod;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::entra_directory_ui::loaded;
+use crate::portal_navigation_drag::PortalNavigationDrag;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_target::PortalTabTarget;
@@ -31,6 +32,22 @@ use std::sync::Arc;
 use teamy_cancellation::CancellationError;
 use teamy_tracing::DiagnosticReport;
 use teamy_tracing::gui::DiagnosticReportView;
+
+/// This shortcut opens the account details. Signing in still requires its own action.
+pub(crate) fn sign_in_again_button(ui: &mut Ui) -> bool {
+    let response = ui.button("Sign in again");
+    PortalNavigationDrag::page(&response, PortalPage::Accounts, |drag| {
+        drag.after_open(|app, tab| {
+            if let Some(selection) = app
+                .azure_content_for_tab(tab)
+                .and_then(|content| app.ready_azure_authentication_for(content.authentication))
+            {
+                app.show_account_sign_in_details(selection, true);
+            }
+        });
+    });
+    response.clicked()
+}
 
 impl MyApp {
     pub(crate) fn apply_demo_inventory(&mut self, catalogue: CloudTerrastodonAccountCatalogue) {
@@ -198,10 +215,27 @@ impl MyApp {
         reauthenticate: bool,
         background: bool,
     ) {
+        if !self.show_account_sign_in_details(selection, reauthenticate) {
+            return;
+        }
+        let target = PortalTabTarget::Page(PortalPage::Accounts);
+        if background {
+            self.open_background_tab_with(target, |_, _| {});
+        } else {
+            self.tabs.open_kept(target);
+            self.sync_azure_content();
+        }
+    }
+
+    pub(crate) fn show_account_sign_in_details(
+        &mut self,
+        selection: AzureBearerAuthenticationSelection,
+        reauthenticate: bool,
+    ) -> bool {
         if !self.demo_allows_account(selection.account_id)
             || !self.demo_allows_tenant(selection.tenant_id)
         {
-            return;
+            return false;
         }
         if reauthenticate {
             self.account_manager.open_reauthentication(
@@ -211,13 +245,7 @@ impl MyApp {
         } else {
             self.account_manager.open_account(selection.account_id);
         }
-        let target = PortalTabTarget::Page(PortalPage::Accounts);
-        if background {
-            self.open_background_tab_with(target, |_, _| {});
-        } else {
-            self.tabs.open_kept(target);
-            self.sync_azure_content();
-        }
+        true
     }
 
     pub(crate) fn start_agent_account_sign_in(

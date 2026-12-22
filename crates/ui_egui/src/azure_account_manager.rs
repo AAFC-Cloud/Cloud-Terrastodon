@@ -4,6 +4,8 @@ use crate::azure_account_details::AzureAccountDetails;
 use crate::azure_account_inventory_row::AzureAccountInventoryRow;
 use crate::azure_account_manager_page::AzureAccountManagerPage;
 use crate::azure_account_registration_form::AzureAccountRegistrationForm;
+use crate::portal_navigation_drag::PortalNavigationDrag;
+use crate::portal_page::PortalPage;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use cloud_terrastodon_auth::CloudTerrastodonAccountCatalogue;
@@ -170,7 +172,9 @@ impl AzureAccountManager {
                 if !self.restricted && ui.button("Add account").clicked() {
                     self.open_add();
                 }
-                if ui.button("Tenants").clicked() {
+                if PortalNavigationDrag::page_button(ui, "Tenants", PortalPage::AzureTenants)
+                    .clicked()
+                {
                     *open_tenants = true;
                 }
             });

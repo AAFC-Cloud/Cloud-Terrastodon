@@ -57,6 +57,7 @@ pub(crate) struct ReflectedTable<'a> {
     status: Option<&'a str>,
     search_hint: &'static str,
     inline_height: Option<f32>,
+    scope_link: Option<&'a dyn Fn(PortalTabOpen) -> PortalTabOpen>,
 }
 
 impl<'a> ReflectedTable<'a> {
@@ -72,7 +73,14 @@ impl<'a> ReflectedTable<'a> {
             status: None,
             search_hint: "Search results",
             inline_height: None,
+            scope_link: None,
         }
+    }
+
+    /// Bind row links to their source account or tenant before choosing how to open them.
+    pub fn scope_links(mut self, scope: &'a dyn Fn(PortalTabOpen) -> PortalTabOpen) -> Self {
+        self.scope_link = Some(scope);
+        self
     }
 
     /// Set a default sort field without overriding a user's saved column choice.
@@ -947,24 +955,35 @@ impl<'a> ReflectedTable<'a> {
                                         {
                                             ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
                                             let response = ui.link(&text);
-                                            if open.is_some()
-                                                && PortalTabOpen::opens_in_background(&response)
+                                            // Local row actions reserve Ctrl/Command-click for
+                                            // selection. A typed link otherwise opens in the background.
+                                            let select =
+                                                self.selection_enabled && response.clicked();
+                                            if select && modifiers.shift {
+                                                selection = Some((index, true));
+                                            } else if select
+                                                && column.activates_row
+                                                && (modifiers.command || modifiers.ctrl)
                                             {
-                                                navigation = open.map(PortalTabOpen::in_background);
-                                            } else if response.clicked() {
-                                                if self.selection_enabled && modifiers.shift {
-                                                    selection = Some((index, true));
-                                                } else if self.selection_enabled
-                                                    && (modifiers.command || modifiers.ctrl)
+                                                selection = Some((index, !checked));
+                                            } else if let Some(link) = open {
+                                                if let Some(open) =
+                                                    PortalTabOpen::from_link_response(
+                                                        &response,
+                                                        || {
+                                                            Some(match self.scope_link {
+                                                                Some(scope) => scope(link),
+                                                                None => link,
+                                                            })
+                                                        },
+                                                    )
                                                 {
-                                                    selection = Some((index, !checked));
-                                                } else if column.activates_row
-                                                    && let Some(activate) = activate.as_deref_mut()
-                                                {
-                                                    activate(value);
-                                                } else {
-                                                    navigation = open;
+                                                    navigation = Some(open);
                                                 }
+                                            } else if response.clicked()
+                                                && let Some(activate) = activate.as_deref_mut()
+                                            {
+                                                activate(value);
                                             }
                                             response
                                         } else {

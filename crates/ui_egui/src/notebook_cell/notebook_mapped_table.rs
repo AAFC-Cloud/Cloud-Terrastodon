@@ -262,7 +262,11 @@ impl<'row> ReflectedTableRowDetails<'row> for NotebookMappedTable {
         let directory_objects = directory_columns.is_some();
         let columns =
             directory_columns.unwrap_or_else(|| vec![ReflectedTableColumn::new("Value", "")]);
+        let account = row
+            .get::<ShellMappedEntry>()
+            .and_then(|entry| entry.key_account);
         ReflectedTable::new(("mapped-value-entries", self.demo_mode), &columns)
+            .scope_links(&|link| link.with_directory_account(account))
             .with_search_hint(if directory_objects {
                 "Search directory objects"
             } else {
@@ -276,11 +280,5 @@ impl<'row> ReflectedTableRowDetails<'row> for NotebookMappedTable {
                 |index| array.array_get(index).map(ReflectedValue::from_peek),
                 None,
             )
-            .map(|open| {
-                open.with_directory_account(
-                    row.get::<ShellMappedEntry>()
-                        .and_then(|entry| entry.key_account),
-                )
-            })
     }
 }

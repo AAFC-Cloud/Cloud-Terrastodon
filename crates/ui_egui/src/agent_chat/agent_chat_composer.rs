@@ -5,7 +5,6 @@ use crate::background_load::launch;
 use crate::background_load::load_with_activity;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::load_state::LoadState;
-use crate::portal_tab_open::PortalTabOpen;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_shell::agent_chat::ChatChange;
@@ -409,12 +408,10 @@ pub(super) fn profile_picker(
         return None;
     };
     let mut selected = chat.status.profile.clone();
-    if crate::rule_profile_picker::show_rule_profile_picker(ui, policy, &mut selected) {
-        app.navigation = Some(PortalTabOpen::Current(
-            crate::portal_tab_target::PortalTabTarget::Page(
-                crate::portal_page::PortalPage::AgentChatTools,
-            ),
-        ));
+    if let Some(open) =
+        crate::rule_profile_picker::show_rule_profile_picker(ui, policy, &mut selected)
+    {
+        app.navigation = Some(open);
     }
     (selected != chat.status.profile).then_some(ChatChange::Permissions { profile: selected })
 }

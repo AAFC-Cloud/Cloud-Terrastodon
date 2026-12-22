@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::azure_account_management::sign_in_again_button;
 use crate::portal_resource_scope::PortalResourceScope;
 use crate::portal_resource_scope::network_security_group_id;
 use crate::reflected_value::ReflectedValue;
@@ -246,7 +247,7 @@ fn show_load_status<T>(ui: &mut Ui, load: &Loadable<T>, label: &str, sign_in: &m
             return ui
                 .horizontal(|ui| {
                     let retry = ui.button("Retry").clicked();
-                    *sign_in = ui.button("Sign in again").clicked();
+                    *sign_in = sign_in_again_button(ui);
                     retry
                 })
                 .inner;

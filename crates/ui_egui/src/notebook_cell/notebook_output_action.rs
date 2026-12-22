@@ -1,7 +1,5 @@
 use crate::app::MyApp;
-use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
-use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_auth_cli::AgentAccountSignIn;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use eframe::egui::Id;
@@ -10,7 +8,7 @@ use eframe::egui::Ui;
 /// Navigation and account actions available wherever the notebook presents a value.
 pub(crate) enum NotebookOutputAction {
     OpenDirectory(PortalTabOpen),
-    OpenMods(String),
+    OpenMods(PortalTabOpen, String),
     OpenAccount {
         authentication: AzureBearerAuthenticationSelection,
         reauthenticate: bool,
@@ -28,9 +26,8 @@ impl NotebookOutputAction {
             Self::OpenDirectory(open) => {
                 open.apply(app);
             }
-            Self::OpenMods(owner) => {
-                PortalTabOpen::Current(PortalTabTarget::Page(PortalPage::Mods))
-                    .open_with(app, move |app, _| app.mods.focus(owner));
+            Self::OpenMods(open, owner) => {
+                open.open_with(app, move |app, _| app.mods.focus(owner));
             }
             Self::OpenAccount {
                 authentication,

@@ -3,10 +3,8 @@ use crate::icons::ACTIVITY_LOG_ICON;
 use crate::icons::STORAGE_EXPLORER_ICON;
 use crate::icons::TAG_ICON;
 use crate::icons::networking_icon;
-use crate::portal_navigation_drag::PortalNavigationDrag;
 use crate::portal_resource_scope::PortalResourceScope;
 use crate::portal_scope_view::PortalScopeView;
-use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::scope_tags_browser::supports_tags;
@@ -169,31 +167,12 @@ pub(crate) fn navigation_tile(
     } else {
         response.on_hover_text(title)
     };
-    let mut target = Some(target);
-    let open = if response.drag_started() {
-        if let Some(build) = target.take() {
-            let source_tab = ui.ctx().data(|data| {
-                data.get_temp::<PortalTabId>(PortalNavigationDrag::rendering_tab_id())
-            });
-            response.dnd_set_drag_payload(PortalNavigationDrag {
-                target: build(),
-                title: title.to_owned(),
-                icon,
-                source_tab,
-                reorder_page: None,
-                origin_rail: Some(ui.clip_rect()),
-            });
-        }
-        None
-    } else if let Some(build) = target.take() {
-        PortalTabOpen::from_navigation_response(&response, build)
-    } else {
-        None
-    };
-    if response.dragged() {
-        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-    }
-    open.filter(|open| {
+    PortalTabOpen::from_navigation_item(&response, target, |drag| {
+        drag.title = title.to_owned();
+        drag.icon = icon;
+        drag.origin = ui.clip_rect();
+    })
+    .filter(|open| {
         !selected
             || matches!(
                 open,

@@ -4,6 +4,8 @@ use crate::app::MyApp;
 use crate::portal_azure_content::PortalAzureContent;
 use crate::portal_page::PortalPage;
 use crate::portal_tab_id::PortalTabId;
+use crate::portal_tab_open::PortalTabOpen;
+use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_auth::CloudTerrastodonAccountCatalogue;
 use cloud_terrastodon_auth_types::AuthSource;
 use cloud_terrastodon_auth_types::AzureDevOpsAuthSelection;
@@ -398,9 +400,15 @@ impl MyApp {
         if self.azure.devops_pat_accounts.contains_key(organization) {
             if self.account_operation.is_some() {
                 ui.spinner();
-            } else if ui.button("Manage PAT account").clicked() {
+            } else if let Some(open) = PortalTabOpen::from_navigation_item(
+                &ui.button("Manage PAT account"),
+                || PortalTabTarget::Page(PortalPage::Accounts),
+                |drag| {
+                    drag.after_open(|app, _| app.account_manager.open());
+                },
+            ) {
                 self.account_manager.open();
-                self.navigate(PortalPage::Accounts);
+                open.apply(self);
             }
         } else {
             self.show_azure_authentication_required(ui);

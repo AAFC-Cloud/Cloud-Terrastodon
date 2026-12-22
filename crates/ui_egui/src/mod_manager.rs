@@ -10,6 +10,7 @@ use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_table::ReflectedTable;
 use crate::reflected_table_column::ReflectedTableColumn;
 use cloud_terrastodon_mods::Change;
+use cloud_terrastodon_mods::InventoryRow;
 use cloud_terrastodon_mods::Snapshot;
 use cloud_terrastodon_mods::Store;
 use cloud_terrastodon_shell::mod_store;
@@ -239,9 +240,9 @@ impl ModManager {
     }
 
     /// Sending requires the same active help route that the model uses for discovery.
-    pub(crate) fn chat_ready(&mut self, ui: &mut Ui) -> (bool, bool) {
+    pub(crate) fn chat_ready(&mut self, ui: &mut Ui) -> (bool, Option<PortalTabOpen>) {
         if !cloud_terrastodon_shell::host_catalogue_enabled() {
-            return (true, false);
+            return (true, None);
         }
         self.poll();
         self.refresh(ui);
@@ -254,17 +255,17 @@ impl ModManager {
                     .any(|cmd| cmd.spellings().any(|name| name == "help"))
             })
         {
-            return (true, false);
+            return (true, None);
         }
         if self.snapshot.is_none() && self.error.is_none() {
             self.show_catalogue_status(ui);
-            return (false, false);
+            return (false, None);
         }
         if let Some(error) = &self.error {
             DiagnosticReportView::new(error).show(ui);
         }
         let mut builtins = None;
-        let mut open = false;
+        let mut open = None;
         ui.horizontal_wrapped(|ui| {
             if let Some(snapshot) = &self.snapshot {
                 ui.colored_label(
@@ -273,7 +274,9 @@ impl ModManager {
                 );
                 builtins = Self::update_builtins(ui, snapshot, busy);
             }
-            open = ui.button("Go to Mods").clicked();
+            open = PortalTabOpen::from_navigation_response(&ui.button("Go to Mods"), || {
+                PortalTabTarget::Page(PortalPage::Mods)
+            });
         });
         if let Some((action, edits)) = builtins {
             self.submit(ui, action, move |store| store.change(&edits));
@@ -457,6 +460,11 @@ impl ModManager {
             let columns = [
                 ReflectedTableColumn::new("Mod", "id")
                     .with_row_link()
+                    .with_navigation(|row| {
+                        Some(PortalTabOpen::Current(PortalTabTarget::ModVersion(
+                            row.get::<InventoryRow>()?.key.clone(),
+                        )))
+                    })
                     .with_width(170.0)
                     .groupable(),
                 ReflectedTableColumn::new("Version", "version").with_width(100.0),
@@ -489,8 +497,7 @@ impl ModManager {
                 ReflectedTableColumn::new("Origin", "origin").with_width(240.0),
                 ReflectedTableColumn::new("Build", "key").with_width(280.0),
             ];
-            let mut activated = None;
-            ReflectedTable::new("mod-versions", &columns)
+            let open = ReflectedTable::new("mod-versions", &columns)
                 .with_status(busy.then_some("Updating catalogue…"))
                 .with_search_hint("Search builds")
                 .show_explorable_with_details(
@@ -498,12 +505,11 @@ impl ModManager {
                     visible,
                     |r| Id::new(&r.key),
                     &mut self.checked,
-                    |r| activated = Some(r.key.clone()),
+                    |_| {},
                     &mut ModDetails(snapshot),
                 );
-            if activated.is_some() {
-                return activated
-                    .map(|key| PortalTabOpen::Current(PortalTabTarget::ModVersion(key)));
+            if open.is_some() {
+                return open;
             }
         } else {
             self.show_catalogue_status(ui);

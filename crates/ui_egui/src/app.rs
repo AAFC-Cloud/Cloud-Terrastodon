@@ -400,6 +400,17 @@ impl MyApp {
 
     pub(crate) fn seed_tab_content(&mut self, tab: PortalTabId, source: PortalTabId) {
         self.seed_helix_content(tab, source);
+        // System Prompt is a shared page. Preserve the source chat for every
+        // way of opening a new tab, including drops into another pane.
+        if self.tabs.tab(tab).is_some_and(|tab| {
+            matches!(
+                tab.target(),
+                PortalTabTarget::Page(PortalPage::AgentChatPrompt)
+            )
+        }) && let Some(thread) = self.agent_chat.selected.get(&source).copied()
+        {
+            self.agent_chat.selected.insert(tab, thread);
+        }
         if self.azure_tab != tab && !self.azure_tabs.contains_key(&tab) {
             let content = self
                 .azure_content_for_tab(source)

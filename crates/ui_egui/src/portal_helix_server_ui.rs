@@ -203,9 +203,16 @@ fn show_overview(app: &mut MyApp, ui: &mut Ui, server: &BmcHelixServer, is_defau
             }
         });
     });
-    if ui.button("Add Helix account").clicked() {
+    if let Some(open) = PortalTabOpen::from_navigation_item(
+        &ui.button("Add Helix account"),
+        || PortalTabTarget::Page(PortalPage::Accounts),
+        |drag| {
+            let url = server.url.clone();
+            drag.after_open(move |app, _| app.account_manager.open_add_helix(&url));
+        },
+    ) {
         app.account_manager.open_add_helix(&server.url);
-        app.navigate(PortalPage::Accounts);
+        open.apply(app);
     }
 }
 
@@ -314,7 +321,20 @@ fn show_helix_requests(
                     }
                 });
             (
-                ui.button("Manage account").clicked(),
+                PortalTabOpen::from_navigation_item(
+                    &ui.button("Manage account"),
+                    || PortalTabTarget::Page(PortalPage::Accounts),
+                    |drag| {
+                        let url = server.url.clone();
+                        drag.after_open(move |app, _| {
+                            if let Some(account) = next {
+                                app.account_manager.open_helix_account(account, url.clone());
+                            } else {
+                                app.account_manager.open_add_helix(&url);
+                            }
+                        });
+                    },
+                ),
                 ui.button("Reload accounts").clicked(),
             )
         })
@@ -327,14 +347,14 @@ fn show_helix_requests(
         return;
     }
     let ready = app.ready_helix_account(tab, &server.url);
-    if manage {
+    if let Some(open) = manage {
         if let Some(account) = next {
             app.account_manager
                 .open_helix_account(account, server.url.clone());
         } else {
             app.account_manager.open_add_helix(&server.url);
         }
-        app.navigate(PortalPage::Accounts);
+        open.apply(app);
         return;
     }
     let Some(account) = ready else {

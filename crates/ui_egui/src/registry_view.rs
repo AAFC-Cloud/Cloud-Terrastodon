@@ -457,7 +457,7 @@ pub(crate) fn request_type() -> RegisteredShape {
 }
 
 /// Inline schema inspection keeps unsaved rule source in the editor. The
-/// registry link supports middle-click, Ctrl-click and the split-pane menu.
+/// registry link can also be dragged into another pane or a new split.
 pub(crate) fn request_inspector(ui: &mut Ui, open: &mut Option<PortalTabOpen>) {
     let key = ui.make_persistent_id("inspect-request");
     let mut expanded = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or_default();
@@ -502,10 +502,13 @@ pub(crate) fn request_inspector(ui: &mut Ui, open: &mut Option<PortalTabOpen>) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::portal_navigation_drag::PortalNavigationDrag;
+    use crate::portal_tab_id::PortalTabId;
     use cloud_terrastodon_auth_cli::AzureDevOpsAuthenticationArgs;
     use cloud_terrastodon_auth_types::AuthSource;
     use cloud_terrastodon_execution::ExecutionOrigin;
     use eframe::egui::Context;
+    use eframe::egui::DragAndDrop;
     use eframe::egui::Event;
     use eframe::egui::FullOutput;
     use eframe::egui::Modifiers;
@@ -530,6 +533,16 @@ pub(crate) mod tests {
         context: &Context,
         label: &str,
         button: PointerButton,
+        view: impl FnMut(&mut Ui) -> Option<PortalTabOpen>,
+    ) -> (Option<PortalTabOpen>, Vec<OutputCommand>) {
+        gesture(context, label, button, None, view)
+    }
+
+    fn gesture(
+        context: &Context,
+        label: &str,
+        button: PointerButton,
+        drag_to: Option<Pos2>,
         mut view: impl FnMut(&mut Ui) -> Option<PortalTabOpen>,
     ) -> (Option<PortalTabOpen>, Vec<OutputCommand>) {
         let mut frame = |events| {
@@ -570,6 +583,11 @@ pub(crate) mod tests {
             ]);
             open = action.or(open);
             commands.extend(result.platform_output.commands);
+            if pressed && let Some(destination) = drag_to {
+                let (_, moved) = frame(vec![Event::PointerMoved(destination)]);
+                open = moved.or(open);
+                break;
+            }
         }
         (open, commands)
     }
@@ -661,6 +679,47 @@ pub(crate) mod tests {
             inspect,
         );
         assert!(commands.iter().any(|action| matches!(action, OutputCommand::CopyText(text) if text == "$request.read_only()")));
+        Ok(())
+    }
+
+    #[test]
+    fn request_button_and_field_links_drag_their_exact_type_without_navigating() -> Result<()> {
+        let request = RegistryView::Definition(request_type());
+        let catalogue = RegistryCatalogue::linked()?;
+        for (label, expected) in [
+            ("Open Request Type in Registry View", request.target()),
+            (
+                "origin",
+                RegistryView::Definition(RegisteredShape::from_shape(ExecutionOrigin::SHAPE))
+                    .target(),
+            ),
+        ] {
+            let ctx = Context::default();
+            let tab = PortalTabId(73);
+            ctx.data_mut(|data| data.insert_temp(PortalNavigationDrag::rendering_tab_id(), tab));
+            let (open, _) = gesture(
+                &ctx,
+                label,
+                PointerButton::Primary,
+                Some(Pos2::new(1210., 360.)),
+                |ui| {
+                    if label == "origin" {
+                        request.show_loaded(ui, catalogue)
+                    } else {
+                        let mut open = None;
+                        request_inspector(ui, &mut open);
+                        open
+                    }
+                },
+            );
+            assert!(open.is_none(), "dragging {label} must not follow the link");
+            let drag = DragAndDrop::payload::<PortalNavigationDrag>(&ctx)
+                .unwrap_or_else(|| panic!("no navigation drag for {label}"));
+            assert_eq!(drag.open.target(), &expected);
+            assert_eq!(drag.title, expected.title());
+            assert_eq!(drag.source_tab, Some(tab));
+            assert_eq!(drag.reorder_list, None);
+        }
         Ok(())
     }
 

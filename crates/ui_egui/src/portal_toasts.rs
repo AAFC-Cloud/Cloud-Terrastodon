@@ -96,6 +96,38 @@ type ToastWorkSelection = (AppWorkId, String);
 type WorkToastClick = (PortalTabOpen, ToastWorkSelection);
 type ToastClick = (PortalTabOpen, Option<usize>, Option<ToastWorkSelection>);
 
+fn log_link(response: &Response, record: usize) -> Option<PortalTabOpen> {
+    PortalTabOpen::from_link_with_drag(
+        response,
+        || {
+            Some(PortalTabOpen::Current(PortalTabTarget::Page(
+                PortalPage::Logs,
+            )))
+        },
+        |drag| {
+            drag.after_open(move |app, tab| {
+                app.pending_log_jumps.insert(tab, record);
+            })
+        },
+    )
+}
+
+fn work_link(response: &Response, job: &ActiveAppWork) -> Option<PortalTabOpen> {
+    PortalTabOpen::from_link_with_drag(
+        response,
+        || {
+            Some(PortalTabOpen::Current(PortalTabTarget::Page(
+                PortalPage::BackgroundWork,
+            )))
+        },
+        |drag| {
+            let id = job.work_id;
+            let description = job.description.clone();
+            drag.after_open(move |app, _| app.select_background_work_logs(id, description.clone()));
+        },
+    )
+}
+
 /// Reserve real space below the workspace while a chat is visible. The
 /// transcript and composer can both extend all the way to the pane edge.
 fn show_activity_bar(
@@ -133,11 +165,7 @@ fn show_activity_bar(
                                 })
                                 .inner;
                             toast.tick(now, response.contains_pointer());
-                            if let Some(destination) =
-                                PortalTabOpen::from_response(&response, || {
-                                    PortalTabTarget::Page(PortalPage::Logs)
-                                })
-                            {
+                            if let Some(destination) = log_link(&response, toast.record_index) {
                                 open = Some((destination, Some(toast.record_index), None));
                                 toast.dismiss();
                             }
@@ -168,11 +196,7 @@ fn show_activity_bar(
                                     )
                                 })
                                 .inner;
-                            if let Some(destination) =
-                                PortalTabOpen::from_response(&response, || {
-                                    PortalTabTarget::Page(PortalPage::BackgroundWork)
-                                })
-                            {
+                            if let Some(destination) = work_link(&response, job) {
                                 open = Some((
                                     destination,
                                     None,
@@ -232,7 +256,7 @@ fn show_toast_stack(
                     ],
                     Stroke::new(2.0, ui.visuals().weak_text_color()),
                 );
-                PortalTabOpen::from_response(&response, || PortalTabTarget::Page(PortalPage::Logs))
+                log_link(&response, toast.record_index)
             });
         bottom += area.response.rect.height() + TOAST_MARGIN;
         if let Some(destination) = area.inner {
@@ -280,9 +304,7 @@ fn show_background_work_toasts(
                                 show_background_work_toast(ui, job, now, demo_mode)
                             })
                             .inner;
-                        if let Some(destination) = PortalTabOpen::from_response(&response, || {
-                            PortalTabTarget::Page(PortalPage::BackgroundWork)
-                        }) {
+                        if let Some(destination) = work_link(&response, job) {
                             open = Some((destination, (job.work_id, job.description.clone())));
                         }
                     }

@@ -143,12 +143,7 @@ pub(super) fn inventory(app: &mut MyApp, ui: &mut Ui) -> Result<Option<usize>> {
         |id| ChatWriteGuard::pending(&ctx, id),
         move |id, revision| store.delete(id, revision),
     ) {
-        if let PortalTabOpen::Current(PortalTabTarget::Chat { id, .. })
-        | PortalTabOpen::Background(PortalTabTarget::Chat { id, .. })
-        | PortalTabOpen::Split {
-            target: PortalTabTarget::Chat { id, .. },
-            ..
-        } = &open
+        if let PortalTabTarget::Chat { id, .. } = open.target()
             && let Some(row) = inventory.rows.iter().find(|row| row.chat_id == *id)
         {
             app.agent_chat.remember_header(ui.ctx(), row);
@@ -342,12 +337,10 @@ pub(super) fn render(
         d.remove::<AgentChatThreadId>(refined);
         value
     }) {
-        app.navigation = Some(crate::portal_tab_open::PortalTabOpen::Current(
-            PortalTabTarget::Chat {
-                id: thread,
-                view: ChatView::Conversation,
-            },
-        ));
+        app.navigation = Some(PortalTabOpen::Current(PortalTabTarget::Chat {
+            id: thread,
+            view: ChatView::Conversation,
+        }));
     }
     let error_key = egui::Id::new(("chat-error", id));
     if let Some(e) = ui.data(|d| d.get_temp::<String>(error_key)) {
@@ -424,16 +417,19 @@ pub(super) fn render(
                 } else {
                     "Read only"
                 });
-                if ui.button("Follow latest").clicked() {
-                    rev = status.revision;
-                    json = false;
-                    if view == ChatView::History {
-                        app.navigation = Some(crate::portal_tab_open::PortalTabOpen::Current(
-                            PortalTabTarget::Chat {
-                                id,
-                                view: ChatView::Conversation,
-                            },
-                        ));
+                let button = ui.button("Follow latest");
+                if let Some(open) =
+                    PortalTabOpen::from_response(&button, || PortalTabTarget::Chat {
+                        id,
+                        view: ChatView::Conversation,
+                    })
+                {
+                    if matches!(open, PortalTabOpen::Current(_)) {
+                        rev = status.revision;
+                        json = false;
+                    }
+                    if view == ChatView::History || !matches!(open, PortalTabOpen::Current(_)) {
+                        app.navigation = Some(open);
                     }
                 }
             } else {
@@ -468,10 +464,8 @@ pub(super) fn render(
     {
         let (available, open) = mods.chat_ready(ui);
         ready = available;
-        if open {
-            app.navigation = Some(crate::portal_tab_open::PortalTabOpen::Current(
-                PortalTabTarget::Page(crate::portal_page::PortalPage::Mods),
-            ));
+        if open.is_some() {
+            app.navigation = open;
         }
     }
     let mut edit = None;

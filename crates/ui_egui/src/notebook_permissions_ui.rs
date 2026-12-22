@@ -56,11 +56,16 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
         .horizontal_wrapped(|ui| {
             let manage = show_rule_profile_picker(ui, policy, &mut human_profile_id);
             ui.separator();
-            manage || ui.link("Manage profiles and rules").clicked()
+            manage.or_else(|| {
+                PortalTabOpen::from_navigation_response(
+                    &ui.link("Manage profiles and rules"),
+                    || PortalTabTarget::Page(PortalPage::AgentChatTools),
+                )
+            })
         })
         .inner;
-    if manage {
-        PortalTabOpen::Current(PortalTabTarget::Page(PortalPage::AgentChatTools)).apply(app);
+    if let Some(open) = manage {
+        open.apply(app);
         return;
     }
     let profile = match policy.profile(&human_profile_id) {
@@ -198,7 +203,7 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
 
     let mut grant_row_index = None;
     let mut revoke_id = None;
-    let mut manage_profile = false;
+    let mut manage_profile = None;
     ui.horizontal(|ui| {
         ui.menu_button("Running jobs by permit", |ui| {
             if cache.running.is_empty() {
@@ -312,12 +317,18 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
                                 }
                             });
                         } else if row.granted || row.denied {
-                            if ui
+                            let link = ui
                                 .link("View rules")
-                                .on_hover_text("Review or disable rules in this profile")
-                                .clicked()
+                                .on_hover_text("Review or disable rules in this profile");
+                            if let Some(open) =
+                                PortalTabOpen::from_navigation_response(&link, || {
+                                    PortalTabTarget::RuleProfile {
+                                        profile: profile_id.clone(),
+                                        rule: None,
+                                    }
+                                })
                             {
-                                manage_profile = true;
+                                manage_profile = Some(open);
                             }
                         } else {
                             if ui
@@ -380,12 +391,8 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
             });
     });
 
-    if manage_profile {
-        PortalTabOpen::Current(PortalTabTarget::RuleProfile {
-            profile: profile_id,
-            rule: None,
-        })
-        .apply(app);
+    if let Some(open) = manage_profile {
+        open.apply(app);
         return;
     }
     if let Some(index) = grant_row_index

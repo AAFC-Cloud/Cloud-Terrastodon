@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::azure_account_management::sign_in_again_button;
 use crate::inventory_table::show_inventory_result_count;
 use crate::portal_filter_chip::portal_filter_chip;
 use crate::portal_search::portal_search;
@@ -180,12 +181,7 @@ fn inventory(app: &mut MyApp, ui: &mut Ui) -> Option<Arc<Vec<Arc<Resource>>>> {
                 "Resources could not be loaded.",
             );
             let (retry, sign_in) = ui
-                .horizontal(|ui| {
-                    (
-                        ui.button("Retry").clicked(),
-                        ui.button("Sign in again").clicked(),
-                    )
-                })
+                .horizontal(|ui| (ui.button("Retry").clicked(), sign_in_again_button(ui)))
                 .inner;
             ui.collapsing("Error details", |ui| {
                 DiagnosticReportView::new(error).show(ui);

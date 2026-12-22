@@ -101,7 +101,8 @@ impl ReflectedTableColumn {
         self
     }
 
-    /// Activate the row through the caller's local UI action.
+    /// Activate the row through its destination or the caller's local UI
+    /// action. Keep Ctrl-click available for row selection in either case.
     pub const fn with_row_link(mut self) -> Self {
         self.activates_row = true;
         self

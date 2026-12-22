@@ -169,6 +169,13 @@ inventory and the shared Shell sidebar. The window navigation command accepts
 `ct agent window navigate shell` and the individual page names documented in
 `ct agent window navigate --help`.
 
+Drag a page link or navigation button to a pane edge to open a new tab in
+a split with both navigation rails collapsed. The original tab stays open.
+Drop in the center of an existing split pane to add a tab to that pane.
+For example, drag **Open Request Type in Registry View** to the right edge
+to inspect the schema alongside an unsaved rule. Middle-click or Ctrl-click
+opens the type in a background tab.
+
 ### Inspecting types and references
 
 Open **Registry** to search the linked build. **Types** includes the nested

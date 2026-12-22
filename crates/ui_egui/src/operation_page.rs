@@ -592,13 +592,15 @@ impl MyApp {
             }
             ui.checkbox(&mut table.descending, "Descending");
         });
-        if ui.button("Apply address").clicked() {
-            let next = draft.clone();
-            PortalTabOpen::Current(PortalTabTarget::Operation {
-                owner,
-                address: Box::new(next),
+        if let Some(open) =
+            PortalTabOpen::from_navigation_response(&ui.button("Apply address"), || {
+                PortalTabTarget::Operation {
+                    owner: owner.clone(),
+                    address: Box::new(draft.clone()),
+                }
             })
-            .apply(self);
+        {
+            open.apply(self);
             return;
         }
         if page.pending.is_none() && page.grant.is_none() && ui.button("Refresh").clicked() {

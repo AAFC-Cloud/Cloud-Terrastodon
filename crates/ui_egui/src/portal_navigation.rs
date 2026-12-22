@@ -9,7 +9,6 @@ use crate::sidebar_expansion_toggle::sidebar_vertical_collapse_toggle;
 use eframe::egui::Align2;
 use eframe::egui::Button;
 use eframe::egui::Color32;
-use eframe::egui::CursorIcon;
 use eframe::egui::DragAndDrop;
 use eframe::egui::FontId;
 use eframe::egui::Frame;
@@ -96,7 +95,9 @@ impl MyApp {
                     let mut moved = None;
                     for (page, key) in &items {
                         if let Some((source, before)) = ui
-                            .push_id(key, |ui| self.portal_navigation_item(ui, *page, expanded))
+                            .push_id(key, |ui| {
+                                self.portal_navigation_item(ui, *page, expanded, id)
+                            })
                             .inner
                         {
                             moved = Some((source, *page, before));
@@ -175,19 +176,6 @@ impl MyApp {
                         .selected(self.current_page().is_about_section())
                         .sense(Sense::click_and_drag()),
                     );
-                    if response.drag_started() {
-                        response.dnd_set_drag_payload(PortalNavigationDrag {
-                            target: PortalTabTarget::Page(page),
-                            title: page.title().to_owned(),
-                            icon: page_icon(page),
-                            source_tab: Some(self.tabs.active_id()),
-                            reorder_page: None,
-                            origin_rail: None,
-                        });
-                    }
-                    if response.dragged() {
-                        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-                    }
                     let response = if DragAndDrop::has_any_payload(ui.ctx()) {
                         response
                     } else {
@@ -207,6 +195,7 @@ impl MyApp {
         ui: &mut Ui,
         page: PortalPage,
         expanded: bool,
+        list: Id,
     ) -> Option<(PortalPage, bool)> {
         let (_, response) = ui.allocate_exact_size(
             Vec2::new(ui.available_width(), 40.0),
@@ -279,22 +268,10 @@ impl MyApp {
                 Color32::from_rgb(0, 120, 212),
             );
         }
-        if response.drag_started() {
-            response.dnd_set_drag_payload(PortalNavigationDrag {
-                target: PortalTabTarget::Page(page),
-                title: page.main_navigation_title().to_owned(),
-                icon: page_icon(page),
-                source_tab: Some(self.tabs.active_id()),
-                reorder_page: Some(page),
-                origin_rail: None,
-            });
-        }
-        if response.dragged() {
-            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-        }
         let mut moved = None;
         if let Some(drag) = response.dnd_hover_payload::<PortalNavigationDrag>()
-            && let Some(source) = drag.reorder_page
+            && drag.reorder_list == Some(list)
+            && let PortalTabTarget::Page(source) = *drag.open.target()
             && source != page
             && let Some(pointer) = ui.input(|input| input.pointer.interact_pos())
         {
@@ -320,9 +297,15 @@ impl MyApp {
         } else {
             response.on_hover_text(page.main_navigation_title())
         };
-        if let Some(action) =
-            PortalTabOpen::from_navigation_response(&response, || PortalTabTarget::Page(page))
-        {
+        if let Some(action) = PortalTabOpen::from_navigation_item(
+            &response,
+            || PortalTabTarget::Page(page),
+            |drag| {
+                drag.title = page.main_navigation_title().to_owned();
+                drag.source_tab = Some(self.tabs.active_id());
+                drag.reorder_list = Some(list);
+            },
+        ) {
             action.apply(self);
         }
         moved

@@ -1,3 +1,8 @@
+use crate::portal_navigation_drag::PortalNavigationDrag;
+use crate::portal_page::PortalPage;
+use crate::portal_tab_open::PortalTabOpen;
+use crate::portal_tab_target::PortalTabTarget;
+use crate::portal_tabs::PortalTabs;
 use eframe::egui::CursorIcon;
 use eframe::egui::Painter;
 use eframe::egui::Pos2;
@@ -22,7 +27,18 @@ pub(crate) enum PortalBrowserControl {
 impl PortalBrowserControl {
     pub(crate) const SIZE: f32 = 32.0;
 
-    pub(crate) fn show(self, ui: &mut Ui, enabled: bool) -> Response {
+    pub fn destination(self, tabs: &PortalTabs) -> Option<PortalTabTarget> {
+        let (visits, current) = tabs.history();
+        match self {
+            Self::Back => visits.get(current.checked_sub(1)?).cloned(),
+            Self::Forward => visits.get(current + 1).cloned(),
+            Self::Home => Some(PortalTabTarget::Page(PortalPage::Home)),
+            Self::History => Some(PortalTabTarget::Page(PortalPage::History)),
+            Self::Refresh => None,
+        }
+    }
+
+    pub(crate) fn show(self, ui: &mut Ui, enabled: bool, tabs: &PortalTabs) -> Response {
         let label = match self {
             Self::Back => "Back",
             Self::Forward => "Forward",
@@ -51,6 +67,13 @@ impl PortalBrowserControl {
                 self.paint(painter, center, Stroke::new(1.5, visuals.fg_stroke.color));
 
                 if response.enabled() {
+                    if !matches!(self, Self::Refresh) {
+                        PortalNavigationDrag::register(
+                            &response,
+                            || self.destination(tabs).map(PortalTabOpen::Current),
+                            |_| {},
+                        );
+                    }
                     response
                         .on_hover_cursor(CursorIcon::PointingHand)
                         .on_hover_text(label)

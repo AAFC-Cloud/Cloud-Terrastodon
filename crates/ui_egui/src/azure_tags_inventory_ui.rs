@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::azure_account_management::sign_in_again_button;
 use crate::azure_tag_inventory::AzureTagInventory;
 use crate::azure_tag_inventory_entry::AzureTagInventoryEntry;
 use crate::azure_tag_inventory_row::AzureTagInventoryRow;
@@ -39,7 +40,7 @@ pub(crate) fn azure_tags_inventory_ui(app: &mut MyApp, ui: &mut Ui) {
         }
         Loadable::Failed { error, .. } => {
             ui.label("Tags could not be loaded.");
-            let sign_in = ui.button("Sign in again").clicked();
+            let sign_in = sign_in_again_button(ui);
             ui.collapsing("Error details", |ui| {
                 DiagnosticReportView::new(error).show(ui);
             });

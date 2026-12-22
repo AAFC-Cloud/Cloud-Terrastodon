@@ -1,6 +1,9 @@
 use crate::agent_chat::show_markdown;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::gui_work_cache::GuiWorkCache;
+use crate::portal_page::PortalPage;
+use crate::portal_tab_open::PortalTabOpen;
+use crate::portal_tab_target::PortalTabTarget;
 use cloud_terrastodon_app::output::CommandError;
 use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
 use cloud_terrastodon_command::app_work::AppWorkTracker;
@@ -1057,9 +1060,16 @@ impl NotebookCell {
                 if let Some((error, output)) = &self.error_output {
                     if let Some(owner) =
                         crate::mod_manager::ModManager::disabled_owner(&error.to_string())
-                        && ui.button(format!("Open Mods · {owner}")).clicked()
+                        && let Some(open) = PortalTabOpen::from_navigation_item(
+                            &ui.button(format!("Open Mods · {owner}")),
+                            || PortalTabTarget::Page(PortalPage::Mods),
+                            |drag| {
+                                let owner = owner.to_owned();
+                                drag.after_open(move |app, _| app.mods.focus(owner.clone()));
+                            },
+                        )
                     {
-                        return Some(NotebookOutputAction::OpenMods(owner.to_owned()));
+                        return Some(NotebookOutputAction::OpenMods(open, owner.to_owned()));
                     }
                     ui.push_id(("failure", Arc::as_ptr(&error.report)), |ui| {
                         output.show_with_diagnostic(

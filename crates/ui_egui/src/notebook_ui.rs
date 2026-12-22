@@ -343,8 +343,12 @@ pub(crate) fn show_notebook(app: &mut MyApp, ui: &mut Ui, id: NotebookId, view: 
         if let Some(error) = &app.notebooks.error {
             DiagnosticReportView::new(error).show(ui);
         }
-        if ui.link("Back to Notebooks").clicked() {
-            PortalTabOpen::Current(PortalTabTarget::Page(PortalPage::Notebooks)).apply(app);
+        if let Some(open) =
+            PortalTabOpen::from_navigation_response(&ui.link("Back to Notebooks"), || {
+                PortalTabTarget::Page(PortalPage::Notebooks)
+            })
+        {
+            open.apply(app);
         }
         return;
     }
@@ -535,7 +539,7 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
         .or_else(|| ui.data_mut(|data| data.remove_temp::<u64>(focus_id)));
 
     let mut mutated_store = false;
-    let mut manage_profile = false;
+    let mut manage_profile = None;
     if let Some(workspace) = app.notebooks.open.get_mut(&id) {
         ui.horizontal_wrapped(|ui| {
             let session = workspace.run_all.status(workspace.id);
@@ -736,8 +740,8 @@ fn show_notebook_editor(app: &mut MyApp, ui: &mut Ui, id: NotebookId) {
     });
     ui.separator();
 
-    if manage_profile {
-        PortalTabOpen::Current(PortalTabTarget::Page(PortalPage::AgentChatTools)).apply(app);
+    if let Some(open) = manage_profile {
+        open.apply(app);
         return;
     }
     let Some(decision_log) = app.agent_chat.decision_log(ui) else {

@@ -161,24 +161,26 @@ impl ReflectedShapeRenderer {
                 ui.close();
             }
         });
-        if expanded || !response.clicked() && !PortalTabOpen::opens_in_background(&response) {
+        if expanded {
             return None;
         }
-        let target = (self.target)(row, value)?;
-        let tenant_id = value.get::<AzureTenantId>().copied().or_else(|| {
-            row.column("tenant_id")?
-                .table_value()?
-                .get::<AzureTenantId>()
-                .copied()
-        });
-        let subscription_search = (target == PortalTabTarget::Page(PortalPage::Subscriptions))
-            .then(|| value.get::<SubscriptionName>().cloned())
-            .flatten();
-        Some(PortalTabOpen::AzureLink {
-            target,
-            background: PortalTabOpen::opens_in_background(&response),
-            tenant_id,
-            subscription_search,
+        PortalTabOpen::from_link_response(&response, || {
+            let target = (self.target)(row, value)?;
+            let tenant_id = value.get::<AzureTenantId>().copied().or_else(|| {
+                row.column("tenant_id")?
+                    .table_value()?
+                    .get::<AzureTenantId>()
+                    .copied()
+            });
+            let subscription_search = (target == PortalTabTarget::Page(PortalPage::Subscriptions))
+                .then(|| value.get::<SubscriptionName>().cloned())
+                .flatten();
+            Some(PortalTabOpen::AzureLink {
+                target,
+                background: false,
+                tenant_id,
+                subscription_search,
+            })
         })
     }
 

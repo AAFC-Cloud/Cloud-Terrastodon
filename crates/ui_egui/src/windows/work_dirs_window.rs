@@ -1,13 +1,14 @@
 use crate::app::MyApp;
+use crate::portal_navigation_drag::PortalNavigationDrag;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
-use eframe::egui::Color32;
+use cloud_terrastodon_config::WorkDirsConfig;
 use eframe::egui::Context;
 use eframe::egui::DragAndDrop;
+use eframe::egui::Frame;
 use eframe::egui::Stroke;
 use eframe::egui::Ui;
 use eframe::egui::Window;
-use std::path::PathBuf;
 
 pub fn draw_work_dirs_window(app: &mut MyApp, ctx: &Context) {
     // Keep the existing floating-window behavior for backwards compatibility
@@ -32,55 +33,93 @@ pub fn draw_work_dirs_window(app: &mut MyApp, ctx: &Context) {
         app.work_dirs_config
             .work_dirs
             .shift_insert(destination_index, item);
-    } else if DragAndDrop::has_payload_of_type::<usize>(ctx)
-        && ctx.input(|input_state| input_state.pointer.any_released())
-        && let Some(source_index) = DragAndDrop::take_payload::<usize>(ctx)
-    {
-        let Some(work_dir) = app
-            .work_dirs_config
-            .work_dirs
-            .get_index(*source_index)
-            .cloned()
-        else {
-            tracing::warn!(
-                source_index = *source_index,
-                "Dragged work directory no longer exists"
-            );
-            return;
-        };
-        app.navigate_tab(PortalTabTarget::LocalPath(work_dir));
     }
 }
 
-/// Tile-friendly body for the Work Dirs pane
+/// The directory name is both a page link and a handle for reordering the
+/// current list. Only consume a drop when it belongs to this list.
 pub fn work_dirs_ui(app: &mut MyApp, ui: &mut Ui, dnd_response: &mut Option<DNDResponse>) {
-    use eframe::egui::Frame;
+    if let Some(open) = directory_list(ui, &mut app.work_dirs_config, dnd_response) {
+        open.apply(app);
+    }
+}
 
-    let frame = Frame::default().inner_margin(4.0);
-    let old = ui.visuals_mut().widgets.inactive.bg_fill;
-    ui.visuals_mut().widgets.inactive.bg_fill = Color32::TRANSPARENT;
-    let (_, dropped_payload) = ui.dnd_drop_zone::<usize, ()>(frame, |ui| {
-        let work_dirs = app.work_dirs_config.work_dirs.clone();
-        if work_dirs.is_empty() {
-            ui.label("There's nothing here!");
-        } else {
-            ui.vertical(|ui| {
-                for (i, work_dir) in work_dirs.into_iter().enumerate() {
-                    if let Some(response) = ui_work_dir_row(ui, app, i, &work_dir) {
-                        *dnd_response = Some(response);
-                    }
+fn directory_list(
+    ui: &mut Ui,
+    config: &mut WorkDirsConfig,
+    dnd_response: &mut Option<DNDResponse>,
+) -> Option<PortalTabOpen> {
+    let list = ui.make_persistent_id("work-dirs");
+    let source = DragAndDrop::payload::<PortalNavigationDrag>(ui.ctx())
+        .filter(|drag| drag.reorder_list == Some(list))
+        .and_then(|drag| {
+            let PortalTabTarget::LocalPath(path) = drag.open.target() else {
+                return None;
+            };
+            config.work_dirs.get_index_of(path)
+        });
+    let mut insert_at = None;
+    let mut open = None;
+    let mut remove = None;
+    let response = Frame::NONE
+        .inner_margin(4.)
+        .show(ui, |ui| {
+            // Egui retains this list's bounds from the previous frame.
+            let bounds = ui.response().rect.expand(4.);
+            if config.work_dirs.is_empty() {
+                ui.label("There's nothing here!");
+            }
+            for (index, path) in config.work_dirs.iter().enumerate() {
+                let row = ui
+                    .horizontal(|ui| {
+                        let link = ui.link(path.display().to_string());
+                        if let Some(action) = PortalTabOpen::from_navigation_item(
+                            &link,
+                            || PortalTabTarget::LocalPath(path.clone()),
+                            |drag| {
+                                drag.reorder_list = Some(list);
+                                drag.origin = bounds;
+                            },
+                        ) {
+                            open = Some(action);
+                        }
+                        if ui.button("-").clicked() {
+                            remove = Some(index);
+                        }
+                    })
+                    .response;
+                if source.is_some()
+                    && row.contains_pointer()
+                    && let Some(pointer) = ui.input(|input| input.pointer.interact_pos())
+                {
+                    let below = pointer.y >= row.rect.center().y;
+                    insert_at = Some(index + usize::from(below));
+                    ui.painter().hline(
+                        row.rect.x_range(),
+                        if below {
+                            row.rect.bottom()
+                        } else {
+                            row.rect.top()
+                        },
+                        Stroke::new(2.0, ui.visuals().selection.stroke.color),
+                    );
                 }
-            });
-        }
-    });
-    ui.visuals_mut().widgets.inactive.bg_fill = old;
-    if let Some(source_index) = dropped_payload {
-        // Dropped onto the area but not on any one item
+            }
+        })
+        .response;
+    if let Some(index) = remove {
+        config.work_dirs.remove_index(index);
+    } else if let Some(source_index) = source
+        && response
+            .dnd_release_payload::<PortalNavigationDrag>()
+            .is_some()
+    {
         *dnd_response = Some(DNDResponse {
-            source_index: *source_index,
-            destination_index: app.work_dirs_config.work_dirs.len(),
+            source_index,
+            destination_index: insert_at.unwrap_or(config.work_dirs.len()),
         });
     }
+    open
 }
 
 /// Drag-and-drop response data
@@ -89,63 +128,75 @@ pub struct DNDResponse {
     pub destination_index: usize,
 }
 
-/// Returns the drag-and-drop destination index
-fn ui_work_dir_row(
-    ui: &mut Ui,
-    app: &mut MyApp,
-    index: usize,
-    work_dir: &PathBuf,
-) -> Option<DNDResponse> {
-    let id = ui.make_persistent_id(("work-directory-drag", work_dir));
-    let response = ui
-        .horizontal(|ui| {
-            let rtn = ui
-                .dnd_drag_source(id, index, |ui| {
-                    let response = ui.link(work_dir.display().to_string());
-                    if let Some(action) = PortalTabOpen::from_response(&response, || {
-                        PortalTabTarget::LocalPath(work_dir.clone())
-                    }) {
-                        action.apply(app);
-                    }
-                })
-                .response;
-            if ui.button("-").clicked() {
-                app.work_dirs_config.work_dirs.remove(work_dir);
-                // will be auto-saved later
-            }
-            rtn
-        })
-        .inner;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::Event;
+    use eframe::egui::Modifiers;
+    use eframe::egui::PointerButton;
+    use eframe::egui::Pos2;
+    use eframe::egui::RawInput;
+    use eframe::egui::Rect;
+    use eframe::egui::Shape;
+    use eframe::egui::Vec2;
 
-    if let (Some(pointer), Some(source_index)) = (
-        ui.input(|input_state| input_state.pointer.interact_pos()),
-        response.dnd_hover_payload::<usize>(),
-    ) {
-        let rect = response.rect;
-
-        // Preview insertion:
-        let stroke = Stroke::new(1.0_f32, Color32::WHITE);
-        let destination_index = if *source_index == index {
-            // We are dragged onto ourselves
-            ui.painter().hline(rect.x_range(), rect.center().y, stroke);
-            index
-        } else if pointer.y < rect.center().y {
-            // Above us
-            ui.painter().hline(rect.x_range(), rect.top(), stroke);
-            index
-        } else {
-            // Below us
-            ui.painter().hline(rect.x_range(), rect.bottom(), stroke);
-            index + 1
+    #[test]
+    fn directory_drag_reorders_inside_the_list_and_opens_a_pane_outside() {
+        let ctx = Context::default();
+        let mut dirs = WorkDirsConfig::default();
+        dirs.work_dirs.insert("First".into());
+        dirs.work_dirs.insert("Second".into());
+        let mut draw = |events| {
+            let mut reorder = None;
+            let mut frame = ctx.run_ui(
+                RawInput {
+                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(520., 340.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    assert!(directory_list(ui, &mut dirs, &mut reorder).is_none());
+                },
+            );
+            frame.textures_delta.clear();
+            (frame, reorder)
         };
-
-        if let Some(source_index) = response.dnd_release_payload::<usize>() {
-            // The user dropped onto this item.
-            return Some(DNDResponse {
-                source_index: *source_index,
-                destination_index,
-            });
+        let (frame, _) = draw(Vec::new());
+        let label = |name| {
+            frame
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(text) if text.galley.text() == name => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let first = label("First");
+        let second = label("Second") + 3. * Vec2::Y;
+        let pane = Pos2::new(470., 210.);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for to in [second, pane] {
+            draw(vec![Event::PointerMoved(first), button(first, true)]);
+            draw(vec![Event::PointerMoved(to)]);
+            let drag = DragAndDrop::payload::<PortalNavigationDrag>(&ctx).unwrap();
+            assert_eq!(
+                drag.open.target(),
+                &PortalTabTarget::LocalPath("First".into())
+            );
+            assert_eq!(drag.origin.contains(to), to == second);
+            let (_, reordered) = draw(vec![button(to, false)]);
+            assert_eq!(
+                reordered.map(|r| (r.source_index, r.destination_index)),
+                (to == second).then_some((0, 2))
+            );
         }
     }
-    None
 }

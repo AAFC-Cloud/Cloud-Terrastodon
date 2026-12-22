@@ -11,6 +11,7 @@ use crate::capture_gui_failure::capture_gui_failure;
 use crate::format_token_count::format_token_count;
 use crate::inventory_table::show_inventory_table;
 use crate::portal_page::PortalPage;
+use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_table_sort::ReflectedTableSort;
 use cloud_terrastodon_ollama_types::OllamaModel;
@@ -66,7 +67,7 @@ fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
                         }
                         images.clear();
                         app.agent_chat.creating_error = None;
-                        open = Some(target)
+                        open = Some(PortalTabOpen::Current(target))
                     }
                     Err(error) => {
                         images.append(&mut app.agent_chat.creating_drops);
@@ -114,9 +115,9 @@ fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
         _ => {
             ui.horizontal(|ui| {
                 ui.heading("Chats");
-                if ui.button("+ Create chat").clicked() {
-                    open = Some(PortalTabTarget::ChatCreate);
-                }
+                open = PortalTabOpen::from_navigation_response(&ui.button("+ Create chat"), || {
+                    PortalTabTarget::ChatCreate
+                });
                 if ui.button("Refresh").clicked() {
                     app.agent_chat.inventory.generation =
                         app.agent_chat.inventory.generation.wrapping_add(1);
@@ -133,8 +134,12 @@ fn show_chat_resource(app: &mut MyApp, ui: &mut Ui, target: PortalTabTarget) {
             }
         }
     }
-    if let Some(target) = open {
-        app.navigate_current_tab(target);
+    match open {
+        Some(PortalTabOpen::Current(target)) => app.navigate_current_tab(target),
+        Some(open) => {
+            open.apply(app);
+        }
+        None => {}
     }
 }
 
