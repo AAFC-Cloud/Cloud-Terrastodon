@@ -2,11 +2,13 @@ use crate::AgentShellCommand;
 use crate::PipelineInput;
 use crate::PipelinePlanner;
 use crate::PipelineStagePlan;
+use crate::PlannedRows;
 use crate::ShellVariables;
 use crate::flatten_command::FlattenCommand;
 use crate::shell_list_view::ShellListView;
 use crate::shell_row_operation::ShellRowOperation;
 use crate::shell_row_program::ShellRowProgram;
+use crate::shell_row_selection::ShellRowSelection;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use eyre::Result;
@@ -71,11 +73,9 @@ impl SelectCommand {
         );
         let shape = input.into_known_shape();
         if let Some(program) = self.row_program()? {
-            let output_shape = match shape {
-                Some(shape) => program.static_mapped_shape(&shape, None, operation)?,
-                None => None,
-            };
-            return Ok(PipelineStagePlan::Invoke { output_shape });
+            return Ok(PipelineStagePlan::Rows(PlannedRows::plan(
+                &program, shape, None, operation,
+            )?));
         }
         self.selection_text()?;
         if self.is_list_selector() {
@@ -195,6 +195,9 @@ impl SelectCommand {
                             "list index {index} is out of range for {} items",
                             rows.len()
                         );
+                        if input.renderer::<ShellRowSelection>().is_some() {
+                            return ShellRowSelection::view(input, index);
+                        }
                         return input
                             .view_facet(move |value| ShellListView::new(value)?.get(index));
                     }

@@ -1,5 +1,6 @@
 use crate::AgentShellCommand;
 use crate::ShellComparison;
+use crate::shell_row_selection::ShellRowSelection;
 use crate::shell_row_value_expression::ShellRowValueExpression;
 use crate::shell_scalar_list::shell_list_values;
 use cloud_terrastodon_app::CliOutput;
@@ -48,7 +49,7 @@ impl SortCommand {
     ) -> Result<CliOutput> {
         self.validate()?;
         let input = input.ok_or_else(|| eyre!("sort requires a list from a previous command"))?;
-        input.project_facet_rows(|value| {
+        ShellRowSelection::project(input, scope, |value| {
             let rows = shell_list_values(value, scope).wrap_err("sort requires a list")?;
             let mut keyed = Vec::with_capacity(rows.len());
             for (index, row) in rows.into_iter().enumerate() {
@@ -74,7 +75,7 @@ impl SortCommand {
                     "sort requires orderable scalar keys (row {})",
                     index + 1,
                 );
-                keyed.push((key.clone(), row));
+                keyed.push((key.clone(), (index, row)));
             }
             keyed.sort_by(|(left, _), (right, _)| {
                 let order = ShellComparison::ordering(left, right).unwrap_or(Ordering::Equal);
@@ -85,7 +86,7 @@ impl SortCommand {
                 }
             });
             scope.bail_if_cancelled()?;
-            Ok(keyed.into_iter().map(|(_, row)| row).collect::<Vec<_>>())
+            Ok(keyed.into_iter().map(|(_, row)| row).unzip())
         })
     }
 }

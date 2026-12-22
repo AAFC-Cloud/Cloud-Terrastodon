@@ -82,6 +82,7 @@ impl SafetyPreflightArgs {
                 let scoped = stage.scoped_executor(executor, rule_store)?;
                 result = Box::pin(Self::command(
                     command.args(),
+                    plan.rows_at(command.position),
                     stage,
                     &scoped,
                     variables,
@@ -104,6 +105,7 @@ impl SafetyPreflightArgs {
     )]
     async fn command(
         command: &ShellStageCommand,
+        planned_rows: Option<&[Vec<ShellReviewStep>]>,
         mut stage: AgentShellStage,
         executor: &CloudTerrastodonExecutor,
         variables: Option<&ShellVariables>,
@@ -305,7 +307,7 @@ impl SafetyPreflightArgs {
             outputs.under_condition(&predicate);
             return Ok(outputs);
         }
-        let rows = children.pipelines();
+        let rows = planned_rows.unwrap_or_else(|| children.pipelines());
         if !rows.is_empty() {
             let child = format!("{path}{} row / ", stage.command);
             let inner = Box::pin(Self::rows(
@@ -365,10 +367,15 @@ impl SafetyPreflightArgs {
             for (index, step) in pipeline.iter().enumerate() {
                 let executor = parent;
                 match step {
-                    ShellReviewStep::Concrete(command) => {
-                        let stage = command.review(None, None)?;
+                    ShellReviewStep::Concrete(command, plan) => {
+                        let stage = command.review(None, plan.as_deref())?;
+                        if !stage.will_execute {
+                            continue;
+                        }
                         prior = Self::command(
                             command.args(),
+                            plan.as_ref()
+                                .and_then(|plan| plan.rows_at(command.position)),
                             stage,
                             executor,
                             variables,
@@ -390,13 +397,7 @@ impl SafetyPreflightArgs {
                         .await?;
                     }
                     ShellReviewStep::Deferred(command) => {
-                        let mut stage = command.stage(
-                            command.name.clone(),
-                            Default::default(),
-                            None,
-                            None,
-                            None,
-                        );
+                        let mut stage = ShellReviewStep::deferred(command);
                         prior.bind_variable(&mut stage, "row")?;
                         Self::report(&stage, executor, true, path, stages).await?;
                         prior = PreflightInput::result(&stage, PipelineBehavior::Invoke)?;

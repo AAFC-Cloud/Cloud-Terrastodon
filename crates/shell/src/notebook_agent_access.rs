@@ -61,7 +61,7 @@ impl NotebookAgentAccess {
         for step in pipelines.iter().flatten() {
             access = access.max(match step {
                 ShellReviewStep::Row(_, nested) => Self::rows(nested)?,
-                ShellReviewStep::Concrete(stage) => Self::command(stage.args())?,
+                ShellReviewStep::Concrete(stage, _) => Self::command(stage.args())?,
                 ShellReviewStep::Deferred(command) => {
                     let shape = command.registration.shape;
                     if shape == SafetyPreflightArgs::SHAPE {

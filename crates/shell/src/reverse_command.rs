@@ -1,4 +1,5 @@
 use crate::AgentShellCommand;
+use crate::shell_row_selection::ShellRowSelection;
 use crate::shell_scalar_list::shell_list_values;
 use cloud_terrastodon_app::CliOutput;
 use eyre::Result;
@@ -24,11 +25,11 @@ impl ReverseCommand {
     ) -> Result<CliOutput> {
         let input =
             input.ok_or_else(|| eyre!("reverse requires a list from a previous command"))?;
-        input.project_facet_rows(|value| {
+        ShellRowSelection::project(input, scope, |value| {
             let mut rows = shell_list_values(value, scope).wrap_err("reverse requires a list")?;
             rows.reverse();
             scope.bail_if_cancelled()?;
-            Ok(rows)
+            Ok(((0..rows.len()).rev().collect(), rows))
         })
     }
 }

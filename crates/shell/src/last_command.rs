@@ -1,11 +1,10 @@
 use crate::AgentShellCommand;
+use crate::shell_row_selection::ShellRowSelection;
 use cloud_terrastodon_app::CliOutput;
 use eyre::Result;
 use eyre::WrapErr;
 use eyre::eyre;
 use facet::Facet;
-use facet_value::Value;
-use facet_value::peek_to_value;
 use std::num::NonZeroUsize;
 use teamy_cancellation::CancellationScope;
 
@@ -29,34 +28,12 @@ impl LastCommand {
         scope: &CancellationScope,
     ) -> Result<CliOutput> {
         let input = input.ok_or_else(|| eyre!("last requires a list from a previous command"))?;
-        input.project_facet_rows(|value| {
-            let value = value.innermost_peek();
-            if let Ok(dynamic) = value.get::<Value>()
-                && let Some(rows) = dynamic.as_array()
-            {
-                return rows
-                    .iter()
-                    .skip(rows.len().saturating_sub(self.count.get()))
-                    .map(|row| {
-                        scope.bail_if_cancelled()?;
-                        Ok(row.clone())
-                    })
-                    .collect::<Result<Vec<_>>>();
-            }
-            let rows = value
-                .into_list_like()
-                .wrap_err("last requires a list output")?;
-            let start = rows.len().saturating_sub(self.count.get());
-            (start..rows.len())
-                .map(|index| {
-                    scope.bail_if_cancelled()?;
-                    let row = rows
-                        .get(index)
-                        .ok_or_else(|| eyre!("cannot read list row {}", index + 1))?;
-                    peek_to_value(row).wrap_err("reading a row for the shell pipeline")
-                })
-                .collect::<Result<Vec<_>>>()
-        })
+        ShellRowSelection::range(
+            input,
+            |len| len.saturating_sub(self.count.get())..len,
+            scope,
+        )
+        .wrap_err("last requires a list output")
     }
 }
 

@@ -1,17 +1,16 @@
 use crate::AgentApprovalStore;
 use crate::ShellVariables;
-use crate::shell_pipeline_shape::ShellPipelineShape;
 use crate::shell_row_pipeline::ShellRowPipeline;
 use crate::shell_row_scope::ShellRowScope;
-use crate::shell_row_scope::ShellRowShapeScope;
 use crate::shell_row_value_expression::ShellRowValueExpression;
+use crate::shell_selector::ShellSelector;
 use crate::shell_token_stream::ShellTokenStream;
+use crate::shell_variable_reference::ShellVariableReference;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ValueProvenance;
 use eyre::Result;
 use eyre::eyre;
-use facet::Facet;
 use facet_value::Value;
 use facet_value::peek_to_value;
 
@@ -48,6 +47,29 @@ impl ShellRowExpression {
             ));
         }
         let stages = ShellTokenStream::split_top_level(source, &['|'])?;
+        if let [first, rest @ ..] = stages.as_slice()
+            && let Some(reference) = ShellVariableReference::parse_row_call(first.trim())?
+        {
+            // A field path before the first call is the row reference itself.
+            // After it, fields and calls use the ordinary pipeline operators.
+            let mut head = vec![format!("${}", reference.name)];
+            for selector in reference.selectors {
+                if let ShellSelector::Field(field) = selector
+                    && head.len() == 1
+                {
+                    head[0].push('.');
+                    head[0].push_str(field);
+                } else {
+                    head.push(selector.arguments().join(" "));
+                }
+            }
+            let commands = head
+                .iter()
+                .map(String::as_str)
+                .chain(rest.iter().copied())
+                .collect::<Vec<_>>();
+            return Ok(Self::Pipeline(ShellRowPipeline::parse(&commands)?));
+        }
         if let [source] = stages.as_slice()
             && let Some(value) = ShellRowValueExpression::parse(source)?
         {
@@ -62,22 +84,6 @@ impl ShellRowExpression {
             Self::Pipeline(_) => true,
             Self::Value(_) => false,
             Self::All(terms) => terms.iter().any(Self::uses_commands),
-        }
-    }
-
-    pub(crate) fn static_shape(
-        &self,
-        scope: ShellRowShapeScope<'_>,
-    ) -> Result<Option<ShellPipelineShape>> {
-        match self {
-            Self::Value(expression) => expression.static_shape(scope),
-            Self::Pipeline(pipeline) => pipeline.static_shape(scope),
-            Self::All(terms) => {
-                for term in terms {
-                    term.static_shape(scope)?;
-                }
-                Ok(Some(ShellPipelineShape::reflected(bool::SHAPE)))
-            }
         }
     }
 

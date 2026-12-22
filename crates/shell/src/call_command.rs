@@ -164,6 +164,260 @@ mod tests {
         }
     }
 
+    cloud_terrastodon_registry::register_fn_ref!(
+        Work => TransitiveActionSubspaceSnapshot,
+        kind = FunctionKind::Projection,
+        label = "snapshot",
+        trait_contract = FunctionTraitContract::Inherent,
+        infallible = |work: &Work| work.action.clone(),
+    );
+
+    #[test]
+    fn row_methods_validate_receivers_and_result_fields_before_any_row_exists() -> Result<()> {
+        use crate::ShellPipelineShape;
+        use cloud_terrastodon_azure::ContainerRegistry;
+        use cloud_terrastodon_azure::ContainerRegistryId;
+        let mut variables = ShellVariables::default();
+        variables.set(
+            "registries",
+            CliOutput::facet(Vec::<ContainerRegistry>::new()),
+        )?;
+        variables.set("rows", CliOutput::facet(Vec::<Work>::new()))?;
+        variables.set("groups", CliOutput::facet(Vec::<Vec<Work>>::new()))?;
+
+        let source = r#"$registries | map { $_ | call "registry endpoint" | select id }"#;
+        let expr: CloudTerrastodonShellExpression = source.parse()?;
+        let plan = expr.preview_plan(false, Some(&variables))?;
+        let Some(ShellPipelineShape::Projection { fields, list: true }) = plan.output_shape else {
+            panic!("expected a keyed mapping")
+        };
+        assert!(
+            fields
+                .iter()
+                .any(|(field, shape)| field == "value" && shape.is_type::<ContainerRegistryId>())
+        );
+        let stages = expr.review_notebook_with_variables(&variables)?.unwrap();
+        assert_eq!(
+            stages
+                .iter()
+                .map(|s| s.command.as_str())
+                .collect::<Vec<_>>(),
+            ["variable show", "map", "call", "select"]
+        );
+        assert!(
+            stages[2].subspace_snapshot().children[0]
+                .operation
+                .ends_with("::ContainerRegistry::registry endpoint")
+        );
+
+        for (source, expected) in [
+            ("$rows | select { $_.snapshot().operation }", "Vec<String>"),
+            ("$rows | select { $1.action.read_only() }", "Vec<bool>"),
+            (
+                "$rows | select { $_ | call snapshot | call read_only }",
+                "Vec<bool>",
+            ),
+            (
+                "$rows | select { name = $_.snapshot().operation, ok = $_.action.read_only() } | select ok",
+                "Vec<bool>",
+            ),
+            (
+                "$rows | select { $_.action.read_only() && $_.snapshot().read_only() }",
+                "Vec<bool>",
+            ),
+        ] {
+            let expr: CloudTerrastodonShellExpression = source.parse()?;
+            expr.preview_plan(false, Some(&variables))?;
+            assert_eq!(
+                expr.notebook_output_type(Some(&variables)).as_deref(),
+                Some(expected),
+                "{source}"
+            );
+        }
+        for (source, invalid) in [
+            ("$rows | map { $_ | call read_only }", "read_only"),
+            (
+                "$rows | select { $_ | call snapshot | select missing }",
+                "missing",
+            ),
+            ("$rows | where { $_.action.unknown() }", "unknown"),
+            (
+                "$rows | extend { added = $_.snapshot().missing }",
+                "missing",
+            ),
+            ("$rows | map { a = 1, b = $_.bad_method() }", "bad_method"),
+            (
+                "$rows | map { $_.action.read_only() && $_.snapshot().missing }",
+                "missing",
+            ),
+            (
+                "$groups | select { $_ | map { $3.snapshot().missing } }",
+                "missing",
+            ),
+            (
+                r#"$registries | map { $_ | call "registry endpoint" | select nope } | shape"#,
+                "nope",
+            ),
+        ] {
+            let expr: CloudTerrastodonShellExpression = source.parse()?;
+            let Err(error) = expr.preview_plan(false, Some(&variables)) else {
+                panic!("accepted {source}");
+            };
+            assert!(
+                format!("{error:#}").contains(invalid),
+                "{source}: {error:#}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn row_methods_execute_on_the_reflected_item_and_shape_never_invokes_them() -> Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let store = AgentApprovalStore::new(dir.path().to_owned());
+        let mut variables = ShellVariables::default();
+        let ordered = ["discarded", "zeta", "alpha", "zeta", "beta"].map(|name| {
+            let mut row = work();
+            row.action.operation = name.into();
+            if name == "discarded" {
+                row.action.direct_effects = vec![Effect::Write];
+            }
+            row
+        });
+        variables.set("ordered", CliOutput::facet(ordered))?;
+        variables.set("rows", CliOutput::facet(vec![work()]))?;
+        variables.set("groups", CliOutput::facet(vec![vec![work()]]))?;
+        variables.set(
+            "private",
+            CliOutput::facet(vec![work()]).with_provenance(ValueProvenance::new().mark_hidden()),
+        )?;
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                for (source, expected) in [
+                    (
+                        "$rows | select { $_.snapshot().operation }",
+                        Some(r#"["offline"]"#),
+                    ),
+                    (
+                        "$rows | select { $_ | call snapshot | call read_only }",
+                        Some("[true]"),
+                    ),
+                    (
+                        "$private | select { $_.action.read_only() }",
+                        Some("[true]"),
+                    ),
+                    (
+                        "$groups | select { $_ | select { $3.action.read_only() } }",
+                        Some("[[true]]"),
+                    ),
+                    (
+                        "$ordered | where { $_.action.read_only() } | sort action.operation | unique | reverse | last 2 | limit 1 | select { $_.snapshot().operation }",
+                        Some(r#"["beta"]"#),
+                    ),
+                    (
+                        "$ordered | find alpha | select 0 | call snapshot | select operation",
+                        Some(r#""alpha""#),
+                    ),
+                    (
+                        "$private | where { $_.action.read_only() } | limit 1 | select { $_.snapshot().operation }",
+                        Some(r#"["offline"]"#),
+                    ),
+                    (r#"$rows | map { $_ | call "check action" } | shape"#, None),
+                ] {
+                    let expression = source.parse::<CloudTerrastodonShellExpression>()?;
+                    let output = expression
+                        .prepare_notebook_with_variables_in(
+                            &executor,
+                            Some(&variables),
+                            false,
+                            &store,
+                        )
+                        .await?
+                        .invoke_with_variables_in(&executor, &variables, &store)
+                        .await?;
+                    if let Some(expected) = expected {
+                        let actual = facet_json::peek_to_string(output.peek_facet().unwrap())?;
+                        assert_eq!(actual, expected, "{source}");
+                        assert_eq!(
+                            output.provenance().has_hidden_content(),
+                            source.starts_with("$private")
+                        );
+                    } else {
+                        assert!(
+                            output
+                                .peek_facet()
+                                .unwrap()
+                                .get::<Vec<crate::ShellShapeType>>()
+                                .is_ok()
+                        );
+                    }
+                }
+                eyre::Ok(())
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_rule_can_deny_the_reviewed_method_inside_a_filtered_row_before_invocation()
+    -> Result<()> {
+        use crate::RuleTarget;
+        let directory = tempfile::tempdir()?;
+        let rules = AgentApprovalStore::new(directory.path().to_owned());
+        let mut variables = ShellVariables::default();
+        variables.set("rows", CliOutput::facet(vec![work()]))?;
+        let command = r#"$rows | limit 1 | select { $_ | call "check action" }"#;
+        let entries = command
+            .parse::<CloudTerrastodonShellExpression>()?
+            .review_notebook_with_variables(&variables)?
+            .unwrap();
+        let planned = entries.last().unwrap().subspace_snapshot();
+        let method = &planned.children[0].operation;
+        assert!(method.ends_with("Work::check action"));
+        let deny = format!(
+            r#"if {{ $request.subspace_snapshot.children[0].operation | is '"{method}"' }} {{ deny --reason "blocked row function" }}"#
+        );
+        rules.enable_test_reads()?;
+        let proposed = rules.propose_rule(
+            &Default::default(),
+            None,
+            RuleTarget::Execute,
+            deny.parse()?,
+            None,
+        )?;
+        rules.review_rule(&proposed.id, proposed.current.revision, true)?;
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                )
+                .with_authorization_policy(Arc::new(rules.load()?.shell_rule_engine()?));
+                let prepared = command
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .prepare_notebook_with_variables_in(&executor, Some(&variables), false, &rules)
+                    .await?;
+                let denied = prepared
+                    .invoke_with_variables_in(&executor, &variables, &rules)
+                    .await
+                    .unwrap_err();
+                let message = format!("{denied:#}");
+                assert!(message.contains("blocked row function"), "{message}");
+                assert!(
+                    !message.contains("cannot be invoked during planning"),
+                    "{message}"
+                );
+                eyre::Ok(())
+            })
+            .await
+    }
+
     #[derive(Facet)]
     struct OtherReceiver;
 
@@ -229,6 +483,9 @@ mod tests {
                 );
                 for (expression, deferred) in [
                     (source, false),
+                    ("$items | select { $_ | call read_only }", false),
+                    ("$items | map { $_.read_only() }", false),
+                    ("$items | where { $_.read_only() }", false),
                     ("$items | select 0 | call read_only", true),
                 ] {
                     let preview = SafetyPreflightArgs {
@@ -251,6 +508,8 @@ mod tests {
                 for test in [
                     format!("{source} | safety test"),
                     format!("safety test '{source}'"),
+                    "$items | map { $_ | call read_only } | safety test".into(),
+                    "safety test '$items | select { $_.read_only() }'".into(),
                 ] {
                     let result = test
                         .parse::<CloudTerrastodonShellExpression>()?
@@ -271,8 +530,9 @@ mod tests {
                         .await?;
                     let rows = result.peek_facet().unwrap().get::<Vec<RuleTestResult>>()?;
                     assert_eq!(rows[0].disclose, RuleVerdict::Abstain);
-                    assert_eq!(rows[1].execute, RuleVerdict::Abstain);
-                    assert_eq!(rows[1].disclose, RuleVerdict::Deny);
+                    let method = rows.last().unwrap();
+                    assert_eq!(method.execute, RuleVerdict::Abstain);
+                    assert_eq!(method.disclose, RuleVerdict::Deny);
                 }
                 let prepared = source
                     .parse::<CloudTerrastodonShellExpression>()?

@@ -6,6 +6,7 @@ use crate::shell_list_view::ShellListView;
 use crate::shell_row_output::ShellRowOutput;
 use crate::shell_row_program::ShellRowProgram;
 use crate::shell_row_scope::ShellRowScope;
+use crate::shell_row_selection::ShellRowSelection;
 use crate::shell_row_value::ShellRowValue;
 use crate::shell_row_value_expression::ShellRowValueExpression;
 use crate::shell_scalar_list::shell_list_values;
@@ -229,8 +230,9 @@ impl ShellRowOperation {
         let mut entries = Vec::new();
         let mut output = Vec::new();
         let mut lineage = input.provenance().clone();
-        let mut origins = (parent.is_none() && ShellPipelineTrace::track_rows(rows.len()))
-            .then(|| Vec::with_capacity(rows.len()));
+        let trace_rows = parent.is_none() && ShellPipelineTrace::track_rows(rows.len());
+        let mut origins =
+            (trace_rows || matches!(self, Self::Filter)).then(|| Vec::with_capacity(rows.len()));
         let mut push = |(index, row, p)| {
             if !matches!(row, ShellRowOutput::Excluded)
                 && let Some(origins) = &mut origins
@@ -265,13 +267,22 @@ impl ShellRowOperation {
                 push(evaluate(executor, row).await?);
             }
         }
-        if let Some(origins) = origins
-            && !lineage.has_hidden_content()
-        {
-            ShellPipelineTrace::set_input_rows(origins);
-        }
-        if matches!(self, Self::Filter) && lineage.has_hidden_content() {
-            lineage = lineage.mark_hidden().mark_predicate_tainted();
+        if let Some(origins) = origins {
+            if matches!(self, Self::Filter) {
+                if lineage.has_hidden_content() {
+                    lineage = lineage.mark_hidden().mark_predicate_tainted();
+                } else if trace_rows {
+                    ShellPipelineTrace::set_input_rows(origins.clone());
+                }
+                return ShellRowSelection::project(
+                    input.with_provenance(lineage),
+                    executor.cancellation(),
+                    |_| Ok((origins, output)),
+                );
+            }
+            if !lineage.has_hidden_content() {
+                ShellPipelineTrace::set_input_rows(origins);
+            }
         }
         let input = input.with_provenance(lineage);
         if matches!(self, Self::Associate { .. } | Self::MapValues { .. }) {

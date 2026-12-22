@@ -1,5 +1,6 @@
 use crate::AgentShellCommand;
 use crate::ShellEntraGroupSummary;
+use crate::shell_row_selection::ShellRowSelection;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_azure::EntraGroup;
 use eyre::Result;
@@ -7,8 +8,6 @@ use eyre::WrapErr;
 use eyre::bail;
 use facet::Facet;
 use facet_reflect::Peek;
-use facet_value::Value;
-use facet_value::peek_to_value;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use teamy_cancellation::CancellationScope;
@@ -39,33 +38,8 @@ impl LimitCommand {
             scope.bail_if_cancelled()?;
             return input.view_facet_rows(move |rows| Self::entra_group_prefix(rows, count));
         }
-        input.project_facet_rows(|value| {
-            let value = value.innermost_peek();
-            // Selecting a field materializes its value. An array field remains
-            // valid input to limit even though its shape is now dynamic.
-            if let Ok(value) = value.get::<Value>()
-                && let Some(rows) = value.as_array()
-            {
-                return rows
-                    .iter()
-                    .take(count)
-                    .map(|row| {
-                        scope.bail_if_cancelled()?;
-                        Ok(row.clone())
-                    })
-                    .collect::<Result<Vec<_>>>();
-            }
-            let rows = value
-                .into_list_like()
-                .wrap_err("top and limit require a list output")?;
-            rows.iter()
-                .take(count)
-                .map(|row| {
-                    scope.bail_if_cancelled()?;
-                    peek_to_value(row).wrap_err("reading a row for the shell pipeline")
-                })
-                .collect::<Result<Vec<_>>>()
-        })
+        ShellRowSelection::range(input, |len| 0..len.min(count), scope)
+            .wrap_err("top and limit require a list output")
     }
 
     // Borrow a typed prefix for results with an Entra group renderer. The Arc
@@ -96,6 +70,7 @@ cloud_terrastodon_registry::register_agent_command!(LimitCommand, effects = []);
 mod tests {
     use super::*;
     use cloud_terrastodon_app::OutputFormat;
+    use facet_value::Value;
     use teamy_cancellation::CancellationToken;
 
     #[test]

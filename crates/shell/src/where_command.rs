@@ -1,11 +1,10 @@
 use crate::PipelineInput;
 use crate::PipelinePlanner;
 use crate::PipelineStagePlan;
-use crate::ShellPipelineShape;
+use crate::PlannedRows;
 use crate::shell_row_expression::ShellRowExpression;
 use crate::shell_row_operation::ShellRowOperation;
 use crate::shell_row_program::ShellRowProgram;
-use crate::shell_row_scope::ShellRowScope;
 use crate::shell_row_value_expression::ShellRowValueExpression;
 use crate::shell_token_stream::ShellTokenStream;
 use eyre::Result;
@@ -68,22 +67,12 @@ impl PipelinePlanner for WhereCommand {
         if self.expression.is_empty() {
             return crate::result_projection::ResultProjection::Healthy.plan(input);
         }
-        let program = self.program()?;
-        ShellRowOperation::Filter.validate(&program)?;
-        let input_shape = input.into_known_shape();
-        if let ShellRowProgram::Expression(ShellRowExpression::Value(predicate)) = program
-            && let Some((container, row, _)) =
-                input_shape.as_ref().and_then(ShellPipelineShape::row_input)
-        {
-            predicate.validate_required_references(ShellRowScope::new(
-                container,
-                Some(row),
-                None,
-            ))?;
-        }
-        Ok(PipelineStagePlan::Invoke {
-            output_shape: input_shape.and_then(ShellPipelineShape::materialized_rows),
-        })
+        Ok(PipelineStagePlan::Rows(PlannedRows::plan(
+            &self.program()?,
+            input.into_known_shape(),
+            None,
+            ShellRowOperation::Filter,
+        )?))
     }
 }
 

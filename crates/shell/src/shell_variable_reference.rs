@@ -18,11 +18,26 @@ impl<'a> ShellVariableReference<'a> {
     }
 
     pub fn parse(source: &'a str) -> Result<Option<Self>> {
+        Self::parse_with_root(source, Self::is_name)
+    }
+
+    /// Row bindings occupy a separate namespace from workspace variables.
+    pub(crate) fn parse_row_call(source: &'a str) -> Result<Option<Self>> {
+        if !source.contains('(')
+            || source.contains(char::is_whitespace)
+            || source.contains(crate::shell_row_operator::ShellRowOperator::DELIMITERS)
+        {
+            return Ok(None);
+        }
+        Self::parse_with_root(source, |name| name == "_" || name.parse::<usize>().is_ok())
+    }
+
+    fn parse_with_root(source: &'a str, accepts: fn(&str) -> bool) -> Result<Option<Self>> {
         let Some(source) = source.strip_prefix('$') else {
             return Ok(None);
         };
         let (name, mut rest) = Self::take_name(source);
-        if !Self::is_name(name) {
+        if !accepts(name) {
             return Ok(None);
         }
         let mut selectors = Vec::new();

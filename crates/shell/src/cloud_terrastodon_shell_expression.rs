@@ -10,6 +10,7 @@ use crate::IfCommand;
 use crate::MapCommand;
 use crate::PipelineInput;
 use crate::PipelineStagePlan;
+use crate::PlannedRows;
 use crate::RegisteredPipelinePlanner;
 use crate::RuleEvaluationContext;
 use crate::SelectCommand;
@@ -323,13 +324,10 @@ impl CloudTerrastodonShellExpression {
                 commands.len() + 1,
             )?);
             for selector in reference.selectors {
-                let args = match selector {
-                    ShellSelector::Field(key) => {
-                        vec!["select".to_owned(), "--".to_owned(), key.to_owned()]
-                    }
-                    ShellSelector::Call(name) => vec!["call".to_owned(), name.to_owned()],
-                };
-                commands.push(Self::parse_command(args, commands.len() + 1)?);
+                commands.push(Self::parse_command(
+                    selector.arguments(),
+                    commands.len() + 1,
+                )?);
             }
             return Ok(());
         }
@@ -1082,7 +1080,7 @@ impl CloudTerrastodonShellExpression {
         if self.standalone_azure_login().is_some() {
             return Ok(Some(stages));
         }
-        let stages = self.expand_reviews(stages, Some(variables), false, None)?;
+        let stages = self.expand_reviews(stages, &plan, Some(variables), false, None)?;
         for stage in stages.iter().filter(|stage| stage.will_execute) {
             Self::require_notebook_context(stage)?;
         }
@@ -1115,11 +1113,12 @@ impl CloudTerrastodonShellExpression {
             .iter()
             .map(|s| s.review(caller, Some(&plan)))
             .collect::<Result<Vec<_>>>()?;
-        self.expand_reviews(stages, variables, present, caller)
+        self.expand_reviews(stages, &plan, variables, present, caller)
     }
     fn expand_reviews(
         &self,
         reviews: Vec<AgentShellStage>,
+        plan: &PlannedPipeline,
         variables: Option<&ShellVariables>,
         mut present: bool,
         caller: Option<ShellRunAs>,
@@ -1131,7 +1130,14 @@ impl CloudTerrastodonShellExpression {
             if !active {
                 continue;
             }
-            Self::expand_children(parsed, variables, present, caller, &mut stages)?;
+            Self::expand_children(
+                parsed,
+                plan.rows_at(parsed.position),
+                variables,
+                present,
+                caller,
+                &mut stages,
+            )?;
             present = true;
         }
         for next in &self.following_statements {
@@ -1142,6 +1148,7 @@ impl CloudTerrastodonShellExpression {
 
     fn expand_children(
         parsed: &ShellPipelineStage,
+        planned_rows: Option<&[Vec<ShellReviewStep>]>,
         variables: Option<&ShellVariables>,
         present: bool,
         caller: Option<ShellRunAs>,
@@ -1155,7 +1162,12 @@ impl CloudTerrastodonShellExpression {
         for expr in children.expressions() {
             stages.extend(expr.review_tree(variables, present, nested)?);
         }
-        Self::expand_rows(children.pipelines(), variables, nested, stages)
+        Self::expand_rows(
+            planned_rows.unwrap_or_else(|| children.pipelines()),
+            variables,
+            nested,
+            stages,
+        )
     }
 
     // A bound row can change argument values, never the fixed command path.
@@ -1170,9 +1182,21 @@ impl CloudTerrastodonShellExpression {
         for pipeline in pipelines {
             for (index, step) in pipeline.iter().enumerate() {
                 match step {
-                    ShellReviewStep::Concrete(command) => {
-                        stages.push(command.review(caller, None)?);
-                        Self::expand_children(command, variables, index > 0, caller, stages)?;
+                    ShellReviewStep::Concrete(command, plan) => {
+                        let stage = command.review(caller, plan.as_deref())?;
+                        let active = stage.will_execute;
+                        stages.push(stage);
+                        if active {
+                            Self::expand_children(
+                                command,
+                                plan.as_ref()
+                                    .and_then(|plan| plan.rows_at(command.position)),
+                                variables,
+                                index > 0,
+                                caller,
+                                stages,
+                            )?;
+                        }
                     }
                     ShellReviewStep::Row(stage, nested) => {
                         let mut stage = stage.as_ref().clone();
@@ -1181,13 +1205,7 @@ impl CloudTerrastodonShellExpression {
                         Self::expand_rows(nested, variables, caller, stages)?;
                     }
                     ShellReviewStep::Deferred(command) => {
-                        let mut stage = command.stage(
-                            command.name.clone(),
-                            Default::default(),
-                            None,
-                            None,
-                            None,
-                        );
+                        let mut stage = ShellReviewStep::deferred(command);
                         stage.run_as = caller;
                         stages.push(stage);
                     }
@@ -1415,7 +1433,7 @@ impl CloudTerrastodonShellExpression {
         fn rows(pipelines: &[Vec<ShellReviewStep>]) -> Result<bool> {
             for step in pipelines.iter().flatten() {
                 if match step {
-                    ShellReviewStep::Concrete(stage) => command(stage)?,
+                    ShellReviewStep::Concrete(stage, _) => command(stage)?,
                     ShellReviewStep::Row(_, nested) => rows(nested)?,
                     ShellReviewStep::Deferred(command) => {
                         command.registration.shape == AccountLoginAzureArgs::SHAPE
@@ -1577,12 +1595,10 @@ impl CloudTerrastodonShellExpression {
                 .into_iter()
                 .map(|stage| PreparedShellCall::lower(stage, caller, &plan))
                 .collect::<Result<Vec<_>>>()?;
-            let PlannedPipeline {
-                rewrite,
-                output_shape,
-                ..
-            } = plan;
-            let first_command = rewrite.as_ref().map_or(0, PipelineRewrite::first_command);
+            let first_command = plan
+                .rewrite
+                .as_ref()
+                .map_or(0, PipelineRewrite::first_command);
             // Inspection consumes the prefix as metadata only. It never becomes executable.
             let stages: Vec<_> = commands
                 .drain(..first_command)
@@ -1602,7 +1618,8 @@ impl CloudTerrastodonShellExpression {
                 if let Some(admit) = admit {
                     let mut rows = Vec::new();
                     Self::expand_rows(
-                        command.command().children()?.pipelines(),
+                        plan.rows_at(command.position())
+                            .unwrap_or(command.command().children()?.pipelines()),
                         variables,
                         caller,
                         &mut rows,
@@ -1656,6 +1673,11 @@ impl CloudTerrastodonShellExpression {
                     });
                 }
             }
+            let PlannedPipeline {
+                rewrite,
+                output_shape,
+                ..
+            } = plan;
             let mut needs_work_cache = false;
             let mut upstream = if first_command == 0 {
                 self.input.as_ref()
@@ -1821,23 +1843,32 @@ impl CloudTerrastodonShellExpression {
 
     fn plan_pipeline(
         &self,
+        input: PipelineInput,
+        variables: Option<&ShellVariables>,
+        tool_results: Option<&ShellToolResults>,
+    ) -> Result<PlannedPipeline> {
+        Self::plan_stages(&self.commands, input, variables, tool_results)
+    }
+
+    pub(crate) fn plan_stages(
+        commands: &[ShellPipelineStage],
         mut input: PipelineInput,
         variables: Option<&ShellVariables>,
         tool_results: Option<&ShellToolResults>,
     ) -> Result<PlannedPipeline> {
         let mut plan = PlannedPipeline::default();
-        for (index, stage) in self.commands.iter().enumerate() {
+        for (index, stage) in commands.iter().enumerate() {
             if let PipelineBehavior::Forward(action) =
                 PipelineBehavior::of(stage.args(), input.is_present())
             {
-                action.validate(input.is_present(), index + 1 < self.commands.len())?;
+                action.validate(input.is_present(), index + 1 < commands.len())?;
                 // Preserve absence, a known shape, or an unknown shape exactly.
                 continue;
             }
             ensure!(
-                index + 1 == self.commands.len()
-                    || (index + 2 == self.commands.len()
-                        && matches!(self.commands[index+1].args().shell_command(),Some(ShellCommand::Variable(v)) if v.assignment_name().is_some()))
+                index + 1 == commands.len()
+                    || (index + 2 == commands.len()
+                        && matches!(commands[index+1].args().shell_command(),Some(ShellCommand::Variable(v)) if v.assignment_name().is_some()))
                     || !matches!(
                         stage.args().shell_command(),
                         Some(ShellCommand::Background(_))
@@ -1856,6 +1887,10 @@ impl CloudTerrastodonShellExpression {
                 match planner.plan(args, input).wrap_err_with(|| {
                     format!("shell stage {} (`{}`)", stage.position, stage.command_path)
                 })? {
+                    PipelineStagePlan::Rows(rows) => {
+                        plan.rows.insert(stage.position, rows.pipelines);
+                        input = PipelineInput::from_output_shape(rows.output_shape);
+                    }
                     PipelineStagePlan::Call(function) => {
                         plan.methods.insert(stage.position, function);
                         input = PipelineInput::KnownShape(ShellPipelineShape::reflected(
@@ -1982,10 +2017,11 @@ impl CloudTerrastodonShellExpression {
                             "Use safety test before shape and only once per pipeline"
                         );
                         let mut stages = Vec::new();
-                        for (offset, previous) in self.commands[..index].iter().enumerate() {
+                        for (offset, previous) in commands[..index].iter().enumerate() {
                             stages.push(previous.review(None, Some(&plan))?);
                             Self::expand_children(
                                 previous,
+                                plan.rows_at(previous.position),
                                 variables,
                                 offset > 0,
                                 None,
@@ -2027,8 +2063,14 @@ impl CloudTerrastodonShellExpression {
                 },
                 ShellCommand::Extend(args) => {
                     ensure!(has_input, "extend requires a previous command");
-                    ShellRowOperation::Extend.validate(&args.program()?)?;
-                    None
+                    let rows = PlannedRows::plan(
+                        &args.program()?,
+                        input_shape,
+                        None,
+                        ShellRowOperation::Extend,
+                    )?;
+                    plan.rows.insert(stage.position, rows.pipelines);
+                    rows.output_shape
                 }
                 ShellCommand::Value(args) => args.static_output_shape()?,
                 ShellCommand::Debug(_)

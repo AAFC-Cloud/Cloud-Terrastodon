@@ -6,25 +6,30 @@ use crate::ShellCommand;
 use crate::ShellStageGlobalArgs;
 use crate::for_each_command::ForEachCommand;
 use crate::foreign_invocation::ForeignInvocation;
+use crate::planned_pipeline::PlannedPipeline;
 use crate::shell_pipeline_stage::ShellPipelineStage;
-use crate::shell_row_expression::ShellRowExpression;
-use crate::shell_row_pipeline_stage::ShellRowPipelineStage;
-use crate::shell_row_program::ShellRowProgram;
-use crate::shell_row_reference::ShellRowReference;
 use crate::shell_token::ShellToken;
 use eyre::Result;
 use eyre::eyre;
+use std::sync::Arc;
 
 /// A command in a row program or template, before any row exists. Unbound
 /// arguments never become fake literal values or executable command lines.
 pub(crate) enum ShellReviewStep {
-    Concrete(Box<ShellPipelineStage>),
+    Concrete(Box<ShellPipelineStage>, Option<Arc<PlannedPipeline>>),
     Row(Box<AgentShellStage>, Vec<Vec<Self>>),
     Deferred(&'static AgentShellCommand),
     Provider(Box<AgentShellStage>),
 }
 
 impl ShellReviewStep {
+    pub(crate) fn deferred(command: &'static AgentShellCommand) -> AgentShellStage {
+        let mut stage = command.stage(command.name.clone(), Default::default(), None, None, None);
+        // Binding a method label from a row cannot grant an unqualified call.
+        stage.needs_pipeline_input = stage.is_call();
+        stage
+    }
+
     /// Each row field and each semicolon-delimited statement starts a fresh
     /// caller scope. Nested row operations inherit the current pipeline caller.
     pub(crate) fn template(tokens: &[ShellToken]) -> Result<Vec<Self>> {
@@ -50,9 +55,10 @@ impl ShellReviewStep {
             {
                 // Only a global argument was bound. The entire executable body
                 // is concrete, including the condition and both branches.
-                return Ok(vec![Self::Concrete(Box::new(
-                    CloudTerrastodonShellExpression::parse_command(words, 1)?,
-                ))]);
+                return Ok(vec![Self::Concrete(
+                    Box::new(CloudTerrastodonShellExpression::parse_command(words, 1)?),
+                    None,
+                )]);
             }
             eyre::ensure!(
                 !words
@@ -109,69 +115,8 @@ impl ShellReviewStep {
         Ok(expression
             .commands
             .into_iter()
-            .map(|s| Self::Concrete(Box::new(s)))
+            .map(|s| Self::Concrete(Box::new(s), None))
             .collect())
-    }
-
-    pub(crate) fn rows(program: &ShellRowProgram) -> Result<Vec<Vec<Self>>> {
-        let mut pipelines = Vec::new();
-        match program {
-            ShellRowProgram::Expression(expr) => Self::expression(expr, &mut pipelines)?,
-            ShellRowProgram::Record(fields) => {
-                for (_, expr) in fields {
-                    Self::expression(expr, &mut pipelines)?;
-                }
-            }
-        }
-        Ok(pipelines)
-    }
-
-    fn expression(expr: &ShellRowExpression, pipelines: &mut Vec<Vec<Self>>) -> Result<()> {
-        if let ShellRowExpression::All(terms) = expr {
-            for term in terms {
-                Self::expression(term, pipelines)?;
-            }
-            return Ok(());
-        }
-        let ShellRowExpression::Pipeline(pipeline) = expr else {
-            return Ok(());
-        };
-        let mut steps = Vec::new();
-        for stage in pipeline.stages() {
-            match stage {
-                ShellRowPipelineStage::Block(tokens) => steps.extend(Self::template(tokens)?),
-                ShellRowPipelineStage::Row {
-                    approval, program, ..
-                } => steps.push(Self::Row(approval.clone(), Self::rows(program)?)),
-                ShellRowPipelineStage::Commands { arguments, .. } => {
-                    for row in arguments {
-                        if let Some(stage) = &row.provider {
-                            steps.push(Self::Provider(stage.clone()));
-                            continue;
-                        }
-                        let mut dynamic = !row.splats.is_empty() || row.needs_text;
-                        for arg in &row.arguments {
-                            let value = arg.split_once('=').map_or(arg.as_str(), |(_, v)| v);
-                            dynamic |= ShellRowReference::parse(value)?.is_some();
-                        }
-                        if dynamic {
-                            steps.push(Self::Deferred(
-                                row.command
-                                    .ok_or_else(|| eyre::eyre!("Missing row command"))?,
-                            ));
-                        } else {
-                            let stage = CloudTerrastodonShellExpression::parse_command(
-                                row.arguments.clone(),
-                                1,
-                            )?;
-                            steps.push(Self::Concrete(Box::new(stage)));
-                        }
-                    }
-                }
-            }
-        }
-        pipelines.push(steps);
-        Ok(())
     }
 }
 

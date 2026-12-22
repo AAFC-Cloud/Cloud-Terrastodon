@@ -1,4 +1,5 @@
 use crate::CloudTerrastodonShellExpression as Expression;
+use crate::PlannedRows;
 use crate::ShellCommand;
 use crate::shell_review_step::ShellReviewStep;
 use crate::shell_row_operation::ShellRowOperation;
@@ -171,7 +172,7 @@ impl ShellChildren {
             return Ok(Self::Leaf);
         };
         operation.validate(&program)?;
-        let pipelines = ShellReviewStep::rows(&program)?;
+        let pipelines = PlannedRows::unbound(&program)?;
         Ok(Self::Rows {
             operation,
             program: Arc::new(program),
@@ -190,7 +191,7 @@ impl ShellChildren {
         }
         fn rows(steps: &[Vec<ShellReviewStep>], name: &str) -> bool {
             steps.iter().flatten().any(|step| match step {
-                ShellReviewStep::Concrete(stage) => stage.args().reads_workspace(name),
+                ShellReviewStep::Concrete(stage, _) => stage.args().reads_workspace(name),
                 ShellReviewStep::Row(_, nested) => rows(nested, name),
                 // A deferred row operand may supply the variable name at dispatch.
                 ShellReviewStep::Deferred(_) => true,

@@ -1,11 +1,7 @@
 use crate::AgentApprovalStore;
-use crate::ShellMappedEntry;
 use crate::ShellVariables;
-use crate::shell_pipeline_shape::ShellPipelineShape;
 use crate::shell_row_expression::ShellRowExpression;
-use crate::shell_row_operation::ShellRowOperation;
 use crate::shell_row_scope::ShellRowScope;
-use crate::shell_row_scope::ShellRowShapeScope;
 use crate::shell_token_stream::ShellTokenStream;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
@@ -14,7 +10,6 @@ use cloud_terrastodon_execution::ValueProvenance;
 use eyre::Result;
 use eyre::WrapErr;
 use eyre::ensure;
-use facet::Facet;
 use facet_value::VObject;
 use facet_value::Value;
 use std::collections::HashSet;
@@ -92,49 +87,6 @@ impl ShellRowProgram {
         Ok(uses_commands)
     }
 
-    pub(crate) fn static_mapped_shape(
-        &self,
-        input: &ShellPipelineShape,
-        parent: Option<&ShellRowShapeScope<'_>>,
-        operation: ShellRowOperation,
-    ) -> Result<Option<ShellPipelineShape>> {
-        let Some((input_shape, current, list)) = input.row_input() else {
-            return Ok(None);
-        };
-        let Self::Expression(expression) = self else {
-            return Ok(None);
-        };
-        if matches!(operation, ShellRowOperation::MapValues { .. }) {
-            if !list || !current.is_type::<ShellMappedEntry>() {
-                return Ok(None);
-            }
-            let scope = ShellRowScope::new(input_shape, Some(Value::SHAPE), parent);
-            return Ok(expression
-                .static_shape(scope)?
-                .map(|_| ShellPipelineShape::reflected(Vec::<ShellMappedEntry>::SHAPE)));
-        }
-        let shape =
-            expression.static_shape(ShellRowScope::new(input_shape, Some(current), parent))?;
-        if matches!(operation, ShellRowOperation::Associate { .. }) && list {
-            return Ok(shape.and_then(|shape| {
-                Some(ShellPipelineShape::Projection {
-                    fields: vec![
-                        ("key".to_owned(), current),
-                        ("value".to_owned(), shape.source_shape()?),
-                    ],
-                    list: true,
-                })
-            }));
-        }
-        Ok(if list {
-            shape
-                .and_then(|shape| shape.source_shape())
-                .map(ShellPipelineShape::List)
-        } else {
-            shape
-        })
-    }
-
     pub async fn evaluate(
         &self,
         scope: ShellRowScope<'_>,
@@ -187,74 +139,5 @@ impl ShellRowProgram {
                 Ok(CliOutput::facet(value).with_provenance(p))
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ShellEntraGroupSelection;
-    use cloud_terrastodon_azure::EntraDirectoryObject;
-    use cloud_terrastodon_azure::EntraGroup;
-    use std::sync::Arc;
-
-    #[test]
-    fn nested_map_uses_the_current_group_and_original_tenant_to_describe_the_output() -> Result<()>
-    {
-        let selection =
-            ShellPipelineShape::reflected(ShellEntraGroupSelection::<EntraGroup>::SHAPE);
-        for source in [
-            "$0.groups | select { az ad group member list --group-id $_.id --tenant $0.tenant_id }",
-            "$1.groups | select { az ad group member list --group-id $3.id --tenant $0.tenant_id }",
-            "$1.groups | select { az ad group member list --group-id $2.0.id --tenant $0.tenant_id }",
-        ] {
-            let program: ShellRowProgram = source.parse()?;
-            assert!(
-                matches!(
-                    program.static_mapped_shape(&selection, None, ShellRowOperation::Map)?,
-                    Some(ShellPipelineShape::List(shape)) if shape.is_shape(Vec::<Arc<EntraDirectoryObject>>::SHAPE)
-                ),
-                "{source}"
-            );
-        }
-
-        let bad_binding: ShellRowProgram = "$0.groups | % { az ad group member list --group-id $_.wrong_field --tenant $0.tenant_id }".parse()?;
-        let error = bad_binding
-            .static_mapped_shape(
-                &selection,
-                None,
-                ShellRowOperation::Associate { stable: false },
-            )
-            .err()
-            .unwrap();
-        assert!(error.to_string().contains("$_.wrong_field"));
-        let unavailable: ShellRowProgram = "$4.tenant_id".parse()?;
-        let error = unavailable
-            .static_mapped_shape(
-                &selection,
-                None,
-                ShellRowOperation::Associate { stable: false },
-            )
-            .err()
-            .unwrap();
-        assert!(error.to_string().contains("row binding $4 is unavailable"));
-        Ok(())
-    }
-
-    #[test]
-    fn map_values_of_typed_entries_remains_keyed_during_shape_inspection() -> Result<()> {
-        let entries = ShellPipelineShape::reflected(Vec::<ShellMappedEntry>::SHAPE);
-        let values: ShellRowProgram = "$_".parse()?;
-        let output = values.static_mapped_shape(
-            &entries,
-            None,
-            ShellRowOperation::MapValues { stable: false },
-        )?;
-        assert!(
-            output
-                .and_then(|output| output.source_shape())
-                .is_some_and(|shape| shape.is_shape(Vec::<ShellMappedEntry>::SHAPE))
-        );
-        Ok(())
     }
 }

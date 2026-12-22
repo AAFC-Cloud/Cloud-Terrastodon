@@ -1,4 +1,5 @@
 use crate::AgentShellCommand;
+use crate::shell_row_selection::ShellRowSelection;
 use cloud_terrastodon_app::CliOutput;
 use eyre::{Result, ensure, eyre};
 use facet::Facet;
@@ -65,9 +66,10 @@ impl FindCommand {
                 Ok(found)
             });
         }
-        input.project_facet_rows(|rows| {
+        ShellRowSelection::project(input, scope, |rows| {
             let mut found = Vec::new();
-            let mut check = |row: Value| -> Result<()> {
+            let mut positions = Vec::new();
+            let mut check = |index: usize, row: Value| -> Result<()> {
                 scope.bail_if_cancelled()?;
                 let hit = if let Some(text) = row.as_string() {
                     matches(text.as_str())
@@ -75,6 +77,7 @@ impl FindCommand {
                     matches(&facet_json::to_string(&row)?)
                 };
                 if hit {
+                    positions.push(index);
                     found.push(row);
                 }
                 Ok(())
@@ -83,19 +86,20 @@ impl FindCommand {
             if let Ok(value) = rows.get::<Value>()
                 && let Some(items) = value.as_array()
             {
-                for row in items.iter() {
-                    check(row.clone())?;
+                for (index, row) in items.iter().enumerate() {
+                    check(index, row.clone())?;
                 }
             } else {
-                for row in rows
+                for (index, row) in rows
                     .into_list_like()
                     .map_err(|_| eyre!("find requires text or a list of rows"))?
                     .iter()
+                    .enumerate()
                 {
-                    check(peek_to_value(row)?)?;
+                    check(index, peek_to_value(row)?)?;
                 }
             }
-            Ok(found)
+            Ok((positions, found))
         })
     }
 }

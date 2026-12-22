@@ -1,5 +1,6 @@
 use crate::SelectCommand;
 use crate::ShellShapeType;
+use crate::shell_row_selection::ShellRowSelection;
 use cloud_terrastodon_app::CliOutput;
 use eyre::Result;
 use eyre::bail;
@@ -43,6 +44,9 @@ impl ShellPipelineShape {
 
     /// Inspect the same shape a shell pipeline would see, without reading a live stream.
     pub fn from_output(output: &CliOutput) -> Option<Self> {
+        if let Some(selection) = output.renderer::<ShellRowSelection>() {
+            return Some(Self::List(selection.item));
+        }
         if let Some(stream) = crate::shell_stream::handle(output) {
             return stream.shape.clone();
         }

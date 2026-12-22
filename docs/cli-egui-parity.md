@@ -125,6 +125,27 @@ checks the reviewed identity again before invoking it. Chat keeps a paused
 receiver in memory so approval can resume without replaying earlier stages.
 After closing that session, run the pipeline again to obtain a fresh receiver.
 
+Fixed commands in a row block follow the same type checks as a top-level
+pipeline. For a typed collection of container registries, the following
+expression checks the method on each registry and `id` on the returned
+endpoint. It describes the keyed map without reading the collection or
+calling the method.
+
+```text
+$registries | map { $_ | call "registry endpoint" | select id } | shape
+```
+
+Use `$_.action.read_only()` for a method on a field of the current row.
+Numbered references such as `$1.action.read_only()` use the same syntax.
+Each named field and each side of `&&` is checked independently. A dynamic
+argument can postpone method resolution until a row is bound. If the output
+type remains unknown, `shape` reports that it cannot determine the type.
+Filtering or reordering a typed collection keeps the selected items available
+to methods. For example, `$registries | limit 3 | select { $_ | call "registry endpoint" | select id }`
+returns the first three IDs. The selection shares its original in-memory
+collection while it remains in use. Command-bearing row blocks still require
+a human shell session.
+
 In a rule, `$request.effective_caller().chat_id()` looks up the authenticated
 caller's chat, if any. `$chat_access_granted` belongs to the current rule
 evaluation. Saved rules using `$request.arguments`, `$request.read_only`

@@ -80,7 +80,7 @@ impl ShellScopeAnalyzer {
             let base = row.frames.len();
             for step in steps {
                 match step {
-                    ShellReviewStep::Concrete(command) => row.command(command.args(), base)?,
+                    ShellReviewStep::Concrete(command, _) => row.command(command.args(), base)?,
                     ShellReviewStep::Row(_, nested) => row.rows(nested)?,
                     ShellReviewStep::Deferred(_) | ShellReviewStep::Provider(_) => {}
                 }

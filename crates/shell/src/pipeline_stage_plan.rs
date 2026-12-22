@@ -1,4 +1,5 @@
 use crate::PipelineInspectionKind;
+use crate::PlannedRows;
 use crate::ShellPipelineShape;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_registry::PureFunction;
@@ -13,6 +14,8 @@ pub type PipelineInspection =
 pub enum PipelineStagePlan {
     /// A method resolved against the static type of the pipeline input.
     Call(&'static PureFunction),
+    /// Includes the independently checked pipelines of each row expression.
+    Rows(PlannedRows),
     Invoke {
         output_shape: Option<ShellPipelineShape>,
     },

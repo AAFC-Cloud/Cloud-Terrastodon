@@ -1,4 +1,5 @@
 use crate::shell_list_view::ShellListView;
+use crate::shell_row_selection::ShellRowSelection;
 use crate::shell_stream::StreamSubscription;
 use cloud_terrastodon_app::CliOutput;
 use eyre::Result;
@@ -41,6 +42,11 @@ impl<'a> ShellRowValue<'a> {
         let Self::Reflected { source, index, .. } = self else {
             return None;
         };
+        if let Some(index) = index
+            && let Some(rows) = source.renderer::<ShellRowSelection>()
+        {
+            return rows.peek(index);
+        }
         Self::project(source.peek_facet_rows()?, index)
     }
 
@@ -51,6 +57,13 @@ impl<'a> ShellRowValue<'a> {
         let Self::Reflected { source, index, .. } = self else {
             return Ok(None);
         };
+        if let Some(index) = index
+            && source.renderer::<ShellRowSelection>().is_some()
+        {
+            return ShellRowSelection::view(source.clone_value(), index)?
+                .view_facet(project)
+                .map(Some);
+        }
         source
             .clone_value()
             .view_facet_rows(move |value| project(Self::project(value, index)?))

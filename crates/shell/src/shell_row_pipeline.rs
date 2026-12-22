@@ -2,11 +2,15 @@ use crate::AgentApprovalStore;
 use crate::AgentShellCommand;
 use crate::CloudTerrastodonShellExpression;
 use crate::HelpCommand;
+use crate::PipelineInput;
+use crate::PlannedRows;
 use crate::ShapeCommand;
 use crate::ShellCommand;
 use crate::ShellVariables;
 use crate::shell_cli_source::ShellCliSource;
 use crate::shell_pipeline_shape::ShellPipelineShape;
+use crate::shell_pipeline_stage::ShellPipelineStage;
+use crate::shell_review_step::ShellReviewStep;
 use crate::shell_row_command::ShellRowCommand;
 use crate::shell_row_operation::ShellRowOperation;
 use crate::shell_row_pipeline_stage::ShellRowPipelineStage;
@@ -28,10 +32,9 @@ use eyre::WrapErr;
 use eyre::bail;
 use eyre::ensure;
 use eyre::eyre;
-use facet::Facet;
-use facet::Shape;
 use facet_value::Value;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 /// Fixed command paths with per-row bindings. Provider calls require manual notebook admission.
 pub(crate) struct ShellRowPipeline {
@@ -40,14 +43,9 @@ pub(crate) struct ShellRowPipeline {
 }
 
 impl ShellRowPipeline {
-    pub(crate) fn stages(&self) -> &[ShellRowPipelineStage] {
-        &self.stages
-    }
-
     pub(crate) fn parse(parts: &[&str]) -> Result<Self> {
         let mut stages = Vec::new();
         let mut commands = Vec::new();
-        let mut command_output = None;
         let (source, parts) = match parts {
             [first, rest @ ..] if !rest.is_empty() => {
                 match ShellRowValueExpression::parse(first)? {
@@ -103,15 +101,14 @@ impl ShellRowPipeline {
                 let stage = Self::parse_row_stage(name, arguments, index + 1)
                     .wrap_err_with(|| format!("Parsing row command `{}`", part.trim()))?;
                 if !commands.is_empty() {
-                    stages.push(ShellRowPipelineStage::Commands {
-                        arguments: std::mem::take(&mut commands),
-                        output_shape: command_output.take(),
-                    });
+                    stages.push(ShellRowPipelineStage::Commands(std::mem::take(
+                        &mut commands,
+                    )));
                 }
                 stages.push(stage);
                 continue;
             }
-            let (arguments, output_shape) = Self::parse_command(&name, &arguments)
+            let arguments = Self::parse_command(&name, &arguments)
                 .wrap_err_with(|| format!("Parsing row command `{}`", part.trim()))?;
             ensure!(
                 stages.is_empty()
@@ -121,16 +118,12 @@ impl ShellRowPipeline {
                 "shape cannot inspect across row operations inside a row block"
             );
             commands.push(arguments);
-            command_output = output_shape;
         }
         if !commands.is_empty() {
-            stages.push(ShellRowPipelineStage::Commands {
-                arguments: commands,
-                output_shape: command_output,
-            });
+            stages.push(ShellRowPipelineStage::Commands(commands));
         }
         let source = if source.is_none()
-            && matches!(stages.first(), Some(ShellRowPipelineStage::Commands { arguments, .. })
+            && matches!(stages.first(), Some(ShellRowPipelineStage::Commands(arguments))
                 if arguments.first().is_some_and(|command| command.needs_text))
         {
             ShellRowValueExpression::parse("$_")?
@@ -183,10 +176,7 @@ impl ShellRowPipeline {
         })
     }
 
-    fn parse_command(
-        name: &str,
-        arguments: &[ShellToken],
-    ) -> Result<(ShellRowCommand, Option<&'static Shape>)> {
+    fn parse_command(name: &str, arguments: &[ShellToken]) -> Result<ShellRowCommand> {
         let schema = ShellCliSource::embedded_schema()?;
         let mut level = schema.args();
         let mut words = vec![name];
@@ -223,17 +213,15 @@ impl ShellRowPipeline {
                     .collect::<Vec<_>>(),
             )?
         {
-            return Ok((
-                ShellRowCommand {
-                    arguments: help,
-                    splats: Vec::new(),
-                    explicit_flags: BTreeSet::new(),
-                    command: None,
-                    provider: None,
-                    needs_text: false,
-                },
-                None,
-            ));
+            return Ok(ShellRowCommand {
+                arguments: help,
+                splats: Vec::new(),
+                explicit_flags: BTreeSet::new(),
+                command: None,
+                provider: None,
+                needs_text: false,
+                output_shape: None,
+            });
         }
         if ShapeCommand::defaults_to_show(name, words.get(1).copied()) {
             words.insert(1, "show");
@@ -283,24 +271,18 @@ impl ShellRowPipeline {
                 }
                 _ => return Err(eyre!("expected a fixed command that accepts pipeline text")),
             };
-            let mut output = stage
-                .args()
-                .static_source_shape()
-                .and_then(|shape| shape.source_shape());
-            if command.is_some() && output.is_some_and(|shape| shape.is_type::<String>()) {
-                output = Some(std::result::Result::<String, String>::SHAPE);
-            }
-            return Ok((
-                ShellRowCommand {
-                    arguments,
-                    splats: Vec::new(),
-                    explicit_flags: BTreeSet::new(),
-                    command,
-                    provider,
-                    needs_text: true,
-                },
-                output,
-            ));
+            return Ok(ShellRowCommand {
+                arguments,
+                splats: Vec::new(),
+                explicit_flags: BTreeSet::new(),
+                command,
+                provider,
+                needs_text: true,
+                output_shape: stage
+                    .args()
+                    .static_source_shape()
+                    .and_then(|shape| shape.source_shape()),
+            });
         }
         ensure!(
             splats.iter().all(|(position, _)| *position >= path.len()),
@@ -459,117 +441,142 @@ impl ShellRowPipeline {
         } else {
             false
         };
-        let output_shape = command
-            .registration
-            .output_shape
-            .filter(|_| {
-                if needs_text {
-                    return true;
-                }
-                let bindings = output[path.len()..]
-                    .iter()
-                    .filter_map(|argument| {
-                        let (flag, value) = argument.split_once('=')?;
-                        let flag = flag.strip_prefix("--")?;
-                        ShellRowReference::from_atom(value).map(|_| flag)
-                    })
-                    .collect::<BTreeSet<_>>();
-                splats.is_empty()
-                    && bindings.len() == output.len() - path.len()
-                    && level.args().into_iter().all(|(_, argument)| {
-                        let bound = argument
-                            .long_name()
-                            .is_some_and(|name| bindings.contains(name.as_str()));
-                        if bound {
-                            !argument.value().inner_if_option().is_bool_or_vec_of_bool()
-                        } else {
-                            !argument.required()
-                        }
-                    })
-            })
-            .map(|shape| {
-                // Legacy scalar text operations participate in the typed row protocol.
-                if needs_text && shape.is_type::<String>() {
-                    std::result::Result::<String, String>::SHAPE
-                } else {
-                    shape
-                }
-            });
-        Ok((
-            ShellRowCommand {
-                arguments: output,
-                splats,
-                explicit_flags,
-                command: Some(command),
-                provider: None,
-                needs_text,
-            },
+        let output_shape = command.registration.output_shape.filter(|_| {
+            if needs_text {
+                return true;
+            }
+            let bindings = output[path.len()..]
+                .iter()
+                .filter_map(|argument| {
+                    let (flag, value) = argument.split_once('=')?;
+                    let flag = flag.strip_prefix("--")?;
+                    ShellRowReference::from_atom(value).map(|_| flag)
+                })
+                .collect::<BTreeSet<_>>();
+            splats.is_empty()
+                && bindings.len() == output.len() - path.len()
+                && level.args().into_iter().all(|(_, argument)| {
+                    let bound = argument
+                        .long_name()
+                        .is_some_and(|name| bindings.contains(name.as_str()));
+                    if bound {
+                        !argument.value().inner_if_option().is_bool_or_vec_of_bool()
+                    } else {
+                        !argument.required()
+                    }
+                })
+        });
+        Ok(ShellRowCommand {
+            arguments: output,
+            splats,
+            explicit_flags,
+            command: Some(command),
+            provider: None,
+            needs_text,
             output_shape,
-        ))
+        })
     }
 
-    pub(crate) fn static_shape(
+    pub(crate) fn plan(
         &self,
-        scope: ShellRowShapeScope<'_>,
-    ) -> Result<Option<ShellPipelineShape>> {
-        let mut shape = match &self.source {
-            Some(source) => source.static_shape(scope)?,
-            None => None,
+        scope: Option<ShellRowShapeScope<'_>>,
+    ) -> Result<(Option<ShellPipelineShape>, Vec<ShellReviewStep>)> {
+        let mut steps = Vec::new();
+        let mut input = match (&self.source, scope) {
+            (Some(source), Some(scope)) => {
+                source.validate_required_references(scope)?;
+                PipelineInput::from_output_shape(source.static_shape(scope)?)
+            }
+            (Some(_), None) => PipelineInput::UnknownShape,
+            (None, _) => PipelineInput::Absent,
         };
         for stage in &self.stages {
-            shape = match stage {
-                ShellRowPipelineStage::Block(_) => None,
-                ShellRowPipelineStage::Commands {
-                    arguments,
-                    output_shape: Some(output),
-                } => {
-                    let [command] = arguments.as_slice() else {
-                        return Ok(None);
-                    };
-                    if command.needs_text
-                        && let Some(source) = shape.as_ref()
-                    {
-                        ensure!(
-                            source
-                                .source_shape()
-                                .and_then(ShellPipelineShape::innermost)
-                                .is_some_and(
-                                    |item| item.is_type::<String>() || item.is_type::<Value>()
-                                ),
-                            "pipeline input must have type String"
-                        );
-                    }
-                    for (_, value) in command
-                        .arguments
-                        .iter()
-                        .filter_map(|word| word.split_once('='))
-                    {
-                        if let Some(reference) = ShellRowReference::from_atom(value)
-                            && !reference.is_static_scalar(scope)?
-                        {
-                            return Ok(None);
-                        }
-                    }
-                    Some(ShellPipelineShape::reflected(output))
+            input = match stage {
+                ShellRowPipelineStage::Block(tokens) => {
+                    steps.extend(ShellReviewStep::template(tokens)?);
+                    PipelineInput::UnknownShape
                 }
-                ShellRowPipelineStage::Commands {
-                    output_shape: None, ..
-                } => return Ok(None),
+                ShellRowPipelineStage::Commands(commands) => {
+                    Self::plan_commands(commands, input, scope, &mut steps)?
+                }
                 ShellRowPipelineStage::Row {
-                    operation: ShellRowOperation::Filter,
+                    approval,
+                    program,
+                    operation,
                     ..
-                } => return Ok(None),
-                ShellRowPipelineStage::Row {
-                    program, operation, ..
                 } => {
-                    let Some(input) = shape else {
-                        return Ok(None);
+                    let (output, nested) = if let Some(scope) = scope {
+                        let rows = PlannedRows::plan(
+                            program,
+                            input.into_known_shape(),
+                            Some(&scope),
+                            *operation,
+                        )?;
+                        (rows.output_shape, rows.pipelines)
+                    } else {
+                        (None, PlannedRows::unbound(program)?)
                     };
-                    program.static_mapped_shape(&input, Some(&scope), *operation)?
+                    steps.push(ShellReviewStep::Row(approval.clone(), nested));
+                    PipelineInput::from_output_shape(output)
                 }
             };
         }
-        Ok(shape)
+        Ok((input.into_known_shape(), steps))
+    }
+
+    fn plan_commands(
+        commands: &[ShellRowCommand],
+        mut input: PipelineInput,
+        scope: Option<ShellRowShapeScope<'_>>,
+        steps: &mut Vec<ShellReviewStep>,
+    ) -> Result<PipelineInput> {
+        let mut fixed = Vec::new();
+        for (index, row) in commands.iter().enumerate() {
+            if !row.requires_row()? {
+                fixed.push(CloudTerrastodonShellExpression::parse_command(
+                    row.arguments.clone(),
+                    index + 1,
+                )?);
+                continue;
+            }
+            input = Self::plan_fixed(std::mem::take(&mut fixed), input, scope.is_some(), steps)?;
+            steps.push(if let Some(provider) = &row.provider {
+                ShellReviewStep::Provider(provider.clone())
+            } else {
+                ShellReviewStep::Deferred(row.command.ok_or_else(|| eyre!("Missing row command"))?)
+            });
+            input = match scope {
+                Some(scope) => row.bound_shape(input, scope, commands.len() == 1)?,
+                None => PipelineInput::UnknownShape,
+            };
+        }
+        Self::plan_fixed(fixed, input, scope.is_some(), steps)
+    }
+
+    /// Fixed stages share the ordinary shell planner. A binding splits the run
+    /// without substituting example data or executing the preceding commands.
+    fn plan_fixed(
+        commands: Vec<ShellPipelineStage>,
+        mut input: PipelineInput,
+        typed: bool,
+        steps: &mut Vec<ShellReviewStep>,
+    ) -> Result<PipelineInput> {
+        if commands.is_empty() {
+            return Ok(input);
+        }
+        let plan = if typed {
+            let plan = CloudTerrastodonShellExpression::plan_stages(&commands, input, None, None)?;
+            input = PipelineInput::from_output_shape(plan.output_shape.clone());
+            Some(Arc::new(plan))
+        } else {
+            None
+        };
+        steps.extend(
+            commands
+                .into_iter()
+                .map(|stage| ShellReviewStep::Concrete(Box::new(stage), plan.clone())),
+        );
+        Ok(input)
     }
 
     fn bind(commands: &[ShellRowCommand], scope: ShellRowScope<'_>) -> Result<Vec<ShellToken>> {
@@ -628,10 +635,7 @@ impl ShellRowPipeline {
                         ))
                         .await?
                     }
-                    ShellRowPipelineStage::Commands {
-                        arguments: commands,
-                        ..
-                    } => {
+                    ShellRowPipelineStage::Commands(commands) => {
                         // Bind after validating the command paths. Data remains a single argument.
                         let tokens = Self::bind(commands, scope)?;
                         let mut expression = CloudTerrastodonShellExpression::from_tokens(
@@ -748,17 +752,12 @@ mod tests {
     use crate::shell_row_value::ShellRowValue;
     use cloud_terrastodon_auth_types::AzureBearerAuthSource;
     use cloud_terrastodon_auth_types::AzureBearerAuthenticationSelection;
+    use facet::Facet;
     use facet_value::VArray;
 
     fn bind(input: &str, scope: ShellRowScope<'_>) -> Result<Vec<ShellToken>> {
         let pipeline = ShellRowPipeline::parse(&ShellTokenStream::split_top_level(input, &['|'])?)?;
-        let [
-            ShellRowPipelineStage::Commands {
-                arguments: commands,
-                ..
-            },
-        ] = pipeline.stages.as_slice()
-        else {
+        let [ShellRowPipelineStage::Commands(commands)] = pipeline.stages.as_slice() else {
             bail!("expected fixed commands");
         };
         ShellRowPipeline::bind(commands, scope)

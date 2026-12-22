@@ -1,4 +1,5 @@
 use crate::AgentShellCommand;
+use crate::shell_row_selection::ShellRowSelection;
 use crate::shell_scalar_list::shell_list_values;
 use cloud_terrastodon_app::CliOutput;
 use eyre::Result;
@@ -24,17 +25,19 @@ impl UniqueCommand {
         scope: &CancellationScope,
     ) -> Result<CliOutput> {
         let input = input.ok_or_else(|| eyre!("unique requires a list from a previous command"))?;
-        input.project_facet_rows(|value| {
+        ShellRowSelection::project(input, scope, |value| {
             let rows = shell_list_values(value, scope).wrap_err("unique requires a list")?;
             let mut seen = HashSet::new();
             let mut unique = Vec::new();
-            for row in &rows {
+            let mut positions = Vec::new();
+            for (index, row) in rows.iter().enumerate() {
                 scope.bail_if_cancelled()?;
                 if seen.insert(row) {
+                    positions.push(index);
                     unique.push(row.clone());
                 }
             }
-            Ok(unique)
+            Ok((positions, unique))
         })
     }
 }
