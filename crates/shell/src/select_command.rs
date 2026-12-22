@@ -338,21 +338,25 @@ impl SelectCommand {
             }
             let mut current = value;
             for part in selector.split('.') {
-                current = current.innermost_peek();
-                while let Ok(option) = current.into_option() {
-                    current = option
-                        .value()
-                        .ok_or_else(|| eyre::eyre!("cannot select {selector:?} through None"))?
-                        .innermost_peek();
-                }
-                current = Self::select_member(current, part)?;
+                current = Self::select_member(current.innermost_peek(), part)?;
             }
             return Ok(current);
         }
         Self::select_member(value, selector)
     }
 
-    fn select_member<'a>(value: Peek<'a, 'static>, selector: &str) -> Result<Peek<'a, 'static>> {
+    fn select_member<'a>(
+        mut value: Peek<'a, 'static>,
+        selector: &str,
+    ) -> Result<Peek<'a, 'static>> {
+        // A variable chain lowers to separate select commands. It must follow
+        // the same optional records as a single dotted selection.
+        while let Ok(option) = value.into_option() {
+            value = option
+                .value()
+                .ok_or_else(|| eyre::eyre!("cannot select {selector:?} through None"))?
+                .innermost_peek();
+        }
         if let Some(child) = Self::named_field(value, selector) {
             return Ok(child);
         }
@@ -394,7 +398,10 @@ impl SelectCommand {
         Some((field, indices))
     }
 
-    fn named_field<'a>(value: Peek<'a, 'static>, key: &str) -> Option<Peek<'a, 'static>> {
+    pub(crate) fn named_field<'a>(
+        value: Peek<'a, 'static>,
+        key: &str,
+    ) -> Option<Peek<'a, 'static>> {
         if let Ok(dynamic) = value.get::<Value>() {
             return dynamic.as_object()?.get(key).map(Peek::new);
         }

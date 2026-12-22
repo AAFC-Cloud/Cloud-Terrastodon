@@ -31,7 +31,7 @@ impl SafetyRuleTemplateArgs {
                 self.account.is_none() && self.tenant.is_none(),
                 "human-reads takes no account or tenant"
             );
-            return r#"if { $request.origin | is ExecutionOrigin::User } { if { $request.read_only | is true } { permit } }"#.parse();
+            return r#"if { $request.origin | is ExecutionOrigin::User } { if { $request.read_only() | is true } { permit } }"#.parse();
         }
         let account = self
             .account
@@ -47,12 +47,12 @@ impl SafetyRuleTemplateArgs {
             SafetyRuleTemplate::DenyAccount => {
                 r#"deny --reason "This profile blocks the selected account and tenant""#
             }
-            _ => "if { $request.read_only | is true } { permit }",
+            _ => "if { $request.read_only() | is true } { permit }",
         };
         format!(
             r#"if {{ $request.origin | is ExecutionOrigin::Agent }} {{
-            if {{ $request.account_selectors | where {{ $_ == {account} }} | count | is >= 1 }} {{
-                if {{ $request.tenant_selectors | where {{ $_ == {tenant} }} | count | is >= 1 }} {{
+            if {{ $request.account_selectors() | where {{ $_ == {account} }} | count | is >= 1 }} {{
+                if {{ $request.tenant_selectors() | where {{ $_ == {tenant} }} | count | is >= 1 }} {{
                     {decision}
                 }}
             }}

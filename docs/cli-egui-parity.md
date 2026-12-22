@@ -73,18 +73,19 @@ with multiple matching authentication arguments still receives the check.
 ### Reading and writing rules
 
 The rule input `$request` is an `OperationAuthorizationDecisionRequest`.
-Its `canonical_arguments` field wraps a dynamic Facet value. Use
-`$request.arguments.auth_source` to read an argument directly. The longer
-`$request.canonical_arguments | select value.auth_source` addresses the same
-field. Exact permit comparisons still use the entire canonical wrapper.
+Its `canonical_arguments` field wraps a dynamic Facet value. Read an argument
+with `$request.canonical_arguments.value.auth_source`. Exact permits compare
+the entire canonical wrapper. The editor checks declared fields, receiver types
+and function names in every branch. Keys inside the dynamic value depend on the
+command and are resolved when the rule runs.
 
 ```text
 if { $request.origin | is ExecutionOrigin::Agent } {
-    if { $request.arguments.auth_source | is not pat } {
+    if { $request.canonical_arguments.value.auth_source | is not pat } {
         require-review
     }
 } else {
-    if { $request.read_only | is true } { permit }
+    if { $request.read_only() | is true } { permit }
 }
 ```
 
@@ -95,6 +96,25 @@ On the authentication source, `pat` means `AuthSource::PersonalAccessToken`.
 The editor checks enum names before saving, including in unselected branches.
 Use `is unset` for an absent or null argument. Use `is --missing` for an absent
 field and `is null` for an explicit null. `is --present` includes null fields.
+
+### Calling registered functions
+
+`$request.read_only()`, `$request | call read_only` and
+`variable show request | call read_only` use the same pipeline stages.
+A field such as `$request.origin` uses `select`. Parentheses identify a
+function that borrows the preceding value and takes no other arguments.
+Use `call "registry endpoint"` for labels containing spaces. Calls work on
+typed workspace variables and selected fields too.
+
+The shell resolves the name against the input type. It accepts only
+unambiguous, pure shared-reference registrations. The planner reads the
+declared return type for `| shape` without invoking the function. A call
+preserves the input's disclosure restrictions.
+
+In a rule, `$request.effective_caller().chat_id()` looks up the authenticated
+caller's chat, if any. `$chat_access_granted` belongs to the current rule
+evaluation. Saved rules using `$request.arguments`, `$request.read_only`
+or the previous selector spellings remain readable.
 
 ### Shell navigation
 
@@ -122,11 +142,18 @@ values and their registered collection forms. **Operations** shows requests,
 results and declared effects. **Functions** includes constructors, projections
 and conversions. Loading these tables reads schemas without running the commands.
 
-In a rule, use **$request shape** for an inline field list. **Open Request Type
-in Registry View** opens the full definition. Middle-click to keep editing in
-the foreground. Select a field name to follow its payload through wrappers such
-as `Option`, or follow the declared type to inspect the wrapper itself. **Used
-by** links back to fields and contracts that refer to this type.
+In a rule, use **$request shape** to browse fields and copy a registered
+function call. **Open Request Type in Registry View** opens the full definition.
+Middle-click to keep editing in the foreground. Select a field name to follow
+its payload through wrappers such as `Option`, or follow the declared type to
+inspect the wrapper itself.
+
+On a type page, **Functions** shows registrations that accept the type as input.
+The **Callable** column identifies functions available through `call`. Follow an
+output type to find methods you can chain. **Traits and contracts** lists
+explicitly registered trait implementations and capabilities. For example,
+`From<T>` appears on the type it produces. **Used by** links back to fields and
+signatures that refer to this type.
 
 The same metadata is available from the terminal. Use a qualified name from
 the Types table when two types share the same short name.
@@ -137,6 +164,7 @@ ct registry type list --things-only
 ct registry type show OperationAuthorizationDecisionRequest
 ct registry operation list
 ct registry entry list
+ct registry entry list --callable --filter read_only
 ```
 
 ### Managing saved chats and notebooks
@@ -200,8 +228,11 @@ ct safety profile use local
 the specified agent account and tenant together. The permit template allows
 only pure operations and reads. Other identities receive no decision from that
 rule. Use canonical IDs when a rule must be independent of alias changes.
-The human template uses `$request.read_only`, which checks the effects of the
-whole operation including its declared children.
+The human template uses `$request.read_only()` to check the whole operation
+including its declared children. A missing effect tree, a write or a request
+for user input fails that check. The account templates use
+`$request.account_selectors()` and `$request.tenant_selectors()` to include
+verified aliases when available.
 
 ### Updating saved commands
 

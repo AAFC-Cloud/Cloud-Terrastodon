@@ -2,6 +2,7 @@ use crate::AgentShellCommand;
 use crate::RuleEvaluationContext;
 use crate::ShellComparison;
 use crate::rule_operand::RuleOperand;
+use crate::rule_request_path::RuleRequestPath;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CanonicalOperationArguments;
 use cloud_terrastodon_execution::OperationAuthorizationArgumentMatch;
@@ -68,7 +69,7 @@ impl IsCommand {
         Ok((command, command.name.clone(), false))
     }
 
-    pub(crate) fn prepare_in_rule(&self, request_path: Option<&[&str]>) -> Result<()> {
+    pub(crate) fn prepare_in_rule(&self, request_path: Option<&RuleRequestPath<'_>>) -> Result<()> {
         ensure!(
             usize::from(self.present)
                 + usize::from(self.missing)
@@ -82,7 +83,7 @@ impl IsCommand {
             "A comparison requires a single value and cannot be combined with a presence, set or argument check"
         );
         if let Some(path) = self.expected.as_deref().filter(|s| s.starts_with('$')) {
-            RuleEvaluationContext::selectors(path)?;
+            RuleRequestPath::parse(path)?.shape()?;
         } else if let Some(path) = request_path
             && self.rule_operand(path)?.is_some()
         {
@@ -125,19 +126,23 @@ impl IsCommand {
         facet_json::from_str(value).wrap_err("reading the expected JSON value for is")
     }
 
-    fn rule_operand(&self, path: &[&str]) -> Result<Option<RuleOperand>> {
+    fn rule_operand(&self, path: &RuleRequestPath<'_>) -> Result<Option<RuleOperand>> {
         match self.expected.as_deref() {
             Some(source) => RuleOperand::parse(path, source),
             None => Ok(None),
         }
     }
 
-    pub(crate) fn compare(&self, path: &[&str], context: &RuleEvaluationContext) -> Result<bool> {
+    pub(crate) fn compare(
+        &self,
+        path: &RuleRequestPath<'_>,
+        context: &RuleEvaluationContext,
+    ) -> Result<bool> {
         if let Some(operand) = self.rule_operand(path)? {
             let matches = operand.matches(context, path)?;
             return Ok(matches != (self.comparison == Some(ShellComparison::Ne)));
         }
-        let actual = context.resolve(path)?;
+        let actual = path.resolve(context)?;
         if self.present || self.missing {
             return Ok(actual.is_some() == self.present);
         }
@@ -145,7 +150,7 @@ impl IsCommand {
             return Ok(false);
         };
         let expected = if let Some(path) = self.expected.as_deref().filter(|s| s.starts_with('$')) {
-            let Some(value) = context.resolve(&RuleEvaluationContext::selectors(path)?)? else {
+            let Some(value) = RuleRequestPath::parse(path)?.resolve(context)? else {
                 return Ok(false);
             };
             value

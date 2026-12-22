@@ -1,8 +1,10 @@
 use crate::AGENT_COMMAND_REGISTRATIONS;
+use crate::CONTRACT_REGISTRATION_POINTS;
 use crate::RegisteredOperation;
 use crate::RegisteredShape;
 use crate::RegistryFunctionEntry;
 use crate::RegistryOperationEntry;
+use crate::RegistryTypeContract;
 use crate::RegistryTypeDefinition;
 use crate::RegistryTypeEntry;
 use crate::RegistryTypeKind;
@@ -231,6 +233,19 @@ impl RegistryCatalogue {
             .positions
             .get(&shape)
             .ok_or_else(|| eyre!("Type {shape} is not linked"))?;
+        let mut contracts = CONTRACT_REGISTRATION_POINTS
+            .iter()
+            .filter(|contract| contract.subject().is_shape(shape.shape()))
+            .map(RegistryTypeContract::from)
+            .chain(
+                self.functions
+                    .iter()
+                    .filter_map(|function| RegistryTypeContract::for_function(shape, function)),
+            )
+            .collect::<Vec<_>>();
+        contracts.sort_by(|a, b| {
+            (&a.name, &a.function, &a.registration).cmp(&(&b.name, &b.function, &b.registration))
+        });
         Ok(RegistryTypeDefinition {
             entry: self.types[*index].clone(),
             documentation: shape
@@ -247,6 +262,13 @@ impl RegistryCatalogue {
                 .cloned()
                 .collect(),
             members: RegistryTypeMember::of(shape.shape()),
+            functions: self
+                .functions
+                .iter()
+                .filter(|function| function.input_type == shape)
+                .cloned()
+                .collect(),
+            contracts,
             references: self.references.get(&shape).cloned().unwrap_or_default(),
         })
     }

@@ -1,4 +1,6 @@
 use crate::Effect;
+use crate::FunctionKind;
+use crate::FunctionTraitContract;
 use facet::Facet;
 
 /// Pure Facet-serializable snapshot of one resolved action subspace and its
@@ -13,6 +15,22 @@ pub struct TransitiveActionSubspaceSnapshot {
     pub direct_effects: Vec<Effect>,
     pub children: Vec<Self>,
 }
+
+crate::register_fn_ref!(
+    TransitiveActionSubspaceSnapshot => bool,
+    kind = FunctionKind::Projection,
+    label = "read_only",
+    trait_contract = FunctionTraitContract::Inherent,
+    infallible = TransitiveActionSubspaceSnapshot::is_read_only,
+);
+
+crate::register_fn_ref!(
+    TransitiveActionSubspaceSnapshot => Vec<Effect>,
+    kind = FunctionKind::Projection,
+    label = "transitive_effects",
+    trait_contract = FunctionTraitContract::Inherent,
+    infallible = TransitiveActionSubspaceSnapshot::transitive_effects,
+);
 
 impl TransitiveActionSubspaceSnapshot {
     /// Collect every distinct effect reachable across this snapshot tree.

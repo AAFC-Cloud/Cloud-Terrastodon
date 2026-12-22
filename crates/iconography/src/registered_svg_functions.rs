@@ -17,7 +17,7 @@ pub fn registered_svg_functions() -> impl Iterator<Item = &'static PureFunction>
     known_pure_functions().iter().filter(|function| {
         function.kind == FunctionKind::Projection
             && function.receiver_mode == ReceiverMode::ByRef
-            && matches!(function.executor(), PureFunctionExecutor::SyncRef(_))
+            && matches!(function.executor(), PureFunctionExecutor::SyncRef { .. })
             && function.effects().is_empty()
             && function.output_shape.is_shape(Cow::<'static, str>::SHAPE)
             && matches!(

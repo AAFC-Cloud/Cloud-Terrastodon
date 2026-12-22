@@ -14,8 +14,11 @@ use crate::ResourceCapabilityGrant;
 use crate::ResourceDescriptor;
 use crate::ResourceKind;
 use crate::ValueProvenance;
+use cloud_terrastodon_registry::FunctionKind;
+use cloud_terrastodon_registry::FunctionTraitContract;
 use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
 use facet::Facet;
+use facet_value::Value;
 use jiff::Timestamp;
 use std::collections::BTreeMap;
 
@@ -50,7 +53,85 @@ pub struct OperationAuthorizationDecisionRequest {
 
 cloud_terrastodon_registry::register_thing!(OperationAuthorizationDecisionRequest);
 
+cloud_terrastodon_registry::register_fn_ref!(
+    OperationAuthorizationDecisionRequest => bool,
+    kind = FunctionKind::Projection,
+    label = "read_only",
+    trait_contract = FunctionTraitContract::Inherent,
+    infallible = OperationAuthorizationDecisionRequest::read_only,
+);
+
+cloud_terrastodon_registry::register_fn_ref!(
+    OperationAuthorizationDecisionRequest => Vec<String>,
+    kind = FunctionKind::Projection,
+    label = "account_selectors",
+    trait_contract = FunctionTraitContract::Inherent,
+    infallible = OperationAuthorizationDecisionRequest::account_selectors,
+);
+
+cloud_terrastodon_registry::register_fn_ref!(
+    OperationAuthorizationDecisionRequest => Vec<String>,
+    kind = FunctionKind::Projection,
+    label = "tenant_selectors",
+    trait_contract = FunctionTraitContract::Inherent,
+    infallible = OperationAuthorizationDecisionRequest::tenant_selectors,
+);
+
+cloud_terrastodon_registry::register_fn_ref!(
+    OperationAuthorizationDecisionRequest => CallerPrincipal,
+    kind = FunctionKind::Projection,
+    label = "effective_caller",
+    trait_contract = FunctionTraitContract::Inherent,
+    infallible = OperationAuthorizationDecisionRequest::effective_caller,
+);
+
 impl OperationAuthorizationDecisionRequest {
+    /// A request with an unknown effect tree cannot be approved as read-only.
+    pub fn read_only(&self) -> bool {
+        self.subspace_snapshot
+            .as_ref()
+            .is_some_and(TransitiveActionSubspaceSnapshot::is_read_only)
+    }
+
+    /// The explicit account and its verified aliases, when known.
+    pub fn account_selectors(&self) -> Vec<String> {
+        self.identity_selectors("account")
+    }
+
+    /// The explicit tenant and its verified aliases, when known.
+    pub fn tenant_selectors(&self) -> Vec<String> {
+        self.identity_selectors("tenant")
+    }
+
+    // A simulation has only the literal selector. During live review include
+    // equivalent names supplied by canonicalization for this exact field.
+    fn identity_selectors(&self, name: &str) -> Vec<String> {
+        let mut selectors = Vec::new();
+        if let Some(canonical) = self
+            .canonical_arguments
+            .as_ref()
+            .and_then(|args| args.as_value().as_object())
+            .and_then(|fields| fields.get(name))
+            .and_then(Value::as_string)
+        {
+            selectors.push(canonical.as_str().to_owned());
+            if let Some(slot) = self
+                .presented_arguments
+                .as_ref()
+                .and_then(|args| args.slot(&[name]))
+                && slot.canonical_value == canonical.as_str()
+            {
+                selectors.extend(
+                    slot.choices
+                        .iter()
+                        .filter(|c| !c.is_canonical)
+                        .map(|c| c.value.clone()),
+                );
+            }
+        }
+        selectors
+    }
+
     /// An approved open grants exactly the reviewed target and mode, even
     /// when the command argument constraint is broader. Never delegate a lease.
     pub fn reviewed_file_grants(&self) -> Vec<ResourceCapabilityGrant> {

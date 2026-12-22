@@ -1,21 +1,24 @@
 use crate::RuleEvaluationContext;
+use crate::rule_request_path::RuleRequestPath;
+use crate::shell_selector::ShellSelector::Field;
 use cloud_terrastodon_auth_types::AuthSource;
-use cloud_terrastodon_execution::ExecutionOrigin;
 use eyre::Result;
-use eyre::bail;
 use eyre::ensure;
+use eyre::eyre;
+use facet::Type;
+use facet::UserType;
 use facet_value::Value;
 
 /// Unquoted operands whose meaning is determined by the request field.
 /// Explicit JSON literals retain structural equality for existing rules.
 pub(crate) enum RuleOperand {
-    Origin(ExecutionOrigin),
+    Variant(&'static str),
     Authentication(AuthSource),
     Unset,
 }
 
 impl RuleOperand {
-    pub(crate) fn parse(path: &[&str], source: &str) -> Result<Option<Self>> {
+    pub(crate) fn parse(path: &RuleRequestPath<'_>, source: &str) -> Result<Option<Self>> {
         if source == "unset" {
             return Ok(Some(Self::Unset));
         }
@@ -25,48 +28,68 @@ impl RuleOperand {
         let (qualifier, name) = source
             .rsplit_once("::")
             .map_or((None, source), |(ty, name)| (Some(ty), name));
-        match path {
-            ["origin"] => {
-                ensure!(
-                    qualifier.is_none_or(|ty| ty == "ExecutionOrigin"),
-                    "Expected an ExecutionOrigin, got {source}"
-                );
-                let origin = if name.eq_ignore_ascii_case("Agent") {
-                    ExecutionOrigin::Agent
-                } else if name.eq_ignore_ascii_case("User") {
-                    ExecutionOrigin::User
-                } else {
-                    bail!(
-                        "Unknown ExecutionOrigin {source:?}. Use ExecutionOrigin::Agent or ExecutionOrigin::User"
-                    );
-                };
-                Ok(Some(Self::Origin(origin)))
-            }
-            ["arguments" | "canonical_arguments", "auth_source"]
-            | ["canonical_arguments", "value", "auth_source"] => {
-                ensure!(
-                    qualifier.is_none_or(|ty| ty == "AuthSource"),
-                    "Expected an AuthSource, got {source}"
-                );
-                let source = match name {
-                    "PersonalAccessToken" => AuthSource::PersonalAccessToken,
-                    "AzureCli" => AuthSource::AzureCli,
-                    "WorkloadIdentity" => AuthSource::WorkloadIdentity,
-                    _ => name.parse()?,
-                };
-                Ok(Some(Self::Authentication(source)))
-            }
-            _ => Ok(None),
+        let shape = path.shape()?;
+        if let Type::User(UserType::Enum(enumeration)) = shape.ty
+            && !shape.has_any_proxy()
+        {
+            ensure!(
+                qualifier.is_none_or(|ty| ty == shape.type_identifier),
+                "Expected {}, got {source}",
+                shape.type_identifier
+            );
+            let variant = enumeration
+                .variants
+                .iter()
+                .find(|variant| {
+                    variant.data.fields.is_empty()
+                        && (variant.name.eq_ignore_ascii_case(name)
+                            || variant.effective_name().eq_ignore_ascii_case(name))
+                })
+                .ok_or_else(|| eyre!("Unknown unit variant {source:?} on {shape}"))?;
+            return Ok(Some(Self::Variant(variant.effective_name())));
         }
+        // The command argument bag is dynamic. Keep the CLI vocabulary for
+        // authentication sources, including aliases such as PAT and azure-cli.
+        if let RuleRequestPath::Request(steps) = path
+            && matches!(
+                steps.as_slice(),
+                [
+                    Field("canonical_arguments"),
+                    Field("value"),
+                    Field("auth_source")
+                ]
+            )
+        {
+            ensure!(
+                qualifier.is_none_or(|ty| ty == "AuthSource"),
+                "Expected an AuthSource, got {source}"
+            );
+            let source = match name {
+                "PersonalAccessToken" => AuthSource::PersonalAccessToken,
+                "AzureCli" => AuthSource::AzureCli,
+                "WorkloadIdentity" => AuthSource::WorkloadIdentity,
+                _ => name.parse()?,
+            };
+            return Ok(Some(Self::Authentication(source)));
+        }
+        Ok(None)
     }
 
-    pub(crate) fn matches(&self, request: &RuleEvaluationContext, path: &[&str]) -> Result<bool> {
+    pub(crate) fn matches(
+        &self,
+        request: &RuleEvaluationContext,
+        path: &RuleRequestPath<'_>,
+    ) -> Result<bool> {
         Ok(match self {
-            Self::Origin(expected) => request.request.origin == *expected,
+            Self::Variant(expected) => path
+                .resolve(request)?
+                .as_ref()
+                .and_then(Value::as_string)
+                .is_some_and(|value| value.as_str() == *expected),
             Self::Authentication(expected) => {
                 // Canonical command arguments are dynamic Facet values. Only a
                 // known, explicit selection may satisfy an authentication check.
-                let actual = request.resolve(path)?;
+                let actual = path.resolve(request)?;
                 actual
                     .as_ref()
                     .and_then(Value::as_string)
@@ -77,7 +100,7 @@ impl RuleOperand {
                             .is_ok_and(|actual| actual == *expected)
                     })
             }
-            Self::Unset => request.resolve(path)?.is_none_or(|actual| actual.is_null()),
+            Self::Unset => path.resolve(request)?.is_none_or(|actual| actual.is_null()),
         })
     }
 }

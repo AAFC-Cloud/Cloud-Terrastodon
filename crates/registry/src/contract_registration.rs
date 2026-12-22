@@ -14,6 +14,8 @@ use std::any::Any;
 pub struct ContractRegistration {
     subject: &'static Shape,
     payload: &'static (dyn Any + Sync),
+    // Preserve the concrete payload's name across type erasure for discovery.
+    payload_type: fn() -> &'static str,
     pub registration_site: RegistrationSite,
 }
 
@@ -25,6 +27,7 @@ impl ContractRegistration {
         Self {
             subject: T::SHAPE,
             payload,
+            payload_type: std::any::type_name::<C>,
             registration_site,
         }
     }
@@ -37,8 +40,18 @@ impl ContractRegistration {
         Self {
             subject: T::SHAPE,
             payload,
+            payload_type: std::any::type_name::<C>,
             registration_site,
         }
+    }
+
+    /// Inspect a contract without loading or invoking its payload.
+    pub fn payload_type(&self) -> &'static str {
+        (self.payload_type)()
+    }
+
+    pub(crate) fn subject(&self) -> &'static Shape {
+        self.subject
     }
 
     /// Verify that this contract's subject shape resolves to a registered Thing.

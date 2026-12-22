@@ -12,6 +12,7 @@ use crate::extend_command::ExtendCommand;
 use crate::file_path_normalization::canonical_read_root;
 use crate::from_json_command::FromJsonCommand;
 use crate::is_command::IsCommand;
+use crate::rule_request_path::RuleRequestPath;
 use crate::shell_pipeline_stage::ShellPipelineStage;
 use crate::shell_row_operation::ShellRowOperation;
 use crate::shell_row_program::ShellRowProgram;
@@ -123,10 +124,10 @@ impl ShellRuleExpression {
         let scoped = ShellTokenStream::quote_argument(&facet_json::to_string(&scoped.to_vec())?);
         format!(r#"if {{ $request.origin | is ExecutionOrigin::Agent }} {{
             if {{ $request.operation | is --one-of {private} }} {{ deny --reason "Unsent drafts are private" }};
-            if {{ $request.chat_access_granted | is false }} {{
+            if {{ $chat_access_granted | is false }} {{
                 if {{ $request.operation | is --one-of {inventory} }} {{ deny --reason "Chat inventories require an explicit grant" }};
                 if {{ $request.operation | is --one-of {scoped} }} {{
-                    if {{ $request.arguments.chat_id | is $request.caller.chat_id | is false }} {{ deny --reason "Agents can read only their own chat" }}
+                    if {{ $request.canonical_arguments.value.chat_id | is $request.effective_caller().chat_id() | is false }} {{ deny --reason "Agents can read only their own chat" }}
                 }}
             }}
         }}"#).split_whitespace().collect::<Vec<_>>().join(" ").parse()
@@ -145,10 +146,10 @@ impl ShellRuleExpression {
         r#"if { $request.canonical_arguments | is null } { "#,
         r#"deny --reason "agent Azure commands require an explicit --tenant and --account" "#,
         r#"} else { "#,
-        r#"if { $request.arguments.tenant | is unset } { "#,
+        r#"if { $request.canonical_arguments.value.tenant | is unset } { "#,
         r#"deny --reason "agent Azure commands require an explicit --tenant" "#,
         r#"}; "#,
-        r#"if { $request.arguments.account | is unset } { "#,
+        r#"if { $request.canonical_arguments.value.account | is unset } { "#,
         r#"deny --reason "agent Azure commands require an explicit --account" "#,
         r#"} "#,
         r#"} "#,
@@ -180,11 +181,11 @@ impl ShellRuleExpression {
         r#"if { $request.canonical_arguments | is null } { "#,
         r#"deny --reason "agent Azure DevOps commands require an explicit --account and a --tenant or --auth-source pat" "#,
         r#"} else { "#,
-        r#"if { $request.arguments.account | is unset } { "#,
+        r#"if { $request.canonical_arguments.value.account | is unset } { "#,
         r#"deny --reason "agent Azure DevOps commands require an explicit --account" "#,
         r#"}; "#,
-        r#"if { $request.arguments.tenant | is unset } { "#,
-        r#"if { $request.arguments.auth_source | is not pat } { "#,
+        r#"if { $request.canonical_arguments.value.tenant | is unset } { "#,
+        r#"if { $request.canonical_arguments.value.auth_source | is not pat } { "#,
         r#"deny --reason "agent Azure DevOps commands require an explicit --tenant or --auth-source pat" "#,
         r#"} "#,
         r#"} "#,
@@ -351,7 +352,7 @@ impl ShellRuleExpression {
         let built_ins = vec![
             (
                 Self::BUILT_IN_AZURE_EXPLICIT_IDENTITY_ID,
-                3,
+                4,
                 Self::BUILT_IN_AZURE_EXPLICIT_IDENTITY_DESCRIPTION,
                 Self::BUILT_IN_AZURE_EXPLICIT_IDENTITY_EXPRESSION
                     .parse()
@@ -359,7 +360,7 @@ impl ShellRuleExpression {
             ),
             (
                 Self::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_ID,
-                3,
+                4,
                 Self::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_DESCRIPTION,
                 Self::BUILT_IN_AZURE_DEVOPS_EXPLICIT_IDENTITY_EXPRESSION
                     .parse()
@@ -373,7 +374,7 @@ impl ShellRuleExpression {
             ),
             (
                 Self::CHAT_SCOPE_ID,
-                7,
+                8,
                 "Protect chat ownership and private drafts",
                 Self::chat_scope()?,
             ),
@@ -452,7 +453,9 @@ impl ShellRuleExpression {
                 .get(name)
                 .ok_or_else(|| eyre::eyre!("Unavailable argument {name}"))?;
             let arg = ShellTokenStream::quote_argument(expected);
-            body = format!("if {{ $request.arguments.{name} | is {arg} }} {{ {body} }}");
+            body = format!(
+                "if {{ $request.canonical_arguments.value.{name} | is {arg} }} {{ {body} }}"
+            );
         }
         if !all_commands {
             let operation =
@@ -550,7 +553,7 @@ impl ShellRuleExpression {
 /// isolated rule-evaluation subshell, including recursive branch validation for `if`.
 pub(crate) fn validate_stage_for_rule_evaluation(
     stage: &ShellPipelineStage,
-    request_path: Option<&[&str]>,
+    request_path: Option<&RuleRequestPath<'_>>,
 ) -> Result<()> {
     let Some(args) = stage.args().planning_arguments()? else {
         bail!(

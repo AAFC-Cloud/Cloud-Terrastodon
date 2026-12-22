@@ -1,5 +1,7 @@
 use crate::ExecutionOrigin;
 use crate::OperationAuthorizationScopeContext;
+use cloud_terrastodon_registry::FunctionKind;
+use cloud_terrastodon_registry::FunctionTraitContract;
 use facet::Facet;
 
 /// Authenticated identity for an invocation. Anonymous agents have no owner identity.
@@ -20,6 +22,30 @@ pub enum CallerPrincipal {
     },
     AnonymousAgent,
 }
+
+cloud_terrastodon_registry::register_fn_ref!(
+    CallerPrincipal => Option<String>,
+    kind = FunctionKind::Projection,
+    label = "chat_id",
+    trait_contract = FunctionTraitContract::Inherent,
+    infallible = |caller: &CallerPrincipal| caller.chat_id().map(str::to_owned),
+);
+
+cloud_terrastodon_registry::register_fn_ref!(
+    CallerPrincipal => ExecutionOrigin,
+    kind = FunctionKind::Projection,
+    label = "origin",
+    trait_contract = FunctionTraitContract::Inherent,
+    infallible = CallerPrincipal::origin,
+);
+
+cloud_terrastodon_registry::register_fn_ref!(
+    CallerPrincipal => bool,
+    kind = FunctionKind::Projection,
+    label = "is_human",
+    trait_contract = FunctionTraitContract::Inherent,
+    infallible = CallerPrincipal::is_human,
+);
 
 impl CallerPrincipal {
     pub fn from_scope(

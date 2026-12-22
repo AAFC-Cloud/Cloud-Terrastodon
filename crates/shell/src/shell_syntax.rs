@@ -44,7 +44,25 @@ impl ShellSyntax {
                 ShellToken::Array(_) => Self::Literal,
                 ShellToken::Splat(_) => Self::Variable,
                 ShellToken::Literal(_) if raw.starts_with(['\'', '"']) => Self::Literal,
-                ShellToken::Literal(_) if raw.starts_with('$') => Self::Variable,
+                ShellToken::Literal(_) if raw.starts_with('$') => {
+                    // Keep field names with the variable and give method names
+                    // the same color as the command in a written-out pipeline.
+                    let mut rest = raw;
+                    while let Some((prefix, tail)) = rest.split_once("()")
+                        && let Some((receiver, method)) = prefix.rsplit_once('.')
+                        && !method.is_empty()
+                    {
+                        emit(Self::Variable, &prefix[..receiver.len() + 1]);
+                        emit(Self::Command, method);
+                        emit(Self::Delimiter, "()");
+                        rest = tail;
+                    }
+                    if !rest.is_empty() {
+                        emit(Self::Variable, rest);
+                    }
+                    command = false;
+                    continue;
+                }
                 ShellToken::Literal(_) if raw.starts_with("--") => Self::Option,
                 ShellToken::Literal(_) => match raw {
                     "if" | "else" | "permit" | "deny" | "require-review" => Self::Keyword,
@@ -63,6 +81,25 @@ impl ShellSyntax {
 
 #[test]
 fn syntax_preserves_nested_unicode_and_incomplete_edits() {
+    let mut parts = Vec::new();
+    let methods = "$request.effective_caller().chat_id()";
+    ShellSyntax::visit(methods, &mut |role, text| {
+        parts.push((role, text.to_owned()))
+    });
+    assert_eq!(
+        parts
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<String>(),
+        methods
+    );
+    assert_eq!(
+        parts
+            .iter()
+            .filter_map(|(role, text)| (*role == ShellSyntax::Command).then_some(text.as_str()))
+            .collect::<Vec<_>>(),
+        ["effective_caller", "chat_id"]
+    );
     for source in [
         r#" if { $request.origin | is ExecutionOrigin::Agent } {} else { deny --reason "λ; }" } "#,
         r#"if { $request.arguments.auth_source | is not pat } { deny --reason "λ"#,

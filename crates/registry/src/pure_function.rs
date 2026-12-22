@@ -4,16 +4,22 @@ use crate::FunctionKind;
 use crate::FunctionTraitContract;
 use crate::PureFunctionExecutor;
 use crate::ReceiverMode;
+use crate::ReflectedRefFn;
 use crate::RegistrationSite;
 use crate::RuntimeFromBoxedFn;
+use crate::SharedFacetValue;
 use crate::SyncMutFn;
 use crate::SyncRefFn;
 use crate::SyncValueFn;
 use crate::describe_function;
+use crate::describe_shape;
 use facet::Shape;
+use facet_reflect::Peek;
 use linkme::distributed_slice;
 use std::any::Any;
+use std::collections::HashMap;
 use std::ops::Deref;
+use std::sync::LazyLock;
 
 /// A pure synchronous operation and its authoritative metadata.
 ///
@@ -92,6 +98,7 @@ impl PureFunction {
         label: &'static str,
         trait_contract: FunctionTraitContract,
         invoke: SyncRefFn,
+        reflected: ReflectedRefFn,
         output_to_runtime: RuntimeFromBoxedFn,
         registration_site: RegistrationSite,
     ) -> Self {
@@ -112,7 +119,7 @@ impl PureFunction {
                 output_to_runtime,
                 registration_site,
             },
-            executor: PureFunctionExecutor::SyncRef(invoke),
+            executor: PureFunctionExecutor::SyncRef { invoke, reflected },
         }
     }
 
@@ -166,9 +173,89 @@ impl PureFunction {
 
     pub fn invoke_ref_boxed(&self, input: &(dyn Any + Send)) -> eyre::Result<Box<dyn Any + Send>> {
         match self.executor {
-            PureFunctionExecutor::SyncRef(invoke) => invoke(input),
+            PureFunctionExecutor::SyncRef { invoke, .. } => invoke(input),
             _ => Err(eyre::eyre!(
                 "{} does not support ByRef",
+                describe_function(self)
+            )),
+        }
+    }
+
+    /// Reject unknown labels even when a preceding stage cannot predict its
+    /// result type. Receiver-specific resolution remains mandatory at dispatch.
+    pub fn has_method(name: &str) -> bool {
+        known_pure_functions().iter().any(|function| {
+            matches!(function.executor, PureFunctionExecutor::SyncRef { .. })
+                && function.label.eq_ignore_ascii_case(name)
+        })
+    }
+
+    /// Only shared borrows of pure functions are accessible through a shell
+    /// call. Index the linked entries once, independently of service operations.
+    pub fn methods(shape: &'static Shape) -> &'static [&'static Self] {
+        static METHODS: LazyLock<HashMap<&'static Shape, Vec<&'static PureFunction>>> =
+            LazyLock::new(|| {
+                let mut methods = HashMap::<_, Vec<_>>::new();
+                for function in known_pure_functions() {
+                    if matches!(function.executor, PureFunctionExecutor::SyncRef { .. }) {
+                        methods
+                            .entry(function.input_shape)
+                            .or_default()
+                            .push(function);
+                    }
+                }
+                for entries in methods.values_mut() {
+                    entries.sort_by_key(|f| {
+                        (f.label, f.registration_site.file, f.registration_site.line)
+                    });
+                }
+                methods
+            });
+        METHODS.get(shape).map_or(&[], Vec::as_slice)
+    }
+
+    /// Resolve a name against its receiver. The order in which modules are
+    /// linked must never decide between two implementations.
+    pub fn resolve_method(shape: &'static Shape, name: &str) -> eyre::Result<&'static Self> {
+        let methods = Self::methods(shape);
+        let mut matching = methods
+            .iter()
+            .copied()
+            .filter(|f| f.label.eq_ignore_ascii_case(name));
+        let Some(function) = matching.next() else {
+            let labels = methods.iter().map(|f| f.label).collect::<Vec<_>>();
+            eyre::bail!(
+                "No pure shared-reference function {name:?} on {}. Available functions: {}",
+                describe_shape(shape),
+                if labels.is_empty() {
+                    "none".to_owned()
+                } else {
+                    labels.join(", ")
+                },
+            );
+        };
+        if let Some(other) = matching.next() {
+            eyre::bail!(
+                "Ambiguous function {name:?} on {}. {} at {} conflicts with {} at {}",
+                describe_shape(shape),
+                describe_function(function),
+                function.registration_site,
+                describe_function(other),
+                other.registration_site
+            );
+        }
+        Ok(function)
+    }
+
+    /// Invoke with a checked Facet borrow and retain the concrete output type.
+    pub fn invoke_reflected(
+        &self,
+        input: Peek<'_, 'static>,
+    ) -> eyre::Result<Box<dyn SharedFacetValue>> {
+        match self.executor {
+            PureFunctionExecutor::SyncRef { reflected, .. } => reflected(input),
+            _ => Err(eyre::eyre!(
+                "{} requires a different receiver",
                 describe_function(self)
             )),
         }
@@ -330,8 +417,22 @@ macro_rules! register_try_from {
         };
     };
 }
+
+/// Register a pure projection or conversion that borrows its input.
+/// The label is the name used by the shell's `call` command. Use `invoke`
+/// for a fallible function and `infallible` for a method returning the value
+/// directly. Its owned result must implement Facet, Send and Sync.
 #[macro_export]
 macro_rules! register_fn_ref {
+    ($input_ty:ty => $output_ty:ty, kind = $kind:expr, label = $label:expr, trait_contract = $trait_contract:expr, infallible = $invoke:expr $(,)?) => {
+        const _: () = {
+            fn project(input: &$input_ty) -> eyre::Result<$output_ty> {
+                Ok(($invoke)(input))
+            }
+
+            $crate::register_fn_ref!($input_ty => $output_ty, kind = $kind, label = $label, trait_contract = $trait_contract, invoke = project);
+        };
+    };
     ($input_ty:ty => $output_ty:ty, kind = $kind:expr, label = $label:expr, trait_contract = $trait_contract:expr, invoke = $invoke:path, effects = [$($effect:ident),+ $(,)?]) => {
         compile_error!("effectful operations must use cloud_terrastodon_registry_execution::register_fn_ref!");
     };
@@ -349,6 +450,7 @@ macro_rules! register_fn_ref {
             }
 
             #[$crate::distributed_slice($crate::KNOWN_PURE_FUNCTIONS)]
+            #[linkme(crate = $crate::__linkme)]
             static REGISTERED_FUNCTION: $crate::PureFunction = $crate::PureFunction::sync_ref(
                 <$input_ty as facet::Facet<'static>>::SHAPE,
                 <$output_ty as facet::Facet<'static>>::SHAPE,
@@ -356,10 +458,15 @@ macro_rules! register_fn_ref {
                 $label,
                 $trait_contract,
                 invoke,
+                |input| {
+                    let output: $output_ty = $invoke(input.get::<$input_ty>()?)?;
+                    Ok(Box::new(output))
+                },
                 $crate::runtime_from_boxed::<$output_ty>,
                 $crate::RegistrationSite::new(file!(), line!()),
             );
             #[$crate::distributed_slice($crate::KNOWN_FUNCTION_DESCRIPTORS)]
+            #[linkme(crate = $crate::__linkme)]
             static REGISTERED_DESCRIPTOR: &$crate::FunctionDescriptor = REGISTERED_FUNCTION.descriptor();
         };
     };
@@ -442,6 +549,51 @@ mod tests {
 
     crate::register_from!(Number => i32, associated = REGISTERED_INTO_I32);
     crate::register_try_from!(Number => Nonnegative);
+
+    crate::register_fn_ref!(Number => bool, kind = FunctionKind::Projection,
+        label = "positive", trait_contract = FunctionTraitContract::Inherent, infallible = |n: &Number| n.0 > 0);
+    crate::register_fn_ref!(Number => bool, kind = FunctionKind::Projection,
+        label = "conflict", trait_contract = FunctionTraitContract::Other("First"), infallible = |n: &Number| n.0 > 0);
+    crate::register_fn_ref!(Number => bool, kind = FunctionKind::Projection,
+        label = "Conflict", trait_contract = FunctionTraitContract::Other("Second"), infallible = |n: &Number| n.0 < 0);
+
+    #[test]
+    fn reflected_dispatch_requires_a_unique_shared_borrow() -> eyre::Result<()> {
+        let method = PureFunction::resolve_method(Number::SHAPE, "Positive")?;
+        let input = Number(2);
+        let output = method.invoke_reflected(Peek::new(&input))?;
+        assert!(*output.peek().get::<bool>()?);
+        assert!(*method.invoke_ref_boxed(&input)?.downcast::<bool>().unwrap());
+        assert!(method.invoke_reflected(Peek::new(&2_i32)).is_err());
+        assert!(PureFunction::resolve_method(Number::SHAPE, "try_from").is_err());
+        let Err(conflict) = PureFunction::resolve_method(Number::SHAPE, "conflict") else {
+            panic!("ambiguous registrations must fail closed")
+        };
+        let error = conflict.to_string();
+        assert!(
+            error.contains("First") && error.contains("Second"),
+            "{error}"
+        );
+        let catalogue = crate::RegistryCatalogue::linked()?;
+        let definition = catalogue.definition(crate::RegisteredShape::from_shape(Number::SHAPE))?;
+        let callable = definition
+            .functions
+            .iter()
+            .filter(|function| function.callable)
+            .map(|function| function.label.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(callable, ["positive"]);
+        let target =
+            catalogue.definition(crate::RegisteredShape::from_shape(Nonnegative::SHAPE))?;
+        assert!(
+            target
+                .contracts
+                .iter()
+                .any(|contract| contract.name == "TryFrom"
+                    && contract.related_type == Some(definition.entry.shape))
+        );
+        Ok(())
+    }
 
     #[test]
     fn typed_conversion_handle_and_metadata_share_one_registration() {

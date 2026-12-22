@@ -2,6 +2,7 @@ use crate::Effect;
 use crate::FunctionDescriptor;
 use crate::FunctionKind;
 use crate::FunctionTraitContract;
+use crate::PureFunction;
 use crate::ReceiverMode;
 use crate::RegisteredShape;
 use crate::describe_shape;
@@ -23,6 +24,8 @@ pub struct RegistryFunctionEntry {
     pub effects: Vec<Effect>,
     pub receiver_mode: ReceiverMode,
     pub label: String,
+    /// The label uniquely identifies this pure shared borrow on its input.
+    pub callable: bool,
     pub trait_contract: FunctionTraitContract,
     pub registration_file: String,
     pub registration_line: u32,
@@ -39,6 +42,10 @@ impl From<&FunctionDescriptor> for RegistryFunctionEntry {
             effects: function.effects().to_vec(),
             receiver_mode: function.receiver_mode,
             label: function.label.to_owned(),
+            callable: PureFunction::methods(function.input_shape)
+                .iter()
+                .any(|method| std::ptr::eq(method.descriptor(), function))
+                && PureFunction::resolve_method(function.input_shape, function.label).is_ok(),
             trait_contract: function.trait_contract,
             registration_file: function.registration_site.file.to_owned(),
             registration_line: function.registration_site.line,

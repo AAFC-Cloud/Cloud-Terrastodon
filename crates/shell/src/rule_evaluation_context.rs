@@ -1,5 +1,4 @@
 use crate::ShellVariables;
-use crate::shell_variable_reference::ShellVariableReference;
 use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::OperationAuthorizationAskDetails;
 use cloud_terrastodon_execution::OperationAuthorizationDecision;
@@ -8,10 +7,6 @@ use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
-use facet_value::VArray;
-use facet_value::VObject;
-use facet_value::Value;
-use facet_value::to_value;
 use jiff::Timestamp;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -56,150 +51,16 @@ impl RuleEvaluationContext {
     pub(crate) fn has_chat_access(&self) -> bool {
         self.chat_access.load(Ordering::Relaxed)
     }
-    pub(crate) fn selectors(path: &str) -> Result<Vec<&str>> {
-        let reference =
-            ShellVariableReference::parse(path)?.ok_or_else(|| eyre!("Expected a request path"))?;
-        ensure!(
-            reference.name == "request" && !reference.selectors.is_empty(),
-            "Expected a request path"
-        );
-        Self::validate_path(&reference.selectors)?;
-        Ok(reference.selectors)
-    }
-    pub(crate) fn validate_path(path: &[&str]) -> Result<()> {
-        ensure!(
-            matches!(
-                path.first().copied(),
-                Some(
-                    "arguments"
-                        | "canonical_arguments"
-                        | "caller"
-                        | "scope_context"
-                        | "pipeline_input"
-                        | "resources"
-                        | "origin"
-                        | "operation"
-                        | "argument_shapes"
-                        | "argument_provenance"
-                        | "presented_arguments"
-                        | "subspace_snapshot"
-                        | "read_only"
-                        | "account_selectors"
-                        | "tenant_selectors"
-                        | "parent_permit"
-                        | "chat_access_granted"
-                )
-            ),
-            "Unknown request field"
-        );
-        Ok(())
-    }
-    /// A simulation has only the literal selector. During live review include
-    /// equivalent names supplied by canonicalization for this exact field.
-    fn identity_selectors(&self, name: &str) -> Value {
-        let mut selectors = Vec::new();
-        if let Some(canonical) = self
-            .request
-            .canonical_arguments
-            .as_ref()
-            .and_then(|args| args.as_value().as_object())
-            .and_then(|fields| fields.get(name))
-            .and_then(Value::as_string)
-        {
-            selectors.push(canonical.as_str());
-            if let Some(slot) = self
-                .request
-                .presented_arguments
-                .as_ref()
-                .and_then(|args| args.slot(&[name]))
-                && slot.canonical_value == canonical.as_str()
-            {
-                selectors.extend(
-                    slot.choices
-                        .iter()
-                        .filter(|c| !c.is_canonical)
-                        .map(|c| c.value.as_str()),
-                );
-            }
-        }
-        Value::from(selectors.into_iter().map(Value::from).collect::<VArray>())
-    }
 
-    pub(crate) fn resolve(&self, path: &[&str]) -> Result<Option<Value>> {
-        let Some((&field, tail)) = path.split_first() else {
-            return Ok(None);
-        };
-        let request = &self.request;
-        if path == ["caller", "chat_id"] {
-            return Ok(request.effective_caller().chat_id().map(Value::from));
-        }
-        let mut value = match field {
-            "chat_access_granted" => Value::from(self.has_chat_access()),
-            "account_selectors" => self.identity_selectors("account"),
-            "tenant_selectors" => self.identity_selectors("tenant"),
-            "read_only" => Value::from(
-                request
-                    .subspace_snapshot
-                    .as_ref()
-                    .is_some_and(|snapshot| snapshot.is_read_only()),
-            ),
-            // Keep the original { value: ... } wrapper for exact permits and
-            // legacy rules. $request.arguments directly exposes its inner value.
-            "canonical_arguments" if tail.is_empty() || tail[0] == "value" => {
-                if let Some(args) = &request.canonical_arguments {
-                    let mut fields = VObject::new();
-                    fields.insert("value", args.as_value().clone());
-                    Value::from(fields)
-                } else {
-                    Value::NULL
-                }
-            }
-            "arguments" | "canonical_arguments" => {
-                let Some(args) = &request.canonical_arguments else {
-                    return Ok(None);
-                };
-                args.as_value().clone()
-            }
-            "origin" => Value::from(request.origin.to_string()),
-            "argument_shapes" => Value::from(
-                request
-                    .argument_shapes
-                    .iter()
-                    .map(|name| Value::from(name.as_str()))
-                    .collect::<VArray>(),
-            ),
-            "scope_context" => to_value(&request.scope_context)?,
-            "operation" => Value::from(request.operation.as_str()),
-            "caller" => to_value(&request.effective_caller())?,
-            "argument_provenance" => to_value(&request.argument_provenance)?,
-            "pipeline_input" => to_value(&request.pipeline_input)?,
-            "resources" => to_value(&request.resources)?,
-            "presented_arguments" => to_value(&request.presented_arguments)?,
-            "subspace_snapshot" => to_value(&request.subspace_snapshot)?,
-            "parent_permit" => to_value(&request.parent_permit)?,
-            _ => {
-                eyre::bail!("Unknown request field {field:?}");
-            }
-        };
-        for key in tail {
-            let next = if let Some(o) = value.as_object() {
-                o.get(key)
-            } else if let Some(a) = value.as_array() {
-                a.get(key.parse::<usize>()?)
-            } else if value.is_null() {
-                return Ok(None);
-            } else {
-                eyre::bail!("Cannot descend through scalar at {key}");
-            };
-            let Some(next) = next else { return Ok(None) };
-            value = next.clone()
-        }
-        Ok(Some(value))
-    }
-    /// Create an isolated variable workspace seeded with `$request`.
+    /// Seed the reflected request and the grant from preceding rules separately.
+    /// The grant belongs to this evaluation, never to the persisted request.
     pub fn seed_variables(&self) -> Result<ShellVariables> {
         let mut variables = ShellVariables::default();
         variables.set("request", CliOutput::facet(self.request.clone()))?;
+        variables.set(
+            "chat_access_granted",
+            CliOutput::facet(self.has_chat_access()),
+        )?;
         Ok(variables)
     }
 
@@ -289,6 +150,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rules_resolve_registered_calls_on_both_sides_of_a_comparison() -> Result<()> {
+        use crate::CloudTerrastodonShellExpression;
+        use cloud_terrastodon_registry::Effect;
+        use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
+        use teamy_cancellation::CancellationToken;
+        let mut request = sample_request();
+        request.scope_context.thread_id = Some("A".into());
+        let read = TransitiveActionSubspaceSnapshot {
+            operation: request.operation.clone(),
+            subspace: "read".into(),
+            direct_effects: vec![Effect::Read],
+            children: vec![],
+        };
+        let mut solicit = read.clone();
+        solicit.direct_effects.push(Effect::Solicit);
+        let nested = TransitiveActionSubspaceSnapshot {
+            children: vec![solicit],
+            ..read.clone()
+        };
+        CancellationToken::new().with_async_scope(async |scope| {
+            for (snapshot, expected) in [(None, false), (Some(read), true), (Some(nested), false)] {
+                request.subspace_snapshot = snapshot;
+                let context = RuleEvaluationContext::new(request.clone(), None, Timestamp::UNIX_EPOCH);
+                for (source, expected) in [
+                    ("$request | call read_only | is true", expected),
+                    ("$request.read_only() | is true", expected),
+                    ("$request.read_only | is true", expected),
+                    ("request | call read_only", expected),
+                    ("$request.effective_caller().origin() | is ExecutionOrigin::Agent", true),
+                    ("$request.scope_context.thread_id | is $request.effective_caller().chat_id()", true),
+                    ("$request.effective_caller().is_human() | is false", true),
+                    ("$chat_access_granted | is false", true),
+                    ("$request.chat_access_granted | is false", true),
+                ] {
+                    let expression = CloudTerrastodonShellExpression::parse_cached_rule_expression(source)?;
+                    expression.validate_for_rule_evaluation()?;
+                    let result = expression.invoke_in_rule_evaluation(&scope, &mut context.seed_variables()?, &context).await?;
+                    assert_eq!(*result.peek_facet().unwrap().get::<bool>()?, expected, "{source}");
+                }
+            }
+            eyre::Ok(())
+        }).await
+    }
+
+    #[test]
+    fn request_validation_checks_nested_fields_receivers_and_results_in_untaken_branches() {
+        use crate::ShellRuleExpression;
+        for condition in [
+            "$request.scope_context.thread_typo | is unset",
+            "echo hello | call read_only",
+            "$temporary | call nonexistent",
+            "$request.origin.read_only() | is true",
+            "$request | call read_onyl | is true",
+            "request | call read_onyl | is true",
+            "$request.effective_caller().read_only()",
+            "$request.effective_caller().origin() | is ExecutionOrigin::Agnet",
+            "$request.operation | is $request.read_onyl()",
+            "$request.read_only().nonexistent",
+            "$request.read_only(true)",
+        ] {
+            let rule = format!("if {{ value false }} {{ if {{ {condition} }} {{ permit }} }}");
+            assert!(rule.parse::<ShellRuleExpression>().is_err(), "{condition}");
+        }
+        assert!(
+            "$request.canonical_arguments.value.an_open_field | is --missing"
+                .parse::<ShellRuleExpression>()
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
     async fn request_paths_preserve_null_missing_and_authenticated_identity() -> Result<()> {
         use crate::CloudTerrastodonShellExpression;
         use cloud_terrastodon_execution::CanonicalOperationArguments;
@@ -301,6 +233,22 @@ mod tests {
         let ctx = RuleEvaluationContext::new(req, None, Timestamp::UNIX_EPOCH);
         CancellationToken::new()
             .with_async_scope(async |scope| {
+                let argument = CloudTerrastodonShellExpression::parse_cached_rule_expression(
+                    "$request.canonical_arguments.value.chat_id",
+                )?;
+                let output = argument
+                    .invoke_in_rule_evaluation(&scope, &mut ctx.seed_variables()?, &ctx)
+                    .await?;
+                assert_eq!(
+                    output
+                        .peek_facet()
+                        .unwrap()
+                        .get::<facet_value::Value>()?
+                        .as_string()
+                        .unwrap()
+                        .as_str(),
+                    "A"
+                );
                 for path in [
                     "arguments.empty | is --present",
                     "arguments.empty | is null",
@@ -317,7 +265,13 @@ mod tests {
                         .await?;
                     assert!(*result.peek_facet().unwrap().get::<bool>()?, "{path}");
                 }
-                assert!(ctx.resolve(&["arguments", "chat_id", "malformed"]).is_err());
+                assert!(
+                    crate::rule_request_path::RuleRequestPath::parse(
+                        "$request.arguments.chat_id.malformed"
+                    )?
+                    .resolve(&ctx)
+                    .is_err()
+                );
                 eyre::Ok(())
             })
             .await

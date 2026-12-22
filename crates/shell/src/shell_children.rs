@@ -141,6 +141,7 @@ impl ShellChildren {
             | ShellCommand::Deny(_)
             | ShellCommand::RequireReview(_)
             | ShellCommand::Error(_)
+            | ShellCommand::Call(_)
             | ShellCommand::Field(_)
             | ShellCommand::Help(_)
             | ShellCommand::Info(_)

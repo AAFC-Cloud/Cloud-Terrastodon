@@ -1,12 +1,13 @@
+use crate::shell_selector::ShellSelector;
 use eyre::Result;
 use eyre::bail;
 use eyre::ensure;
 use eyre::eyre;
 
-/// A workspace variable and any fields or list indices selected from it.
+/// A workspace variable and its chain of field, index and method selectors.
 pub(crate) struct ShellVariableReference<'a> {
     pub name: &'a str,
-    pub selectors: Vec<&'a str>,
+    pub selectors: Vec<ShellSelector<'a>>,
 }
 
 impl<'a> ShellVariableReference<'a> {
@@ -29,7 +30,16 @@ impl<'a> ShellVariableReference<'a> {
             let (selector, tail) = if let Some(field) = rest.strip_prefix('.') {
                 let (field, tail) = Self::take_name(field);
                 ensure!(!field.is_empty(), "expected a field after '.' in ${source}");
-                (field, tail)
+                if let Some(tail) = tail.strip_prefix("()") {
+                    ensure!(Self::is_name(field), "expected a method name in ${source}");
+                    (ShellSelector::Call(field), tail)
+                } else {
+                    ensure!(
+                        !tail.starts_with('('),
+                        "registered methods take no arguments in ${source}"
+                    );
+                    (ShellSelector::Field(field), tail)
+                }
             } else if let Some(index) = rest.strip_prefix('[') {
                 let (index, tail) = index
                     .split_once(']')
@@ -40,7 +50,7 @@ impl<'a> ShellVariableReference<'a> {
                         && index.parse::<usize>().is_ok(),
                     "expected a list index inside brackets in ${source}"
                 );
-                (index, tail)
+                (ShellSelector::Field(index), tail)
             } else {
                 bail!("unexpected variable selector {rest:?} in ${source}");
             };
@@ -58,7 +68,7 @@ impl<'a> ShellVariableReference<'a> {
         )
     }
 
-    fn is_name(name: &str) -> bool {
+    pub(crate) fn is_name(name: &str) -> bool {
         name != "_"
             && name.starts_with(|character: char| character.is_alphabetic() || character == '_')
             && name.chars().all(Self::is_name_character)

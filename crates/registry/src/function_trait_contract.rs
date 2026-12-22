@@ -19,6 +19,8 @@ pub enum FunctionTraitContract {
     Arbitrary,
     /// An explicitly named contract supplied by a custom registration.
     Other(&'static str),
+    /// A method defined directly on its input type, with no associated trait.
+    Inherent,
 }
 
 impl FunctionTraitContract {
@@ -29,6 +31,7 @@ impl FunctionTraitContract {
             Self::From => "From",
             Self::TryFrom => "TryFrom",
             Self::Arbitrary => "Arbitrary",
+            Self::Inherent => "Inherent",
             Self::Other(name) => name,
         }
     }

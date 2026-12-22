@@ -51,7 +51,7 @@ impl Function {
             Self::Runtime(registration) => registration.executor(),
             Self::Pure(registration) => match registration.executor() {
                 PureFunctionExecutor::SyncValue(invoke) => FunctionExecutor::SyncValue(invoke),
-                PureFunctionExecutor::SyncRef(invoke) => FunctionExecutor::SyncRef(invoke),
+                PureFunctionExecutor::SyncRef { invoke, .. } => FunctionExecutor::SyncRef(invoke),
                 PureFunctionExecutor::SyncMut(invoke) => FunctionExecutor::SyncMut(invoke),
             },
             Self::Arbitrary(registration) => FunctionExecutor::SyncMut(registration.invocation()),

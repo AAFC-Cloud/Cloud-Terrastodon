@@ -262,8 +262,13 @@ mod tests {
                     .unwrap_or_else(|| panic!("missing rule definition in {diagnostic}"));
                 assert!(summary.contains("built-in:azure-explicit-identity"));
                 assert!(summary.contains("require an explicit --tenant"));
-                assert!(definition.contains("$request.arguments.tenant | is unset } {\n"));
-                assert!(definition.contains("$request.arguments.account | is unset"));
+                assert!(
+                    definition
+                        .contains("$request.canonical_arguments.value.tenant | is unset } {\n")
+                );
+                assert!(
+                    definition.contains("$request.canonical_arguments.value.account | is unset")
+                );
                 assert!(!definition.contains("auth-source pat"));
                 let rows = crate::SafetyHistoryArgs::default().list(&store)?;
                 let check = rows

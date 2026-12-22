@@ -2,6 +2,7 @@ use crate::AccountCommand;
 use crate::AgentApprovalStore;
 use crate::AgentArgs;
 use crate::AgentShellCommand;
+use crate::CallCommand;
 use crate::CloudTerrastodonShellContext;
 use crate::DenyCommand;
 use crate::EchoCommand;
@@ -157,6 +158,8 @@ pub enum ShellCommand {
     Error(ErrorCommand),
     /// Add or replace fields on each input record.
     Extend(ExtendCommand),
+    /// Call a pure shared-reference function registered on the input type.
+    Call(CallCommand),
     /// Extract a field by its reference name.
     Field(FieldCommand),
     /// Keep matching lines or rows using a case-insensitive literal search.
@@ -405,6 +408,7 @@ impl ShellCommandArgs {
                 let command = AgentShellCommand::for_args(args)?;
                 Ok((command, command.name.clone(), program.admit(executor)?))
             }
+            ShellCommand::Call(args) => args.prepare(),
             ShellCommand::Field(args) => args.prepare(),
             ShellCommand::Flatten(args) => args.prepare(),
             ShellCommand::ForEach(args) => args.prepare(executor),
@@ -563,6 +567,7 @@ impl ShellCommandArgs {
                     .invoke(input, Level::ERROR, executor.cancellation())
             }
             ShellCommand::Extend(_) => Err(eyre::eyre!("missing extension program")),
+            ShellCommand::Call(args) => args.invoke(input),
             ShellCommand::Field(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::Flatten(args) => args.invoke(input, executor.cancellation()),
             ShellCommand::ForEach(args) => {
@@ -713,6 +718,7 @@ impl ShellCommandArgs {
                         .invoke(input, args.program()?, executor, Some(variables), None)
                         .await
                 }
+                ShellCommand::Call(args) => args.invoke(input),
                 ShellCommand::Field(args) => args.clone().invoke(input, cancellation),
                 ShellCommand::Flatten(args) => args.clone().invoke(input, cancellation),
                 ShellCommand::From(args) => args.clone().invoke(input, cancellation),

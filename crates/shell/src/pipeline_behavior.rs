@@ -85,7 +85,10 @@ impl<'a> PipelineBehavior<'a> {
                 Self::MapRows
             }
             Cmd::Where(_) | Cmd::WhereVariant(_) | Cmd::Find(_) => Self::FilterRows,
-            Cmd::Field(_)
+            // A function can turn any nested input into a scalar or a new
+            // collection. Preserve restrictions on both contents and length.
+            Cmd::Call(_)
+            | Cmd::Field(_)
             | Cmd::Chars(_)
             | Cmd::Lines(_)
             | Cmd::Flatten(_)

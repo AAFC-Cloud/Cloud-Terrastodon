@@ -25,6 +25,7 @@ use crate::is_command::IsCommand;
 use crate::pipeline_behavior::PipelineBehavior;
 use crate::pipeline_rewrite::PipelineRewrite;
 use crate::prepared_shell_call::PreparedShellCall;
+use crate::rule_request_path::RuleRequestPath;
 use crate::shell_cli_route::ShellCliRoute;
 use crate::shell_cli_source::ShellCliSource;
 use crate::shell_execution_plan::ShellExecutionPlan;
@@ -34,6 +35,7 @@ use crate::shell_pipeline_stage::ShellPipelineStage;
 use crate::shell_review_step::ShellReviewStep;
 use crate::shell_row_operation::ShellRowOperation;
 use crate::shell_scope_analyzer::ShellScopeAnalyzer;
+use crate::shell_selector::ShellSelector;
 use crate::shell_stage_command::ShellStageCommand;
 use crate::shell_token::ShellToken;
 use crate::shell_token_stream::ShellTokenStream;
@@ -320,10 +322,13 @@ impl CloudTerrastodonShellExpression {
                 commands.len() + 1,
             )?);
             for selector in reference.selectors {
-                commands.push(Self::parse_command(
-                    vec!["select".to_owned(), "--".to_owned(), selector.to_owned()],
-                    commands.len() + 1,
-                )?);
+                let args = match selector {
+                    ShellSelector::Field(key) => {
+                        vec!["select".to_owned(), "--".to_owned(), key.to_owned()]
+                    }
+                    ShellSelector::Call(name) => vec!["call".to_owned(), name.to_owned()],
+                };
+                commands.push(Self::parse_command(args, commands.len() + 1)?);
             }
             return Ok(());
         }
@@ -741,52 +746,64 @@ impl CloudTerrastodonShellExpression {
         stage.approval()
     }
 
-    /// Return the request selectors and the number of stages that produced them.
-    /// One dotted select can cover several fields.
-    fn request_path(&self) -> Option<(Vec<&str>, usize)> {
-        let ShellCommand::Variable(var) = self.commands.first()?.args().shell_command()? else {
-            return None;
-        };
-        if !matches!(&var.command,VariableSubcommand::Show(show) if show.name=="request") {
-            return None;
+    /// Collect the typed request prefix. A dotted selection can represent more
+    /// than one field, so count stages independently of path depth.
+    fn request_path(&self) -> Option<(Vec<ShellSelector<'_>>, usize)> {
+        match self.commands.first()?.args().shell_command()? {
+            ShellCommand::Request(_) => {}
+            ShellCommand::Variable(var) if matches!(&var.command, VariableSubcommand::Show(show) if show.name == "request") =>
+                {}
+            _ => return None,
         }
-        let fields: Vec<_> = self
-            .commands
-            .iter()
-            .skip(1)
-            .map_while(|stage| {
-                let ShellCommand::Select(select) = stage.args().shell_command()? else {
-                    return None;
-                };
-                match select.fields.as_slice() {
-                    [field] if select.each.is_none() => Some(field.as_str()),
-                    _ => None,
+        let mut path = Vec::new();
+        let mut consumed = 1;
+        for stage in &self.commands[1..] {
+            match stage.args().shell_command() {
+                Some(ShellCommand::Select(select)) if select.each.is_none() => {
+                    let [field] = select.fields.as_slice() else {
+                        break;
+                    };
+                    if field.contains(',') || matches!(field.as_str(), "*" | "**") {
+                        break;
+                    }
+                    path.extend(field.split('.').map(ShellSelector::Field));
                 }
-            })
-            .collect();
-        let consumed = fields.len() + 1;
-        (!fields.is_empty()).then(|| {
-            (
-                fields
-                    .into_iter()
-                    .flat_map(|field| field.split('.'))
-                    .collect(),
-                consumed,
-            )
-        })
+                Some(ShellCommand::Call(call)) => path.push(ShellSelector::Call(&call.name)),
+                _ => break,
+            }
+            consumed += 1;
+        }
+        (!path.is_empty()).then_some((path, consumed))
     }
+
     /// Statically verify that every stage across all statements and nested `if` branches
     /// is admissible inside the isolated rule-evaluation subshell.
     pub(crate) fn validate_for_rule_evaluation(&self) -> Result<()> {
-        let request = self.request_path();
+        let request = self.request_path().map(|(steps, consumed)| {
+            (
+                RuleRequestPath::legacy(&steps).unwrap_or(RuleRequestPath::Request(steps)),
+                consumed,
+            )
+        });
         if let Some((path, _)) = &request {
-            RuleEvaluationContext::validate_path(path)?;
+            path.shape()?;
         }
         for (index, stage) in self.commands.iter().enumerate() {
             let path = request
                 .as_ref()
-                .and_then(|(path, consumed)| (*consumed == index).then_some(path.as_slice()));
+                .and_then(|(path, consumed)| (*consumed == index).then_some(path));
             crate::shell_rule_expression::validate_stage_for_rule_evaluation(stage, path)?;
+        }
+        // The request path above also covers comparisons against optional
+        // or dynamic data. For other receivers, use the regular planner so
+        // even an untaken branch must name an available pure function.
+        if self
+            .commands
+            .iter()
+            .skip(request.as_ref().map_or(0, |(_, consumed)| *consumed))
+            .any(|stage| matches!(stage.args().shell_command(), Some(ShellCommand::Call(_))))
+        {
+            self.plan_pipeline(PipelineInput::UnknownShape, None, None)?;
         }
         for statement in &self.following_statements {
             statement.validate_for_rule_evaluation()?;
@@ -865,43 +882,25 @@ impl CloudTerrastodonShellExpression {
         rule_eval: &'a RuleEvaluationContext,
     ) -> ExecutionFuture<'a, CliOutput> {
         Box::pin(async move {
-            let path = self.request_path();
             let mut skip = 0;
             let mut initial_input = initial_input;
-            if let Some((path, consumed)) = path
-                && (matches!(
-                    path[0],
-                    "arguments"
-                        | "caller"
-                        | "account_selectors"
-                        | "tenant_selectors"
-                        | "read_only"
-                        | "chat_access_granted"
-                ) || path.len() > 1
-                    || matches!(
-                        self.commands
-                            .get(consumed)
-                            .and_then(|s| s.args().shell_command()),
-                        Some(ShellCommand::Is(_))
-                    ))
-            {
-                skip = consumed;
-                initial_input = Some(
-                    if let Some(ShellCommand::Is(test)) = self
-                        .commands
-                        .get(skip)
-                        .and_then(|s| s.args().shell_command())
-                    {
-                        skip += 1;
-                        CliOutput::facet(test.compare(&path, rule_eval)?)
-                    } else {
-                        CliOutput::facet(
-                            rule_eval
-                                .resolve(&path)?
-                                .ok_or_else(|| eyre::eyre!("Missing request field"))?,
-                        )
-                    },
-                );
+            if let Some((steps, consumed)) = self.request_path() {
+                let legacy = RuleRequestPath::legacy(&steps);
+                if let Some(ShellCommand::Is(test)) = self
+                    .commands
+                    .get(consumed)
+                    .and_then(|stage| stage.args().shell_command())
+                {
+                    let path = legacy.unwrap_or(RuleRequestPath::Request(steps));
+                    initial_input = Some(CliOutput::facet(test.compare(&path, rule_eval)?));
+                    skip = consumed + 1;
+                } else if let Some(path) = legacy {
+                    initial_input = Some(CliOutput::facet(
+                        path.resolve(rule_eval)?
+                            .ok_or_else(|| eyre::eyre!("Missing request field"))?,
+                    ));
+                    skip = consumed;
+                }
             }
             let rewrite = if skip > 0 {
                 None

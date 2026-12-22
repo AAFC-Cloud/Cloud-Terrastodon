@@ -4,8 +4,8 @@ use cloud_terrastodon_registry::RegistryCatalogue;
 use eyre::Result;
 use facet::Facet;
 
-/// Show a linked Facet definition and its references. Shared by the terminal
-/// dispatcher and the Shell registry's copyable address.
+/// Show a type's fields, variants, functions, registered contracts and references.
+/// Shared by the terminal dispatcher and the Shell registry's copyable address.
 #[derive(Debug, Clone, Facet)]
 pub struct RegistryTypeShowArgs {
     /// Unambiguous type name or the qualified name from registry type list.

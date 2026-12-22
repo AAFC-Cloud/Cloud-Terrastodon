@@ -6,7 +6,7 @@ use facet_reflect::Peek;
 use std::io::Write;
 use teamy_cancellation::CancellationScope;
 
-/// Retains a value deserialized into a type chosen from the registry at runtime.
+/// Retains a decoded or computed value whose type was chosen from the registry at runtime.
 pub(crate) struct ShellDecodedValue(pub Box<dyn SharedFacetValue>);
 
 impl CliOutputValue for ShellDecodedValue {
