@@ -57,11 +57,21 @@ pub(super) fn show_rules(
         ui.heading(record.id.as_str());
         show_revision(ui, &record.current);
         ui.push_id("saved-request", |ui| request_inspector(ui, &mut open));
-        let choice = ui.horizontal_wrapped(|ui| actions(ui, record)).inner;
+        let mut choice = ui.horizontal_wrapped(|ui| actions(ui, record)).inner;
         if let Some(previous) = &record.previous {
             ui.separator();
             ui.strong("Still in force until the proposal is reviewed");
             show_revision(ui, previous);
+            if !record.mandatory()
+                && ui
+                    .small_button("Disable rule")
+                    .on_hover_text(
+                        "Stop enforcing this revision and keep the proposed update disabled",
+                    )
+                    .clicked()
+            {
+                choice = Some(SafetyRuleReviewDecision::KeepDisabled);
+            }
         }
         choice.map(|decision| (record, decision))
     } else {
@@ -129,11 +139,7 @@ fn state(revision: &AgentRuleRevision) -> &'static str {
     if revision.diagnostic.is_some() {
         return "Needs attention";
     }
-    match revision.state {
-        AgentRuleState::DisabledAwaitingReview => "Awaiting review",
-        AgentRuleState::Disabled => "Disabled",
-        AgentRuleState::Enabled => "Enabled",
-    }
+    revision.state.label()
 }
 
 fn show_revision(ui: &mut Ui, revision: &AgentRuleRevision) {
@@ -181,19 +187,25 @@ fn actions(ui: &mut Ui, record: &AgentRuleRecord) -> Option<SafetyRuleReviewDeci
         return None;
     }
     let current = &record.current;
-    if current.state != AgentRuleState::Enabled
-        && current.diagnostic.is_none()
-        && ui.small_button("Enable").clicked()
+    // Only the displayed revision can be enabled or disabled here. When a
+    // replacement is pending, its predecessor has its own control in details.
+    let change = match current.state {
+        AgentRuleState::Enabled => Some((KeepDisabled, "Disable")),
+        AgentRuleState::Disabled | AgentRuleState::DisabledAwaitingReview => {
+            current.diagnostic.is_none().then_some((
+                Enable,
+                if record.previous.is_some() {
+                    "Apply update"
+                } else {
+                    "Enable"
+                },
+            ))
+        }
+    };
+    if let Some((decision, label)) = change
+        && ui.small_button(label).clicked()
     {
-        return Some(Enable);
-    }
-    if current.state != AgentRuleState::Disabled
-        && ui
-            .small_button("Disable")
-            .on_hover_text("Disable the rule including any previously active revision")
-            .clicked()
-    {
-        return Some(KeepDisabled);
+        return Some(decision);
     }
     if record.can_delete() && ui.small_button("Delete").clicked() {
         return Some(Delete);
@@ -472,6 +484,63 @@ mod tests {
     use eframe::egui::Rect;
     use eframe::egui::Shape;
     use eframe::egui::Vec2;
+
+    #[test]
+    fn human_read_proposal_offers_one_activation_action_per_revision() -> eyre::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = AgentApprovalStore::new(dir.path().into());
+        let profile = CommandProfileId::base();
+        let draft = AgentChatShellRuleDraft::default();
+        let pending = store.propose_rule(
+            &profile,
+            None,
+            draft.target,
+            draft.template_expression()?,
+            Some(draft.template.label().into()),
+        )?;
+        let ctx = Context::default();
+        let buttons = |record: &AgentRuleRecord| {
+            let mut output = ctx.run_ui(RawInput::default(), |ui| {
+                ui.horizontal(|ui| actions(ui, record));
+            });
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(buttons(&pending), ["Enable", "Delete"]);
+        let policy =
+            store.review_profile_rule(&profile, &pending.id, pending.current.revision, true)?;
+        let enabled = policy
+            .profile_records(&profile)?
+            .iter()
+            .find(|r| r.id == pending.id)
+            .unwrap();
+        assert_eq!(buttons(enabled), ["Disable"]);
+        let update = store.propose_rule(
+            &profile,
+            Some(&pending.id),
+            RuleTarget::Both,
+            r#"deny --reason "Read access withdrawn""#.parse()?,
+            None,
+        )?;
+        assert_eq!(update.active(), Some(&enabled.current));
+        assert_eq!(buttons(&update), ["Apply update"]);
+        let policy =
+            store.review_profile_rule(&profile, &update.id, update.current.revision, false)?;
+        let disabled = policy
+            .profile_records(&profile)?
+            .iter()
+            .find(|r| r.id == pending.id)
+            .unwrap();
+        assert_eq!(buttons(disabled), ["Enable", "Delete"]);
+        Ok(())
+    }
 
     #[test]
     fn rule_links_open_details_and_deletion_checks_the_displayed_revision() -> eyre::Result<()> {

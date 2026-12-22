@@ -229,8 +229,11 @@ items stay visible with the errors from their individual deletions.
 Open **Rules & Profiles** to create a profile or fork an existing one. Open a
 profile to review its rules, see which notebooks use it or create a notebook
 pinned to it. Select a rule ID to inspect the full definition and any previous
-revision still in force. Proposals take effect after a human enables them.
-Disable a user rule to revoke its effect, then delete it if no longer needed.
+revision still in force. New proposals start inactive. Choose **Enable** to
+activate a proposal or **Delete** to remove it. An enabled rule offers
+**Disable**. When an update is pending, **Apply update** replaces the live
+revision. To revoke the live revision and leave the proposal disabled, open
+the rule and choose **Disable rule** under the previous revision.
 Mandatory rules stay enabled in every profile.
 
 New notebooks and chats follow the active workspace profile. Pin a named
