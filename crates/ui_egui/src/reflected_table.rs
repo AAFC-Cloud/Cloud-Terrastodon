@@ -148,6 +148,17 @@ impl<'a> ReflectedTable<'a> {
         )
     }
 
+    fn inline_order_id(&self, ui: &Ui) -> Id {
+        ui.id().with(self.id).with("inline-order")
+    }
+
+    /// Refresh the visible rows when a source filter changes without changing
+    /// the row count. Keep search, column filters, grouping and sort intact.
+    pub fn reset_inline_order(&self, ui: &Ui) {
+        let id = self.inline_order_id(ui);
+        ui.data_mut(|data| data.remove::<InlineTableOrder>(id));
+    }
+
     /// Explore borrowed rows whose collection is supplied by a Facet view.
     pub fn show_inline_rows<'row>(
         mut self,
@@ -163,7 +174,7 @@ impl<'a> ReflectedTable<'a> {
         self.inline_height = Some(height);
         let (search, grouping, filters) = self.show_exploration_controls(ui);
         let sort = self.sort(ui);
-        let order_id = ui.id().with(self.id).with("inline-order");
+        let order_id = self.inline_order_id(ui);
         let order = ui
             .data(|data| data.get_temp::<InlineTableOrder>(order_id))
             .filter(
@@ -229,7 +240,7 @@ impl<'a> ReflectedTable<'a> {
             details,
         );
         if group_toggled {
-            ui.data_mut(|data| data.remove::<InlineTableOrder>(order_id));
+            self.reset_inline_order(ui);
         }
         ui.weak(format!("Showing {} of {total} entries", order.shown));
         navigation

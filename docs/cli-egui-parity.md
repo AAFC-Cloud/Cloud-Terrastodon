@@ -184,6 +184,10 @@ values and their registered collection forms. **Operations** shows requests,
 results and declared effects. **Functions** includes constructors, projections
 and conversions. Loading these tables reads schemas without running the commands.
 
+Check **Hide wrapper types** on **Types** or **Things** to hide containers such
+as `Vec<T>`, `Arc<T>` and `Option<T>`. Maps and `Result<T, E>` stay visible.
+The filter leaves field links and **Used by** references intact.
+
 In a rule, use **$request shape** to browse fields and copy a registered
 function call. **Open Request Type in Registry View** opens the full definition.
 Middle-click to keep editing in the foreground. Select a field name to follow
@@ -202,6 +206,7 @@ the Types table when two types share the same short name.
 
 ```text
 ct registry type list
+ct registry type list --hide-wrappers
 ct registry type list --things-only
 ct registry type show OperationAuthorizationDecisionRequest
 ct registry operation list
@@ -472,7 +477,7 @@ specific account, tenant, organization, project, or Helix server.
 | Rule templates and tests | `ct safety rule template human-reads`, `ct safety rule test [--profile <id>] -- <command>` and the shell pipeline `<command> \| safety test [--profile <id>]` |
 | Execution plan | `ct safety preflight '<expression>'` previews the current execution policy, resources and deferred checks. |
 | Models, global tool result limits | `ct ollama approvals settings [--max-result-tokens <n>] [--unknown-context-tokens <n>]` |
-| Registry types, Things and references | `ct registry type list [--things-only]` and `ct registry type show <name>` |
+| Registry types, Things and references | `ct registry type list [--things-only] [--hide-wrappers]` and `ct registry type show <name>` |
 | Registry operations and functions | `ct registry operation list` and `ct registry entry list` |
 | Mods and individual builds | `ct mod list`, `ct mod inspect <key>` and `ct mod add <executable> [--in-place] [--digest <sha256>]` |
 | Commands and expanded help | `ct shell "help list --short"` and `ct shell "help <command> --text"` |

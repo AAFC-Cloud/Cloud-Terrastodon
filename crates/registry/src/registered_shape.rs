@@ -57,6 +57,21 @@ impl RegisteredShape {
         self.0
     }
 
+    /// The immediate payload of a single-type container, as followed by field links.
+    /// Maps and results have two distinct roles, so both remain visible for inspection.
+    pub fn wrapped_type(self) -> Option<Self> {
+        Some(Self(match self.0.def {
+            Def::List(list) => list.t(),
+            Def::Set(set) => set.t(),
+            Def::Array(array) => array.t(),
+            Def::Slice(slice) => slice.t(),
+            Def::NdArray(array) => array.t(),
+            Def::Option(option) => option.t(),
+            Def::Pointer(pointer) => pointer.pointee()?,
+            _ => return None,
+        }))
+    }
+
     /// Include the modules of generic arguments as well. Two lists may have
     /// the same short label but contain unrelated types named `Item`.
     pub fn qualified_name(self) -> String {
@@ -129,14 +144,11 @@ impl RegisteredShape {
             if !seen.insert(shape) {
                 continue;
             }
+            if let Some(payload) = Self(shape).wrapped_type() {
+                pending.push(payload.0);
+                continue;
+            }
             match shape.def {
-                Def::List(list) => pending.push(list.t()),
-                Def::Set(set) => pending.push(set.t()),
-                Def::Array(array) => pending.push(array.t()),
-                Def::Slice(slice) => pending.push(slice.t()),
-                Def::NdArray(array) => pending.push(array.t()),
-                Def::Option(optional) => pending.push(optional.t()),
-                Def::Pointer(pointer) => pending.extend(pointer.pointee()),
                 Def::Map(map) => pending.extend([map.k(), map.v()]),
                 Def::Result(result) => pending.extend([result.t(), result.e()]),
                 _ => match shape.ty {

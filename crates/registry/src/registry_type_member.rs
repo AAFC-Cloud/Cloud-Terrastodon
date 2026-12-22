@@ -21,12 +21,13 @@ pub struct RegistryTypeMember {
 
 impl RegistryTypeMember {
     fn new(name: &str, wire: &str, ty: Option<&'static Shape>, doc: &[&str]) -> Self {
+        let declared_type = ty.map(RegisteredShape::from_shape);
         Self {
             name: name.to_owned(),
             wire_name: (wire != name).then(|| wire.to_owned()),
             type_name: ty.map(|s| s.type_name().to_string()),
-            declared_type: ty.map(RegisteredShape::from_shape),
-            definition: ty.map(Self::payload).map(RegisteredShape::from_shape),
+            declared_type,
+            definition: declared_type.map(Self::payload),
             description: doc
                 .iter()
                 .map(|line| line.trim())
@@ -35,22 +36,12 @@ impl RegistryTypeMember {
         }
     }
 
-    fn payload(mut shape: &'static Shape) -> &'static Shape {
+    fn payload(mut shape: RegisteredShape) -> RegisteredShape {
         let mut seen = HashSet::new();
-        while seen.insert(shape) {
-            shape = match shape.def {
-                Def::Array(array) => array.t(),
-                Def::Slice(slice) => slice.t(),
-                Def::Set(set) => set.t(),
-                Def::List(list) => list.t(),
-                Def::NdArray(array) => array.t(),
-                Def::Option(option) => option.t(),
-                Def::Pointer(pointer) => match pointer.pointee() {
-                    Some(child) => child,
-                    None => break,
-                },
-                _ => break,
-            };
+        while seen.insert(shape)
+            && let Some(inner) = shape.wrapped_type()
+        {
+            shape = inner;
         }
         shape
     }

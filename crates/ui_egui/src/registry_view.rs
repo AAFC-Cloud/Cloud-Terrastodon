@@ -121,12 +121,13 @@ impl RegistryView {
     fn show_loaded(self, ui: &mut Ui, catalogue: &RegistryCatalogue) -> Option<PortalTabOpen> {
         match self {
             Self::Types | Self::Things => {
-                let rows = if self == Self::Types {
-                    ui.weak("Every reachable Facet type, including fields, variants and collection elements.");
-                    &catalogue.types
+                let (rows, description) = if self == Self::Types {
+                    (
+                        &catalogue.types,
+                        "Facet types reachable from registrations.",
+                    )
                 } else {
-                    ui.weak("Types registered as values, including automatically registered collection forms.");
-                    &catalogue.things
+                    (&catalogue.things, "Types registered as values.")
                 };
                 let columns = [
                     ReflectedTableColumn::new("Type", "name")
@@ -145,11 +146,37 @@ impl RegistryView {
                     ReflectedTableColumn::new("Registration", "registration").with_width(310.0),
                     ReflectedTableColumn::new("Qualified name", "qualified_name").with_width(380.0),
                 ];
-                table(
+                let hint = "Search type names, modules and registration sites";
+                let table = ReflectedTable::new(hint, &columns)
+                    .without_selection()
+                    .with_search_hint(hint);
+                let key = ui.make_persistent_id("hide-wrappers");
+                let mut hide_wrappers = ui
+                    .data(|data| data.get_temp::<bool>(key))
+                    .unwrap_or_default();
+                let changed = ui
+                    .horizontal_wrapped(|ui| {
+                        let checkbox = ui.checkbox(&mut hide_wrappers, "Hide wrapper types");
+                        ui.weak(description);
+                        checkbox
+                            .on_hover_text("Hide Vec<T>, Arc<T>, Option<T> and similar containers. Maps and Result stay visible.")
+                            .changed()
+                    })
+                    .inner;
+                if changed {
+                    ui.data_mut(|data| data.insert_temp(key, hide_wrappers));
+                    table.reset_inline_order(ui);
+                }
+                table.show_inline_rows(
                     ui,
-                    "Search type names, modules and registration sites",
-                    &columns,
-                    rows,
+                    (ui.available_height() - 74.0).max(80.0),
+                    rows.len(),
+                    |index| {
+                        rows.get(index)
+                            .filter(|row| !hide_wrappers || row.shape.wrapped_type().is_none())
+                            .map(ReflectedValue::new)
+                    },
+                    None,
                 )
             }
             Self::Operations => {
@@ -538,6 +565,24 @@ pub(crate) mod tests {
         gesture(context, label, button, None, view)
     }
 
+    fn render_frame(
+        context: &Context,
+        events: Vec<Event>,
+        mut view: impl FnMut(&mut Ui) -> Option<PortalTabOpen>,
+    ) -> (FullOutput, Option<PortalTabOpen>) {
+        let mut open = None;
+        let mut output = context.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1250.0, 740.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| open = view(ui),
+        );
+        output.textures_delta.clear();
+        (output, open)
+    }
+
     fn gesture(
         context: &Context,
         label: &str,
@@ -545,19 +590,7 @@ pub(crate) mod tests {
         drag_to: Option<Pos2>,
         mut view: impl FnMut(&mut Ui) -> Option<PortalTabOpen>,
     ) -> (Option<PortalTabOpen>, Vec<OutputCommand>) {
-        let mut frame = |events| {
-            let mut open = None;
-            let mut output = context.run_ui(
-                RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1250.0, 740.0))),
-                    events,
-                    ..Default::default()
-                },
-                |ui| open = view(ui),
-            );
-            output.textures_delta.clear();
-            (output, open)
-        };
+        let mut frame = |events| render_frame(context, events, &mut view);
         frame(vec![]);
         let (FullOutput { shapes, .. }, _) = frame(vec![]);
         let pos = shapes
@@ -590,6 +623,44 @@ pub(crate) mod tests {
             }
         }
         (open, commands)
+    }
+
+    #[derive(Facet)]
+    struct FilterProbe;
+    cloud_terrastodon_registry::register_thing!(FilterProbe);
+
+    #[test]
+    fn hiding_wrappers_keeps_the_search_and_refreshes_counts_and_links() -> Result<()> {
+        let ctx = Context::default();
+        let catalogue = RegistryCatalogue::linked()?;
+        for (view, total) in [
+            (RegistryView::Types, catalogue.types.len()),
+            (RegistryView::Things, catalogue.things.len()),
+        ] {
+            let show = |ui: &mut Ui| ui.push_id(view, |ui| view.show_loaded(ui, catalogue)).inner;
+            let click = |label| hit(&ctx, label, PointerButton::Primary, show);
+            click("Search type names, modules and registration sites");
+            render_frame(&ctx, vec![Event::Text("filterprobe".into())], show);
+            let wrapper = RegisteredShape::from_shape(<Vec<FilterProbe>>::SHAPE);
+            let name = wrapper.shape().type_name().to_string();
+            assert_eq!(click(&name), Some(definition(wrapper)));
+            click("Hide wrapper types");
+            let (frame, _) = render_frame(&ctx, vec![], show);
+            let visible = |label: &str| {
+                frame.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, Shape::Text(text) if text.galley.text() == label)
+                })
+            };
+            assert!(visible(&format!("Showing 1 of {total} entries")));
+            assert!(!visible(&name));
+            assert_eq!(
+                click("FilterProbe"),
+                Some(definition(RegisteredShape::from_shape(FilterProbe::SHAPE)))
+            );
+            click("Hide wrapper types");
+            assert_eq!(click(&name), Some(definition(wrapper)));
+        }
+        Ok(())
     }
 
     #[test]
