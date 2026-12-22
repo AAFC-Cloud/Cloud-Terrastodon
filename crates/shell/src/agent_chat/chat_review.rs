@@ -8,6 +8,8 @@ use crate::CloudTerrastodonPreparedShellExpression;
 use crate::CloudTerrastodonShellExpression;
 use crate::ShellInvocationApproval;
 use crate::ShellToolResults;
+use crate::shell_scope_analyzer::ShellScopeAnalyzer;
+use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::*;
 use eyre::Result;
 use eyre::ensure;
@@ -22,6 +24,7 @@ pub(super) struct ChatReview<'a> {
     pub log: OperationAuthorizationDecisionLog,
     pub call: &'a ChatToolCall,
     pub thread: crate::AgentChatThreadId,
+    results: &'a ShellToolResults,
     result_index: usize,
     next_input: std::sync::atomic::AtomicUsize,
 }
@@ -32,6 +35,7 @@ impl<'a> ChatReview<'a> {
         rules: &'a AgentApprovalStore,
         chat: &ChatSnapshot,
         call: &'a ChatToolCall,
+        results: &'a ShellToolResults,
     ) -> Result<Self> {
         let thread = chat.status.chat_id;
         let policy = chat.policy(rules)?;
@@ -65,6 +69,7 @@ impl<'a> ChatReview<'a> {
             next_input: std::sync::atomic::AtomicUsize::new(
                 call.binding.as_ref().map_or(0, |b| b.index + 1),
             ),
+            results,
             result_index: chat
                 .calls
                 .iter()
@@ -83,7 +88,6 @@ impl<'a> ChatReview<'a> {
     }
     pub async fn prepare(
         &self,
-        results: &ShellToolResults,
     ) -> Result<(
         CloudTerrastodonPreparedShellExpression,
         Vec<AgentShellStageEvaluation>,
@@ -95,16 +99,18 @@ impl<'a> ChatReview<'a> {
         let executor = self
             .executor
             .with_authorization_policy(Arc::new(self.policy.shell_rule_engine()?));
-        let variables = results.variables.lock().await;
+        let variables = self.results.variables.lock().await;
         let context = crate::CloudTerrastodonShellContext::agent_chat(true, false)
             .with(crate::ShellContextKind::ShellWorkspace);
         let mut prepared = expression
-            .prepare_in(
+            .prepare_statement(
                 &executor,
-                Some(results),
+                Some(self.results),
                 Some(&variables),
                 None,
                 context,
+                None,
+                false,
                 self.rules,
             )
             .await?;
@@ -121,9 +127,12 @@ impl<'a> ChatReview<'a> {
                 executor.clone()
             };
             binding
-                .resume(&mut prepared, &inspection, results, self.rules)
+                .resume(&mut prepared, &inspection, self.results, self.rules)
                 .await?;
         }
+        // On resume only the remaining commands read the current workspace. The
+        // completed prefix may have consumed variables that no longer exist.
+        ShellScopeAnalyzer::new(Some(&variables)).analyze_prepared(&prepared)?;
         prepared.check_chat_access(&executor, self.rules, Some(self.policy.active_profile_id()))?;
         let evaluations = prepared
             .stages()
@@ -189,7 +198,6 @@ impl<'a> ChatReview<'a> {
         &self,
         prepared: CloudTerrastodonPreparedShellExpression,
         stages: &[AgentShellStageEvaluation],
-        results: &ShellToolResults,
         host: Option<&dyn ChatHost>,
     ) -> Result<(String, Option<u64>)> {
         for (index, item) in stages
@@ -206,6 +214,8 @@ impl<'a> ChatReview<'a> {
                 index + 1
             );
         }
+        // Any resumed operand is now owned by the verified prepared pipeline.
+        self.results.release_receiver()?;
         let output = if let Some(sign_in) = prepared.agent_account_sign_in() {
             let stage = &stages[0].stage;
             let executor = self.stage_executor(stage, &self.executor)?;
@@ -218,7 +228,7 @@ impl<'a> ChatReview<'a> {
                 "Sign-in started. Ask the user to complete it in the app or browser and confirm before retrying.",
             ))
         } else {
-            let mut variables = results.variables.lock().await;
+            let mut variables = self.results.variables.lock().await;
             variables.rule_profile = self.rules.chats().snapshot(self.thread)?.status.profile;
             prepared
                 .invoke_in(
@@ -233,9 +243,10 @@ impl<'a> ChatReview<'a> {
         if output.provenance().has_hidden_content() {
             ensure!(!output.is_failure(), "Hidden pipeline operation failed");
             if let Ok(Some(text)) = output.render(None, false, self.executor.cancellation()) {
-                results.save_preview(self.call.id, &text)?;
+                self.results.save_preview(self.call.id, &text)?;
             }
-            results.insert_call(self.call.id, self.result_index, output)?;
+            self.results
+                .insert_call(self.call.id, self.result_index, output)?;
             return Ok((super::chat_driver::hidden_notice(self.result_index), None));
         }
         let rendered = output
@@ -244,8 +255,8 @@ impl<'a> ChatReview<'a> {
         ensure!(!output.is_failure(), "{rendered}");
         let cap = output.max_share_tokens();
         let index = self.result_index;
-        results.save_preview(self.call.id, &rendered)?;
-        results.insert_call(self.call.id, index, output)?;
+        self.results.save_preview(self.call.id, &rendered)?;
+        self.results.insert_call(self.call.id, index, output)?;
         Ok((format!("Saved result {index}\n{rendered}"), cap))
     }
 }
@@ -254,7 +265,7 @@ impl ShellInvocationApproval for ChatReview<'_> {
     fn approve<'b>(
         &'b self,
         stage: &'b AgentShellStage,
-        operand_json: String,
+        operand: &'b CliOutput,
         _: &'b CloudTerrastodonExecutor,
     ) -> ExecutionFuture<'b, ()> {
         Box::pin(async move {
@@ -289,11 +300,28 @@ impl ShellInvocationApproval for ChatReview<'_> {
                 Timestamp::now(),
                 Some(&self.rules.history()),
             )?;
+            // Keep the concrete method on the durable stage even when a rule
+            // decides immediately. Disclosure is evaluated against it later.
             match evaluation.evaluation.effective_rule {
-                Rule::Deny => {
+                Rule::Deny if !stage.is_call() => {
                     eyre::bail!("Denied concrete command {}", stage.command);
                 }
-                Rule::Ask => {
+                Rule::Allow if !stage.is_call() => {}
+                Rule::Ask | Rule::Deny | Rule::Allow => {
+                    let operand_json = if stage.is_call() {
+                        let attempt = stage
+                            .attempt_id
+                            .ok_or_else(|| eyre!("Missing method attempt"))?;
+                        if evaluation.evaluation.effective_rule != Rule::Deny {
+                            self.results.pause_receiver(attempt, operand)?;
+                        }
+                        None
+                    } else {
+                        let value = operand
+                            .peek_facet()
+                            .ok_or_else(|| eyre!("Missing bound operand"))?;
+                        Some(facet_json::peek_to_string(value.innermost_peek())?)
+                    };
                     return Err(ChatBinding {
                         pipeline_provenance: stage
                             .pipeline_input
@@ -307,11 +335,10 @@ impl ShellInvocationApproval for ChatReview<'_> {
                         index,
                         stage: evaluation.into(),
                         arguments: Vec::new(),
-                        operand_json: Some(operand_json),
+                        operand_json,
                     }
                     .into());
                 }
-                Rule::Allow => {}
             }
             Ok(())
         })

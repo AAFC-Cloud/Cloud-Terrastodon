@@ -1,6 +1,7 @@
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
 use cloud_terrastodon_execution::ResourceDescriptor;
+use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
 use facet::Facet;
 /// Read-only policy inspection for a planned command.
 #[derive(Debug, Clone, Facet)]
@@ -8,6 +9,8 @@ use facet::Facet;
 pub struct SafetyPreflightStage {
     pub command: String,
     pub operation: String,
+    /// The exact effect tree supplied to the policy, when the target is known.
+    pub subspace_snapshot: Option<TransitiveActionSubspaceSnapshot>,
     pub decision: String,
     pub reason: String,
     pub resources: Vec<ResourceDescriptor>,
@@ -52,6 +55,7 @@ impl SafetyPreflightStage {
             resources: request.referenced_resources().cloned().collect(),
             has_hidden_inputs: request.has_hidden_inputs(),
             operation: request.operation,
+            subspace_snapshot: request.subspace_snapshot,
         }
     }
 }

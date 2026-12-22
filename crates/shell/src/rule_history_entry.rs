@@ -1,5 +1,6 @@
 use crate::AgentChatThreadId;
 use crate::AgentShellCommand;
+use crate::CallCommand;
 use crate::CommandProfileId;
 use crate::NotebookCellId;
 use crate::NotebookId;
@@ -33,6 +34,9 @@ pub struct RuleHistoryEntry {
     pub contributions: Vec<RuleContribution>,
     pub command: String,
     pub operation: String,
+    /// Qualified registry label only. Never capture the receiver or raw shell arguments.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub method: Option<String>,
     pub argument_shapes: Vec<String>,
     pub effects: Option<Vec<Effect>>,
     pub attempt_id: Option<Uuid>,
@@ -88,6 +92,14 @@ impl RuleHistoryEntry {
                 .unwrap_or(&request.operation)
                 .to_owned(),
             operation: request.operation.clone(),
+            method: request.subspace_snapshot.as_ref().and_then(|snapshot| {
+                match snapshot.children.as_slice() {
+                    [method] if CallCommand::is_operation(&request.operation) => {
+                        Some(method.operation.clone())
+                    }
+                    _ => None,
+                }
+            }),
             argument_shapes: request.argument_shapes.clone(),
             effects: request
                 .subspace_snapshot

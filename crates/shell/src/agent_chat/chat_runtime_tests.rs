@@ -359,6 +359,127 @@ async fn chat_parity_profile_and_title_are_scoped_to_the_durable_chat() -> Resul
 }
 
 #[tokio::test]
+async fn deferred_method_keeps_the_typed_receiver_and_checks_disclosure_after_resuming()
+-> Result<()> {
+    use crate::RulePhase;
+    use crate::RuleTarget;
+    use cloud_terrastodon_app::CliOutput;
+    use cloud_terrastodon_registry::Effect;
+    use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
+    for (automatic, deny_execution) in [(true, false), (false, false), (true, true)] {
+        let directory = tempfile::tempdir()?;
+        let rules = AgentApprovalStore::new(directory.path().to_owned());
+        if automatic {
+            rules.enable_test_reads()?;
+        }
+        let store = rules.chats();
+        let id = store
+            .create("local".parse()?, "Method".into(), String::new(), User)?
+            .chat_id;
+        let results = store.session(id)?;
+        results.variables.lock().await.set(
+            "plans",
+            CliOutput::facet(vec![TransitiveActionSubspaceSnapshot {
+                operation: "fixture-only-input".into(),
+                subspace: "default".into(),
+                direct_effects: vec![Effect::Read],
+                children: vec![],
+            }]),
+        )?;
+        let call = propose_commands(&store, id, &["$plans | select 0 | call read_only"])?[0];
+        let method = format!(
+            "{}::read_only",
+            std::any::type_name::<TransitiveActionSubspaceSnapshot>()
+        );
+        let rule = format!(
+            r#"if {{ $request.subspace_snapshot.children[0].operation | is '"{method}"' }} {{ deny --reason "private method" }}"#
+        );
+        let record = rules.propose_rule(
+            &Default::default(),
+            None,
+            if deny_execution {
+                RuleTarget::Both
+            } else {
+                RuleTarget::Disclose
+            },
+            rule.parse()?,
+            None,
+        )?;
+        rules.review_rule(&record.id, record.current.revision, true)?;
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                let mut prompts = 0;
+                for _ in 0..14 {
+                    let chat = store.snapshot(id)?;
+                    match chat.status.state {
+                        ChatState::AwaitingApproval { revision, .. } => {
+                            assert!(!automatic, "unnecessary prompt: {:?}", chat.calls);
+                            prompts += 1;
+                            if let Some(binding) = &chat.call(call)?.binding {
+                                assert_eq!(binding.index, 2);
+                                assert_eq!(binding.stage.effects.children[0].operation, method);
+                                // Resumption must not need the variable or run the prefix twice.
+                                results.variables.lock().await.unset("plans");
+                            }
+                            approve_pending_once(
+                                &store,
+                                &rules,
+                                id,
+                                call,
+                                revision,
+                                vec![],
+                                crate::AgentApprovalRule::Allow,
+                            )?;
+                        }
+                        ChatState::Replying(_) => break,
+                        ChatState::Proposed(_)
+                        | ChatState::Validated(_)
+                        | ChatState::Ready(_)
+                        | ChatState::ReviewingOutput(_) => {
+                            store
+                                .drive(id, &rules, &executor, &results, ChatDriveMode::Step)
+                                .await?;
+                        }
+                        _ => panic!(
+                            "unexpected state {:?} for {:?}",
+                            chat.status.state, chat.calls
+                        ),
+                    }
+                }
+                let chat = store.snapshot(id)?;
+                let record = chat.call(call)?;
+                if deny_execution {
+                    assert_eq!(record.execution, ChatGate::Denied);
+                    assert!(matches!(&record.outcome, ChatOutcome::Rejected(message) if message.contains("private method")));
+                    assert!(results.for_call(call)?.is_none());
+                } else {
+                    assert!(matches!(record.outcome, ChatOutcome::Succeeded(_)), "{:?}", record.outcome);
+                    let (_, result) = results.for_call(call)?.unwrap();
+                    assert!(*result.peek_facet().unwrap().get::<bool>()?);
+                }
+                assert_eq!(prompts, if automatic { 0 } else { 2 });
+                assert_eq!(record.disclosure, ChatGate::Denied);
+                assert_eq!(record.stages[2].effects.children[0].operation, method);
+                let history = rules.history().recent(None)?;
+                for phase in [RulePhase::Admission, RulePhase::Disclosure] {
+                    assert!(history.iter().any(
+                        |entry| entry.phase == phase && entry.method.as_ref() == Some(&method)
+                    ));
+                }
+                assert!(!facet_json::to_string(&history)?.contains("fixture-only-input"));
+                eyre::Ok(())
+            })
+            .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn chat_parity_concrete_input_review_survives_reopen_without_replaying_the_prefix()
 -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -438,8 +559,9 @@ async fn chat_parity_concrete_input_review_survives_reopen_without_replaying_the
             assert!(decide(revision, true).is_err());
             let record = chat.call(call)?;
             assert!(record.stages[4].review.stage.invocation.contains("example"));
-            let review = super::chat_review::ChatReview::new(&executor, &rules, &chat, record)?;
-            let (prepared, stages) = review.prepare(&results).await?;
+            let review =
+                super::chat_review::ChatReview::new(&executor, &rules, &chat, record, &results)?;
+            let (prepared, stages) = review.prepare().await?;
             review.check(&stages)?;
             assert!(stages[4].stage.lineage().has_hidden_content());
             let mut expired = record.binding.clone().unwrap();
@@ -455,7 +577,7 @@ async fn chat_parity_concrete_input_review_survives_reopen_without_replaying_the
                 revoked: false,
                 label: None,
             });
-            let mut replay = review.prepare(&results).await?.0;
+            let mut replay = review.prepare().await?.0;
             assert!(
                 expired
                     .resume(&mut replay, &executor, &results, &rules)

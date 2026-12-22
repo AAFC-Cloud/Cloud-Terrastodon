@@ -5,6 +5,7 @@ use crate::FunctionTraitContract;
 use crate::PureFunctionExecutor;
 use crate::ReceiverMode;
 use crate::ReflectedRefFn;
+use crate::RegisteredShape;
 use crate::RegistrationSite;
 use crate::RuntimeFromBoxedFn;
 use crate::SharedFacetValue;
@@ -245,6 +246,13 @@ impl PureFunction {
             );
         }
         Ok(function)
+    }
+
+    /// Stable operation name for a method resolved by receiver and label.
+    /// The declared spelling is independent of the shell's case folding.
+    pub fn method_operation(&self) -> String {
+        let receiver = RegisteredShape::from_shape(self.input_shape).qualified_name();
+        format!("{receiver}::{}", self.label)
     }
 
     /// Invoke with a checked Facet borrow and retain the concrete output type.

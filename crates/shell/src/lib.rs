@@ -350,6 +350,7 @@ mod pipeline_inspection_kind;
 mod pipeline_planner;
 mod pipeline_rewrite;
 mod pipeline_stage_plan;
+mod planned_pipeline;
 mod registered_pipeline_planner;
 mod registry_type_show_cli;
 pub use registry_type_show_cli::RegistryTypeShowArgs;

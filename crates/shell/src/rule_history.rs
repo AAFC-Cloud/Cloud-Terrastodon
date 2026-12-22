@@ -163,6 +163,7 @@ impl RuleHistory {
                         && prior.decision == entry.decision
                         && prior.origin == entry.origin
                         && prior.operation == entry.operation
+                        && prior.method == entry.method
                         && prior.argument_shapes == entry.argument_shapes
                         && prior.contributions == entry.contributions
                         && prior.effects == entry.effects

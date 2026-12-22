@@ -43,7 +43,8 @@ impl StreamConsumption {
             B::MapRows | B::Project(_) | B::FilterRows if state != StreamInputState::Saving => {
                 Self::Queue
             }
-            B::Bind | B::Cancel => Self::Bind,
+            // A method needs the materialized receiver type before admission.
+            B::Call | B::Bind | B::Cancel => Self::Bind,
             _ => Self::Drain,
         }
     }

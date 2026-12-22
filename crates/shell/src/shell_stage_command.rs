@@ -1,5 +1,6 @@
 use crate::AgentApprovalStore;
 use crate::AgentShellStage;
+use crate::CallCommand;
 use crate::PipelineInput;
 use crate::SafetyArgs;
 use crate::SafetyCommand;
@@ -228,6 +229,13 @@ impl ShellStageCommand {
     ) -> Result<AgentShellStage> {
         let field = match self {
             Self::Shell(args, ..) => {
+                if let Some(ShellCommand::Call(call)) = &args.command {
+                    stage.invocation_plan =
+                        Some(CallCommand::invocation_plan(call.resolve(input)?));
+                    stage.needs_pipeline_input = false;
+                    // A receiver remains pipeline input. It is never a call argument.
+                    return Ok(stage);
+                }
                 let Some(ShellCommand::Open(open)) = &mut args.command else {
                     return Err(eyre!("missing path binding"));
                 };
@@ -389,7 +397,11 @@ impl ShellStageCommand {
                 &mut scope,
             )
             .await?;
-        stage.invocation_plan = self.invocation_plan();
+        // Shell plans are resolved by the pipeline planner. Only provider and
+        // CLI plans can be refined by argument or credential binding.
+        if !matches!(self, Self::Shell(..)) {
+            stage.invocation_plan = self.invocation_plan();
+        }
         stage.show_invocation_plan();
         stage.rule_change = rule_change;
         stage.notes.extend(notes.into_iter().map(str::to_owned));

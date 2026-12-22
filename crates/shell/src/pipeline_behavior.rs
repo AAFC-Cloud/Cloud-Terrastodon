@@ -15,6 +15,7 @@ pub(crate) enum PipelineBehavior<'a> {
     Load(&'a str),
     Replace,
     Bind,
+    Call,
     Scope,
     Branch,
     Snapshot,
@@ -87,8 +88,8 @@ impl<'a> PipelineBehavior<'a> {
             Cmd::Where(_) | Cmd::WhereVariant(_) | Cmd::Find(_) => Self::FilterRows,
             // A function can turn any nested input into a scalar or a new
             // collection. Preserve restrictions on both contents and length.
-            Cmd::Call(_)
-            | Cmd::Field(_)
+            Cmd::Call(_) => Self::Call,
+            Cmd::Field(_)
             | Cmd::Chars(_)
             | Cmd::Lines(_)
             | Cmd::Flatten(_)
@@ -138,7 +139,7 @@ impl<'a> PipelineBehavior<'a> {
     }
 
     pub(crate) fn filter(self) -> bool {
-        matches!(self, Self::Filter | Self::FilterRows)
+        matches!(self, Self::Call | Self::Filter | Self::FilterRows)
     }
 
     pub(crate) fn provenance(self, input: ValueProvenance) -> ValueProvenance {

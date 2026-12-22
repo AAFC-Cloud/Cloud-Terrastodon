@@ -1,6 +1,7 @@
 use crate::PipelineInspectionKind;
 use crate::ShellPipelineShape;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_registry::PureFunction;
 use eyre::Result;
 use teamy_cancellation::CancellationScope;
 
@@ -10,6 +11,8 @@ pub type PipelineInspection =
 
 /// The work a command needs to produce its pipeline result.
 pub enum PipelineStagePlan {
+    /// A method resolved against the static type of the pipeline input.
+    Call(&'static PureFunction),
     Invoke {
         output_shape: Option<ShellPipelineShape>,
     },

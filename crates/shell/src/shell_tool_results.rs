@@ -10,6 +10,7 @@ use eyre::eyre;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
+use uuid::Uuid;
 
 /// The command results saved by one conversation. A result's index stays stable
 /// for the life of the conversation, including when sharing with the model is denied.
@@ -22,6 +23,25 @@ pub struct ShellToolResults {
 }
 
 impl ShellToolResults {
+    pub(crate) fn pause_receiver(&self, attempt: Uuid, value: &CliOutput) -> Result<()> {
+        self.outputs()?.receiver = Some((attempt, value.clone_value()));
+        Ok(())
+    }
+
+    pub(crate) fn paused_receiver(&self, attempt: Uuid) -> Result<CliOutput> {
+        self.outputs()?
+            .receiver
+            .as_ref()
+            .filter(|(id, _)| *id == attempt)
+            .map(|(_, value)| value.clone_value())
+            .ok_or_else(|| eyre!("The paused method receiver has expired. Run the command again."))
+    }
+
+    pub(crate) fn release_receiver(&self) -> Result<()> {
+        self.outputs()?.receiver = None;
+        Ok(())
+    }
+
     pub fn insert(&self, output: CliOutput) -> Result<usize> {
         ensure!(
             !output.is_failure(),
@@ -122,6 +142,25 @@ impl ShellToolResults {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paused_receivers_are_local_to_one_attempt_and_never_listed() -> Result<()> {
+        let thread = ShellToolResults::default();
+        let attempt = Uuid::new_v4();
+        thread.pause_receiver(attempt, &CliOutput::facet(17_u64))?;
+        assert!(thread.list()?.is_empty());
+        assert!(thread.paused_receiver(Uuid::new_v4()).is_err());
+        assert!(
+            ShellToolResults::default()
+                .paused_receiver(attempt)
+                .is_err()
+        );
+        let value = thread.clone().paused_receiver(attempt)?;
+        assert_eq!(*value.peek_facet().unwrap().get::<u64>()?, 17);
+        thread.release_receiver()?;
+        assert!(thread.paused_receiver(attempt).is_err());
+        Ok(())
+    }
 
     #[test]
     fn saves_typed_values_at_stable_indexes_and_keeps_threads_separate() -> Result<()> {

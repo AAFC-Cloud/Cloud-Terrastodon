@@ -1,6 +1,9 @@
 use crate::AgentShellStage;
+use crate::CallCommand;
+use crate::ShellCommand;
 use crate::ShellStageGlobalArgs;
 use crate::pipeline_rewrite::PipelineRewrite;
+use crate::planned_pipeline::PlannedPipeline;
 use crate::shell_stage_command::ShellStageCommand;
 use cloud_terrastodon_execution::FieldProvenancePath;
 use cloud_terrastodon_execution::ValueProvenance;
@@ -79,12 +82,20 @@ impl ShellPipelineStage {
     pub(crate) fn review(
         &self,
         caller: Option<crate::ShellRunAs>,
-        rewrite: Option<&PipelineRewrite>,
+        plan: Option<&PlannedPipeline>,
     ) -> Result<AgentShellStage> {
         let mut approval = self.approval()?.clone();
         approval.run_as = caller;
         approval.needs_pipeline_input = self.args.needs_pipeline_input();
-        if let Some(rewrite) = rewrite {
+        if let Some(ShellCommand::Call(_)) = self.args.shell_command() {
+            match plan.and_then(|p| p.methods.get(&self.position)) {
+                Some(function) => {
+                    approval.invocation_plan = Some(CallCommand::invocation_plan(function))
+                }
+                None => approval.needs_pipeline_input = true,
+            }
+        }
+        if let Some(rewrite) = plan.and_then(|p| p.rewrite.as_ref()) {
             if self.position < rewrite.position() {
                 approval.will_execute = false;
             } else if let PipelineRewrite::Inspect { position, kind, .. } = rewrite

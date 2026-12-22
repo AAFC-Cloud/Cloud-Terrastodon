@@ -72,10 +72,10 @@ impl SafetyPreflightArgs {
         let mut result = PreflightInput::default();
         for statement in std::iter::once(expression).chain(&expression.following_statements) {
             result = std::mem::take(&mut inherited);
-            let rewrite = statement.preview_rewrite(result.present(), variables)?;
+            let plan = statement.preview_plan(result.present(), variables)?;
 
             for (index, command) in statement.commands.iter().enumerate() {
-                let stage = command.review(None, rewrite.as_ref())?;
+                let stage = command.review(None, Some(&plan))?;
                 if !stage.will_execute {
                     continue;
                 }
@@ -366,8 +366,7 @@ impl SafetyPreflightArgs {
                 let executor = parent;
                 match step {
                     ShellReviewStep::Concrete(command) => {
-                        let mut stage = command.approval()?.clone();
-                        stage.needs_pipeline_input = command.args().needs_pipeline_input();
+                        let stage = command.review(None, None)?;
                         prior = Self::command(
                             command.args(),
                             stage,

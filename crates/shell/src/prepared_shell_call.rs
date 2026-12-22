@@ -9,6 +9,7 @@ use crate::ShellToolResults;
 use crate::ShellVariables;
 use crate::pipeline_behavior::PipelineBehavior;
 use crate::pipeline_rewrite::PipelineRewrite;
+use crate::planned_pipeline::PlannedPipeline;
 use crate::shell_children::ShellChildren;
 use crate::shell_pipeline_stage::ShellPipelineStage;
 use crate::shell_stage_command::ShellStageCommand;
@@ -33,16 +34,16 @@ impl PreparedShellCall {
     pub(crate) fn lower(
         parsed: ShellPipelineStage,
         caller: Option<ShellRunAs>,
-        rewrite: Option<&PipelineRewrite>,
+        plan: &PlannedPipeline,
     ) -> Result<Self> {
-        let mut review = parsed.review(caller, rewrite)?;
+        let mut review = parsed.review(caller, Some(plan))?;
         review.begin_attempt();
         let position = parsed.position;
         let mut command = parsed.into_args();
         if let Some(PipelineRewrite::Test {
             position: test,
             stages,
-        }) = rewrite
+        }) = &plan.rewrite
             && *test == position
             && let ShellStageCommand::Shell(_, _, children) = &mut command
         {
@@ -217,12 +218,12 @@ impl PreparedShellCall {
     }
     pub(crate) async fn resume(
         &mut self,
-        encoded: &str,
+        encoded: Option<&str>,
         saved: &AgentShellStage,
         executor: &CloudTerrastodonExecutor,
         results: &ShellToolResults,
         rule_store: &AgentApprovalStore,
-    ) -> Result<()> {
+    ) -> Result<Option<CliOutput>> {
         ensure!(
             self.review.needs_pipeline_input
                 && self.review.attempt_id.is_some()
@@ -233,13 +234,24 @@ impl PreparedShellCall {
                 && saved.global_args == self.review.global_args,
             "Invocation changed during review"
         );
-        let input = self.command.restore_operand(encoded)?;
-        let input = match &saved.pipeline_input {
-            Some(p) => input.with_provenance(p.provenance.clone()),
-            None => input,
-        };
         let mut original = self.review.clone();
-        original.pipeline_input = saved.pipeline_input.clone();
+        let input = if original.is_call() {
+            let attempt = original
+                .attempt_id
+                .ok_or_else(|| eyre::eyre!("Missing method attempt"))?;
+            let input = results.paused_receiver(attempt)?;
+            original.bind_metadata(executor, &input, StreamConsumption::Bind)?;
+            input
+        } else {
+            let encoded = encoded
+                .ok_or_else(|| eyre::eyre!("A legacy pending binding requires fresh review"))?;
+            let input = self.command.restore_operand(encoded)?;
+            original.pipeline_input = saved.pipeline_input.clone();
+            match &saved.pipeline_input {
+                Some(p) => input.with_provenance(p.provenance.clone()),
+                None => input,
+            }
+        };
         let mut bound = self.command.bind_pipeline_input(&input, original)?;
         let scoped = bound.scoped_executor(executor, rule_store)?;
         self.command
@@ -255,7 +267,7 @@ impl PreparedShellCall {
             "Binding changed during review"
         );
         self.review = bound;
-        Ok(())
+        Ok(self.review.is_call().then_some(input))
     }
 }
 

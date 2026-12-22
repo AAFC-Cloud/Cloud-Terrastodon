@@ -102,6 +102,15 @@ impl AgentShellStage {
             == cloud_terrastodon_registry::canonical_operation_name(crate::RunAsCommand::SHAPE)
     }
 
+    pub(crate) fn is_call(&self) -> bool {
+        crate::CallCommand::is_operation(&self.operation_name)
+    }
+
+    /// A receiver-dependent method has no concrete target to authorize yet.
+    pub fn awaits_method(&self) -> bool {
+        self.needs_pipeline_input && self.is_call()
+    }
+
     /// The owner of resources published before the producer starts executing.
     pub(crate) fn effective_caller(&self, parent: &CloudTerrastodonExecutor) -> CallerPrincipal {
         self.run_as.map_or_else(
@@ -327,7 +336,7 @@ impl AgentShellStage {
             argument_shapes: self.argument_shapes.clone(),
             canonical_arguments: self.canonical_arguments.clone(),
             presented_arguments: self.presented_arguments.clone(),
-            subspace_snapshot: Some(self.subspace_snapshot()),
+            subspace_snapshot: (!self.awaits_method()).then(|| self.subspace_snapshot()),
             origin,
             scope_context,
             parent_permit: None,

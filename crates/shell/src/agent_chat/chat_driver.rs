@@ -393,8 +393,8 @@ impl ChatStore {
                     } else {
                         driver
                     };
-                    let review = ChatReview::new(executor, rules, &chat, call)?;
-                    match review.prepare(results).await {
+                    let review = ChatReview::new(executor, rules, &chat, call, results)?;
+                    match review.prepare().await {
                         Err(e) => {
                             if let Some(host) = host {
                                 host.tool_error(cid, &e);
@@ -466,7 +466,7 @@ impl ChatStore {
                                             .executor
                                             .with_cancellation_scope(child.cancellation().clone());
                                         review
-                                            .execute(prepared, &stages, results, host)
+                                            .execute(prepared, &stages, host)
                                             .instrument(span)
                                             .await
                                     });

@@ -72,17 +72,28 @@ impl ChatBinding {
                     == self.pipeline_provenance.as_ref(),
             "Saved operand changed during review"
         );
-        let encoded = self
-            .operand_json
-            .as_deref()
-            .ok_or_else(|| eyre::eyre!("A legacy pending binding requires fresh review"))?;
+        if saved.is_call() {
+            ensure!(
+                self.host_instance_id.as_ref() == Some(&*HOST),
+                "The paused method receiver expired after host restart. Run the command again."
+            );
+        }
         let control = saved
             .argument_provenance
             .get("condition")
             .filter(|value| value.has_hidden_content());
-        Self::suspended_call(prepared, self.index, control)?
-            .resume(encoded, &saved, executor, results, rule_store)
-            .await
+        let (call, source) = Self::suspended_call(prepared, self.index, control)?;
+        let receiver = call
+            .resume(
+                self.operand_json.as_deref(),
+                &saved,
+                executor,
+                results,
+                rule_store,
+            )
+            .await?;
+        *source = ShellPipelineSource::Input(receiver.map(Box::new));
+        Ok(())
     }
 
     /// Keep the flattened review order intact, including inactive branches.
@@ -91,7 +102,7 @@ impl ChatBinding {
         prepared: &'a mut CloudTerrastodonPreparedShellExpression,
         mut position: usize,
         control: Option<&ValueProvenance>,
-    ) -> Result<&'a mut PreparedShellCall> {
+    ) -> Result<(&'a mut PreparedShellCall, &'a mut ShellPipelineSource)> {
         let original = prepared.stages();
         let mut remaining = original.len();
         ensure!(position < remaining, "Missing suspended stage");
@@ -148,8 +159,7 @@ impl ChatBinding {
             call.restore_control(control)?;
         }
         if position == offset {
-            *source = ShellPipelineSource::Input(None);
-            return Ok(call);
+            return Ok((call, source));
         }
         position -= offset + 1;
         for (index, child) in call.children_mut().enumerate() {

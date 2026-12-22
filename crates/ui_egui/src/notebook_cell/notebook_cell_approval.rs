@@ -1,4 +1,5 @@
 use super::notebook_review_outcome::NotebookReviewOutcome;
+use crate::action_subspace_view::show_action_subspace;
 use crate::review_response_draft_editor::ReviewResponseDraftEditor as Editor;
 use cloud_terrastodon_execution::CallerPrincipal;
 use cloud_terrastodon_execution::ExecutionOrigin;
@@ -96,6 +97,11 @@ impl NotebookCellApproval {
                     ui.strong("Run as agent");
                 }
                 ui.monospace(invocation.as_str());
+                if let Some(snapshot) = &request.subspace_snapshot
+                    && !snapshot.children.is_empty()
+                {
+                    show_action_subspace(ui, snapshot);
+                }
                 if !request.has_hidden_inputs()
                     && let Some(arguments) = &request.canonical_arguments
                 {

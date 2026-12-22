@@ -1,4 +1,5 @@
 use super::*;
+use crate::AgentApprovalRule;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_ollama_types::OllamaMessageRole as Role;
 use eyre::Result;
@@ -398,10 +399,34 @@ impl ChatSnapshot {
                 *stage = binding.stage.clone();
                 call.binding = Some((**binding).clone());
                 call.outcome = ChatOutcome::Validated;
-                call.execution = G::Pending { revision: rev };
-                S::AwaitingApproval {
-                    call: id,
-                    revision: rev,
+                match binding.stage.review.evaluation.effective_rule {
+                    AgentApprovalRule::Allow if binding.stage.review.stage.is_call() => {
+                        // No extra prompt. Revalidate the restored stage and dispatch
+                        // under the current profile, without replaying its producer.
+                        S::Ready(id)
+                    }
+                    AgentApprovalRule::Deny if binding.stage.review.stage.is_call() => {
+                        call.execution = G::Denied;
+                        let reason = binding
+                            .stage
+                            .review
+                            .evaluation
+                            .decision_reason
+                            .as_deref()
+                            .unwrap_or("No reason supplied");
+                        call.outcome = ChatOutcome::Rejected(format!(
+                            "Denied by command policy for {}. {reason}",
+                            binding.stage.review.stage.command
+                        ));
+                        S::ReviewingOutput(id)
+                    }
+                    _ => {
+                        call.execution = G::Pending { revision: rev };
+                        S::AwaitingApproval {
+                            call: id,
+                            revision: rev,
+                        }
+                    }
                 }
             }
             (S::Ready(id), P::Dispatched) => {

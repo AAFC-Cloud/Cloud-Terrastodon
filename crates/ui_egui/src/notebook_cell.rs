@@ -1409,6 +1409,7 @@ impl NotebookCell {
             let mut ask_reason = None;
             for stage in stages.into_iter().filter(|stage| {
                 stage.will_execute
+                    && !stage.awaits_method()
                     && !stage.is_caller_transition()
                     && caller.is_human()
                     && stage.run_as != Some(ShellRunAs::Agent)

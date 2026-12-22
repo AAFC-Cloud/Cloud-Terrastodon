@@ -438,8 +438,8 @@ async fn dispatch_rechecks_automatic_stages_without_fabricating_answers() -> Res
                 if !revoke {
                     rules.enable_test_reads()?;
                 }
-                let review = ChatReview::new(&executor, &rules, &chat, &call)?;
-                let (_, planned) = review.prepare(&results).await?;
+                let review = ChatReview::new(&executor, &rules, &chat, &call, &results)?;
+                let (_, planned) = review.prepare().await?;
                 let last = planned
                     .last()
                     .unwrap()
@@ -472,8 +472,8 @@ async fn dispatch_rechecks_automatic_stages_without_fabricating_answers() -> Res
                     call.execution = ChatGate::Approved;
                 }
                 call.stages = planned.into_iter().map(Into::into).collect();
-                let review = ChatReview::new(&executor, &rules, &chat, &call)?;
-                let (prepared, stages) = review.prepare(&results).await?;
+                let review = ChatReview::new(&executor, &rules, &chat, &call, &results)?;
+                let (prepared, stages) = review.prepare().await?;
                 assert_eq!(
                     stages.last().unwrap().evaluation.effective_rule,
                     AgentApprovalRule::Allow
@@ -484,12 +484,7 @@ async fn dispatch_rechecks_automatic_stages_without_fabricating_answers() -> Res
                     rules.enable_shell_rules(vec!["require-review".parse()?])?;
                 }
                 let before = log.history_for_operation(&last.operation)?;
-                assert!(
-                    review
-                        .execute(prepared, &stages, &results, None)
-                        .await
-                        .is_err()
-                );
+                assert!(review.execute(prepared, &stages, None).await.is_err());
                 assert_eq!(log.history_for_operation(&last.operation)?, before);
             }
             eyre::Ok(())

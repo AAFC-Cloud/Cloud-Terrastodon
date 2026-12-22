@@ -2,17 +2,20 @@ use crate::AgentShellCommand;
 use crate::PipelineInput;
 use crate::PipelinePlanner;
 use crate::PipelineStagePlan;
-use crate::ShellPipelineShape;
 use crate::shell_decoded_value::ShellDecodedValue;
 use crate::shell_token_stream::ShellTokenStream;
 use crate::shell_variable_reference::ShellVariableReference;
 use cloud_terrastodon_app::CliOutput;
+use cloud_terrastodon_execution::InvocationPlan;
 use cloud_terrastodon_registry::PureFunction;
+use cloud_terrastodon_registry::TransitiveActionSubspaceSnapshot;
+use cloud_terrastodon_registry::canonical_operation_name;
 use eyre::Result;
 use eyre::WrapErr;
 use eyre::ensure;
 use eyre::eyre;
 use facet::Facet;
+use std::sync::LazyLock;
 
 /// Call a registered, pure function that borrows the preceding value.
 #[derive(Clone, Facet)]
@@ -28,13 +31,13 @@ impl PipelinePlanner for CallCommand {
             input.is_present(),
             "call requires a value from a previous command"
         );
-        let output_shape = match input.into_known_shape() {
+        match input.into_known_shape() {
             Some(shape) => {
                 let receiver = shape.source_shape().ok_or_else(|| {
                     eyre!("call requires a single reflected value with a registered input type")
                 })?;
                 let function = PureFunction::resolve_method(receiver, &self.name)?;
-                Some(ShellPipelineShape::reflected(function.output_shape))
+                Ok(PipelineStagePlan::Call(function))
             }
             None => {
                 ensure!(
@@ -42,14 +45,37 @@ impl PipelinePlanner for CallCommand {
                     "Unknown registered function {:?}",
                     self.name
                 );
-                None
+                Ok(PipelineStagePlan::Invoke { output_shape: None })
             }
-        };
-        Ok(PipelineStagePlan::Invoke { output_shape })
+        }
     }
 }
 
 impl CallCommand {
+    pub(crate) fn is_operation(operation: &str) -> bool {
+        static NAME: LazyLock<String> =
+            LazyLock::new(|| canonical_operation_name(CallCommand::SHAPE));
+        operation == NAME.as_str()
+    }
+
+    /// Include the method in the same permit tree as its shell invocation.
+    pub(crate) fn invocation_plan(function: &'static PureFunction) -> InvocationPlan {
+        let method = InvocationPlan::from_snapshot(TransitiveActionSubspaceSnapshot {
+            operation: function.method_operation(),
+            subspace: "default".into(),
+            direct_effects: function.effects().to_vec(),
+            children: Vec::new(),
+        });
+        InvocationPlan::for_shape(Self::SHAPE, &[], vec![method])
+    }
+
+    pub(crate) fn resolve(&self, input: &CliOutput) -> Result<&'static PureFunction> {
+        let receiver = input
+            .peek_facet()
+            .ok_or_else(|| eyre!("call requires a reflected value"))?;
+        PureFunction::resolve_method(receiver.shape(), &self.name)
+    }
+
     /// Format the pipeline stage, including the end-of-options marker when
     /// a label could otherwise be interpreted as a flag.
     pub fn stage(label: &str) -> String {
@@ -136,6 +162,141 @@ mod tests {
                 children: Vec::new(),
             },
         }
+    }
+
+    #[derive(Facet)]
+    struct OtherReceiver;
+
+    cloud_terrastodon_registry::register_fn_ref!(
+        OtherReceiver => bool,
+        kind = FunctionKind::Projection,
+        label = "read_only",
+        trait_contract = FunctionTraitContract::Inherent,
+        infallible = |_: &OtherReceiver| false,
+    );
+
+    #[tokio::test]
+    async fn approvals_preflight_and_rules_use_the_same_method_and_reject_a_receiver_change()
+    -> Result<()> {
+        use crate::RuleTarget;
+        use crate::RuleTestResult;
+        use crate::RuleVerdict;
+        use crate::SafetyPreflightArgs;
+        use crate::SafetyPreflightReport;
+        use crate::shell_variable_access::ShellVariableAccess;
+        let dir = tempfile::tempdir()?;
+        let store = AgentApprovalStore::new(dir.path().to_owned());
+        let mut variables = ShellVariables::default();
+        variables.set("snapshot", CliOutput::facet(work().action))?;
+        variables.set("items", CliOutput::facet(vec![work().action]))?;
+        let source = "$snapshot | call READ_ONLY";
+        let review = source
+            .parse::<CloudTerrastodonShellExpression>()?
+            .review_notebook_with_variables(&variables)?
+            .unwrap();
+        let planned = review[1].subspace_snapshot();
+        assert!(planned.is_read_only());
+        assert!(!planned.has_effects());
+        let [child] = planned.children.as_slice() else {
+            panic!("expected one method")
+        };
+        assert!(
+            child
+                .operation
+                .ends_with("::TransitiveActionSubspaceSnapshot::read_only")
+        );
+        let mut previous = planned.clone();
+        previous.children.clear();
+        assert!(previous.covers(&planned).is_err());
+        let rule = format!(
+            r#"if {{ $request.subspace_snapshot.children[0].operation | is '"{}"' }} {{ deny --reason "private method" }}"#,
+            child.operation
+        );
+        let rule = store.propose_rule(
+            &Default::default(),
+            None,
+            RuleTarget::Disclose,
+            rule.parse()?,
+            None,
+        )?;
+        store.review_rule(&rule.id, rule.current.revision, true)?;
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                for (expression, deferred) in [
+                    (source, false),
+                    ("$items | select 0 | call read_only", true),
+                ] {
+                    let preview = SafetyPreflightArgs {
+                        expression: expression.into(),
+                    }
+                    .invoke(&executor, Some(&variables), &store)
+                    .await?;
+                    let report = preview
+                        .peek_facet()
+                        .unwrap()
+                        .get::<SafetyPreflightReport>()?;
+                    let stage = report.stages.last().unwrap();
+                    if deferred {
+                        assert_eq!(stage.decision, "Deferred");
+                        assert!(stage.subspace_snapshot.is_none());
+                    } else {
+                        assert_eq!(stage.subspace_snapshot.as_ref(), Some(&planned));
+                    }
+                }
+                for test in [
+                    format!("{source} | safety test"),
+                    format!("safety test '{source}'"),
+                ] {
+                    let result = test
+                        .parse::<CloudTerrastodonShellExpression>()?
+                        .prepare_notebook_with_variables_in(
+                            &executor,
+                            Some(&variables),
+                            false,
+                            &store,
+                        )
+                        .await?
+                        .invoke_in(
+                            &executor,
+                            &store,
+                            ShellVariableAccess::ReadOnly(&variables),
+                            None,
+                            None,
+                        )
+                        .await?;
+                    let rows = result.peek_facet().unwrap().get::<Vec<RuleTestResult>>()?;
+                    assert_eq!(rows[0].disclose, RuleVerdict::Abstain);
+                    assert_eq!(rows[1].execute, RuleVerdict::Abstain);
+                    assert_eq!(rows[1].disclose, RuleVerdict::Deny);
+                }
+                let prepared = source
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .prepare_notebook_with_variables_in(&executor, Some(&variables), false, &store)
+                    .await?;
+                assert_eq!(prepared.stages()[1].subspace_snapshot(), planned);
+                variables.set("snapshot", CliOutput::facet(OtherReceiver))?;
+                let changed = source
+                    .parse::<CloudTerrastodonShellExpression>()?
+                    .review_notebook_with_variables(&variables)?
+                    .unwrap();
+                assert!(planned.covers(&changed[1].subspace_snapshot()).is_err());
+                let failure = prepared
+                    .invoke_with_variables_in(&executor, &variables, &store)
+                    .await
+                    .err()
+                    .unwrap();
+                assert!(
+                    format!("{failure:#}").contains("changed after review"),
+                    "{failure:#}"
+                );
+                eyre::Ok(())
+            })
+            .await
     }
 
     #[tokio::test]

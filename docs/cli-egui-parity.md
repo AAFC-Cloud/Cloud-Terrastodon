@@ -111,6 +111,20 @@ unambiguous, pure shared-reference registrations. The planner reads the
 declared return type for `| shape` without invoking the function. A call
 preserves the input's disclosure restrictions.
 
+A resolved `call` has one child operation in the action tree. Its name pairs
+the receiver's qualified type with the registered label, for example
+`cloud_terrastodon_registry::transitive_action_subspace_snapshot::TransitiveActionSubspaceSnapshot::read_only`.
+Use `$request.subspace_snapshot.children[0].operation` on a resolved call to
+match that method in a rule. Preflight, permission reviews and rule history
+show which method was selected. The child describes the work covered by the
+stage's approval. Execution and disclosure still have independent decisions.
+
+If the receiver type depends on a live value, preflight marks the call as
+deferred. The shell resolves the method before asking for permission and
+checks the reviewed identity again before invoking it. Chat keeps a paused
+receiver in memory so approval can resume without replaying earlier stages.
+After closing that session, run the pipeline again to obtain a fresh receiver.
+
 In a rule, `$request.effective_caller().chat_id()` looks up the authenticated
 caller's chat, if any. `$chat_access_granted` belongs to the current rule
 evaluation. Saved rules using `$request.arguments`, `$request.read_only`

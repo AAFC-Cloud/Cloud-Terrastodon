@@ -203,6 +203,9 @@ impl RuleHistoryView {
                         row.get::<RuleHistoryRow>()?.operation_target()?,
                     ))
                 }),
+            ReflectedTableColumn::new("Method", "check.method")
+                .with_width(340.0)
+                .groupable(),
             ReflectedTableColumn::new("Argument types", "argument_types").with_width(340.0),
         ];
         ReflectedTable::new("checks", &columns)
@@ -269,6 +272,17 @@ impl RuleHistoryView {
             ui.strong("Operation");
             open = Self::type_link(ui, &entry.operation).or(open.take());
         });
+        if let Some(method) = &entry.method {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Method");
+                if let Some((receiver, label)) = method.rsplit_once("::") {
+                    open = Self::type_link(ui, receiver).or(open.take());
+                    ui.monospace(label);
+                } else {
+                    ui.monospace(method);
+                }
+            });
+        }
         if !entry.argument_shapes.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 ui.strong("Argument types");
@@ -379,6 +393,7 @@ mod tests {
             profile: profile.clone(),
             command: command.name.clone(),
             operation: command.canonical_operation_name(),
+            method: None,
             contributions: vec![RuleContribution {
                 id: rule.clone(),
                 verdict: RuleVerdict::Deny,

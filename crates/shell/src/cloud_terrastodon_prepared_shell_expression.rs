@@ -3,6 +3,7 @@ use crate::AgentApprovalStore;
 use crate::AgentChatThreadId;
 use crate::AgentShellStage;
 use crate::AgentShellStageEvaluation;
+use crate::CallCommand;
 use crate::IfCommand;
 use crate::ShellCommand;
 use crate::ShellInvocationApproval;
@@ -654,11 +655,7 @@ impl CloudTerrastodonPreparedShellExpression {
                         admit(&bound)?;
                     }
                     if let Some(reviewer) = reviewer {
-                        let operand = value
-                            .peek_facet()
-                            .ok_or_else(|| eyre!("Missing bound operand"))?;
-                        let encoded = facet_json::peek_to_string(operand.innermost_peek())?;
-                        reviewer.approve(&bound, encoded, executor).await?;
+                        reviewer.approve(&bound, &value, executor).await?;
                         executor.cancellation().bail_if_cancelled()?;
                     } else if executor.origin() == ExecutionOrigin::Agent {
                         ensure!(
@@ -666,10 +663,25 @@ impl CloudTerrastodonPreparedShellExpression {
                             "agent pipeline input requires review"
                         );
                     }
+                    if bound.is_call() {
+                        input = Some(value);
+                    }
                     bound
                 } else {
                     stage
                 };
+                if let Some(ShellCommand::Call(call)) = command.shell_command() {
+                    let receiver = input
+                        .as_ref()
+                        .ok_or_else(|| eyre!("Missing method receiver"))?;
+                    let actual = call.resolve(receiver)?;
+                    ensure!(
+                        stage.invocation_plan.as_ref()
+                            == Some(&CallCommand::invocation_plan(actual)),
+                        "The receiver for call {:?} changed after review. Review the invocation again.",
+                        call.name,
+                    );
+                }
                 let invocation_executor = stage
                     .invocation_plan
                     .clone()

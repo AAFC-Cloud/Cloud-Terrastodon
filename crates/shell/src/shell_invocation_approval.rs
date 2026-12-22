@@ -1,4 +1,5 @@
 use crate::AgentShellStage;
+use cloud_terrastodon_app::CliOutput;
 use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionFuture;
 use eyre::Result;
@@ -8,7 +9,7 @@ pub trait ShellInvocationApproval: Sync {
     fn approve<'a>(
         &'a self,
         stage: &'a AgentShellStage,
-        operand_json: String,
+        operand: &'a CliOutput,
         executor: &'a CloudTerrastodonExecutor,
     ) -> ExecutionFuture<'a, ()>;
 
