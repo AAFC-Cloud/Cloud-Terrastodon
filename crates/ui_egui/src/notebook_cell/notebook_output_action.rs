@@ -7,7 +7,7 @@ use eframe::egui::Ui;
 
 /// Navigation and account actions available wherever the notebook presents a value.
 pub(crate) enum NotebookOutputAction {
-    OpenDirectory(PortalTabOpen),
+    Open(PortalTabOpen),
     OpenMods(PortalTabOpen, String),
     OpenAccount {
         authentication: AzureBearerAuthenticationSelection,
@@ -23,7 +23,7 @@ pub(crate) enum NotebookOutputAction {
 impl NotebookOutputAction {
     pub(crate) fn apply(self, app: &mut MyApp, ui: &mut Ui) {
         match self {
-            Self::OpenDirectory(open) => {
+            Self::Open(open) => {
                 open.apply(app);
             }
             Self::OpenMods(open, owner) => {

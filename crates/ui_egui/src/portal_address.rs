@@ -257,11 +257,34 @@ impl PortalAddress {
             PortalTabTarget::Page(PortalPage::AgentChatTools) => {
                 return Ok(Some("ct safety profile list".into()));
             }
+            PortalTabTarget::TabHistory => return Ok(None),
+            PortalTabTarget::AuthorizationRequest { check, .. } => {
+                return format_shell_command(
+                    "ct safety history".into(),
+                    &SafetyHistoryArgs {
+                        check: Some(*check),
+                        ..Default::default()
+                    },
+                )
+                .map(Some);
+            }
+            PortalTabTarget::RuleActivity { profile, rule } => {
+                return format_shell_command(
+                    "ct safety history".into(),
+                    &SafetyHistoryArgs {
+                        profile: Some(profile.clone()),
+                        rule: Some(rule.clone()),
+                        ..Default::default()
+                    },
+                )
+                .map(Some);
+            }
             PortalTabTarget::RuleHistory(profile) => {
                 return format_shell_command(
                     "ct safety history".into(),
                     &SafetyHistoryArgs {
                         profile: profile.clone(),
+                        ..Default::default()
                     },
                 )
                 .map(Some);
@@ -633,6 +656,9 @@ impl PortalAddress {
                 | PortalHelixServerView::FilteredTicket { id, .. } => id.to_string(),
                 _ => server.to_string(),
             },
+            PortalTabTarget::AuthorizationRequest { check, .. } => check.to_string(),
+            PortalTabTarget::RuleActivity { rule, .. } => rule.to_string(),
+            PortalTabTarget::TabHistory => return None,
             PortalTabTarget::RuleHistory(profile) => profile.as_ref()?.to_string(),
             PortalTabTarget::RuleProfile { profile, rule } => rule
                 .as_ref()

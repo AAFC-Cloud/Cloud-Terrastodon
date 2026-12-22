@@ -8,6 +8,7 @@ use cloud_terrastodon_execution::OperationAuthorizationDecision;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionResponse;
+use cloud_terrastodon_execution::OperationAuthorizationPermitDetails;
 use cloud_terrastodon_execution::OperationAuthorizationScope;
 use cloud_terrastodon_execution::OperationAuthorizationScopeContext;
 use cloud_terrastodon_execution::PermitResponseDraft;
@@ -44,6 +45,26 @@ pub(crate) struct NotebookPermissionsRow {
     pub permit_id: Option<Uuid>,
     pub uses: u64,
     pub subspace_snapshot: TransitiveActionSubspaceSnapshot,
+}
+
+fn grant_source(permit: &OperationAuthorizationPermitDetails) -> String {
+    use OperationAuthorizationArgumentMatch as Arguments;
+    let constraint = match &permit.argument_match {
+        Arguments::AnyArguments => "Any arguments",
+        Arguments::StructurallyEquivalent(_) => "Equivalent arguments",
+        Arguments::Fields(_) | Arguments::StringField { .. } => "Selected fields",
+        Arguments::ExceptFields { .. } => "Except selected fields",
+        Arguments::CallerRelative { .. } => "Caller-relative arguments",
+        Arguments::Redacted { .. } => "Protected arguments",
+    };
+    let scope = permit.scope.tier_label();
+    match &permit.scope {
+        OperationAuthorizationScope::Cell { cell_id, .. }
+        | OperationAuthorizationScope::CellRun { cell_id, .. } => {
+            format!("Grant · {scope} · {constraint} · {cell_id}")
+        }
+        _ => format!("Grant · {scope} · {constraint}"),
+    }
 }
 
 impl NotebookPermissionsRow {
@@ -149,7 +170,7 @@ impl NotebookPermissionsRow {
                                 true,
                                 false,
                                 "Granted",
-                                format!("Grant · {}", permit.scope.tier_label()),
+                                grant_source(&permit),
                                 Some(permit.permit_id),
                                 uses,
                             ),
@@ -174,7 +195,7 @@ impl NotebookPermissionsRow {
                                     true,
                                     false,
                                     "Granted",
-                                    format!("Profile · {} ({detail})", profile.id),
+                                    format!("Profile preview · {} ({detail})", profile.id),
                                     None,
                                     0,
                                 )
@@ -185,7 +206,7 @@ impl NotebookPermissionsRow {
                                     false,
                                     true,
                                     "Denied",
-                                    format!("Profile · {} ({detail})", profile.id),
+                                    format!("Profile preview · {} ({detail})", profile.id),
                                     None,
                                     0,
                                 )
@@ -195,7 +216,7 @@ impl NotebookPermissionsRow {
                                 false,
                                 false,
                                 "Ask",
-                                format!("Profile · {}", profile.id),
+                                format!("Profile preview · {}", profile.id),
                                 None,
                                 0,
                             ),
@@ -242,7 +263,7 @@ impl NotebookPermissionsRow {
                         granted: true,
                         denied: false,
                         status_label: "Granted",
-                        source_label: format!("Grant · {}", permit.scope.tier_label()),
+                        source_label: grant_source(&permit),
                         permit_id: Some(permit.permit_id),
                         uses,
                         subspace_snapshot: permit.approved_subspace_snapshot.clone(),

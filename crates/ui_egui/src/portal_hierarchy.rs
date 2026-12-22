@@ -1,4 +1,5 @@
 use crate::app::MyApp;
+use crate::authorization_request_view::AuthorizationRequestView;
 use crate::chat_view::ChatView;
 use crate::notebook_view::NotebookView;
 use crate::portal_azure_content::PortalAzureContent;
@@ -243,6 +244,20 @@ fn hierarchy_from_ancestors(
         hierarchy.push(target.clone());
         return hierarchy;
     }
+    if page == PortalPage::History && !matches!(target, PortalTabTarget::Page(_)) {
+        let mut hierarchy = vec![
+            PortalTabTarget::Page(PortalPage::Home),
+            PortalTabTarget::Page(page),
+        ];
+        if let PortalTabTarget::AuthorizationRequest { check, view } = target {
+            hierarchy.push(PortalTabTarget::RuleHistory(None));
+            if *view != AuthorizationRequestView::Overview {
+                hierarchy.push(AuthorizationRequestView::Overview.target(*check));
+            }
+        }
+        hierarchy.push(target.clone());
+        return hierarchy;
+    }
     if page.is_shell_section() {
         let mut hierarchy = vec![PortalTabTarget::Page(PortalPage::Home)];
         if !matches!(target, PortalTabTarget::Page(_)) {
@@ -257,6 +272,16 @@ fn hierarchy_from_ancestors(
             }
             PortalTabTarget::Notebook { id, view } if *view != NotebookView::Editor => {
                 hierarchy.push(NotebookView::Editor.target(*id));
+            }
+            PortalTabTarget::RuleActivity { profile, rule } => {
+                hierarchy.push(PortalTabTarget::RuleProfile {
+                    profile: profile.clone(),
+                    rule: None,
+                });
+                hierarchy.push(PortalTabTarget::RuleProfile {
+                    profile: profile.clone(),
+                    rule: Some(rule.clone()),
+                });
             }
             PortalTabTarget::RuleHistory(Some(profile))
             | PortalTabTarget::RuleProfile {

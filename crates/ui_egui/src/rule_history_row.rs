@@ -16,6 +16,7 @@ pub(crate) struct RuleHistoryRow {
     pub check: RuleHistoryEntry,
     pub gate: &'static str,
     pub source: &'static str,
+    pub source_tab: Option<u64>,
     pub rules: String,
     pub argument_types: String,
     pub operation_type: Option<RegisteredShape>,
@@ -28,6 +29,7 @@ impl From<RuleHistoryEntry> for RuleHistoryRow {
                 RulePhase::Admission => "Execution",
                 RulePhase::Disclosure => "Disclosure",
             },
+            source_tab: None,
             source: match check.surface {
                 ExpressionSurface::AgentChat => "Chat",
                 ExpressionSurface::NotebookCell => "Notebook",
@@ -52,14 +54,7 @@ impl From<RuleHistoryEntry> for RuleHistoryRow {
 
 impl RuleHistoryRow {
     pub fn id(&self) -> Id {
-        Id::new((
-            self.check.checked_at,
-            self.check.attempt_id,
-            self.check.phase,
-            self.check.call,
-            self.check.run,
-            &self.check.operation,
-        ))
+        Id::new(self.check.check_id)
     }
 
     pub fn operation_target(&self) -> Option<PortalTabTarget> {

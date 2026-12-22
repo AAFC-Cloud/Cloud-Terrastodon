@@ -4,7 +4,6 @@ use crate::app::MyApp;
 use crate::inventory_table::show_inventory_table;
 use crate::notebook_registry::NotebookRegistry;
 use crate::notebook_view::NotebookView;
-use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::response_tooltip::ResponseTooltip;
@@ -22,8 +21,12 @@ use teamy_tracing::gui::DiagnosticReportView;
 use teamy_tracing::gui::escape_display;
 
 pub(super) fn show_profiles(ui: &mut Ui, app: &mut MyApp, target: &PortalTabTarget) {
+    if let PortalTabTarget::RuleActivity { profile, rule } = target {
+        RuleHistoryView::show_history(ui, app, Some(profile), Some(rule));
+        return;
+    }
     if let PortalTabTarget::RuleHistory(profile) = target {
-        RuleHistoryView::show_history(ui, app, profile.as_ref());
+        RuleHistoryView::show_history(ui, app, profile.as_ref(), None);
         return;
     }
     let mut open = None;
@@ -33,31 +36,6 @@ pub(super) fn show_profiles(ui: &mut Ui, app: &mut MyApp, target: &PortalTabTarg
         }
         return;
     };
-    ui.horizontal_wrapped(|ui| {
-        open = PortalTabOpen::from_response(&ui.link("All profiles"), || {
-            PortalTabTarget::Page(PortalPage::AgentChatTools)
-        });
-        ui.weak("›");
-        if let Some(rule) = rule {
-            open = PortalTabOpen::from_response(&ui.link(profile.as_str()), || {
-                PortalTabTarget::RuleProfile {
-                    profile: profile.clone(),
-                    rule: None,
-                }
-            })
-            .or(open.take());
-            ui.weak("›");
-            ui.strong(rule.as_str());
-        } else {
-            ui.strong(profile.as_str());
-        }
-        ui.separator();
-        open = PortalTabOpen::from_navigation_response(&ui.link("Rule history"), || {
-            PortalTabTarget::RuleHistory(Some(profile.clone()))
-        })
-        .or(open.take());
-    });
-    ui.separator();
     ui.push_id((profile, rule), |ui| {
         ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -91,18 +69,7 @@ pub(super) fn ready(ui: &mut Ui, chat: &mut AgentChat) -> bool {
 }
 
 fn inventory(ui: &mut Ui, chat: &mut AgentChat) -> Option<PortalTabOpen> {
-    let history = ui
-        .horizontal_wrapped(|ui| {
-            ui.heading("Rules & profiles");
-            ui.separator();
-            PortalTabOpen::from_navigation_response(&ui.link("Rule history"), || {
-                PortalTabTarget::RuleHistory(None)
-            })
-        })
-        .inner;
-    if history.is_some() {
-        return history;
-    }
+    ui.heading("Rules & profiles");
     if !ready(ui, chat) {
         return None;
     }
@@ -161,7 +128,7 @@ fn inventory(ui: &mut Ui, chat: &mut AgentChat) -> Option<PortalTabOpen> {
                             "{} enabled · {} awaiting review",
                             entry.enabled, entry.awaiting_review
                         ));
-                        open = PortalTabOpen::from_response(&response, || {
+                        open = PortalTabOpen::from_navigation_response(&response, || {
                             PortalTabTarget::RuleProfile {
                                 profile: entry.id.clone(),
                                 rule: None,
@@ -325,7 +292,7 @@ fn linked_notebooks(
                         let response = ui
                             .link(escape_display(&book.title))
                             .tooltip_above(book.id.to_string());
-                        open = PortalTabOpen::from_response(&response, || {
+                        open = PortalTabOpen::from_navigation_response(&response, || {
                             NotebookView::Editor.target(book.id)
                         })
                         .or(open.take());

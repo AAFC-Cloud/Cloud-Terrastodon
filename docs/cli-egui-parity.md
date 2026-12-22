@@ -284,6 +284,36 @@ for user input fails that check. The account templates use
 `$request.account_selectors()` and `$request.tenant_selectors()` to include
 verified aliases when available.
 
+**Save rule proposal** puts a revision in **Awaiting review**. Open it from
+the profile and choose **Enable** to make a new rule active. An existing rule
+keeps its last enabled revision until you apply the proposed update or disable
+the active revision. **Overview** and **Rule history** in the resource
+navigation follow the specific profile or rule.
+
+### Reviewing a request
+
+In a notebook or chat, select **Request** or **Response draft** under the
+review form to inspect the typed values. Select **Rules** to see the current
+profile evaluated against this request. **Would match** identifies an
+inactive revision. A proposed human-read permit, for example, can match
+`help` while the default decision remains **Ask**. Open the rule from the
+warning, review it and enable it, then retry the command to evaluate it again.
+
+**Open request** opens a read-only resource. Middle-click the link to open
+another tab or drag it into a split. Changes in the original editor update
+the draft preview. Only the original form can submit a response. A draft
+preview does not establish that a decision was submitted.
+
+An approval creates a scoped permit in the decision log. **One call** covers
+one invocation. **This cell** and **This notebook** restrict future reuse to
+the selected scope, principal and argument conditions. The choice to include
+agents is explicit. In notebook **Permissions**, select **Saved grants** to
+find revocable permits, including their cell IDs and argument constraints.
+The **Grant** action there permits any arguments for the specified command and
+principal in that notebook. The remaining profile rows preview commands
+without their arguments. A live check also considers actual arguments, any
+required confirmation, applicable denials and resource rights.
+
 ### Updating saved commands
 
 In saved cells and custom prompts, change `| test` to `| safety test`,
@@ -295,10 +325,19 @@ match the new name.
 
 ### Rule history
 
-Select **Rule history** in **Rules & Profiles** for recent checks across
-notebooks and chats in the current workspace. The same link on a profile
-filters the view to that profile. The terminal equivalents are
-`ct safety history` and `ct safety history --profile restricted`.
+Select **History** in the browser controls. The resource navigation provides
+**App history**, **Tab history** and **Authorization requests**. The request
+list covers notebooks and chats across the workspace. **This tab** selects
+checks initiated in this tab in the current window. Open the timestamp for an
+individual request. The request's **Rules** page separates recorded
+contributions from a preview of the current profile. Previews ignore saved
+grants, evaluate each revision independently and never change permissions.
+
+The Shell's **Rule history** link opens the same list. From a profile or a
+rule, **Rule history** limits the list to that profile or to checks where
+the rule contributed. Equivalent commands include `ct safety history`,
+`ct safety history --profile restricted --rule human-reads` and
+`ct safety history --check <id>`.
 
 Search by command, rule ID or type name. Click a command for its argument
 definition. Expand a row to see which rules contributed, follow argument
@@ -313,7 +352,12 @@ about whether a command finished or a model received its result. Repeated
 identical checks on the same attempt appear once. Hypothetical stages inside
 `safety preflight` and `safety test` do not generate attempts.
 
-History starts with new checks. It retains type and command names, effects,
+A window keeps up to 500 recent check snapshots in memory. Values and drafts
+are unavailable for protected inputs. Older or reopened checks show saved
+metadata and recorded rule matches. An inactive rule's hypothetical match
+is a current preview and never appears as a recorded contribution.
+
+Saved history retains type and command names, effects,
 identifiers, decisions and times. It excludes command arguments, rule source,
 tool output, messages and reviewer notes. Deleting a journal leaves this
 independent history intact. The view returns up to 500 recent checks from
@@ -322,6 +366,12 @@ History covers multiple chats. An agent needs an explicit `permit --chat-access`
 for the history command, just as it does for the chat inventory.
 
 ### Testing a profile in a notebook
+
+Use `help | safety test --explain` to include the match for every rule
+revision. Each item in `rules` identifies the revision, its state, its target
+and its isolated verdict. A missing verdict means evaluation was unavailable.
+An `abstain` verdict means the expression made no decision. The normal
+`execute` and `disclose` verdicts still use only enabled rules.
 
 Pipe a command into `safety test` to evaluate its rule decisions without preparing
 or executing the preceding stages. The shell evaluates the supplied selectors
@@ -472,9 +522,9 @@ specific account, tenant, organization, project, or Helix server.
 | Agent Chat thread titles and system prompt template | `ct agent chat rename <chat-id> <title>` for an open thread, `ct agent prompt show`, `ct agent prompt set <prompt>` for future threads, and `ct agent prompt template` for the built-in version |
 | Rules & Profiles | `ct safety profile list`, `show <id>`, `create <id> [--from <source>]` and `use <id>` |
 | Notebook and chat profile selection | `ct notebook create <title> --profile <id>`, `ct notebook profile <book> --profile <id>`, `ct agent chat create --model <model> --profile <id>` and `ct agent chat permissions <chat> --profile <id>` |
-| Rule history in all notebooks and chats | `ct safety history [--profile <id>]` |
+| Rule history in all notebooks and chats | `ct safety history [--profile <id>] [--rule <id>] [--check <id>]` |
 | Rule detail and revision review | `ct safety rule list`, `show <id>`, `add --target both --expression <rule>` and `review <id> --revision <revision> --decision <enable\|keep-disabled\|delete>` each accept `--profile <id>`. |
-| Rule templates and tests | `ct safety rule template human-reads`, `ct safety rule test [--profile <id>] -- <command>` and the shell pipeline `<command> \| safety test [--profile <id>]` |
+| Rule templates and tests | `ct safety rule template human-reads`, `ct safety rule test [--profile <id>] -- <command>` and the shell pipeline `<command> \| safety test [--profile <id>] [--explain]` |
 | Execution plan | `ct safety preflight '<expression>'` previews the current execution policy, resources and deferred checks. |
 | Models, global tool result limits | `ct ollama approvals settings [--max-result-tokens <n>] [--unknown-context-tokens <n>]` |
 | Registry types, Things and references | `ct registry type list [--things-only] [--hide-wrappers]` and `ct registry type show <name>` |

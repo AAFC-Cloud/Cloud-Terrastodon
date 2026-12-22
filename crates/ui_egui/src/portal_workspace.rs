@@ -142,7 +142,7 @@ impl MyApp {
             track_alt_tab_drag(&pane, tab, content_bounds);
             let margin = match &target {
                 PortalTabTarget::Page(page)
-                    if *page != PortalPage::Home
+                    if !matches!(page, PortalPage::Home | PortalPage::History)
                         && !page.is_entra()
                         && !page.is_about_section()
                         && !page.is_audit_section()

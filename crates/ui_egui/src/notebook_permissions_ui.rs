@@ -5,6 +5,7 @@ use crate::inventory_table::show_inventory_result_count;
 use crate::inventory_table::show_inventory_table;
 use crate::load_state::LoadState;
 use crate::notebook_permissions_cache::NotebookPermissionsCache;
+use crate::notebook_permissions_filter::NotebookPermissionsFilter;
 use crate::notebook_permissions_row::NotebookPermissionsRow;
 use crate::notebook_permissions_sort::NotebookPermissionsSort;
 use crate::notebook_permissions_sort_column::NotebookPermissionsSortColumn;
@@ -15,6 +16,7 @@ use crate::portal_tab_target::PortalTabTarget;
 use crate::response_tooltip::ResponseTooltip;
 use crate::rule_profile_picker::show_rule_profile_picker;
 use cloud_terrastodon_execution::ExecutionOrigin;
+use cloud_terrastodon_shell::AgentRuleState;
 use cloud_terrastodon_shell::NotebookId;
 use eframe::egui::Button;
 use eframe::egui::Color32;
@@ -35,7 +37,7 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
     };
     let scope = app.executor.cancellation().clone();
 
-    let (mut human_profile_id, mut sort, mut search, mut write_only, mut granted_only) = {
+    let (mut human_profile_id, mut sort, mut search, mut write_only, mut filter) = {
         let Some(workspace) = app.notebooks.open.get_mut(&notebook_id) else {
             ui.label("Notebook could not be loaded.");
             return;
@@ -45,7 +47,7 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
             workspace.permissions_sort,
             workspace.permissions_search.clone(),
             workspace.permissions_write_only,
-            workspace.permissions_granted_only,
+            workspace.permissions_filter,
         )
     };
 
@@ -90,9 +92,40 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
             260.0,
         );
         ui.checkbox(&mut write_only, "Writes only");
-        ui.checkbox(&mut granted_only, "Granted only");
-        ui.weak("Revoke saved grants here. Disable profile rules in Manage profiles.");
+        ui.selectable_value(&mut filter, NotebookPermissionsFilter::All, "All");
+        ui.selectable_value(&mut filter, NotebookPermissionsFilter::Granted, "Granted");
+        ui.selectable_value(
+            &mut filter,
+            NotebookPermissionsFilter::SavedGrants,
+            "Saved grants",
+        )
+        .tooltip_above("Show only active permits that you can revoke here");
     });
+    ui.weak("Profile rows preview commands without arguments. A run checks the actual arguments, caller and scope.");
+    ui.weak("Saved grants apply to a cell or notebook. Revoke them here. A one-call approval expires after use.");
+    if let Ok(records) = policy.profile_records(&profile.id) {
+        let pending = records
+            .iter()
+            .filter(|record| record.current.state == AgentRuleState::DisabledAwaitingReview)
+            .count();
+        if pending > 0 {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!("Awaiting review ({pending}). Proposed rules are inactive until enabled."),
+            );
+            if let Some(open) =
+                PortalTabOpen::from_navigation_response(&ui.link("Review proposals"), || {
+                    PortalTabTarget::RuleProfile {
+                        profile: profile.id.clone(),
+                        rule: None,
+                    }
+                })
+            {
+                open.apply(app);
+                return;
+            }
+        }
+    }
     ui.add_space(6.0);
 
     let now = Timestamp::now();
@@ -102,7 +135,7 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
     };
     workspace.permissions_search.clone_from(&search);
     workspace.permissions_write_only = write_only;
-    workspace.permissions_granted_only = granted_only;
+    workspace.permissions_filter = filter;
     let key = Id::new(("notebook-permissions", store.notebook_path(notebook_id)));
     let rules_generation = app.agent_chat.rules_generation;
     let version = key
@@ -112,7 +145,7 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
             &human_profile_id,
             &search,
             write_only,
-            granted_only,
+            filter,
             sort,
         ))
         .value();
@@ -152,7 +185,7 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
                     &scope,
                     &search,
                     write_only,
-                    granted_only,
+                    filter,
                     sort,
                 )
                 .inspect_err(|error| {
@@ -338,7 +371,7 @@ pub(crate) fn show_notebook_permissions(app: &mut MyApp, ui: &mut Ui, notebook_i
                                         .frame_when_inactive(false),
                                 )
                                 .tooltip_above(format!(
-                                    "Grant `{}` for {} in this Notebook only.",
+                                    "Grant `{}` with any arguments for {} in this notebook.",
                                     row.command_name,
                                     row.principal.label()
                                 ))

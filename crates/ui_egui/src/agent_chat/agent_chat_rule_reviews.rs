@@ -23,6 +23,7 @@ use eframe::egui::Button;
 use eframe::egui::CollapsingHeader;
 use eframe::egui::ComboBox;
 use eframe::egui::Label;
+use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
 use eframe::egui::TextEdit;
 use eframe::egui::Ui;
@@ -57,24 +58,37 @@ pub(super) fn show_rules(
         None
     };
     let action = if let Some(record) = selected {
-        ui.heading(record.id.as_str());
+        let choice = ui
+            .horizontal_wrapped(|ui| {
+                let mut choice = actions(ui, record);
+                if record.previous.is_some()
+                    && !record.mandatory()
+                    && ui
+                        .small_button("Disable active revision")
+                        .tooltip_above(
+                            "Stop enforcing the previous revision and keep the proposal disabled",
+                        )
+                        .clicked()
+                {
+                    choice = Some(SafetyRuleReviewDecision::KeepDisabled);
+                }
+                choice
+            })
+            .inner;
+        ui.separator();
+        if record.current.state == AgentRuleState::DisabledAwaitingReview {
+            ui.colored_label(ui.visuals().warn_fg_color, if record.previous.is_some() {
+                "Awaiting review. The previous revision stays active until you apply this update."
+            } else {
+                "Awaiting review. This proposal has no effect until you enable it."
+            });
+        }
         show_revision(ui, &record.current);
         ui.push_id("saved-request", |ui| request_inspector(ui, &mut open));
-        let mut choice = ui.horizontal_wrapped(|ui| actions(ui, record)).inner;
         if let Some(previous) = &record.previous {
             ui.separator();
             ui.strong("Still in force until the proposal is reviewed");
             show_revision(ui, previous);
-            if !record.mandatory()
-                && ui
-                    .small_button("Disable rule")
-                    .tooltip_above(
-                        "Stop enforcing this revision and keep the proposed update disabled",
-                    )
-                    .clicked()
-            {
-                choice = Some(SafetyRuleReviewDecision::KeepDisabled);
-            }
         }
         choice.map(|decision| (record, decision))
     } else {
@@ -82,6 +96,14 @@ pub(super) fn show_rules(
         ui.label(
             "Execution and sharing are independent. Each defaults to Ask. Denials take precedence.",
         );
+        let pending = records
+            .iter()
+            .filter(|record| record.current.state == AgentRuleState::DisabledAwaitingReview)
+            .count();
+        if pending > 0 {
+            ui.colored_label(ui.visuals().warn_fg_color,
+                format!("Awaiting review ({pending}). New proposals are inactive. Open a rule to review and enable it."));
+        }
         show_rule_reviews(ui, profile, records, &mut open)
     };
     if let Some((record, decision)) = action {
@@ -115,6 +137,30 @@ pub(super) fn show_rules(
         )
     }) {
         let key = (profile.clone(), rule.cloned());
+        let notice = ui.make_persistent_id(("saved-proposal", &key));
+        if let Some((id, revision)) = ui.data(|data| data.get_temp::<(AgentRuleId, u32)>(notice)) {
+            if records.iter().any(|r| {
+                r.id == id
+                    && r.current.revision == revision
+                    && r.current.state == AgentRuleState::DisabledAwaitingReview
+            }) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(ui.visuals().warn_fg_color, "Saved · Awaiting review");
+                    let response = ui
+                        .link(format!("Review {id}"))
+                        .tooltip_above("Open the proposal to review and enable it");
+                    open = PortalTabOpen::from_navigation_response(&response, || {
+                        PortalTabTarget::RuleProfile {
+                            profile: profile.clone(),
+                            rule: Some(id),
+                        }
+                    })
+                    .or(open.take());
+                });
+            } else {
+                ui.data_mut(|data| data.remove::<(AgentRuleId, u32)>(notice));
+            }
+        }
         let draft = chat
             .shell_rule_drafts
             .entry(key.clone())
@@ -129,11 +175,19 @@ pub(super) fn show_rules(
             let target = draft.target;
             let source = draft.expression.clone();
             let profile = profile.clone();
+            let ctx = ui.ctx().clone();
             chat.saving_shell_rule = Some(key);
             chat.update_rules(ui, move |store| {
                 verify_proposal_source(&source, &expression)?;
-                store.propose_rule(&profile, id.as_ref(), target, expression, description)?;
-                store.load()
+                let saved =
+                    store.propose_rule(&profile, id.as_ref(), target, expression, description)?;
+                let policy = store.load()?;
+                if saved.current.state == AgentRuleState::DisabledAwaitingReview {
+                    ctx.data_mut(|data| {
+                        data.insert_temp(notice, (saved.id, saved.current.revision))
+                    });
+                }
+                Ok(policy)
             });
         }
     }
@@ -300,12 +354,14 @@ fn show_rule_reviews<'a>(
                             current.definition.target().label(),
                             escape_display(&current.definition.summary())
                         ));
-                        if let Some(link) = PortalTabOpen::from_response(&response, || {
-                            PortalTabTarget::RuleProfile {
-                                profile: profile.clone(),
-                                rule: Some(record.id.clone()),
-                            }
-                        }) {
+                        if let Some(link) =
+                            PortalTabOpen::from_navigation_response(&response, || {
+                                PortalTabTarget::RuleProfile {
+                                    profile: profile.clone(),
+                                    rule: Some(record.id.clone()),
+                                }
+                            })
+                        {
                             *open = Some(link);
                         }
                     });
@@ -314,6 +370,13 @@ fn show_rule_reviews<'a>(
                             "Update pending"
                         } else {
                             state(current)
+                        };
+                        let status = if current.state == AgentRuleState::DisabledAwaitingReview {
+                            RichText::new(status)
+                                .color(ui.visuals().warn_fg_color)
+                                .strong()
+                        } else {
+                            RichText::new(status)
                         };
                         ui.add(Label::new(status).truncate())
                             .tooltip_above(format!("Revision {}", current.revision));
@@ -467,6 +530,7 @@ fn show_shell_rule_authoring(
             let can_save = matches!(validation, Some(Ok(_)));
             let failed = matches!(validation, Some(Err(_)));
             let checking = validation.is_none() && !draft.expression.trim().is_empty();
+            ui.weak("Saving creates a proposal. Review and enable it to change permissions.");
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(can_save, Button::new("Save rule proposal"))

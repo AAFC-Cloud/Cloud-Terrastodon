@@ -1,9 +1,10 @@
 use crate::app::MyApp;
+use crate::authorization_request_view::AuthorizationRequestView;
+use crate::authorization_session::AuthorizationSession;
 use crate::background_load;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::chat_view::ChatView;
 use crate::notebook_view::NotebookView;
-use crate::portal_page::PortalPage;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::reflected_table::ReflectedTable;
@@ -15,6 +16,7 @@ use crate::registry_view::request_type;
 use crate::response_tooltip::ResponseTooltip;
 use crate::rule_history_row::RuleHistoryRow;
 use cloud_terrastodon_registry::RegisteredShape;
+use cloud_terrastodon_shell::AgentRuleId;
 use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::RuleHistory;
 use cloud_terrastodon_shell::RuleHistoryEntry;
@@ -39,50 +41,59 @@ type HistorySnapshot = (
 pub(crate) struct RuleHistoryView;
 
 impl RuleHistoryView {
-    fn key(app: &MyApp, profile: Option<&CommandProfileId>) -> Id {
+    fn key(app: &MyApp, profile: Option<&CommandProfileId>, rule: Option<&AgentRuleId>) -> Id {
         Id::new((
             "rule-history",
             app.executor.account_scope().map(|s| s.account_id()),
             profile,
+            rule,
         ))
     }
 
-    pub fn refresh(ui: &mut Ui, app: &MyApp, profile: Option<&CommandProfileId>) {
-        let key = Self::key(app, profile);
+    pub fn refresh(
+        ui: &mut Ui,
+        app: &MyApp,
+        profile: Option<&CommandProfileId>,
+        rule: Option<&AgentRuleId>,
+    ) {
+        let key = Self::key(app, profile, rule);
         background_load::forget::<HistorySnapshot>(ui.ctx(), key);
         ui.ctx().request_repaint();
     }
 
-    pub fn show_history(ui: &mut Ui, app: &mut MyApp, profile: Option<&CommandProfileId>) {
+    pub fn show_history(
+        ui: &mut Ui,
+        app: &mut MyApp,
+        profile: Option<&CommandProfileId>,
+        rule: Option<&AgentRuleId>,
+    ) {
         let mut open = None;
-        ui.horizontal_wrapped(|ui| {
-            open = PortalTabOpen::from_navigation_response(&ui.link("All profiles"), || {
-                PortalTabTarget::Page(PortalPage::AgentChatTools)
-            });
-            if let Some(profile) = profile {
-                ui.weak("›");
-                open = PortalTabOpen::from_navigation_response(&ui.link(profile.as_str()), || {
-                    PortalTabTarget::RuleProfile {
-                        profile: profile.clone(),
-                        rule: None,
-                    }
-                })
-                .or(open.take());
-                ui.separator();
-                open = PortalTabOpen::from_navigation_response(
-                    &ui.link("History for all profiles"),
-                    || PortalTabTarget::RuleHistory(None),
-                )
-                .or(open.take());
-            }
+        ui.heading(if profile.is_some() {
+            "Rule history"
+        } else {
+            "Authorization requests"
         });
-        ui.heading("Rule history");
-        ui.weak(format!("Up to {} recent checks. Expand a row for matched rules and types. Decisions describe policy checks before any manual response.", RuleHistory::LIMIT));
-        let key = Self::key(app, profile);
+        if let Some(rule) = rule {
+            ui.label(format!("Checks where {rule} contributed a decision."));
+        }
+        let key = Self::key(app, profile, rule);
+        let tab = app.tabs.active_id();
+        let filter = ui.make_persistent_id((key, tab, "only-this-tab"));
+        let mut this_tab = ui.data(|d| d.get_temp::<bool>(filter)).unwrap_or(false);
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut this_tab, false, "Everywhere");
+            ui.selectable_value(&mut this_tab, true, "This tab")
+                .tooltip_above("Checks started in this tab during the current session");
+        });
+        ui.data_mut(|d| d.insert_temp(filter, this_tab));
+        ui.weak(format!("Up to {} recent checks. Open a timestamp for the request, or expand a row for matched rules and types. Decisions precede any manual response.", RuleHistory::LIMIT));
         let args = SafetyHistoryArgs {
             profile: profile.cloned(),
+            rule: rule.cloned(),
+            ..Default::default()
         };
         let store = app.agent_chat.approval_store();
+        let session = AuthorizationSession::for_store(ui.ctx(), &store);
         let interval = Duration::from_secs(4);
         ui.ctx().request_repaint_after(interval);
         let state = background_load::load_with_activity(
@@ -107,12 +118,17 @@ impl RuleHistoryView {
                 {
                     return Ok(previous);
                 }
+                let origins = session.origins();
                 let records = args
                     .list(&store)
                     .map(|checks| {
                         checks
                             .into_iter()
-                            .map(RuleHistoryRow::from)
+                            .map(|entry| {
+                                let mut row = RuleHistoryRow::from(entry);
+                                row.source_tab = origins.get(&row.check.check_id).map(|tab| tab.0);
+                                row
+                            })
                             .collect::<Vec<_>>()
                     })
                     .map_err(|error| capture_gui_failure(error, "Loading rule history"));
@@ -130,7 +146,12 @@ impl RuleHistoryView {
                             DiagnosticReportView::new(error).show(ui);
                         }
                         Ok(rows) => {
-                            open = ui.push_id(key, |ui| Self::table(ui, rows)).inner.or(open);
+                            open = ui
+                                .push_id((key, this_tab), |ui| {
+                                    Self::table(ui, rows, this_tab.then_some(tab.0))
+                                })
+                                .inner
+                                .or(open);
                         }
                     }
                 } else {
@@ -146,13 +167,25 @@ impl RuleHistoryView {
         }
     }
 
-    fn table(ui: &mut Ui, rows: &[RuleHistoryRow]) -> Option<PortalTabOpen> {
-        if rows.is_empty() {
+    fn table(ui: &mut Ui, rows: &[RuleHistoryRow], tab: Option<u64>) -> Option<PortalTabOpen> {
+        let mut rows = rows
+            .iter()
+            .filter(|row| tab.is_none() || row.source_tab == tab)
+            .peekable();
+        if rows.peek().is_none() {
             ui.label("No permission checks recorded yet for this selection.");
             return None;
         }
         let columns = [
-            ReflectedTableColumn::new("Checked", "check.checked_at").with_width(215.0),
+            ReflectedTableColumn::new("Checked", "check.checked_at")
+                .with_width(215.0)
+                .with_header_hint("Open the authorization request")
+                .with_navigation(|row| {
+                    Some(PortalTabOpen::Current(
+                        AuthorizationRequestView::Overview
+                            .target(row.get::<RuleHistoryRow>()?.check.check_id),
+                    ))
+                }),
             ReflectedTableColumn::new("Command", "check.command")
                 .with_width(210.0)
                 .groupable()
@@ -188,6 +221,10 @@ impl RuleHistoryView {
                         row.get::<RuleHistoryRow>()?.source_target()?,
                     ))
                 }),
+            ReflectedTableColumn::new("Source tab", "source_tab")
+                .with_width(103.)
+                .groupable()
+                .with_header_hint("Tab that initiated this check, when known in this session"),
             ReflectedTableColumn::new("Matched rules", "rules")
                 .with_width(245.0)
                 .groupable()
@@ -217,7 +254,7 @@ impl RuleHistoryView {
             .initially_descending()
             .show_explorable_with_details(
                 ui,
-                rows.iter(),
+                rows,
                 RuleHistoryRow::id,
                 &mut HashMap::new(),
                 |_| {},
@@ -243,10 +280,9 @@ impl RuleHistoryView {
         }
     }
 
-    fn details(ui: &mut Ui, entry: &RuleHistoryEntry) -> Option<PortalTabOpen> {
+    pub fn matched_rules(ui: &mut Ui, entry: &RuleHistoryEntry) -> Option<PortalTabOpen> {
         let mut open = None;
         ui.horizontal_wrapped(|ui| {
-            ui.strong("Matched rules");
             if entry.contributions.is_empty() {
                 ui.weak("No rule contributed a decision.");
             }
@@ -263,8 +299,13 @@ impl RuleHistoryView {
                 .or(open.take());
             }
         });
+        open
+    }
+
+    pub fn details(ui: &mut Ui, entry: &RuleHistoryEntry) -> Option<PortalTabOpen> {
+        let mut open = Self::matched_rules(ui, entry);
         ui.horizontal_wrapped(|ui| {
-            ui.strong("Request");
+            ui.strong("Request type");
             open = PortalTabOpen::from_navigation_response(&ui.link("$request"), || {
                 RegistryView::Definition(request_type()).target()
             })
@@ -355,7 +396,13 @@ impl<'row> ReflectedTableRowDetails<'row> for RuleHistoryView {
         ScrollArea::vertical()
             .max_height(height)
             .id_salt((entry.checked_at, entry.attempt_id))
-            .show(ui, |ui| Self::details(ui, entry))
+            .show(ui, |ui| {
+                let open =
+                    PortalTabOpen::from_navigation_response(&ui.link("Open request"), || {
+                        AuthorizationRequestView::Overview.target(entry.check_id)
+                    });
+                Self::details(ui, entry).or(open)
+            })
             .inner
     }
 }
@@ -370,6 +417,7 @@ mod tests {
     use cloud_terrastodon_shell::AgentShellCommand;
     use cloud_terrastodon_shell::NotebookCellId;
     use cloud_terrastodon_shell::NotebookId;
+    use cloud_terrastodon_shell::RuleCheckId;
     use cloud_terrastodon_shell::RuleContribution;
     use cloud_terrastodon_shell::RulePhase;
     use cloud_terrastodon_shell::RuleVerdict;
@@ -386,6 +434,7 @@ mod tests {
             "built-in:azure-explicit-identity".parse::<cloud_terrastodon_shell::AgentRuleId>()?;
         let book = NotebookId::new();
         let entry = RuleHistoryEntry {
+            check_id: RuleCheckId::new(),
             checked_at: Timestamp::UNIX_EPOCH,
             phase: RulePhase::Admission,
             decision: RuleVerdict::Deny,
@@ -413,7 +462,7 @@ mod tests {
             &Context::default(),
             "Notebook",
             PointerButton::Primary,
-            |ui| RuleHistoryView::table(ui, &rows),
+            |ui| RuleHistoryView::table(ui, &rows, None),
         );
         assert_eq!(
             source,
@@ -423,7 +472,7 @@ mod tests {
             &Context::default(),
             &command.name,
             PointerButton::Middle,
-            |ui| RuleHistoryView::table(ui, &rows),
+            |ui| RuleHistoryView::table(ui, &rows, None),
         );
         assert_eq!(
             destination,
@@ -449,6 +498,7 @@ mod tests {
             "ct safety history".into(),
             &SafetyHistoryArgs {
                 profile: Some(profile),
+                ..Default::default()
             },
         )?;
         assert!(

@@ -90,6 +90,7 @@ impl MyApp {
             && !target.page().is_audit_section()
             && !target.page().is_pim_section()
             && !target.page().is_shell_section()
+            && target.page() != PortalPage::History
             && !matches!(
                 target,
                 PortalTabTarget::Page(PortalPage::Home)
@@ -108,7 +109,11 @@ impl MyApp {
                     | PortalTabTarget::HelixServer { .. }
             );
         // Home places its account control beside the services heading.
-        let show_picker = target.page() != PortalPage::Home && show_account_in_tab_header(&target);
+        let show_picker = !matches!(
+            target,
+            PortalTabTarget::AuthorizationRequest { .. } | PortalTabTarget::RuleHistory(None)
+        ) && target.page() != PortalPage::Home
+            && show_account_in_tab_header(&target);
         let tabs_collapsed = self.tabs.pane_tabs_rail(pane).collapsed_vertically;
         let mut main = self.main_navigation_state(pane);
         let resource_collapsed = target_has_resource_navigation(&target)
@@ -257,9 +262,15 @@ impl MyApp {
             }
             PortalTabTarget::LocalPath(path) => local_path_ui(self, ui, &path),
             PortalTabTarget::Page(PortalPage::Home) => portal_home(self, ui),
-            PortalTabTarget::Page(PortalPage::History) => self.show_portal_history(ui),
+            target @ (PortalTabTarget::Page(PortalPage::History)
+            | PortalTabTarget::TabHistory
+            | PortalTabTarget::RuleHistory(None)
+            | PortalTabTarget::AuthorizationRequest { .. }) => {
+                self.show_history_resource(ui, &target)
+            }
             target @ (PortalTabTarget::Chat { .. }
-            | PortalTabTarget::RuleHistory(_)
+            | PortalTabTarget::RuleHistory(Some(_))
+            | PortalTabTarget::RuleActivity { .. }
             | PortalTabTarget::RuleProfile { .. }
             | PortalTabTarget::ChatCreate
             | PortalTabTarget::Page(
@@ -401,8 +412,12 @@ pub(crate) fn target_has_resource_navigation(target: &PortalTabTarget) -> bool {
                 || page.is_audit_section()
                 || page.is_pim_section()
                 || page.is_shell_section()
+                || *page == PortalPage::History
         }
         PortalTabTarget::Chat { .. }
+        | PortalTabTarget::TabHistory
+        | PortalTabTarget::AuthorizationRequest { .. }
+        | PortalTabTarget::RuleActivity { .. }
         | PortalTabTarget::RuleHistory(_)
         | PortalTabTarget::RuleProfile { .. }
         | PortalTabTarget::ChatCreate

@@ -1,7 +1,10 @@
 use crate::AgentApprovalStore;
+use crate::AgentRuleId;
 use crate::CommandProfileId;
+use crate::RuleCheckId;
 use crate::RuleContribution;
 use crate::RuleHistoryEntry;
+use crate::RuleHistoryObserver;
 use crate::RulePhase;
 use crate::RuleVerdict;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
@@ -18,6 +21,7 @@ use std::io::Seek;
 use std::io::SeekFrom;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::SystemTime;
 use tempfile::NamedTempFile;
 
@@ -27,12 +31,14 @@ use tempfile::NamedTempFile;
 #[derive(Debug, Clone)]
 pub struct RuleHistory {
     directory: PathBuf,
+    observer: Option<Arc<dyn RuleHistoryObserver>>,
 }
 
 impl AgentApprovalStore {
     pub fn history(&self) -> RuleHistory {
         RuleHistory {
             directory: self.directory().to_owned(),
+            observer: self.history_observer.clone(),
         }
     }
 }
@@ -50,10 +56,15 @@ impl RuleHistory {
         decision: RuleVerdict,
         contributions: Vec<RuleContribution>,
     ) {
-        if let Some(entry) =
+        let Some(entry) =
             RuleHistoryEntry::from_request(request, profile, phase, decision, contributions)
-            && let Err(error) = self.append(&entry)
-        {
+        else {
+            return;
+        };
+        if let Some(observer) = &self.observer {
+            observer.checked(&entry, (!request.has_hidden_inputs()).then_some(request));
+        }
+        if let Err(error) = self.append(&entry) {
             // A history write failure cannot change a live decision, including
             // one that has already consumed a limited-use permit.
             tracing::warn!(error = %format!("{error:#}"), "Could not save rule history");
@@ -126,6 +137,15 @@ impl RuleHistory {
     /// inspects a prepared request more than once before consuming permission.
     /// Preserve changes in the decision, profile, matched rules and effects.
     pub fn recent(&self, profile: Option<&CommandProfileId>) -> Result<Vec<RuleHistoryEntry>> {
+        self.matching(profile, None, None)
+    }
+
+    pub(crate) fn matching(
+        &self,
+        profile: Option<&CommandProfileId>,
+        rule: Option<&AgentRuleId>,
+        check: Option<RuleCheckId>,
+    ) -> Result<Vec<RuleHistoryEntry>> {
         let lock = match File::open(self.directory.join("rule-history.lock")) {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -146,9 +166,23 @@ impl RuleHistory {
             return Ok(entries);
         };
         for line in bytes[..end].rsplit(|byte| *byte == b'\n') {
-            let entry: RuleHistoryEntry =
+            let mut entry: RuleHistoryEntry =
                 facet_json::from_slice(line).wrap_err("Reading a saved rule history entry")?;
-            let selected = profile.is_none_or(|id| *id == entry.profile);
+            entry.check_id.resolve_legacy(line)?;
+            let selected = profile.is_none_or(|id| *id == entry.profile)
+                && rule
+                    .is_none_or(|id| entry.contributions.iter().any(|matched| &matched.id == id));
+            if let Some(id) = check {
+                // A specific link can address a repeated check even if its
+                // row is grouped under a newer identical check in the list.
+                if entry.check_id == id {
+                    if selected {
+                        entries.push(entry);
+                    }
+                    break;
+                }
+                continue;
+            }
             if let Some(attempt) = entry.attempt_id {
                 let key = (attempt, entry.phase, entry.call, entry.run);
                 if !selected {
@@ -248,6 +282,7 @@ mod tests {
             .await?;
         let preview = SafetyHistoryArgs {
             profile: Some(CommandProfileId::default()),
+            ..Default::default()
         };
         let initial = preview.list(&store)?;
         assert_eq!(initial.len(), 1);
@@ -260,8 +295,26 @@ mod tests {
             &request,
             &profile,
             RulePhase::Admission,
-            RuleVerdict::Permit,
+            RuleVerdict::Ask,
             vec![],
+        );
+        let latest = preview.list(&store)?;
+        assert_eq!(latest.len(), 1);
+        assert_ne!(latest[0].check_id, initial[0].check_id);
+        let exact = SafetyHistoryArgs {
+            check: Some(initial[0].check_id),
+            ..Default::default()
+        };
+        assert_eq!(exact.list(&store)?, initial);
+        history.record(
+            &request,
+            &profile,
+            RulePhase::Admission,
+            RuleVerdict::Permit,
+            vec![RuleContribution {
+                id: "human-reads".parse()?,
+                verdict: RuleVerdict::Permit,
+            }],
         );
         history.record(
             &request,
@@ -283,6 +336,15 @@ mod tests {
         assert_eq!(rows[0].phase, RulePhase::Disclosure);
         assert_eq!(rows[1].decision, RuleVerdict::Permit);
         assert_eq!(rows[2].decision, RuleVerdict::Ask);
+        let mut matched = SafetyHistoryArgs {
+            rule: Some("human-reads".parse()?),
+            ..preview
+        };
+        assert_eq!(matched.list(&reopened)?, vec![rows[1].clone()]);
+        matched.check = Some(rows[2].check_id);
+        assert!(matched.list(&reopened)?.is_empty());
+        matched.rule = None;
+        assert_eq!(matched.list(&reopened)?, vec![rows[2].clone()]);
         assert_eq!(SafetyHistoryArgs::default().list(&reopened)?.len(), 4);
         let text = fs::read_to_string(dir.path().join("rule-history.ndjson"))?;
         for excluded in [
@@ -293,6 +355,42 @@ mod tests {
         ] {
             assert!(!text.contains(excluded));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn older_history_links_survive_reopening_and_removing_earlier_records() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = AgentApprovalStore::new(dir.path().into());
+        let history = store.history();
+        let entry = RuleHistoryEntry::from_request(
+            &request(NotebookId::new(), NotebookCellId::new())?,
+            &CommandProfileId::base(),
+            RulePhase::Admission,
+            RuleVerdict::Ask,
+            vec![],
+        )
+        .unwrap();
+        history.append(&entry)?;
+        let path = dir.path().join("rule-history.ndjson");
+        let mut old: facet_value::Value = facet_json::from_str(&facet_json::to_string(&entry)?)?;
+        old.as_object_mut().unwrap().remove("check_id").unwrap();
+        let old_line = format!("{}\n", facet_json::to_string(&old)?);
+        // A reader may encounter a mixed log after an upgrade. Opening
+        // an old record must not change its bytes or use its file offset.
+        let mixed = format!("{}{old_line}", fs::read_to_string(&path)?);
+        fs::write(&path, &mixed)?;
+        let saved = history.recent(None)?.remove(0);
+        assert_ne!(saved.check_id, RuleCheckId::legacy());
+        assert_ne!(saved.check_id, entry.check_id);
+        assert_eq!(fs::read_to_string(&path)?, mixed);
+        fs::write(&path, old_line)?;
+        let reopened = AgentApprovalStore::new(dir.path().into());
+        let link = SafetyHistoryArgs {
+            check: Some(saved.check_id),
+            ..Default::default()
+        };
+        assert_eq!(link.list(&reopened)?, vec![saved]);
         Ok(())
     }
 

@@ -4,6 +4,7 @@ use crate::CallCommand;
 use crate::CommandProfileId;
 use crate::NotebookCellId;
 use crate::NotebookId;
+use crate::RuleCheckId;
 use crate::RuleContribution;
 use crate::RulePhase;
 use crate::RuleVerdict;
@@ -24,6 +25,10 @@ use uuid::Uuid;
 /// only when inspecting the record.
 #[derive(Debug, Clone, Eq, PartialEq, Facet)]
 pub struct RuleHistoryEntry {
+    /// Stable identity for links. Each evaluation has its own ID, even when
+    /// several operations are reviewed in a single attempt.
+    #[facet(default = RuleCheckId::legacy())]
+    pub check_id: RuleCheckId,
     pub checked_at: Timestamp,
     pub profile: CommandProfileId,
     pub surface: ExpressionSurface,
@@ -78,6 +83,7 @@ impl RuleHistoryEntry {
                 .collect()
         });
         Some(Self {
+            check_id: RuleCheckId::new(),
             checked_at: Timestamp::now(),
             profile: profile.clone(),
             surface,

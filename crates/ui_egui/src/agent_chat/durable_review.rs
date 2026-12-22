@@ -5,6 +5,8 @@ use super::durable_chat::typed_result;
 use super::durable_grant_promotion::DurableGrantPromotion;
 use super::durable_page::DurablePage;
 use super::review_stage_details::show_stage_details;
+use crate::authorization_draft::AuthorizationDraft;
+use crate::authorization_review::AuthorizationReview;
 use crate::response_tooltip::ResponseTooltip;
 use crate::review_response_draft_editor::ReviewResponseDraftEditor as Editor;
 use cloud_terrastodon_execution::CallerPrincipal;
@@ -349,6 +351,17 @@ impl DurableReview {
                         ui.strong(&request.operation);
                         show_stage_details(ui, stage);
                         valid &= editor.show(ui, request, once);
+                        if !app.demo_mode {
+                            app.navigation = AuthorizationReview::inline(
+                                ui,
+                                app.rules,
+                                &chat.status.profile,
+                                request,
+                                AuthorizationDraft::Execution(Box::new(editor.draft())),
+                                app.scope,
+                            )
+                            .or(app.navigation.take());
+                        }
                         if let Some(refinement) =
                             AgentChatRuleRefinement::button(ui, &stage.review.stage)
                         {
@@ -439,6 +452,34 @@ impl DurableReview {
                         ui.selectable_value(stop, true, "Stop");
                     });
                 }
+                let draft = AuthorizationDraft::disclosure(*share, reason, *stop);
+                if !app.demo_mode {
+                    for (index, item) in call
+                        .stages
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, item)| item.review.stage.will_execute)
+                    {
+                        let request = item.restored().stage.to_decision_request(
+                            ExecutionOrigin::Agent,
+                            chat.review_scope(call.id),
+                        );
+                        ui.push_id(("disclosure-review", call.id, index), |ui| {
+                            if call.stages.len() > 1 {
+                                ui.strong(&request.operation);
+                            }
+                            app.navigation = AuthorizationReview::inline(
+                                ui,
+                                app.rules,
+                                &chat.status.profile,
+                                &request,
+                                draft.clone(),
+                                app.scope,
+                            )
+                            .or(app.navigation.take());
+                        });
+                    }
+                }
                 let promote = *share || !*stop;
                 let mut valid = !*share || available;
                 if promote && !deferred.is_empty() {
@@ -464,14 +505,7 @@ impl DurableReview {
                         promotion.append(submission, *index)?;
                     }
                 }
-                Ok(Some(if *share {
-                    ChatReviewChoice::Share
-                } else {
-                    ChatReviewChoice::Deny {
-                        reason: (!reason.trim().is_empty()).then(|| reason.trim().to_owned()),
-                        stop: *stop,
-                    }
-                }))
+                Ok(draft.disclosure_choice())
             }
         }
     }

@@ -12,6 +12,7 @@ use crate::response_tooltip::ResponseTooltip;
 use crate::scope_navigation::navigation_tile;
 use crate::sidebar_state::SidebarState;
 use cloud_terrastodon_shell::AgentChatThreadId;
+use cloud_terrastodon_shell::AgentRuleId;
 use cloud_terrastodon_shell::CommandProfileId;
 use eframe::egui::Frame;
 use eframe::egui::Image;
@@ -44,7 +45,14 @@ pub(crate) fn show_shell_navigation(
             )),
             _ => None,
         };
-        show_shell_header_bar(ui, chat);
+        match target {
+            PortalTabTarget::RuleProfile { profile, rule } => {
+                rule_header(ui, profile, rule.as_ref())
+            }
+            PortalTabTarget::RuleActivity { profile, rule } => rule_header(ui, profile, Some(rule)),
+            PortalTabTarget::RuleHistory(Some(profile)) => rule_header(ui, profile, None),
+            _ => show_shell_header_bar(ui, chat),
+        }
         None
     };
     let pane = app.tabs.active_pane();
@@ -164,6 +172,15 @@ pub(crate) fn show_sidebar(
                         }
                         parent_link(ui, expanded, "All notebooks", PortalPage::Notebooks).or(open)
                     }
+                    PortalTabTarget::RuleProfile { profile, rule } => {
+                        rule_links(ui, expanded, profile, rule.as_ref(), false)
+                    }
+                    PortalTabTarget::RuleHistory(Some(profile)) => {
+                        rule_links(ui, expanded, profile, None, true)
+                    }
+                    PortalTabTarget::RuleActivity { profile, rule } => {
+                        rule_links(ui, expanded, profile, Some(rule), true)
+                    }
                     _ => shell_links(
                         ui,
                         expanded,
@@ -175,6 +192,81 @@ pub(crate) fn show_sidebar(
                 .inner
         },
     )
+}
+
+fn rule_header(ui: &mut Ui, profile: &CommandProfileId, rule: Option<&AgentRuleId>) {
+    Frame::NONE
+        .inner_margin(Margin::symmetric(12, 4))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.add(
+                    Image::new(page_icon(PortalPage::AgentChatTools))
+                        .fit_to_exact_size(Vec2::splat(30.0)),
+                );
+                ui.vertical(|ui| {
+                    let title = rule.map_or_else(|| profile.as_str(), AgentRuleId::as_str);
+                    ui.add(Label::new(RichText::new(title).strong().size(22.)).truncate())
+                        .tooltip_above(title);
+                    if rule.is_some() {
+                        ui.weak(format!("Shell rule · {profile}"));
+                    } else {
+                        ui.weak("Rule profile");
+                    }
+                });
+            });
+        });
+}
+
+fn rule_links(
+    ui: &mut Ui,
+    expanded: bool,
+    profile: &CommandProfileId,
+    rule: Option<&AgentRuleId>,
+    history: bool,
+) -> Option<PortalTabOpen> {
+    let mut open = navigation_tile(
+        ui,
+        "Overview",
+        page_icon(PortalPage::AgentChatTools),
+        !history,
+        expanded,
+        || PortalTabTarget::RuleProfile {
+            profile: profile.clone(),
+            rule: rule.cloned(),
+        },
+    );
+    open = navigation_tile(
+        ui,
+        "Rule history",
+        page_icon(PortalPage::History),
+        history,
+        expanded,
+        || match rule {
+            Some(rule) => PortalTabTarget::RuleActivity {
+                profile: profile.clone(),
+                rule: rule.clone(),
+            },
+            None => PortalTabTarget::RuleHistory(Some(profile.clone())),
+        },
+    )
+    .or(open);
+    if rule.is_some() {
+        ui.separator();
+        navigation_tile(
+            ui,
+            "Profile",
+            include_image!("../assets/back.svg"),
+            false,
+            expanded,
+            || PortalTabTarget::RuleProfile {
+                profile: profile.clone(),
+                rule: None,
+            },
+        )
+        .or(open)
+    } else {
+        parent_link(ui, expanded, "All profiles", PortalPage::AgentChatTools).or(open)
+    }
 }
 
 fn shell_links(
@@ -207,6 +299,17 @@ fn shell_links(
             || PortalTabTarget::Page(page),
         )
         .or(open);
+        if page == PortalPage::AgentChatTools {
+            open = navigation_tile(
+                ui,
+                "Rule history",
+                page_icon(PortalPage::History),
+                false,
+                expanded,
+                || PortalTabTarget::RuleHistory(None),
+            )
+            .or(open);
+        }
     }
     open
 }
@@ -355,6 +458,40 @@ mod tests {
             data: None,
         })]);
         (labels, open.expect("navigation click"))
+    }
+
+    #[test]
+    fn rule_navigation_keeps_the_profile_and_rule_when_switching_to_history() -> eyre::Result<()> {
+        let chat = AgentChat::default();
+        let profile = CommandProfileId::new("synthetic")?;
+        let id: AgentRuleId = "permit-help".parse()?;
+        let overview = PortalTabTarget::RuleProfile {
+            profile: profile.clone(),
+            rule: Some(id.clone()),
+        };
+        let history = PortalTabTarget::RuleActivity {
+            profile: profile.clone(),
+            rule: id,
+        };
+        let (labels, action) = click(&chat, None, &overview, "Rule history");
+        assert!(
+            !labels
+                .iter()
+                .any(|name| name == "Chats" || name == "System prompt")
+        );
+        assert_eq!(action, PortalTabOpen::Current(history.clone()));
+        assert_eq!(
+            click(&chat, None, &history, "Overview").1,
+            PortalTabOpen::Current(overview)
+        );
+        assert_eq!(
+            click(&chat, None, &history, "Profile").1,
+            PortalTabOpen::Current(PortalTabTarget::RuleProfile {
+                profile,
+                rule: None
+            })
+        );
+        Ok(())
     }
 
     #[test]

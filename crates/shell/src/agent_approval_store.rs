@@ -6,6 +6,7 @@ use crate::AgentRuleId;
 use crate::AgentRuleRecord;
 use crate::CommandProfileId;
 use crate::NotebookStore;
+use crate::RuleHistoryObserver;
 use crate::RuleTarget;
 use crate::ShellRuleExpression;
 use cloud_terrastodon_auth_types::CloudTerrastodonAccountId;
@@ -19,6 +20,7 @@ use std::fs::OpenOptions;
 use std::io::ErrorKind;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 use tempfile::NamedTempFile;
 
@@ -29,6 +31,7 @@ use tempfile::NamedTempFile;
 #[derive(Debug, Clone)]
 pub struct AgentApprovalStore {
     directory: PathBuf,
+    pub(crate) history_observer: Option<Arc<dyn RuleHistoryObserver>>,
 }
 
 static RULES_GENERATION: std::sync::Mutex<std::collections::BTreeMap<PathBuf, u64>> =
@@ -74,7 +77,16 @@ impl AgentApprovalStore {
 
     /// Use a separate app-home directory for an embedded application or tests.
     pub fn new(directory: PathBuf) -> Self {
-        Self { directory }
+        Self {
+            directory,
+            history_observer: None,
+        }
+    }
+
+    /// Attach a session-only observer to the checks initiated by this host.
+    pub fn with_history_observer(mut self, observer: Arc<dyn RuleHistoryObserver>) -> Self {
+        self.history_observer = Some(observer);
+        self
     }
 
     pub fn chats(&self) -> crate::agent_chat::ChatStore {

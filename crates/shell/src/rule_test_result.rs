@@ -1,4 +1,5 @@
 use crate::CommandProfileId;
+use crate::RuleMatchPreview;
 use crate::RuleVerdict;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use facet::Facet;
@@ -14,5 +15,8 @@ pub struct RuleTestResult {
     pub disclose: RuleVerdict,
     pub effective_execute: RuleVerdict,
     pub effective_disclose: RuleVerdict,
+    /// Independent revision previews, only when requested with --explain.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub rules: Option<Vec<RuleMatchPreview>>,
 }
 cloud_terrastodon_registry::register_thing!(RuleTestResult);

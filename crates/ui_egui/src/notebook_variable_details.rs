@@ -100,7 +100,7 @@ impl NotebookVariableDetails<'_> {
             );
         ui.data_mut(|data| data.insert_temp(heights_id, details.heights));
         let navigation = navigation
-            .map(NotebookOutputAction::OpenDirectory)
+            .map(NotebookOutputAction::Open)
             .or(details.action);
         let result = if let Some((old, name)) = details.rename {
             variables.rename(&old, &name)
@@ -219,7 +219,7 @@ impl<'row> ReflectedTableRowDetails<'row> for NotebookVariableDetails<'_> {
             ui.ctx().request_repaint();
         }
         match action {
-            Some(NotebookOutputAction::OpenDirectory(open)) => Some(open),
+            Some(NotebookOutputAction::Open(open)) => Some(open),
             Some(action) => {
                 self.action = Some(action);
                 None

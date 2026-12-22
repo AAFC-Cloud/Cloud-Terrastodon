@@ -1,4 +1,5 @@
 use crate::agent_chat::show_markdown;
+use crate::authorization_session::AuthorizationSession;
 use crate::capture_gui_failure::capture_gui_failure;
 use crate::gui_work_cache::GuiWorkCache;
 use crate::portal_page::PortalPage;
@@ -543,7 +544,15 @@ impl NotebookCell {
         self.runtime_approval = None;
     }
 
-    fn show_runtime_approval(&mut self, ui: &mut Ui, log: &OperationAuthorizationDecisionLog) {
+    fn show_runtime_approval(
+        &mut self,
+        ui: &mut Ui,
+        log: &OperationAuthorizationDecisionLog,
+        executor: &CloudTerrastodonExecutor,
+        profile: &CommandProfileId,
+        demo_mode: bool,
+        navigation: &mut Option<PortalTabOpen>,
+    ) {
         if let Some(Err(error)) = crate::background_load::receive(&mut self.runtime_grant) {
             self.error = Some(capture_gui_failure(
                 error,
@@ -569,7 +578,7 @@ impl NotebookCell {
         self.last_layout = None;
         ui.separator();
         ui.strong("Waiting for permission");
-        if approval.show(ui)
+        if approval.show_review(ui, executor, profile, demo_mode, navigation)
             && let Some((approval, sender)) = self.runtime_approval.take()
         {
             let log = log.clone();
@@ -895,11 +904,12 @@ impl NotebookCell {
                     Err(error) => self.error = Some(capture_gui_failure(error, "Notebook authorization failed")),
                 }
             }
-            self.show_runtime_approval(ui, decision_log);
+            let mut review_navigation = None;
+            self.show_runtime_approval(ui, decision_log, executor, &human_profile.id, demo_mode, &mut review_navigation);
             if let Some(approval) = &mut self.pending_approval {
                 ui.separator();
                 ui.strong("Review operation");
-                let submission = approval.show(ui);
+                let submission = approval.show_review(ui, executor, &human_profile.id, demo_mode, &mut review_navigation);
                 let cancel = ui.button("Cancel").clicked();
                 if submission && let Some(approval) = self.pending_approval.take() {
                     self.last_layout = None;
@@ -991,6 +1001,8 @@ impl NotebookCell {
                 toolbar
             } else if advance_cell {
                 Some(NotebookCellAction::Advance)
+            } else if let Some(open) = review_navigation {
+                Some(NotebookCellAction::Output(NotebookOutputAction::Open(open)))
             } else if let Some(output_action) = output_action {
                 Some(NotebookCellAction::Output(output_action))
             } else if (source_committed || run) && self.source != self.synced_source {
@@ -1408,9 +1420,11 @@ impl NotebookCell {
         let source = self.source.clone();
         let variables = variables.clone();
         let human_profile = human_profile.clone();
-        let history =
-            AgentApprovalStore::for_demo_scope(executor.account_scope().map(|s| s.account_id()))
-                .history();
+        let history = AuthorizationSession::observe(
+            ctx,
+            AgentApprovalStore::for_demo_scope(executor.account_scope().map(|s| s.account_id())),
+        )
+        .history();
         let decision_log = decision_log.clone();
         self.auto_run_due = None;
         self.clear_result();
@@ -1573,6 +1587,10 @@ impl NotebookCell {
         let mut variables = variables.clone();
         let ctx = ctx.clone();
         let command = self.source.clone();
+        let store = AuthorizationSession::observe(
+            &ctx,
+            AgentApprovalStore::for_demo_scope(executor.account_scope().map(|s| s.account_id())),
+        );
         let logs = NotebookCellLogs::new(self.last_log_cursor);
         let span = logs.span(self.id);
         let cancellation = tracker.spawn_cancellable(
@@ -1582,9 +1600,6 @@ impl NotebookCell {
             async move |scope| {
                 let result = async {
                     let executor = job_executor.with_cancellation_scope(scope);
-                    let store = AgentApprovalStore::for_demo_scope(
-                        executor.account_scope().map(|s| s.account_id()),
-                    );
                     let agent = if !executor.caller().is_human()
                         || expression.notebook_agent_access()? != NotebookAgentAccess::None
                     {

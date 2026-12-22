@@ -29,6 +29,9 @@ pub struct SafetyTestArgs {
     /// Require this disclosure verdict for every tested stage, before the Ask fallback.
     #[facet(figue::named)]
     pub disclose: Option<RuleVerdict>,
+    /// Show each revision's match, including disabled rules and proposals awaiting review.
+    #[facet(figue::named, default)]
+    pub explain: bool,
 }
 
 impl SafetyTestArgs {
@@ -54,7 +57,8 @@ impl SafetyTestArgs {
             .profile
             .or_else(|| variables.map(|v| v.rule_profile.clone()))
             .unwrap_or_default();
-        let profile = rule_store.load()?.profile(&id)?;
+        let policy = rule_store.load()?;
+        let profile = policy.profile(&id)?;
         let now = Timestamp::now();
         let mut results = Vec::with_capacity(stages.len());
         for stage in stages {
@@ -101,6 +105,15 @@ impl SafetyTestArgs {
                 disclose,
                 effective_execute: execute.effective(),
                 effective_disclose: disclose.effective(),
+                rules: if self.explain {
+                    Some(
+                        policy
+                            .preview_rules(&profile.id, &request, now, executor.cancellation())
+                            .await?,
+                    )
+                } else {
+                    None
+                },
             });
         }
         Ok(CliOutput::facet(results))
@@ -214,6 +227,84 @@ mod tests {
             assert_eq!(store.load()?.active_profile_id(), &CommandProfileId::base());
             eyre::Ok(())
         }).await
+    }
+
+    #[tokio::test]
+    async fn explain_help_shows_the_inactive_proposal_without_changing_the_verdict() -> Result<()> {
+        use crate::AgentRuleState;
+        use crate::SafetyRuleTemplate;
+        use crate::SafetyRuleTemplateArgs;
+        let dir = tempfile::tempdir()?;
+        let store = AgentApprovalStore::new(dir.path().into());
+        let profile = CommandProfileId::base();
+        let permit = store.propose_rule(
+            &profile,
+            None,
+            RuleTarget::Execute,
+            SafetyRuleTemplateArgs {
+                template: SafetyRuleTemplate::HumanReads,
+                account: None,
+                tenant: None,
+            }
+            .expression()?,
+            None,
+        )?;
+        CancellationToken::new()
+            .with_async_scope(async |scope| {
+                let executor = CloudTerrastodonExecutor::new(
+                    WorkCache::temporary()?,
+                    Arc::new(AnonymousAuthenticationProvider),
+                    scope,
+                );
+                let vars = ShellVariables::default();
+                let inspect = async || {
+                    let prepared = "help | safety test --explain"
+                        .parse::<Expression>()?
+                        .prepare_notebook_with_variables_in(&executor, Some(&vars), true, &store)
+                        .await?;
+                    let output = prepared.invoke_with_rule_store(&executor, &store).await?;
+                    let rows = output.peek_facet().unwrap().get::<Vec<RuleTestResult>>()?;
+                    eyre::Ok(rows[0].clone())
+                };
+                let pending = inspect().await?;
+                assert_eq!(pending.execute, RuleVerdict::Abstain);
+                assert_eq!(pending.effective_execute, RuleVerdict::Ask);
+                let rule = pending
+                    .rules
+                    .unwrap()
+                    .into_iter()
+                    .find(|r| r.id == permit.id)
+                    .unwrap();
+                assert_eq!(rule.state, AgentRuleState::DisabledAwaitingReview);
+                assert_eq!(rule.verdict, Some(RuleVerdict::Permit));
+                assert!(rule.matches(RulePhase::Admission));
+                assert!(!rule.matches(RulePhase::Disclosure));
+                store.review_profile_rule(&profile, &permit.id, 1, true)?;
+                store.propose_rule(
+                    &profile,
+                    Some(&permit.id),
+                    RuleTarget::Both,
+                    "deny --reason test".parse()?,
+                    None,
+                )?;
+                let edited = inspect().await?;
+                assert_eq!(edited.execute, RuleVerdict::Permit);
+                assert_eq!(edited.disclose, RuleVerdict::Abstain);
+                let rows = edited
+                    .rules
+                    .unwrap()
+                    .into_iter()
+                    .filter(|r| r.id == permit.id)
+                    .collect::<Vec<_>>();
+                assert_eq!(rows.len(), 2);
+                assert_eq!(rows[0].state, AgentRuleState::DisabledAwaitingReview);
+                assert_eq!(rows[0].verdict, Some(RuleVerdict::Deny));
+                assert_eq!(rows[1].state, AgentRuleState::Enabled);
+                assert_eq!(rows[1].verdict, Some(RuleVerdict::Permit));
+                assert!(store.history().recent(None)?.is_empty());
+                eyre::Ok(())
+            })
+            .await
     }
 
     #[tokio::test]

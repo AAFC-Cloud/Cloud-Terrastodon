@@ -160,6 +160,7 @@ impl<'a> ReviewPage<'a> {
                 CancellationToken::new()
                     .with_scope(|scope| {
                         let mut page = DurablePage {
+                            demo_mode: false,
                             tab: PortalTabId(0),
                             mods: None,
                             agent_chat: &mut self.agent,
@@ -337,6 +338,18 @@ async fn execution_review_uses_the_pinned_disclosure_rule() -> Result<()> {
         }
         let chat = pending_chat_with_profile(&rules, "echo sample", profile)?;
         let mut page = ReviewPage::new(&rules, 820.0)?;
+        page.click(&chat, "Request");
+        page.click(&chat, "JSON");
+        assert!(page.labels(&chat).iter().any(|label| label == "Copy JSON"));
+        page.click(&chat, "Response draft");
+        page.click(&chat, "Facet Pretty");
+        assert!(
+            page.labels(&chat)
+                .iter()
+                .any(|label| label == "Copy Facet Pretty")
+        );
+        assert!(!page.submitted);
+        page.click(&chat, "Summary");
         let approved = page.submit(&chat).await?;
         assert_eq!(approved.calls[0].execution, ChatGate::Approved);
         let Some(ChatReviewChoice::Run { sharing, .. }) = &approved.calls[0].review else {
@@ -380,6 +393,15 @@ async fn deferred_grants_publish_with_disclosure_unless_the_reply_stops() -> Res
         assert_eq!(deferred, &[0]);
         assert_eq!(granted, &[0]);
         let disclosure = finish_call(&rules, &approved, true)?;
+        page.click(&disclosure, "Response draft");
+        page.click(&disclosure, "JSON");
+        assert!(
+            page.labels(&disclosure)
+                .iter()
+                .any(|label| label == "Copy JSON")
+        );
+        assert!(!page.submitted);
+        page.click(&disclosure, "Summary");
         let labels = page.labels(&disclosure);
         assert!(labels.iter().any(|text| text == "saved output"));
         page.click(&disclosure, "Permit future calls");

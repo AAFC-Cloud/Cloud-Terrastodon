@@ -1,4 +1,6 @@
 use crate::app::MyApp;
+use crate::authorization_request_view::AuthorizationRequestView;
+use crate::icons::page_icon;
 use crate::icons::portal_target_icon;
 use crate::icons::resource_icon;
 use crate::portal_history_entry::PortalHistoryEntry;
@@ -10,9 +12,14 @@ use crate::portal_tab_id::PortalTabId;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
 use crate::response_tooltip::ResponseTooltip;
+use crate::rule_history_view::RuleHistoryView;
+use crate::scope_navigation::navigation_tile;
 use eframe::egui::Atom;
 use eframe::egui::Button;
+use eframe::egui::CentralPanel;
+use eframe::egui::Frame;
 use eframe::egui::Image;
+use eframe::egui::Margin;
 use eframe::egui::RichText;
 use eframe::egui::ScrollArea;
 use eframe::egui::Ui;
@@ -28,7 +35,7 @@ impl MyApp {
     }
 
     pub(crate) fn record_portal_visit_to(&mut self, target: PortalTabTarget, tab: PortalTabId) {
-        if target == PortalTabTarget::Page(PortalPage::History) {
+        if target.page() == PortalPage::History {
             return;
         }
         let resource_kind = match &target {
@@ -60,16 +67,67 @@ impl MyApp {
         });
     }
 
-    pub(crate) fn show_portal_history(&mut self, ui: &mut Ui) {
+    pub(crate) fn show_history_resource(&mut self, ui: &mut Ui, target: &PortalTabTarget) {
+        let pane = self.tabs.active_pane();
+        let mut sidebar = self.tabs.pane_resource_navigation(pane);
+        let request = matches!(target, PortalTabTarget::AuthorizationRequest { .. });
+        let heading = if request {
+            "Authorization request"
+        } else {
+            "History"
+        };
+        Frame::NONE
+            .inner_margin(Margin::symmetric(12, 6))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        Image::new(page_icon(PortalPage::History))
+                            .fit_to_exact_size(Vec2::splat(28.)),
+                    );
+                    ui.label(RichText::new(heading).strong().size(22.));
+                    if let PortalTabTarget::AuthorizationRequest { check, .. } = target {
+                        let text = check.to_string();
+                        if ui.link(&text).tooltip_above("Copy check ID").clicked() {
+                            ui.ctx().copy_text(text);
+                        }
+                    }
+                });
+            });
+        let open = sidebar.show_resource(
+            ui,
+            "History navigation",
+            202.0,
+            Frame::NONE,
+            |ui, expanded| {
+                ScrollArea::vertical()
+                    .show(ui, |ui| history_links(ui, expanded, target))
+                    .inner
+            },
+        );
+        self.tabs.set_pane_resource_navigation(pane, sidebar);
+        if open.is_some_and(|open| open.apply(self)) {
+            return;
+        }
+        CentralPanel::default()
+            .frame(Frame::NONE.inner_margin(Margin::symmetric(12, 8)))
+            .show(ui, |ui| match target {
+                PortalTabTarget::AuthorizationRequest { check, view } => {
+                    view.show(ui, self, *check)
+                }
+                PortalTabTarget::RuleHistory(None) => {
+                    RuleHistoryView::show_history(ui, self, None, None)
+                }
+                _ => self.show_portal_history(ui, matches!(target, PortalTabTarget::TabHistory)),
+            });
+    }
+
+    fn show_portal_history(&mut self, ui: &mut Ui, this_tab: bool) {
         let tab = self.tabs.active_id();
-        let view = ui.make_persistent_id(("history-this-tab", tab));
-        let mut this_tab = ui.data(|data| data.get_temp::<bool>(view)).unwrap_or(true);
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut this_tab, true, "This tab");
-            ui.selectable_value(&mut this_tab, false, "All history");
+        ui.heading(if this_tab {
+            "Tab history"
+        } else {
+            "App history"
         });
-        ui.data_mut(|data| data.insert_temp(view, this_tab));
-        ui.separator();
         let entries = self
             .portal_history
             .visible(self.azure.authentication, this_tab.then_some(tab));
@@ -128,5 +186,103 @@ impl MyApp {
         if let Some(action) = target {
             action.apply(self);
         }
+    }
+}
+
+fn history_links(ui: &mut Ui, expanded: bool, target: &PortalTabTarget) -> Option<PortalTabOpen> {
+    let mut open = None;
+    if let PortalTabTarget::AuthorizationRequest { check, view } = target {
+        for candidate in [
+            AuthorizationRequestView::Overview,
+            AuthorizationRequestView::Rules,
+        ] {
+            open = navigation_tile(
+                ui,
+                candidate.label(),
+                page_icon(if candidate == AuthorizationRequestView::Overview {
+                    PortalPage::History
+                } else {
+                    PortalPage::AgentChatTools
+                }),
+                candidate == *view,
+                expanded,
+                || candidate.target(*check),
+            )
+            .or(open);
+        }
+        ui.separator();
+        return navigation_tile(
+            ui,
+            "All requests",
+            eframe::egui::include_image!("../assets/back.svg"),
+            false,
+            expanded,
+            || PortalTabTarget::RuleHistory(None),
+        )
+        .or(open);
+    }
+    for (title, destination, icon) in [
+        (
+            "App history",
+            PortalTabTarget::Page(PortalPage::History),
+            PortalPage::History,
+        ),
+        (
+            "Tab history",
+            PortalTabTarget::TabHistory,
+            PortalPage::ShellCommands,
+        ),
+        (
+            "Authorization requests",
+            PortalTabTarget::RuleHistory(None),
+            PortalPage::AgentChatTools,
+        ),
+    ] {
+        open = navigation_tile(
+            ui,
+            title,
+            page_icon(icon),
+            *target == destination,
+            expanded,
+            || destination,
+        )
+        .or(open);
+    }
+    open
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry_view::tests::hit;
+    use cloud_terrastodon_shell::RuleCheckId;
+    use eframe::egui::Context;
+    use eframe::egui::PointerButton;
+
+    #[test]
+    fn history_rail_opens_tab_and_request_views_without_losing_check_identity() {
+        let context = Context::default();
+        egui_extras::install_image_loaders(&context);
+        let app = PortalTabTarget::Page(PortalPage::History);
+        for (label, target) in [
+            ("Tab history", PortalTabTarget::TabHistory),
+            ("Authorization requests", PortalTabTarget::RuleHistory(None)),
+        ] {
+            let action = hit(&context, label, PointerButton::Primary, |ui| {
+                history_links(ui, true, &app)
+            });
+            assert_eq!(action, Some(PortalTabOpen::Current(target)));
+        }
+        let id = RuleCheckId::new();
+        let overview = AuthorizationRequestView::Overview.target(id);
+        let action = hit(&context, "Rules", PointerButton::Middle, |ui| {
+            history_links(ui, true, &overview)
+        });
+        assert_eq!(
+            action,
+            Some(PortalTabOpen::Background(
+                AuthorizationRequestView::Rules.target(id)
+            ))
+        );
     }
 }

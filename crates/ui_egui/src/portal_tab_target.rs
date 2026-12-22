@@ -1,3 +1,4 @@
+use crate::authorization_request_view::AuthorizationRequestView;
 use crate::entra_application_registration_section::EntraApplicationRegistrationSection;
 use crate::entra_group_section::EntraGroupSection;
 use crate::entra_user_section::EntraUserSection;
@@ -36,6 +37,7 @@ use cloud_terrastodon_bmc_helix_types::BmcHelixServerName;
 use cloud_terrastodon_shell::AgentRuleId;
 use cloud_terrastodon_shell::CommandProfileId;
 use cloud_terrastodon_shell::NotebookId;
+use cloud_terrastodon_shell::RuleCheckId;
 use facet::Facet;
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -45,7 +47,16 @@ use std::path::PathBuf;
 #[repr(C)]
 pub enum PortalTabTarget {
     ChatCreate,
+    TabHistory,
+    AuthorizationRequest {
+        check: RuleCheckId,
+        view: AuthorizationRequestView,
+    },
     RuleHistory(Option<CommandProfileId>),
+    RuleActivity {
+        profile: CommandProfileId,
+        rule: AgentRuleId,
+    },
     RuleProfile {
         profile: CommandProfileId,
         rule: Option<AgentRuleId>,
@@ -245,7 +256,12 @@ impl PortalTabTarget {
             Self::LocalPath(path) => path
                 .file_name()
                 .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy()),
-            Self::RuleHistory(None) => Cow::Borrowed("Rule history"),
+            Self::TabHistory => Cow::Borrowed("Tab history"),
+            Self::AuthorizationRequest { check, view } => {
+                Cow::Owned(format!("{} · {}", view.title(), check.short()))
+            }
+            Self::RuleHistory(None) => Cow::Borrowed("Authorization requests"),
+            Self::RuleActivity { rule, .. } => Cow::Owned(format!("Rule history · {rule}")),
             Self::RuleHistory(Some(profile)) => Cow::Owned(format!("Rule history · {profile}")),
             Self::RuleProfile {
                 profile,
@@ -269,7 +285,12 @@ impl PortalTabTarget {
         match self {
             Self::Page(page) => *page,
             Self::Registry(_) => PortalPage::Registry,
-            Self::RuleHistory(_) | Self::RuleProfile { .. } => PortalPage::AgentChatTools,
+            Self::TabHistory | Self::AuthorizationRequest { .. } | Self::RuleHistory(None) => {
+                PortalPage::History
+            }
+            Self::RuleHistory(Some(_)) | Self::RuleActivity { .. } | Self::RuleProfile { .. } => {
+                PortalPage::AgentChatTools
+            }
             Self::ChatCreate | Self::Chat { .. } => PortalPage::AgentChat,
             Self::Operation { .. } | Self::ModAdd | Self::ModVersion(_) => PortalPage::Mods,
             Self::ResourceGroup(_) => PortalPage::ResourceGroups,

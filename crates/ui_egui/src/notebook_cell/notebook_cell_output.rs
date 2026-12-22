@@ -400,7 +400,7 @@ impl NotebookCellOutput {
                         navigation
                     })
                     .inner;
-                return navigation.map(NotebookOutputAction::OpenDirectory);
+                return navigation.map(NotebookOutputAction::Open);
             }
             if let Ok(group) = inner.get::<ShellEntraGroupSummary>() {
                 let navigation = Self::preview_scroll_area("group-result", height)
@@ -418,7 +418,7 @@ impl NotebookCellOutput {
                         navigation
                     })
                     .inner;
-                return navigation.map(NotebookOutputAction::OpenDirectory);
+                return navigation.map(NotebookOutputAction::Open);
             }
             if let Ok(rows) = inner.into_list_like() {
                 if (self.result_items || matches!(rows.def().t().def, Def::Result(_)))
@@ -426,12 +426,12 @@ impl NotebookCellOutput {
                 {
                     return results
                         .show(ui, height, &self.arrivals)
-                        .map(NotebookOutputAction::OpenDirectory);
+                        .map(NotebookOutputAction::Open);
                 }
                 if rows.def().t().is_type::<ShellMappedEntry>() {
                     return NotebookMappedTable { demo_mode }
                         .show(ui, height, rows, &self.arrivals)
-                        .map(NotebookOutputAction::OpenDirectory);
+                        .map(NotebookOutputAction::Open);
                 }
                 let mut row = rows.def().t();
                 while let Def::Pointer(pointer) = row.def
@@ -470,7 +470,7 @@ impl NotebookCellOutput {
                             },
                             None,
                         )
-                        .map(NotebookOutputAction::OpenDirectory);
+                        .map(NotebookOutputAction::Open);
                 }
                 if !self.arrivals.is_empty() {
                     let mut columns = ReflectedOutputTable::columns(row);
@@ -492,14 +492,12 @@ impl NotebookCellOutput {
                             },
                             None,
                         )
-                        .map(NotebookOutputAction::OpenDirectory);
+                        .map(NotebookOutputAction::Open);
                 }
             }
             if let Some(table) = ReflectedOutputTable::new(value) {
                 let id = ui.make_persistent_id("result-table");
-                return table
-                    .show(ui, id, height)
-                    .map(NotebookOutputAction::OpenDirectory);
+                return table.show(ui, id, height).map(NotebookOutputAction::Open);
             }
             Self::show_tree(ui, height, value, demo_mode);
         }
@@ -646,7 +644,7 @@ impl NotebookCellOutput {
                 },
                 None,
             )
-            .map(NotebookOutputAction::OpenDirectory)
+            .map(NotebookOutputAction::Open)
     }
 }
 
@@ -905,7 +903,7 @@ mod tests {
             for label in [alpha, group_id_label] {
                 assert!(matches!(
                     click(label, PointerButton::Primary),
-                    Some(NotebookOutputAction::OpenDirectory(PortalTabOpen::DirectoryLink {
+                    Some(NotebookOutputAction::Open(PortalTabOpen::DirectoryLink {
                         target,
                         background: false,
                         account: selected,
@@ -923,7 +921,7 @@ mod tests {
             for label in [member, member_id_label] {
                 assert!(matches!(
                     click(label, PointerButton::Middle),
-                    Some(NotebookOutputAction::OpenDirectory(PortalTabOpen::DirectoryLink {
+                    Some(NotebookOutputAction::Open(PortalTabOpen::DirectoryLink {
                         target,
                         background: true,
                         account: selected,

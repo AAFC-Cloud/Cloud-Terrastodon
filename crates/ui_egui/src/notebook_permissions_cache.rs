@@ -1,3 +1,4 @@
+use crate::notebook_permissions_filter::NotebookPermissionsFilter;
 use crate::notebook_permissions_row::NotebookPermissionsRow;
 use crate::notebook_permissions_sort::NotebookPermissionsSort;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
@@ -29,7 +30,7 @@ pub(crate) struct NotebookPermissionsCache {
     rows_generation: u64,
     search: String,
     write_only: bool,
-    granted_only: bool,
+    filter: NotebookPermissionsFilter,
     sort: NotebookPermissionsSort,
     visible_projection_valid: bool,
 }
@@ -55,7 +56,7 @@ impl NotebookPermissionsCache {
         scope: &CancellationScope,
         search: &str,
         write_only: bool,
-        granted_only: bool,
+        filter: NotebookPermissionsFilter,
         sort: NotebookPermissionsSort,
     ) -> Result<()> {
         // Even revision() can acquire a file lock. This whole refresh runs
@@ -95,10 +96,10 @@ impl NotebookPermissionsCache {
         if !self.visible_projection_valid
             || self.search != search
             || self.write_only != write_only
-            || self.granted_only != granted_only
+            || self.filter != filter
             || self.sort != sort
         {
-            self.rebuild_visible_indices(search, write_only, granted_only, sort);
+            self.rebuild_visible_indices(search, write_only, filter, sort);
         }
         Ok(())
     }
@@ -122,7 +123,7 @@ impl NotebookPermissionsCache {
         &mut self,
         search: &str,
         write_only: bool,
-        granted_only: bool,
+        filter: NotebookPermissionsFilter,
         sort: NotebookPermissionsSort,
     ) {
         let query = search.trim().to_ascii_lowercase();
@@ -134,7 +135,7 @@ impl NotebookPermissionsCache {
                 if write_only && !row.is_write {
                     return false;
                 }
-                if granted_only && !row.granted {
+                if !filter.includes(row) {
                     return false;
                 }
                 if query.is_empty() {
@@ -155,7 +156,7 @@ impl NotebookPermissionsCache {
         self.visible_indices = visible_indices.into();
         self.search = search.to_owned();
         self.write_only = write_only;
-        self.granted_only = granted_only;
+        self.filter = filter;
         self.sort = sort;
         self.visible_projection_valid = true;
     }
@@ -164,6 +165,7 @@ impl NotebookPermissionsCache {
 #[cfg(test)]
 mod tests {
     use super::NotebookPermissionsCache;
+    use crate::notebook_permissions_filter::NotebookPermissionsFilter;
     use crate::notebook_permissions_sort::NotebookPermissionsSort;
     use crate::notebook_permissions_sort_column::NotebookPermissionsSortColumn;
     use cloud_terrastodon_azure::uuid::Uuid;
@@ -243,7 +245,7 @@ mod tests {
                 scope,
                 "",
                 false,
-                false,
+                NotebookPermissionsFilter::All,
                 NotebookPermissionsSort::default(),
             )?;
             let generation = cache.rows_generation;
@@ -260,7 +262,7 @@ mod tests {
                 scope,
                 "",
                 false,
-                false,
+                NotebookPermissionsFilter::All,
                 NotebookPermissionsSort::default(),
             )?;
 
@@ -293,7 +295,7 @@ mod tests {
                 scope,
                 "",
                 false,
-                false,
+                NotebookPermissionsFilter::All,
                 NotebookPermissionsSort::default(),
             )?;
             let initial_generation = cache.rows_generation;
@@ -312,9 +314,27 @@ mod tests {
                 scope,
                 "",
                 false,
-                false,
+                NotebookPermissionsFilter::All,
                 NotebookPermissionsSort::default(),
             )?;
+            assert_eq!(cache.rows_generation, initial_generation + 1);
+            cache.refresh(
+                notebook_id,
+                &human_profile_id,
+                &agent_profile_id,
+                &decision_log,
+                0,
+                now,
+                scope,
+                "",
+                false,
+                NotebookPermissionsFilter::SavedGrants,
+                NotebookPermissionsSort::default(),
+            )?;
+            assert_eq!(cache.visible_indices.len(), 1);
+            let grant = &cache.rows[cache.visible_indices[0]];
+            assert_eq!(grant.permit_id, Some(permit_id));
+            assert!(grant.source_label.contains("Any arguments"));
             assert_eq!(cache.rows_generation, initial_generation + 1);
 
             decision_log
@@ -331,9 +351,10 @@ mod tests {
                 scope,
                 "",
                 false,
-                false,
+                NotebookPermissionsFilter::SavedGrants,
                 NotebookPermissionsSort::default(),
             )?;
+            assert!(cache.visible_indices.is_empty());
             assert_eq!(cache.rows_generation, initial_generation + 2);
             eyre::Ok(())
         })
@@ -360,7 +381,7 @@ mod tests {
                 scope,
                 "",
                 false,
-                false,
+                NotebookPermissionsFilter::All,
                 NotebookPermissionsSort::default(),
             )?;
             let initial_generation = cache.rows_generation;
@@ -376,7 +397,7 @@ mod tests {
                 scope,
                 "",
                 false,
-                false,
+                NotebookPermissionsFilter::All,
                 NotebookPermissionsSort::default(),
             )?;
             assert_eq!(cache.rows_generation, initial_generation + 1);
@@ -405,7 +426,7 @@ mod tests {
                 scope,
                 "",
                 false,
-                false,
+                NotebookPermissionsFilter::All,
                 NotebookPermissionsSort::default(),
             )?;
             let generation = cache.rows_generation;
@@ -421,7 +442,7 @@ mod tests {
                 scope,
                 "zzzz-no-such-command",
                 false,
-                false,
+                NotebookPermissionsFilter::All,
                 NotebookPermissionsSort::default(),
             )?;
             assert_eq!(cache.rows_generation, generation);
@@ -438,7 +459,7 @@ mod tests {
                 scope,
                 "",
                 true,
-                false,
+                NotebookPermissionsFilter::All,
                 NotebookPermissionsSort::default(),
             )?;
             assert_eq!(cache.rows_generation, generation);
@@ -459,7 +480,7 @@ mod tests {
                 scope,
                 "",
                 false,
-                true,
+                NotebookPermissionsFilter::Granted,
                 NotebookPermissionsSort::default(),
             )?;
             assert_eq!(cache.rows_generation, generation);
@@ -484,7 +505,7 @@ mod tests {
                 scope,
                 "",
                 false,
-                false,
+                NotebookPermissionsFilter::All,
                 sort,
             )?;
             assert_eq!(cache.rows_generation, generation);
@@ -516,7 +537,7 @@ mod tests {
                 scope,
                 "",
                 false,
-                false,
+                NotebookPermissionsFilter::All,
                 NotebookPermissionsSort::default(),
             )?;
             let generation = cache.rows_generation;
@@ -533,7 +554,7 @@ mod tests {
                 scope,
                 "",
                 false,
-                false,
+                NotebookPermissionsFilter::All,
                 NotebookPermissionsSort::default(),
             )?;
             assert_eq!(cache.rows_generation, generation);
@@ -548,7 +569,7 @@ mod tests {
                 scope,
                 "",
                 false,
-                false,
+                NotebookPermissionsFilter::All,
                 NotebookPermissionsSort::default(),
             )?;
             assert_eq!(cache.rows_generation, generation + 1);

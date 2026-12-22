@@ -47,7 +47,8 @@ impl MyApp {
             .ready_azure_authentication_for(content.authentication)
             .is_some();
         match target {
-            PortalTabTarget::Operation { .. }
+            PortalTabTarget::TabHistory
+            | PortalTabTarget::Operation { .. }
             | PortalTabTarget::Chat { .. }
             | PortalTabTarget::ChatCreate
             | PortalTabTarget::Registry(_)
@@ -58,6 +59,8 @@ impl MyApp {
             }
             PortalTabTarget::Page(PortalPage::AgentChatTools | PortalPage::Notebooks)
             | PortalTabTarget::RuleHistory(_)
+            | PortalTabTarget::AuthorizationRequest { .. }
+            | PortalTabTarget::RuleActivity { .. }
             | PortalTabTarget::RuleProfile { .. }
             | PortalTabTarget::Notebook { .. } => true,
             PortalTabTarget::Page(PortalPage::HelixServers)
@@ -374,8 +377,26 @@ impl MyApp {
             PortalTabTarget::Page(PortalPage::AgentChat | PortalPage::AgentChatModels) => {
                 self.refresh_agent_chat_models(ui.ctx())
             }
+            PortalTabTarget::RuleActivity { profile, rule } => {
+                crate::rule_history_view::RuleHistoryView::refresh(
+                    ui,
+                    self,
+                    Some(profile),
+                    Some(rule),
+                );
+            }
+            PortalTabTarget::AuthorizationRequest { check, .. } => {
+                crate::authorization_request_view::AuthorizationRequestView::refresh(
+                    ui, self, *check,
+                );
+            }
             PortalTabTarget::RuleHistory(profile) => {
-                crate::rule_history_view::RuleHistoryView::refresh(ui, self, profile.as_ref());
+                crate::rule_history_view::RuleHistoryView::refresh(
+                    ui,
+                    self,
+                    profile.as_ref(),
+                    None,
+                );
             }
             PortalTabTarget::Page(PortalPage::AgentChatTools)
             | PortalTabTarget::RuleProfile { .. } => {
@@ -384,7 +405,8 @@ impl MyApp {
             }
             PortalTabTarget::Page(PortalPage::Notebooks) => self.notebooks.refresh_summaries(),
             PortalTabTarget::Notebook { .. } => self.notebooks.refresh_summaries(),
-            PortalTabTarget::Operation { .. }
+            PortalTabTarget::TabHistory
+            | PortalTabTarget::Operation { .. }
             | PortalTabTarget::Chat { .. }
             | PortalTabTarget::ChatCreate
             | PortalTabTarget::Registry(_)

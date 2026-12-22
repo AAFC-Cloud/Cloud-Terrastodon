@@ -53,6 +53,7 @@ async fn permissions_idle_frames_keep_the_loaded_decision_log() -> Result<()> {
             let mut frame = || {
                 let mut output = ctx.run_ui(Default::default(), |ui| {
                     let mut page = DurablePage {
+                        demo_mode: false,
                         tab: crate::portal_tab_id::PortalTabId(0),
                         mods: None,
                         agent_chat: &mut state,
@@ -110,6 +111,7 @@ async fn limits_idle_frames_and_pointer_drag_commit_once() -> Result<()> {
                     },
                     |ui| {
                         let mut page = DurablePage {
+                            demo_mode: false,
                             tab: crate::portal_tab_id::PortalTabId(0),
                             mods: None,
                             agent_chat: &mut state,
@@ -243,6 +245,7 @@ async fn chat_parity_standalone_review_and_read_only_history() -> Result<()> {
                     |ui| {
                         revision_key.set(ui.make_persistent_id(("revision", id)));
                         let mut page = DurablePage {
+                            demo_mode: false,
                             tab: PortalTabId(0),
                             mods: None,
                             agent_chat: &mut chat,
@@ -697,6 +700,7 @@ async fn conversation_badges_controls_and_dismissible_error_survive_frames() -> 
     CancellationToken::new()
         .with_async_scope(async |scope| {
             let mut page = DurablePage {
+                demo_mode: false,
                 tab: crate::portal_tab_id::PortalTabId(0),
                 mods: None,
                 agent_chat: &mut state,
@@ -779,6 +783,7 @@ async fn leaving_drafts_and_closing_tab_release_the_os_lock() -> Result<()> {
     CancellationToken::new()
         .with_async_scope(async |scope| {
             let mut page = DurablePage {
+                demo_mode: false,
                 tab: tabs.active_id(),
                 mods: None,
                 agent_chat: &mut state,
@@ -851,6 +856,7 @@ async fn panicking_write_releases_the_composer_and_reports_failure() -> Result<(
 
     CancellationToken::new().with_scope(|scope| {
         let mut page = DurablePage {
+            demo_mode: false,
             tab: PortalTabId(0),
             mods: None,
             agent_chat: &mut state,
@@ -887,6 +893,7 @@ async fn live_revision_keeps_toolbar_and_last_projection() -> Result<()> {
             let tracker = AppWorkTracker::new();
             let mut chat = AgentChat::default();
             let mut page = DurablePage {
+                demo_mode: false,
                 tab: PortalTabId(0),
                 mods: None,
                 agent_chat: &mut chat,

@@ -234,6 +234,33 @@ impl ShellRuleEngine {
         Ok(required)
     }
 
+    // Both live checks and the read-only inspector use the same isolated
+    // expression evaluator. Applying precedence and consuming grants belong
+    // exclusively to the live policy.
+    pub(crate) async fn evaluate_expression(
+        id: &AgentRuleId,
+        source: &ShellRuleExpression,
+        request: &OperationAuthorizationDecisionRequest,
+        now: Timestamp,
+        cancellation: &CancellationScope,
+        chat_access: bool,
+    ) -> Result<(Option<OperationAuthorizationDecision>, bool)> {
+        let context =
+            RuleEvaluationContext::new(request.clone(), Some(id.as_str().to_owned()), now);
+        if chat_access && id.as_str() == ShellRuleExpression::CHAT_SCOPE_ID {
+            context.grant_chat_access();
+        }
+        let mut variables = context.seed_variables()?;
+        let expression =
+            CloudTerrastodonShellExpression::parse_cached_rule_expression(source.as_str())
+                .wrap_err_with(|| format!("parsing authorization rule `{id}`"))?;
+        expression
+            .invoke_in_rule_evaluation(cancellation, &mut variables, &context)
+            .await
+            .wrap_err_with(|| format!("evaluating authorization rule `{id}`"))?;
+        Ok((context.decision()?, context.has_chat_access()))
+    }
+
     pub(crate) async fn evaluate_rules(
         &self,
         request: &OperationAuthorizationDecisionRequest,
@@ -254,26 +281,16 @@ impl ShellRuleEngine {
             .chain(self.rules.iter().filter(baseline))
         {
             cancellation.bail_if_cancelled()?;
-            let rule_context = RuleEvaluationContext::new(
-                request.clone(),
-                Some(entry.id.as_str().to_owned()),
+            let (contribution, granted) = Self::evaluate_expression(
+                &entry.id,
+                &entry.expression,
+                request,
                 now,
-            );
-            if chat_access && entry.id.as_str() == ShellRuleExpression::CHAT_SCOPE_ID {
-                rule_context.grant_chat_access();
-            }
-            let mut variables = rule_context.seed_variables()?;
-            let expression = CloudTerrastodonShellExpression::parse_cached_rule_expression(
-                entry.expression.as_str(),
+                cancellation,
+                chat_access,
             )
-            .wrap_err_with(|| format!("parsing authorization rule `{}`", entry.id))?;
-            expression
-                .invoke_in_rule_evaluation(cancellation, &mut variables, &rule_context)
-                .await
-                .wrap_err_with(|| format!("evaluating authorization rule `{}`", entry.id))?;
-
-            let contribution = rule_context.decision()?;
-            chat_access |= rule_context.has_chat_access();
+            .await?;
+            chat_access |= granted;
             let _ = EXPLANATION.try_with(|trace| {
                 if let Some(decision) = &contribution
                     && !matches!(decision, OperationAuthorizationDecision::Abstain)

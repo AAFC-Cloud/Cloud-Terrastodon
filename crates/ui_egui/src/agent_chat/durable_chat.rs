@@ -10,6 +10,7 @@ use super::durable_page::DurablePage;
 use super::estimate_text_tokens::estimate_text_tokens;
 use super::transcript_copy::TranscriptCopy;
 use crate::app::MyApp;
+use crate::authorization_session::AuthorizationSession;
 use crate::background_load::load;
 use crate::background_load::load_with_activity;
 use crate::chat_view::ChatView;
@@ -155,7 +156,7 @@ pub(super) fn inventory(app: &mut MyApp, ui: &mut Ui) -> Result<Option<usize>> {
 }
 
 fn pump(app: &MyApp, ui: &Ui, id: AgentChatThreadId, one: bool) -> Result<()> {
-    let rules = app.agent_chat.approval_store();
+    let rules = AuthorizationSession::observe(ui.ctx(), app.agent_chat.approval_store());
     let store = rules.chats();
     let executor = app.executor.clone();
     let cache = app.work_cache.clone();
@@ -242,6 +243,7 @@ pub(super) fn show_tab(
     }
     let rules = app.agent_chat.approval_store();
     let mut page = DurablePage {
+        demo_mode: app.egui_config.demo_mode,
         tab: app.tabs.active_id(),
         mods: Some(&mut app.mods),
         agent_chat: &mut app.agent_chat,

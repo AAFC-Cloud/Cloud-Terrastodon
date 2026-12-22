@@ -1,5 +1,7 @@
 use crate::AgentApprovalStore;
+use crate::AgentRuleId;
 use crate::CommandProfileId;
+use crate::RuleCheckId;
 use crate::RuleHistoryEntry;
 use crate::ShellCommandContextRequirement;
 use crate::ShellContextKind;
@@ -14,6 +16,12 @@ pub struct SafetyHistoryArgs {
     /// Filter by rule profile. Omit to include all profiles.
     #[facet(figue::named)]
     pub profile: Option<CommandProfileId>,
+    /// Show only checks where this rule contributed to the recorded decision.
+    #[facet(figue::named)]
+    pub rule: Option<AgentRuleId>,
+    /// Inspect one recorded authorization check by ID.
+    #[facet(figue::named)]
+    pub check: Option<RuleCheckId>,
 }
 
 impl SafetyHistoryArgs {
@@ -25,7 +33,9 @@ impl SafetyHistoryArgs {
         {
             profile = Some(store.load()?.active_profile_id().clone());
         }
-        store.history().recent(profile.as_ref())
+        store
+            .history()
+            .matching(profile.as_ref(), self.rule.as_ref(), self.check)
     }
 
     pub(crate) fn invoke(self, store: &AgentApprovalStore) -> Result<CliOutput> {

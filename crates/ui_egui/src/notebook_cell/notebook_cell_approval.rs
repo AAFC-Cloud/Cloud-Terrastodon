@@ -1,7 +1,11 @@
 use super::notebook_review_outcome::NotebookReviewOutcome;
 use crate::action_subspace_view::show_action_subspace;
+use crate::authorization_draft::AuthorizationDraft;
+use crate::authorization_review::AuthorizationReview;
+use crate::portal_tab_open::PortalTabOpen;
 use crate::review_response_draft_editor::ReviewResponseDraftEditor as Editor;
 use cloud_terrastodon_execution::CallerPrincipal;
+use cloud_terrastodon_execution::CloudTerrastodonExecutor;
 use cloud_terrastodon_execution::ExecutionOrigin;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionLog;
 use cloud_terrastodon_execution::OperationAuthorizationDecisionRequest;
@@ -86,7 +90,49 @@ impl NotebookCellApproval {
         self.rule_store = Some(store);
     }
 
+    pub fn show_review(
+        &mut self,
+        ui: &mut Ui,
+        executor: &CloudTerrastodonExecutor,
+        human_profile: &CommandProfileId,
+        demo_mode: bool,
+        navigation: &mut Option<PortalTabOpen>,
+    ) -> bool {
+        if demo_mode {
+            return self.show(ui);
+        }
+        let (store, profile) = if let Some(store) = &self.rule_store {
+            (store.clone(), self.submission.profile().clone())
+        } else {
+            (
+                AgentApprovalStore::for_demo_scope(
+                    executor.account_scope().map(|s| s.account_id()),
+                ),
+                human_profile.clone(),
+            )
+        };
+        self.show_with_inspection(ui, |ui, request, editor| {
+            *navigation = AuthorizationReview::inline(
+                ui,
+                &store,
+                &profile,
+                request,
+                AuthorizationDraft::Execution(Box::new(editor.draft())),
+                executor.cancellation(),
+            )
+            .or(navigation.take());
+        })
+    }
+
     pub fn show(&mut self, ui: &mut Ui) -> bool {
+        self.show_with_inspection(ui, |_, _, _| {})
+    }
+
+    fn show_with_inspection(
+        &mut self,
+        ui: &mut Ui,
+        mut inspect: impl FnMut(&mut Ui, &OperationAuthorizationDecisionRequest, &Editor),
+    ) -> bool {
         let mut valid = true;
         if let Some(reason) = &self.reason {
             ui.weak(reason);
@@ -96,7 +142,11 @@ impl NotebookCellApproval {
                 if request.origin == ExecutionOrigin::Agent {
                     ui.strong("Run as agent");
                 }
-                ui.monospace(invocation.as_str());
+                ui.monospace(if request.has_hidden_inputs() {
+                    &request.operation
+                } else {
+                    invocation.as_str()
+                });
                 if let Some(snapshot) = &request.subspace_snapshot
                     && !snapshot.children.is_empty()
                 {
@@ -114,7 +164,10 @@ impl NotebookCellApproval {
                     });
                 }
                 match draft {
-                    Ok(editor) => valid &= editor.show(ui, request, self.force_ask),
+                    Ok(editor) => {
+                        valid &= editor.show(ui, request, self.force_ask);
+                        inspect(ui, request, editor);
+                    }
                     Err(error) => {
                         valid = false;
                         ui.label(format!("{error:#}"));

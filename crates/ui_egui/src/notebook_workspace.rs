@@ -2,6 +2,7 @@ use crate::capture_gui_failure::capture_gui_failure;
 use crate::notebook_cell::NotebookCell;
 use crate::notebook_cell::NotebookCellTrust;
 use crate::notebook_permissions_cache::NotebookPermissionsCache;
+use crate::notebook_permissions_filter::NotebookPermissionsFilter;
 use crate::notebook_permissions_sort::NotebookPermissionsSort;
 use crate::notebook_run_all::NotebookRunAll;
 use crate::portal_tab_id::PortalTabId;
@@ -49,7 +50,7 @@ pub(crate) struct NotebookWorkspace {
     pub permissions_sort: NotebookPermissionsSort,
     pub permissions_search: String,
     pub permissions_write_only: bool,
-    pub permissions_granted_only: bool,
+    pub permissions_filter: NotebookPermissionsFilter,
     pub permission_change: Option<std::sync::mpsc::Receiver<Result<()>>>,
     pub permissions_cache: Option<Arc<NotebookPermissionsCache>>,
     pub permissions_generation: u64,
@@ -80,7 +81,7 @@ impl Default for NotebookWorkspace {
             permissions_sort: NotebookPermissionsSort::default(),
             permissions_search: String::new(),
             permissions_write_only: false,
-            permissions_granted_only: false,
+            permissions_filter: NotebookPermissionsFilter::default(),
             permission_change: None,
             permissions_cache: None,
             permissions_generation: 0,
@@ -142,7 +143,7 @@ impl NotebookWorkspace {
             permissions_sort: NotebookPermissionsSort::default(),
             permissions_search: String::new(),
             permissions_write_only: false,
-            permissions_granted_only: false,
+            permissions_filter: NotebookPermissionsFilter::default(),
             permission_change: None,
             permissions_cache: None,
             permissions_generation: 0,

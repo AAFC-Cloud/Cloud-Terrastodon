@@ -80,6 +80,10 @@ impl ReviewSubmission {
         self
     }
 
+    pub fn profile(&self) -> &crate::CommandProfileId {
+        &self.profile
+    }
+
     /// A retry of the same pending notebook dialog has the same identity.
     pub fn retry(&self) -> Self {
         Self {
