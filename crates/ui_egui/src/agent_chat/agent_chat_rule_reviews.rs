@@ -1,7 +1,9 @@
 use super::agent_chat_shell_rule_draft::AgentChatShellRuleDraft;
+use super::agent_chat_shell_rule_draft::ShellRuleProposal;
 use super::agent_chat_state::AgentChat;
 use super::rule_highlight::rule_highlight;
 use super::rule_profiles::ready;
+use super::shell_rule_template_draft::ShellRuleTemplateDraft;
 use crate::inventory_table::show_inventory_table;
 use crate::portal_tab_open::PortalTabOpen;
 use crate::portal_tab_target::PortalTabTarget;
@@ -124,15 +126,28 @@ pub(super) fn show_rules(
             show_shell_rule_authoring(ui, draft, selected, &mut open)
         {
             let target = draft.target;
+            let source = draft.expression.clone();
             let profile = profile.clone();
             chat.saving_shell_rule = Some(key);
             chat.update_rules(ui, move |store| {
+                verify_proposal_source(&source, &expression)?;
                 store.propose_rule(&profile, id.as_ref(), target, expression, description)?;
                 store.load()
             });
         }
     }
     open
+}
+
+/// The source may contain a directory link that changed after the preview.
+/// Re-resolve it in the save job before persisting the reviewed expression.
+fn verify_proposal_source(source: &str, preview: &ShellRuleExpression) -> eyre::Result<()> {
+    let current: ShellRuleExpression = source.parse()?;
+    eyre::ensure!(
+        &current == preview,
+        "A read directory changed since validation. Reload approvals and review the rule again."
+    );
+    Ok(())
 }
 
 fn state(revision: &AgentRuleRevision) -> &'static str {
@@ -329,52 +344,58 @@ fn show_rule_reviews<'a>(
 
 fn template_builder(ui: &mut Ui, draft: &mut AgentChatShellRuleDraft) {
     ui.collapsing("Use a template", |ui| {
+        let builder = &mut draft.builder;
         ComboBox::from_id_salt("rule-template")
-            .selected_text(draft.template.label())
+            .selected_text(builder.template.label())
             .show_ui(ui, |ui| {
                 for template in SafetyRuleTemplate::ALL {
-                    ui.selectable_value(&mut draft.template, template, template.label());
+                    ui.selectable_value(&mut builder.template, template, template.label());
                 }
             });
-        if draft.template != SafetyRuleTemplate::HumanReads {
+        if builder.template != SafetyRuleTemplate::HumanReads {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Account");
                 ui.add(
-                    TextEdit::singleline(&mut draft.account)
+                    TextEdit::singleline(&mut builder.account)
                         .desired_width(172.)
                         .hint_text("Alias or ID"),
                 );
                 ui.label("Tenant");
                 ui.add(
-                    TextEdit::singleline(&mut draft.tenant)
+                    TextEdit::singleline(&mut builder.tenant)
                         .desired_width(172.)
                         .hint_text("Alias or ID"),
                 );
             });
             ui.weak("Other identities get no decision from this rule. IDs stay valid across alias changes.");
-            if draft.account.trim().is_empty() || draft.tenant.trim().is_empty() {
+            if builder.account.trim().is_empty() || builder.tenant.trim().is_empty() {
                 ui.weak("Enter both an account and a tenant to generate the rule.");
                 return;
             }
         }
-        let source = match draft.template_expression() {
-            Ok(source) => source,
-            Err(error) => {
-                ui.colored_label(ui.visuals().error_fg_color, escape_display(&error.to_string()));
-                return;
-            }
-        };
+        let source = draft.template_check.poll(ui.ctx(), builder, ShellRuleTemplateDraft::expression);
+        if let Some(Err(error)) = &source {
+            ui.colored_label(ui.visuals().error_fg_color, escape_display(error));
+            return;
+        }
         let button = if draft.expression.is_empty() {
             "Insert expression"
         } else {
             "Replace expression"
         };
-        if ui.button(button).clicked() {
-            draft.expression = source.diagnostic_definition();
-            if draft.description.is_empty() {
-                draft.description = draft.template.label().into();
+        ui.horizontal(|ui| {
+            let insert = ui.add_enabled(source.is_some(), Button::new(button));
+            if let Some(Ok(source)) = source {
+                if insert.clicked() {
+                    draft.expression = source.diagnostic_definition();
+                    if draft.description.is_empty() {
+                        draft.description = builder.template.label().into();
+                    }
+                }
+            } else {
+                ui.weak("Checking template…");
             }
-        }
+        });
     });
 }
 
@@ -383,7 +404,7 @@ fn show_shell_rule_authoring(
     draft: &mut AgentChatShellRuleDraft,
     existing: Option<&AgentRuleRecord>,
     open: &mut Option<PortalTabOpen>,
-) -> Option<(Option<AgentRuleId>, ShellRuleExpression, Option<String>)> {
+) -> Option<ShellRuleProposal> {
     let mut submitted = None;
     let title = if existing.is_some() {
         "Edit as new revision"
@@ -435,18 +456,16 @@ fn show_shell_rule_authoring(
                         r#"if { $request.operation | is '"..."' } { permit --timeout 30s --equivalent-args }"#,
                     ),
             );
-            let validation = if draft.expression.trim().is_empty() {
-                None
-            } else {
-                Some(draft.validate())
-            };
+            let validation = draft.validate(ui.ctx());
             if let Some(Err(error)) = &validation {
                 ui.colored_label(
                     ui.visuals().error_fg_color,
-                    escape_display(&format!("Static validation failed: {error:#}")),
+                    escape_display(&format!("Static validation failed: {error}")),
                 );
             }
             let can_save = matches!(validation, Some(Ok(_)));
+            let failed = matches!(validation, Some(Err(_)));
+            let checking = validation.is_none() && !draft.expression.trim().is_empty();
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(can_save, Button::new("Save rule proposal"))
@@ -465,6 +484,11 @@ fn show_shell_rule_authoring(
                     } else {
                         draft.clear();
                     }
+                } else if checking {
+                    ui.weak("Checking rule…");
+                } else if failed && ui.small_button("Check again").clicked() {
+                    draft.expression_check = Default::default();
+                    ui.ctx().request_repaint();
                 }
             });
         });
@@ -485,6 +509,137 @@ mod tests {
     use eframe::egui::Shape;
     use eframe::egui::Vec2;
 
+    #[tokio::test]
+    async fn expanded_rule_editor_reuses_unchanged_inputs() {
+        use super::super::shell_rule_check::STARTS;
+        use super::super::shell_rule_check::ShellRuleCheck;
+        use std::time::Duration;
+        use std::time::Instant;
+
+        let ctx = Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.);
+        let mut draft = AgentChatShellRuleDraft::default();
+        let frame = |draft: &mut AgentChatShellRuleDraft, events| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200., 1400.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    show_shell_rule_authoring(ui, draft, None, &mut None);
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let click = |draft: &mut AgentChatShellRuleDraft, label: &str| {
+            let pos = frame(draft, vec![])
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label}"));
+            for pressed in [true, false] {
+                frame(
+                    draft,
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: PointerButton::Primary,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        let idle = async |draft: &mut AgentChatShellRuleDraft, label: &str| {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    frame(draft, vec![]);
+                    if !matches!(draft.template_check, ShellRuleCheck::Checking { .. })
+                        && !matches!(draft.expression_check, ShellRuleCheck::Checking { .. })
+                    {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("editor checks should settle");
+            let previous = STARTS.get();
+            let start = Instant::now();
+            for _ in 0..8 {
+                frame(draft, vec![]);
+            }
+            let work = STARTS.get() - previous;
+            eprintln!(
+                "rule editor {label} {:?} per frame, {work} new checks",
+                start.elapsed() / 8
+            );
+            assert_eq!(work, 0, "{label} should be idle");
+        };
+
+        idle(&mut draft, "closed").await;
+        click(&mut draft, "Add shell rule");
+        idle(&mut draft, "empty").await;
+        click(&mut draft, "Use a template");
+        idle(&mut draft, "human reads template").await;
+        click(&mut draft, "Insert expression");
+        assert!(draft.expression.contains("$request.read_only()"));
+        idle(&mut draft, "template and inserted expression").await;
+        click(&mut draft, "Use a template");
+        idle(&mut draft, "expression only").await;
+        assert!(matches!(draft.validate(&ctx), Some(Ok(_))));
+        draft.expression = "if {".into();
+        idle(&mut draft, "unfinished").await;
+        assert!(matches!(draft.validate(&ctx), Some(Err(_))));
+        draft.expression.clear();
+        click(&mut draft, "$request shape");
+        idle(&mut draft, "request shape").await;
+        click(&mut draft, "$request shape");
+
+        draft.builder = ShellRuleTemplateDraft {
+            template: SafetyRuleTemplate::PermitAccount,
+            account: "sample".into(),
+            tenant: "synthetic".into(),
+        };
+        click(&mut draft, "Use a template");
+        idle(&mut draft, "account template").await;
+        click(&mut draft, "Insert expression");
+        assert!(draft.expression.contains("sample"));
+        assert!(draft.expression.contains("synthetic"));
+        assert!(draft.expression.contains("permit"));
+        draft.builder.account = "second".into();
+        frame(&mut draft, vec![]);
+        draft.builder.tenant = "other".into();
+        draft.builder.template = SafetyRuleTemplate::DenyAccount;
+        idle(&mut draft, "changed template and selectors").await;
+        click(&mut draft, "Replace expression");
+        assert!(draft.expression.contains("second"));
+        assert!(draft.expression.contains("other"));
+        assert!(draft.expression.contains("deny"));
+        assert!(!draft.expression.contains("sample"));
+        assert!(!draft.expression.contains("synthetic"));
+    }
+
+    #[test]
+    fn saving_a_preview_rechecks_the_read_directory() -> eyre::Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = format!("permit --read-under '{}'", root.path().display());
+        let preview = source.parse()?;
+        verify_proposal_source(&source, &preview)?;
+        root.close()?;
+        assert!(verify_proposal_source(&source, &preview).is_err());
+        Ok(())
+    }
+
     #[test]
     fn human_read_proposal_offers_one_activation_action_per_revision() -> eyre::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -495,8 +650,8 @@ mod tests {
             &profile,
             None,
             draft.target,
-            draft.template_expression()?,
-            Some(draft.template.label().into()),
+            draft.builder.expression()?,
+            Some(draft.builder.template.label().into()),
         )?;
         let ctx = Context::default();
         let buttons = |record: &AgentRuleRecord| {

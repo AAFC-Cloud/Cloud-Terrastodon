@@ -46,6 +46,8 @@ mod agent_chat_ui_tests;
 mod estimate_text_tokens;
 mod rule_highlight;
 mod rule_profiles;
+mod shell_rule_check;
+mod shell_rule_template_draft;
 
 pub(crate) use agent_chat_attachment::AgentChatAttachment;
 pub(crate) use agent_chat_message_body::show_markdown;

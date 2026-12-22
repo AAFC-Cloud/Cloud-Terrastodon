@@ -189,6 +189,12 @@ impl AgentChat {
                     }
                 }
                 Err(error) => {
+                    if let Some(key) = saved_draft
+                        && let Some(draft) = self.shell_rule_drafts.get_mut(&key)
+                    {
+                        // A failed save may reflect a changed read directory.
+                        draft.expression_check = Default::default();
+                    }
                     self.rules_error = Some(capture_gui_failure(
                         error,
                         "Could not update agent approvals",
@@ -416,17 +422,20 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let blocked = directory.path().join("file-instead-of-directory");
         std::fs::write(&blocked, "")?;
+        let id = "allow-echo";
+        let description = "Allow echo";
+        let source = r#"if { $request.operation | is '"cloud_terrastodon_shell::echo_command::EchoCommand"' } { permit --timeout 30s --any-args }"#;
         let draft = AgentChatShellRuleDraft {
-            id: "allow-echo".into(),
-            description: "Allow echo".into(),
-            expression: r#"if { $request.operation | is '"cloud_terrastodon_shell::echo_command::EchoCommand"' } { permit --timeout 30s --any-args }"#.into(),
+            id: id.into(),
+            description: description.into(),
+            expression: source.into(),
             ..Default::default()
         };
         let key = (CommandProfileId::base(), None);
         let mut chat = AgentChat {
             scoped_store: Some(AgentApprovalStore::new(blocked)),
             rules: Some(AgentApprovalStore::new(directory.path().into()).load()?),
-            shell_rule_drafts: HashMap::from([(key.clone(), draft.clone())]),
+            shell_rule_drafts: HashMap::from([(key.clone(), draft)]),
             ..Default::default()
         };
         let ctx = Context::default();
@@ -484,30 +493,41 @@ mod tests {
                     })
                     .await
                 };
+                let save = async |chat: &mut AgentChat| {
+                    tokio::time::timeout(Duration::from_secs(5), async {
+                        while frame(chat, vec![]).shapes.iter().any(|shape| {
+                            matches!(&shape.shape, Shape::Text(text) if text.galley.text() == "Checking rule…")
+                        }) {
+                            tokio::task::yield_now().await;
+                        }
+                    }).await?;
+                    click(chat, "Save rule proposal");
+                    eyre::Ok(())
+                };
                 click(&mut chat, "Add shell rule");
-                click(&mut chat, "Save rule proposal");
+                save(&mut chat).await?;
                 assert!(chat.updating_rules());
-                assert_eq!(chat.shell_rule_drafts[&key].expression, draft.expression);
+                assert_eq!(chat.shell_rule_drafts[&key].expression, source);
                 drain(&mut chat).await?;
                 assert!(chat.rules_error.is_some());
-                assert_eq!(chat.shell_rule_drafts[&key].id, draft.id);
-                assert_eq!(chat.shell_rule_drafts[&key].description, draft.description);
-                assert_eq!(chat.shell_rule_drafts[&key].expression, draft.expression);
+                assert_eq!(chat.shell_rule_drafts[&key].id, id);
+                assert_eq!(chat.shell_rule_drafts[&key].description, description);
+                assert_eq!(chat.shell_rule_drafts[&key].expression, source);
 
                 chat.scoped_store = Some(AgentApprovalStore::new(directory.path().into()));
                 click(&mut chat, "Reload approvals");
                 chat.poll_rules(&ctx, &tracker, &scope);
                 drain(&mut chat).await?;
-                click(&mut chat, "Save rule proposal");
+                save(&mut chat).await?;
                 assert!(chat.updating_rules());
-                assert_eq!(chat.shell_rule_drafts[&key].expression, draft.expression);
+                assert_eq!(chat.shell_rule_drafts[&key].expression, source);
                 drain(&mut chat).await?;
                 assert!(
                     chat.ready_rules()
                         .unwrap()
                         .rule_records()
                         .iter()
-                        .any(|record| record.id.as_str() == draft.id)
+                        .any(|record| record.id.as_str() == id)
                 );
                 assert!(!chat.shell_rule_drafts.contains_key(&key));
                 tracker.finish(&scope).await
